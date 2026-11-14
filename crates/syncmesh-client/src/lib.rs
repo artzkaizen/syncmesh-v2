@@ -26,6 +26,7 @@ pub mod grants;
 pub mod holdback;
 pub mod interest;
 pub mod join;
+pub mod journal;
 pub mod manifest;
 pub mod peer;
 pub mod platform;
