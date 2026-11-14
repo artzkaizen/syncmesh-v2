@@ -16,7 +16,6 @@
 //! schema does.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use syncmesh_core::apply::{apply_change, merge_record};
 use syncmesh_core::doc::{
@@ -216,7 +215,8 @@ pub struct EngineOptions {
     pub merge: Option<MergeSpec>,
     /// How far ahead of this device's clock a stamp may run before it is not believed (D34).
     pub max_drift_ms: Option<i64>,
-    /// The wall clock, injectable for tests. Default: the system clock in epoch milliseconds.
+    /// The wall clock, injectable for tests. Default: the system clock in epoch milliseconds (on
+    /// bare wasm, the clock the host gave `crate::platform::install`).
     pub now_ms: Option<NowMs>,
     /// Parked events kept per reason before that bucket's oldest is dropped. Default 128, the
     /// TypeScript's.
@@ -277,10 +277,7 @@ const UNHELD: &str =
     "it holds rows installed from a snapshot, which the log has no events for — rejoin from a peer";
 
 fn system_now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    crate::platform::now_ms()
 }
 
 /// Where a write lands: its partition, its action, what it compensates, and whether it travels.

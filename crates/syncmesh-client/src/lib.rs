@@ -28,6 +28,7 @@ pub mod interest;
 pub mod join;
 pub mod manifest;
 pub mod peer;
+pub mod platform;
 pub mod presence;
 pub mod quarantine;
 pub mod random;
