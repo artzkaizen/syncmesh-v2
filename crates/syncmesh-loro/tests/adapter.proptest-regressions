@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 91056b271a4885793fcaaaf37d4cd8fa8fafd60dcd53bf2d5686eb4b997cd66c # shrinks to at = Index(0), bit = 0
+cc c1e257f574071d05651b9f72df531573cfc9d85488af5f5a929534a344d8b81d # shrinks to steps = [Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 2, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 1, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }, Edit { replica: 0, at: 0, insert: false, ch: 'a' }], seed = 10039578704853165580, batch = 1

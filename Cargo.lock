@@ -2046,6 +2046,7 @@ name = "syncmesh-loro"
 version = "0.0.0"
 dependencies = [
  "loro",
+ "proptest",
  "serde_json",
  "syncmesh-client",
  "syncmesh-core",

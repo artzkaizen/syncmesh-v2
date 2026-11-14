@@ -13,3 +13,4 @@ loro = { workspace = true }
 [dev-dependencies]
 syncmesh-core = { path = "../syncmesh-core" }
 serde_json = { workspace = true }
+proptest = { workspace = true }

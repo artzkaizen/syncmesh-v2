@@ -7,11 +7,12 @@
 
 pub use loro;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use loro::{Counter, ExportMode, Frontiers, ID, LoroDoc, LoroResult, PeerID, VersionVector};
-use syncmesh_client::docs::{DocLimits, DocumentAdapter, UpdateRejected};
+use syncmesh_client::docs::{DocLimits, DocumentAdapter, Subscription, UpdateRejected};
 
 /// `loro@1`: the major is the compatibility contract (RFC-0023 §10): Loro's own 1.x snapshots and
 /// updates, and [`encode_version`]'s versions.
@@ -230,6 +231,41 @@ impl DocumentAdapter for LoroAdapter {
         guarded("loro could not compensate those updates", || {
             compensation(doc, updates, replica)
         })
+    }
+
+    /// Loro's shallow snapshot at `floor`, clamped into what is held: no lower than where an
+    /// already shallow document starts, no higher than its oplog. Both are causally closed cuts,
+    /// so the result is too. A floor at the empty version is the full snapshot.
+    fn shallow_snapshot(&self, doc: &LoroDoc, floor: &[u8]) -> Result<Vec<u8>, UpdateRejected> {
+        let floor = decode_version(floor)?;
+        doc.commit();
+        let held = doc.oplog_vv();
+        let shallow = doc.shallow_since_vv().to_vv();
+        let mut at = VersionVector::new();
+        for (peer, &end) in held.iter() {
+            let want = floor.get(peer).copied().unwrap_or(0).min(end);
+            let keep = shallow.get(peer).copied().unwrap_or(0);
+            let counter = want.max(keep);
+            if counter > 0 {
+                at.insert(*peer, counter);
+            }
+        }
+        let frontiers = doc.vv_to_frontiers(&at);
+        if frontiers.is_empty() {
+            return self.snapshot(doc);
+        }
+        guarded("loro could not export a shallow snapshot", || {
+            doc.export(ExportMode::ShallowSnapshot(Cow::Owned(frontiers)))
+        })
+    }
+
+    /// Loro's `subscribe_local_update`: every local commit, never an import.
+    fn watch_local(&self, doc: &LoroDoc, notify: Box<dyn Fn() + Send + Sync>) -> Subscription {
+        let sub = doc.subscribe_local_update(Box::new(move |_bytes| {
+            notify();
+            true
+        }));
+        Subscription::new(sub)
     }
 }
 
