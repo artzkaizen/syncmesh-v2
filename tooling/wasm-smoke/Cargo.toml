@@ -1,0 +1,17 @@
+[package]
+name = "syncmesh-wasm-smoke"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+syncmesh-client = { path = "../../crates/syncmesh-client" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+
+[workspace]

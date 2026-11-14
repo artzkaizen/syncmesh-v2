@@ -1,0 +1,4 @@
+# getrandom 0.3 (pulled by syncmesh-client's jsonschema) takes its bytes from
+# `syncmesh_client::platform` instead of a wasm-bindgen import (crates/syncmesh-client/Cargo.toml).
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="custom"']

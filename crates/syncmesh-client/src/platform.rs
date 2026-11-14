@@ -56,6 +56,24 @@ pub fn now_ms() -> i64 {
     }
 }
 
+/// Bare wasm built with `--cfg getrandom_backend="custom"`: getrandom 0.3 (which jsonschema's
+/// hashing draws from) takes its bytes from [`fill`] instead of a wasm-bindgen `crypto` import.
+#[cfg(all(
+    target_arch = "wasm32",
+    target_os = "unknown",
+    getrandom_backend = "custom"
+))]
+#[unsafe(no_mangle)]
+unsafe extern "Rust" fn __getrandom_v03_custom(
+    dest: *mut u8,
+    len: usize,
+) -> Result<(), getrandom::Error> {
+    // SAFETY: getrandom hands a writable buffer of `len` bytes.
+    let out = unsafe { std::slice::from_raw_parts_mut(dest, len) };
+    fill(out);
+    Ok(())
+}
+
 /// The operating system, where there is one.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod os {
