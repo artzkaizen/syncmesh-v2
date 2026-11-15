@@ -9,9 +9,18 @@ crate-type = ["cdylib"]
 
 [dependencies]
 syncmesh-client = { path = "../../crates/syncmesh-client" }
+syncmesh-loro = { path = "../../crates/syncmesh-loro" }
 
+# Exact's web profile for a Rust data module (exact:host/web-js/module.mjs): built with nightly
+# -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size.
 [profile.release]
-opt-level = "s"
-lto = true
+opt-level = "z"
+lto = "fat"
+panic = "abort"
 
 [workspace]
+
+# loro-internal without its JS bindings on bare wasm (vendor/loro-internal/PATCH.md). Every
+# workspace that builds syncmesh-loro for wasm needs this line.
+[patch.crates-io]
+loro-internal = { path = "../../vendor/loro-internal" }

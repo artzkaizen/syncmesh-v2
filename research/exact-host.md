@@ -18,6 +18,16 @@ code: natively on macOS/iOS, and as wasm in the browser.
 | `11eaef9a` | `syncmesh_client::journal` adds write-behind wrappers (`JournaledEventStore`, `JournaledStateStore`, `JournaledDocStore`) that share one `Journal`. The host runs the engine on memory stores and then calls `Journal::drain()` to get the writes to persist. |
 | `1ae63d33` | `tooling/wasm-smoke` puts two devices and a room in one bare-wasm instance, with a sealed handshake and catch-up. Device B ends up holding device A's row. The only imports are the two the smoke itself declares. |
 
+On integration with main (2026-12-19) this work sits on main's own document columns (PRs #11, #20,
+#22, #31, #49): main's `DocumentAdapter` and `LoroAdapter` (loro =1.17.1, the `loro@1` version
+encoding the conformance vectors pin, fork-and-diff compensation) are the base, and the registry,
+`docs::load`, `DocSet`, `host::Device` and the mesh's document handles run over them. So below:
+`Adapters::new().with(LoroAdapter::default())`, `DocColumn::new("notes", "content", &adapter)`,
+versions are main's bytes and replica ids main's `u64`. main's `jsonschema` dependency pulls
+getrandom 0.3 with its `wasm_js` backend on every wasm32; build with
+`--cfg getrandom_backend="custom"` (as `tooling/wasm-smoke/.cargo/config.toml` does) and
+`syncmesh_client::platform` answers it instead, with no import.
+
 Builds:
 
 ```sh
@@ -274,17 +284,19 @@ Consequences:
 
 - **Target:** `wasm32-unknown-unknown`, built by Exact's nightly `-Zbuild-std`, `panic = "abort"`.
   syncmesh is fine with all three:
-  - No `std::thread`, no `SystemTime` (after `da479c41`), no `getrandom`.
+  - No `std::thread`, no `SystemTime` (after `da479c41`), no OS `getrandom`: getrandom 0.3 (via
+    `jsonschema`) is routed to `platform` under `--cfg getrandom_backend="custom"`.
   - `std::sync::Mutex` / `OnceLock` work single-threaded.
   - The default `RandomState` HashMap seeds without OS entropy on this target.
-- **Imports:**
-  - With `platform::install` fed from Rust statics (above), the syncmesh part adds **zero**
-    imports. The smoke has two only because it chose to import them.
-  - `syncmesh-loro`'s dependency `loro` must also be importless. It is pure Rust, but check that
-    its `getrandom` and `wasm-bindgen` features are off for this target. This is the sibling
-    agent's crate.
-- **Size:** the release smoke is 0.59 MB, unstripped, with the `Room` included. A device-only
-  module is smaller; Loro adds roughly 1–2 MB.
+- **Imports:** zero, proven. Loro was not importless: `loro-internal` (1.16.2 then, 1.17.1 on main) hard-wires
+  `wasm-bindgen` (`Date.now`) and `getrandom` 0.2 `js` on wasm32 (33 imports). The workspace
+  patches it (`vendor/loro-internal`, see its `PATCH.md`), and **the app's Cargo workspace must
+  carry the same `[patch.crates-io] loro-internal = { path = … }`**; without it `syncmesh-loro`
+  does not compile for wasm32, so the mistake is loud. Entropy and the clock come in as data
+  through `platform::hosted` (below). `tooling/wasm-smoke` instantiates with `{}` and checks.
+- **Size:** the release smoke with Loro, two devices and a `Room` was 2.85 MB on this branch and is
+  3.41 MB on main (Exact's profile: `opt-level = "z"`, fat LTO, `-Zbuild-std`), unstripped; main's
+  device carries more (the validator with `jsonschema`, peer links, rejoins).
 - **Memory:** in the browser, wasm memory limits apply. When Exact runs a *loaded* Wasm logic
   module through its own wasmi executor, memory is capped at 64 MiB (`exact:logic/src/wasm.rs:72`).
   An embedded native source compiled into the app is not under wasmi. The engine holds the log
@@ -295,6 +307,62 @@ Consequences:
 - **Fuel:** the wasmi executor gives each call a fuel budget of 20M plus 1k per input byte
   (`exact:logic/src/wasm.rs:13-16`). The browser has none, but long calls block the page. A
   large catch-up must be split across calls either way.
+
+## The host facade (`syncmesh_client::host`)
+
+Built on this branch after the design above: one `Device` that a data module drives, with no
+Exact types in it. The engine runs on memory stores; the module persists rows.
+
+```rust
+// once, before anything draws (web: importless, so data in; native: skip, the OS is used)
+platform::hosted::seed(&entropy_32_bytes);       // relay ticket bytes or a TS sibling's getRandomValues
+platform::hosted::set_now(epoch_ms);             // before EVERY call below (store.clock_ms() if epoch)
+platform::hosted::install();
+
+let loro = LoroAdapter::default();
+let mut device = Device::open(rows, DeviceOptions { docs, adapters: Adapters::new().with(loro), relay, .. })?;
+let addr = device.open_doc(&DocColumn::new("notes", "content", &loro), Some(partition), "n1")?;
+{ let d = device.doc::<LoroDoc>(&addr).unwrap(); d.get_text("body").insert(0, "Hi")?; d.commit(); }
+let out = device.poll(now);                       // after every edit
+// socket: on_dialed(now) / on_bytes(&frame, now) / on_closed(now) / on_dial_failed(now)
+// timers: on_tick(now) at out.next_deadline_ms; wake(now) when the network moves
+// actions: begin_action(now) / end_action(now) / undo(now) / redo(now) / mutate(proc, changes, partition, now)
+// persistence: persisted(ticket, now) once out.persist landed
+```
+
+Every call returns an `Output`; handle it **in this order**:
+
+1. `persist: Option<Batch { ticket, rows }>` → one `sqlite.transaction` of
+   `INSERT OR REPLACE INTO syncmesh_rows(kind, key, bytes) VALUES (?, ?, ?)` (primary key
+   `(kind, key)`), then `device.persisted(ticket, now)` in that request's `parse`. Its `Output`
+   carries the frames that waited. On failure, retry the same rows (idempotent).
+2. `send: Vec<Vec<u8>>` → binary socket frames, in order. Frames that could carry an own event
+   are held inside the device until their batch is persisted; what is in `send` may go now.
+3. `close` / `redial_after_ms` / `refused` / `online` / `caught_up` → the socket resource.
+4. `docs_changed` (peers' updates applied to open docs) and `tables_changed` → bump the view's
+   `seq` so resources re-read.
+5. `next_deadline_ms` → `Request::due` → `on_tick`. Paced flushes ride this deadline: 300 ms idle,
+   1000 ms max during continuous typing (`Pacing`), so the web DB file is rewritten at most ~1/s
+   per editing device, not per keystroke.
+
+JSON (`Output::to_json`, `Row::to_json`, `Device::rows_to_json` / `rows_from_json`): bytes are
+standard base64. Rows: `{"kind":"event","key":"<peer>-<seq>","bytes":"<signed envelope>"}` and
+`{"kind":"meta","key":"writer.incarnation"|"identity.seed","bytes":…}`. Boot reads every row back
+(any order) and passes them to `Device::open`; the doc log, rows and undo stacks are rebuilt by
+replaying the events. `identity.seed` is written only when the device drew its own seed
+(`DeviceOptions::seed` absent); it is the private key, so store it accordingly. A restored
+backup must drop the `writer.incarnation` row (Loro corrupts history when a replica id repeats).
+
+Undo is this device's own document actions (`can_undo` / `can_redo`): a typing burst is one step
+(bursts on one doc within 1 s join), `begin_action`/`end_action` make one step across docs and
+rows. Undo writes one compensating event (`undo_of`) through the adapter's `compensate` (main's
+`LoroAdapter`: the diff back to before the action on a fork at its version, made as a fresh
+replica), so a peer's concurrent edits stay. Row changes inside an action are not compensated yet.
+
+Deferred: blobs (updates > 64 KiB still go inline up to 768 KiB, larger flushes are refused),
+column snapshots and doc checkpoints (boot is O(history)), state-row persistence, `replace()` /
+lineage starts, row compensation, `Target::Event`, presence, grants and blob frames in the host
+facade, refcounted handle close, and marking `failed` entries in the log.
 
 ## Open risks
 
