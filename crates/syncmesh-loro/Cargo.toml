@@ -10,6 +10,15 @@ publish = false
 syncmesh-client = { path = "../syncmesh-client" }
 loro = { workspace = true }
 
+# Bare wasm has no OS entropy and must import nothing (an Exact web data module is instantiated
+# with `{}`). loro-internal draws random peer ids through getrandom 0.2; the workspace patches it
+# (vendor/loro-internal) to use getrandom's `custom` backend, which this crate registers and
+# routes to `syncmesh_client::platform::fill`, and to take its clock from
+# `change::set_timestamp_source`, which this crate installs from `syncmesh_client::platform`.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.2.15", features = ["custom"] }
+loro-internal = "=1.17.1"
+
 [dev-dependencies]
 syncmesh-core = { path = "../syncmesh-core" }
 serde_json = { workspace = true }

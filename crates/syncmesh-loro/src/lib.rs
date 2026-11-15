@@ -14,6 +14,26 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use loro::{Counter, ExportMode, Frontiers, ID, LoroDoc, LoroResult, PeerID, VersionVector};
 use syncmesh_client::docs::{DocLimits, DocumentAdapter, Subscription, UpdateRejected};
 
+/// Bare wasm: Loro's entropy and clock come from the host through `syncmesh_client::platform`,
+/// so the module imports nothing (vendor/loro-internal/PATCH.md).
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod bare_wasm {
+    fn fill(out: &mut [u8]) -> Result<(), getrandom::Error> {
+        syncmesh_client::platform::fill(out);
+        Ok(())
+    }
+    getrandom::register_custom_getrandom!(fill);
+
+    fn now_ms() -> f64 {
+        syncmesh_client::platform::now_ms() as f64
+    }
+
+    /// Idempotent: the first install wins and later calls change nothing.
+    pub(crate) fn install_clock() {
+        let _ = loro_internal::change::set_timestamp_source(now_ms);
+    }
+}
+
 /// `loro@1`: the major is the compatibility contract (RFC-0023 §10): Loro's own 1.x snapshots and
 /// updates, and [`encode_version`]'s versions.
 pub const LORO_ID: &str = "loro@1";
@@ -172,6 +192,8 @@ impl DocumentAdapter for LoroAdapter {
     /// If `replica` is `u64::MAX`, which Loro reserves; [`replica_id`](syncmesh_client::docs::replica_id)
     /// never returns it.
     fn create(&self, replica: u64) -> LoroDoc {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        bare_wasm::install_clock();
         let doc = LoroDoc::new();
         doc.set_peer_id(replica)
             .expect("u64::MAX is Loro's reserved peer id");
