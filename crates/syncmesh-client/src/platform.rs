@@ -21,7 +21,7 @@ pub type FillFn = fn(&mut [u8]);
 pub type NowFn = fn() -> i64;
 
 /// What a host supplies.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct Platform {
     pub fill: FillFn,
     pub now_ms: NowFn,
@@ -74,6 +74,97 @@ unsafe extern "Rust" fn __getrandom_v03_custom(
     Ok(())
 }
 
+/// Entropy and a clock for a host that can give neither as a *function*: a module that must
+/// import nothing (an Exact web data module is instantiated with `{}`). The host hands both in as
+/// **data** — ≥ 32 bytes of real entropy once (a relay ticket, a sibling module's
+/// `crypto.getRandomValues`), and the clock before every call — and [`hosted::install`] serves
+/// them through [`install`].
+///
+/// The pool is a SHA-256 DRBG: `key = H("seed" ‖ key ‖ entropy)` on every [`hosted::seed`],
+/// each draw is `H("out" ‖ key ‖ counter)` blocks, and the key ratchets after every draw, so a
+/// later memory read does not give back earlier output. Never seed it from a launch or agent
+/// seed: those repeat.
+pub mod hosted {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use sha2::{Digest, Sha256};
+
+    struct Pool {
+        key: [u8; 32],
+        seeded: usize,
+        counter: u64,
+    }
+
+    static POOL: Mutex<Pool> = Mutex::new(Pool {
+        key: [0; 32],
+        seeded: 0,
+        counter: 0,
+    });
+    static NOW: AtomicI64 = AtomicI64::new(0);
+
+    /// The fewest seed bytes a draw is served from.
+    pub const MIN_SEED: usize = 32;
+
+    fn pool() -> std::sync::MutexGuard<'static, Pool> {
+        POOL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Mixes `entropy` into the pool. Call with ≥ [`MIN_SEED`] real bytes before the first draw;
+    /// more later only helps.
+    pub fn seed(entropy: &[u8]) {
+        let mut p = pool();
+        let mut h = Sha256::new();
+        h.update(b"syncmesh/hosted/seed");
+        h.update(p.key);
+        h.update(entropy);
+        p.key = h.finalize().into();
+        p.seeded = p.seeded.saturating_add(entropy.len());
+    }
+
+    /// Whether the pool has been given enough to draw from.
+    pub fn is_seeded() -> bool {
+        pool().seeded >= MIN_SEED
+    }
+
+    /// Sets the wall clock, epoch ms. Call before every engine or link call.
+    pub fn set_now(ms: i64) {
+        NOW.store(ms, Ordering::Relaxed);
+    }
+
+    /// Fills `out` from the pool. Panics when it was never seeded: a host wiring mistake.
+    pub fn fill(out: &mut [u8]) {
+        let mut p = pool();
+        assert!(
+            p.seeded >= MIN_SEED,
+            "syncmesh_client::platform::hosted::seed was not given {MIN_SEED} bytes of entropy"
+        );
+        for chunk in out.chunks_mut(32) {
+            let mut h = Sha256::new();
+            h.update(b"syncmesh/hosted/out");
+            h.update(p.key);
+            h.update(p.counter.to_be_bytes());
+            p.counter = p.counter.wrapping_add(1);
+            let block: [u8; 32] = h.finalize().into();
+            chunk.copy_from_slice(&block[..chunk.len()]);
+        }
+        let mut h = Sha256::new();
+        h.update(b"syncmesh/hosted/next");
+        h.update(p.key);
+        p.key = h.finalize().into();
+    }
+
+    /// The clock [`set_now`] last set.
+    pub fn now_ms() -> i64 {
+        NOW.load(Ordering::Relaxed)
+    }
+
+    /// Installs [`fill`] and [`now_ms`] as the platform. `false` when another was installed first.
+    pub fn install() -> bool {
+        super::install(super::Platform { fill, now_ms })
+    }
+}
+
 /// The operating system, where there is one.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod os {
@@ -120,5 +211,19 @@ mod tests {
         fill(&mut b);
         assert_ne!(a, b, "two draws of 32 bytes differ");
         assert!(now_ms() > 1_600_000_000_000, "an epoch-ms clock");
+    }
+
+    #[test]
+    fn the_hosted_pool_draws_fresh_bytes_once_seeded() {
+        // Not installed (that would change every other test's platform): drawn from directly.
+        hosted::seed(&[9; 32]);
+        assert!(hosted::is_seeded());
+        let mut a = [0u8; 40];
+        let mut b = [0u8; 40];
+        hosted::fill(&mut a);
+        hosted::fill(&mut b);
+        assert_ne!(a, b);
+        hosted::set_now(1_700_000_000_123);
+        assert_eq!(hosted::now_ms(), 1_700_000_000_123);
     }
 }

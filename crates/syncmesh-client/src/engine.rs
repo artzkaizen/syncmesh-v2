@@ -1293,6 +1293,11 @@ impl Engine {
     pub fn all_events(&self) -> Result<Vec<StoredEvent>, StoreError> {
         self.store.all()
     }
+
+    /// One held event by author and sequence.
+    pub fn event(&self, peer: &PeerId, seq: SeqNum) -> Result<Option<StoredEvent>, StoreError> {
+        self.store.get(peer, seq)
+    }
 }
 
 /// Every clock reading a row carries, as the TypeScript's `rowStamps`: its write and delete

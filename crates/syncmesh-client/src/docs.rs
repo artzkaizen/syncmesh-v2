@@ -412,8 +412,7 @@ pub trait DynDocumentAdapter: Send + Sync {
     fn snapshot(&self, doc: &AnyDoc, floor: Option<&[u8]>) -> Result<Vec<u8>, UpdateRejected>;
     fn version(&self, doc: &AnyDoc) -> Result<Vec<u8>, UpdateRejected>;
     /// Everything since `since`, or `None` when nothing is new — what a flush exports.
-    fn updates_since(&self, doc: &AnyDoc, since: &[u8])
-    -> Result<Option<Vec<u8>>, UpdateRejected>;
+    fn updates_since(&self, doc: &AnyDoc, since: &[u8]) -> Result<Option<Vec<u8>>, UpdateRejected>;
     fn compensate(
         &self,
         doc: &AnyDoc,
@@ -463,11 +462,7 @@ where
     fn version(&self, doc: &AnyDoc) -> Result<Vec<u8>, UpdateRejected> {
         Ok(DocumentAdapter::version(self, typed::<A>(self, doc)?))
     }
-    fn updates_since(
-        &self,
-        doc: &AnyDoc,
-        since: &[u8],
-    ) -> Result<Option<Vec<u8>>, UpdateRejected> {
+    fn updates_since(&self, doc: &AnyDoc, since: &[u8]) -> Result<Option<Vec<u8>>, UpdateRejected> {
         let doc = typed::<A>(self, doc)?;
         // the export settles the library's open transaction, so the version is read after it
         let bytes = self.since(doc, since)?;
@@ -553,7 +548,9 @@ pub enum LoadError {
     /// The log holds no head for this document, so its adapter is unknown.
     UnknownDocument,
     /// No adapter for the document's id is held here (`adapter-missing` mode, §10).
-    AdapterMissing { adapter: String },
+    AdapterMissing {
+        adapter: String,
+    },
     /// The column snapshot itself would not open.
     Snapshot(UpdateRejected),
     Store(StoreError),

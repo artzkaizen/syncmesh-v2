@@ -21,6 +21,12 @@ use tokio::sync::{mpsc, oneshot};
 use crate::blobs::{
     BLOB_ANSWER_WAIT, BlobError, BlobStore, MemoryBlobStore, PutRefusal, hash_of, verify_blob,
 };
+use crate::doc_log::DocAddress;
+use crate::doc_set::{
+    ActionId, DocColumn, DocError, DocMut, DocSet, DocStatus, Pacing, Reverted as DocReverted,
+    SharedDoc, Target,
+};
+use crate::docs::{Adapters, DocumentAdapter, replica_id};
 use crate::driver::{LinkCommand, LinkEvent, PeerCommand, PeerMedium, run_link, run_peer};
 use crate::engine::{
     Engine, EngineOptions, FoldBatch, MutateError, Mutated, RevertError, Reverted,
@@ -32,6 +38,7 @@ use crate::presence::{PresenceEntry, PresenceTier, PresenceTouch};
 use crate::random;
 use crate::rejoin::{BelowFloor, Rejoins};
 use crate::relay::{RelayLink, RelayOptions};
+use crate::store::StoredEvent;
 use crate::store::{EventStore, StateStore, StoreError};
 
 pub struct MeshOptions {
@@ -49,6 +56,19 @@ pub struct MeshOptions {
     /// mode: granted, over this mesh's registry, when an issuer is given; ungranted otherwise. A
     /// `grants` source the caller supplied is kept, and learns nothing from the link.
     pub issuer: Option<PeerId>,
+    /// Document columns: the adapters, the flush pacing, the writer incarnation.
+    pub docs: MeshDocsOptions,
+}
+
+/// How a mesh opens documents (RFC-0023 §4.5).
+#[derive(Debug, Default)]
+pub struct MeshDocsOptions {
+    /// The adapters this device materialises with; their ids join `engine.doc_adapters`.
+    pub adapters: Adapters,
+    pub pacing: Pacing,
+    /// The writer incarnation the host persisted with this data directory. Absent: a fresh one,
+    /// right for a device whose log does not outlive the process.
+    pub incarnation: Option<Vec<u8>>,
 }
 
 /// What the room did, as the application sees it. Every variant is a fact already applied to the
@@ -68,6 +88,8 @@ pub enum MeshEvent {
         invite: Option<String>,
     },
     PeerHeard(PeerId),
+    /// Open documents a peer's update moved.
+    DocsChanged(Vec<DocAddress>),
     Dropped(String),
     /// The issues [`Mesh::below_floor`] lists changed: a relay refused this device below its floor
     /// (gaps U37), a peer link found it below the peer's floor (D46, answered with
@@ -276,6 +298,7 @@ pub struct Mesh {
     blobs: Arc<Mutex<Box<dyn BlobStore + Send>>>,
     waits: BlobWaits,
     rejoins: Arc<Mutex<Rejoins>>,
+    docs: Arc<Mutex<DocSet>>,
     commands: mpsc::Sender<LinkCommand>,
     events: mpsc::Receiver<MeshEvent>,
     /// Where a peer link's facts join the relay's.
@@ -300,6 +323,7 @@ impl Mesh {
             state_store,
             blob_store,
             issuer,
+            docs,
         } = options;
         let grants = Arc::new(Mutex::new(GrantRegistry::new(
             issuer.clone().unwrap_or_else(|| identity.peer_id().clone()),
@@ -313,12 +337,18 @@ impl Mesh {
             // supplied is kept as given.
             validator.grants = Some(Box::new(grants.clone()));
         }
-        let engine = Arc::new(Mutex::new(Engine::open(
-            identity.clone(),
-            store,
-            state_store,
-            engine,
-        )?));
+        engine.doc_adapters.extend(docs.adapters.ids());
+        let engine = Engine::open(identity.clone(), store, state_store, engine)?;
+        let incarnation = docs
+            .incarnation
+            .unwrap_or_else(|| random::bytes::<16>().to_vec());
+        let doc_set = Arc::new(Mutex::new(DocSet::new(
+            &engine,
+            docs.adapters,
+            replica_id(&identity.public_key(), &incarnation),
+            docs.pacing,
+        )));
+        let engine = Arc::new(Mutex::new(engine));
         let presence = Arc::new(Mutex::new(PresenceTier::new(
             identity.clone(),
             random::session_id(),
@@ -348,10 +378,17 @@ impl Mesh {
                     rejoins: rejoins.clone(),
                     relay: relay_name,
                     peers: peers.clone(),
+                    docs: doc_set.clone(),
                 },
                 commands.clone(),
             )),
             handle.spawn(heartbeat(presence.clone(), commands.clone(), peers.clone())),
+            handle.spawn(pace_docs(
+                doc_set.clone(),
+                engine.clone(),
+                commands.clone(),
+                peers.clone(),
+            )),
         ];
         Ok(Mesh {
             identity,
@@ -361,6 +398,7 @@ impl Mesh {
             blobs,
             waits,
             rejoins,
+            docs: doc_set,
             commands,
             events,
             event_tx,
@@ -421,6 +459,10 @@ impl Mesh {
             self.presence.clone(),
             self.commands.clone(),
             self.peers.clone(),
+            OpenDocs {
+                docs: self.docs.clone(),
+                engine: self.engine.clone(),
+            },
         )));
         PeerHandle { id, name, commands }
     }
@@ -478,6 +520,66 @@ impl Mesh {
                 .hand(None, &PeerCommand::Write(mutated.entry.clone()));
         }
         Ok(reverted)
+    }
+
+    /// Documents: `mesh.docs().open::<LoroAdapter>(&column, partition, key)`.
+    pub fn docs(&self) -> MeshDocs<'_> {
+        MeshDocs { mesh: self }
+    }
+
+    /// Actions: `begin`, `end`; undo with [`Mesh::revert_action`], [`Mesh::undo`], [`Mesh::redo`].
+    pub fn actions(&self) -> MeshActions<'_> {
+        MeshActions { mesh: self }
+    }
+
+    /// Runs `f` on the document set and the engine (in that lock order) and hands what it wrote
+    /// to the relay link and every peer link.
+    fn with_docs<T>(
+        &self,
+        f: impl FnOnce(&mut DocSet, &mut Engine) -> Result<(T, Vec<StoredEvent>), DocError>,
+    ) -> Result<T, DocError> {
+        let mut docs = lock(&self.docs);
+        let mut engine = lock(&self.engine);
+        let (value, written) = f(&mut docs, &mut engine)?;
+        drop(engine);
+        drop(docs);
+        for entry in written {
+            self.peers.hand(None, &PeerCommand::Write(entry.clone()));
+            let _ = self.commands.try_send(LinkCommand::Write(entry));
+        }
+        Ok(value)
+    }
+
+    /// Writes a compensation for a document action (RFC-0023 §9). [`Mesh::revert`] undoes one
+    /// event's row changes; this undoes an action's document edits.
+    pub fn revert_action(&self, target: Target) -> Result<DocReverted, DocError> {
+        self.with_docs(|docs, engine| {
+            let mut r = docs.revert(engine, target, now_ms())?;
+            let written = std::mem::take(&mut r.written);
+            Ok((r, written))
+        })
+    }
+
+    /// Undoes this device's latest document action.
+    pub fn undo(&self) -> Result<DocReverted, DocError> {
+        self.with_docs(|docs, engine| {
+            let mut r = docs.undo(engine, now_ms())?;
+            let written = std::mem::take(&mut r.written);
+            Ok((r, written))
+        })
+    }
+
+    pub fn redo(&self) -> Result<DocReverted, DocError> {
+        self.with_docs(|docs, engine| {
+            let mut r = docs.redo(engine, now_ms())?;
+            let written = std::mem::take(&mut r.written);
+            Ok((r, written))
+        })
+    }
+
+    /// Flushes every open document now.
+    pub fn flush_docs(&self) -> Result<(), DocError> {
+        self.with_docs(|docs, engine| Ok(((), docs.flush_all(engine, now_ms())?)))
     }
 
     /// Publishes this device's value at a topic; conflated at every hop, never queued.
@@ -672,6 +774,135 @@ impl Mesh {
     }
 }
 
+/// `mesh.docs()`.
+pub struct MeshDocs<'a> {
+    mesh: &'a Mesh,
+}
+
+impl MeshDocs<'_> {
+    /// Opens (or shares) the document `column` holds for row `key`, as `A`'s document type.
+    pub fn open<A>(
+        &self,
+        column: &DocColumn,
+        partition: Option<PartitionKey>,
+        key: &str,
+    ) -> Result<DocHandle<A>, DocError>
+    where
+        A: DocumentAdapter,
+        A::Doc: 'static,
+    {
+        let mut docs = lock(&self.mesh.docs);
+        let engine = lock(&self.mesh.engine);
+        let address = docs.open(&engine, column, partition, key)?;
+        let shared = docs.shared(&address).ok_or(DocError::NotOpen)?;
+        drop(engine);
+        if DocMut::<A::Doc>::new(lock(&shared)).is_none() {
+            return Err(DocError::WrongAdapter {
+                held: column.adapter.clone(),
+                asked: std::any::type_name::<A::Doc>().to_owned(),
+            });
+        }
+        Ok(DocHandle {
+            address,
+            shared,
+            docs: self.mesh.docs.clone(),
+            _adapter: std::marker::PhantomData,
+        })
+    }
+
+    /// Flushes and closes a document.
+    pub fn close(&self, doc: &DocAddress) -> Result<(), DocError> {
+        self.mesh
+            .with_docs(|docs, engine| Ok(((), docs.close(engine, doc, now_ms())?)))
+    }
+}
+
+/// One open document. Every handle on one address shares one document; edits flush on the
+/// pacing policy once the app commits them.
+pub struct DocHandle<A: DocumentAdapter> {
+    address: DocAddress,
+    shared: SharedDoc,
+    docs: Arc<Mutex<DocSet>>,
+    _adapter: std::marker::PhantomData<fn() -> A>,
+}
+
+impl<A> DocHandle<A>
+where
+    A: DocumentAdapter,
+    A::Doc: 'static,
+{
+    pub fn address(&self) -> &DocAddress {
+        &self.address
+    }
+
+    /// The library's document, locked: edit it with the library's own API, then commit.
+    pub fn doc(&self) -> DocMut<'_, A::Doc> {
+        DocMut::new(lock(&self.shared)).expect("checked at open")
+    }
+
+    pub fn status(&self) -> Option<DocStatus> {
+        lock(&self.docs).status(&self.address)
+    }
+}
+
+/// `mesh.actions()`.
+pub struct MeshActions<'a> {
+    mesh: &'a Mesh,
+}
+
+impl MeshActions<'_> {
+    /// Opens an action: row writes through [`MeshActions::mutate`] and every doc flush join it.
+    pub fn begin(&self) -> Result<ActionId, DocError> {
+        self.mesh
+            .with_docs(|docs, engine| docs.begin_action(engine, now_ms()))
+    }
+
+    pub fn mutate(
+        &self,
+        procedure: &str,
+        changes: Vec<Change>,
+        partition: Option<PartitionKey>,
+    ) -> Result<(), DocError> {
+        self.mesh.with_docs(|docs, engine| {
+            Ok((
+                (),
+                vec![docs.mutate(engine, procedure, changes, partition)?],
+            ))
+        })
+    }
+
+    pub fn end(&self) -> Result<ActionId, DocError> {
+        self.mesh
+            .with_docs(|docs, engine| docs.end_action(engine, now_ms()))
+    }
+}
+
+/// Flushes documents whose burst is due, on a short beat, to the relay link and every peer link.
+async fn pace_docs(
+    docs: Arc<Mutex<DocSet>>,
+    engine: Arc<Mutex<Engine>>,
+    commands: mpsc::Sender<LinkCommand>,
+    peers: Peers,
+) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if commands.is_closed() {
+            return;
+        }
+        let written = {
+            let mut docs = lock(&docs);
+            let mut engine = lock(&engine);
+            docs.flush_due(&mut engine, now_ms()).unwrap_or_default()
+        };
+        for entry in written {
+            peers.hand(None, &PeerCommand::Write(entry.clone()));
+            if commands.send(LinkCommand::Write(entry)).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
 /// What the pump writes link facts into.
 struct Pumped {
     /// Read after a fold, so an issue the fold answered goes and is said to go.
@@ -685,10 +916,13 @@ struct Pumped {
     relay: String,
     /// Told of every fold the relay brings, so they can offer it on.
     peers: Peers,
+    /// The open documents a peer's update is applied to as it folds.
+    docs: Arc<Mutex<DocSet>>,
 }
 
 /// Link facts to mesh events: presence into the tier, blob answers to their waiters, a relay's
-/// floor into the recovery record, everything else forwarded.
+/// floor into the recovery record, peers' doc updates into the open documents, everything else
+/// forwarded.
 async fn pump(
     mut link: mpsc::Receiver<LinkEvent>,
     events: mpsc::Sender<MeshEvent>,
@@ -704,6 +938,7 @@ async fn pump(
         rejoins,
         relay,
         peers,
+        docs,
     } = into;
     while let Some(fact) = link.recv().await {
         let out = match fact {
@@ -727,14 +962,15 @@ async fn pump(
             LinkEvent::CaughtUp => vec![MeshEvent::CaughtUp],
             LinkEvent::Folded(batch) => {
                 peers.hand(None, &PeerCommand::RemoteFold);
+                let mut out = vec![MeshEvent::Folded(batch.clone())];
+                out.extend(apply_docs(&docs, &engine, &batch, &commands, &peers).await);
                 // an issue this fold answered goes now, and is said to: a relay-only device has
                 // no other sweep, and a host waiting on `Recovery` would wait forever (gaps U52)
                 let ours = lock(&engine).coverage().synced;
                 if lock(&rejoins).sweep(&ours) {
-                    vec![MeshEvent::Folded(batch), MeshEvent::Recovery]
-                } else {
-                    vec![MeshEvent::Folded(batch)]
+                    out.push(MeshEvent::Recovery);
                 }
+                out
             }
             LinkEvent::Presence(wire) => {
                 let mut tier = lock(&presence);
@@ -828,6 +1064,43 @@ async fn heartbeat(
 
 /// A peer link's facts to mesh events: its folds handed to the relay and the other peer links, its
 /// presence into the tier, an install it settled said as a recovery change too.
+/// Applies a fold's peer updates to the open documents (RFC-0023 §4.3): own pending edits the
+/// apply flushed first go to the relay link and every peer link; documents that moved are said.
+async fn apply_docs(
+    docs: &Arc<Mutex<DocSet>>,
+    engine: &Arc<Mutex<Engine>>,
+    batch: &FoldBatch,
+    relay: &mpsc::Sender<LinkCommand>,
+    peers: &Peers,
+) -> Vec<MeshEvent> {
+    let applied = {
+        let mut docs = lock(docs);
+        let mut engine = lock(engine);
+        docs.on_fold(&mut engine, batch, now_ms())
+    };
+    match applied {
+        Ok(applied) => {
+            for entry in applied.written {
+                peers.hand(None, &PeerCommand::Write(entry.clone()));
+                let _ = relay.send(LinkCommand::Write(entry)).await;
+            }
+            if applied.changed.is_empty() {
+                Vec::new()
+            } else {
+                vec![MeshEvent::DocsChanged(applied.changed)]
+            }
+        }
+        Err(e) => vec![MeshEvent::Dropped(format!("apply: {e}"))],
+    }
+}
+
+/// The open documents and the engine they fold against: what a peer link's folds are applied to.
+struct OpenDocs {
+    docs: Arc<Mutex<DocSet>>,
+    engine: Arc<Mutex<Engine>>,
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn pump_peer(
     id: PeerLinkId,
     name: String,
@@ -836,13 +1109,16 @@ async fn pump_peer(
     presence: Arc<Mutex<PresenceTier>>,
     relay: mpsc::Sender<LinkCommand>,
     peers: Peers,
+    open: OpenDocs,
 ) {
     while let Some(fact) = facts.recv().await {
         let out = match fact {
             PeerAction::Folded(batch) => {
                 let _ = relay.try_send(LinkCommand::RemoteFold);
                 peers.hand(Some(id), &PeerCommand::RemoteFold);
-                vec![MeshEvent::Folded(batch)]
+                let mut out = vec![MeshEvent::Folded(batch.clone())];
+                out.extend(apply_docs(&open.docs, &open.engine, &batch, &relay, &peers).await);
+                out
             }
             PeerAction::Presence(wire) => {
                 let mut tier = lock(&presence);
@@ -908,6 +1184,16 @@ mod tests {
         .unwrap()
     }
 
+    /// No open documents: what a mesh with no doc columns holds.
+    fn test_docs(engine: &Arc<Mutex<Engine>>) -> Arc<Mutex<DocSet>> {
+        Arc::new(Mutex::new(DocSet::new(
+            &lock(engine),
+            Adapters::new(),
+            1,
+            Pacing::default(),
+        )))
+    }
+
     /// A relay-only device caught up to a peer's floor and its subscribers never heard: the issue
     /// went only when something read the list (gaps U52).
     #[tokio::test]
@@ -940,6 +1226,8 @@ mod tests {
         let (link_tx, link_rx) = mpsc::channel(8);
         let (event_tx, mut events) = mpsc::channel(8);
         let (commands, _sent) = mpsc::channel(8);
+        let peers = Peers::new(event_tx.clone());
+        let docs = test_docs(&engine);
         let pumping = tokio::spawn(pump(
             link_rx,
             event_tx,
@@ -954,6 +1242,8 @@ mod tests {
                 waits: BlobWaits::default(),
                 rejoins: rejoins.clone(),
                 relay: "relay".to_owned(),
+                peers,
+                docs,
             },
             commands,
         ));
@@ -1007,11 +1297,13 @@ mod tests {
         let blobs: Arc<Mutex<Box<dyn BlobStore + Send>>> =
             Arc::new(Mutex::new(Box::new(MemoryBlobStore::new())));
         let peers = Peers::new(event_tx.clone());
+        let engine = Arc::new(Mutex::new(test_engine(&identity)));
+        let docs = test_docs(&engine);
         let pumping = tokio::spawn(pump(
             link_rx,
             event_tx,
             Pumped {
-                engine: Arc::new(Mutex::new(test_engine(&identity))),
+                engine,
                 presence: presence.clone(),
                 grants: Arc::new(Mutex::new(GrantRegistry::new(identity.peer_id().clone()))),
                 blobs,
@@ -1019,6 +1311,7 @@ mod tests {
                 rejoins: Arc::new(Mutex::new(Rejoins::new())),
                 relay: "relay".to_owned(),
                 peers,
+                docs,
             },
             commands,
         ));

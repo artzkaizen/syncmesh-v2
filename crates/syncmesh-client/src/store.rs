@@ -132,6 +132,13 @@ pub trait EventStore {
     fn installed_below(&self) -> Result<Cursors, StoreError>;
     /// Raises [`EventStore::installed_below`] to `floor`, per author; never lowers it.
     fn record_installed(&mut self, floor: &Cursors) -> Result<(), StoreError>;
+    /// One event by author and sequence. The default scans; stores with an index override it.
+    fn get(&self, peer: &PeerId, seq: SeqNum) -> Result<Option<StoredEvent>, StoreError> {
+        Ok(self
+            .all()?
+            .into_iter()
+            .find(|e| &e.event.peer_id == peer && e.event.seq_num == seq))
+    }
 }
 
 /// One materialised row on its way to the state store.
@@ -291,6 +298,14 @@ impl EventStore for MemoryEventStore {
     fn record_installed(&mut self, floor: &Cursors) -> Result<(), StoreError> {
         self.installed = higher_floor(&self.installed, floor);
         Ok(())
+    }
+
+    fn get(&self, peer: &PeerId, seq: SeqNum) -> Result<Option<StoredEvent>, StoreError> {
+        let held = |local| {
+            self.events
+                .get(&syncmesh_core::event::event_id(peer, seq, local))
+        };
+        Ok(held(false).or_else(|| held(true)).cloned())
     }
 }
 

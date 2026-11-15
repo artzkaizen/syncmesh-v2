@@ -136,6 +136,9 @@ impl<S: EventStore> EventStore for JournaledEventStore<S> {
         }
         Ok(())
     }
+    fn get(&self, peer: &PeerId, seq: SeqNum) -> Result<Option<StoredEvent>, StoreError> {
+        self.inner.get(peer, seq)
+    }
 }
 
 /// A state store that records its commits. Reads go to `inner`.

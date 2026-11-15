@@ -23,3 +23,6 @@ loro-internal = "=1.17.1"
 syncmesh-core = { path = "../syncmesh-core" }
 serde_json = { workspace = true }
 proptest = { workspace = true }
+# tests/mesh.rs drives the assembled tokio device
+syncmesh-client = { path = "../syncmesh-client", features = ["tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }

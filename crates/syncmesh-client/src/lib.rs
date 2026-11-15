@@ -20,10 +20,12 @@ pub mod coverage;
 pub mod digest;
 pub mod doc_log;
 pub mod doc_rules;
+pub mod doc_set;
 pub mod docs;
 pub mod engine;
 pub mod grants;
 pub mod holdback;
+pub mod host;
 pub mod interest;
 pub mod join;
 pub mod journal;
@@ -61,6 +63,7 @@ pub use doc_log::{
     DocAddress, DocAppend, DocEntryState, DocHead, DocHeadMode, DocLogEntry, DocStore,
     MemoryDocStore, doc_digests,
 };
+pub use doc_set::{ActionId, DocColumn, DocError, DocMut, DocSet, DocStatus, Pacing, Target};
 pub use engine::{
     Engine, EngineOptions, FoldBatch, FoldSource, MutateError, Mutated, OwnPosition, ReceiveReport,
     Received, RevertError, Reverted,
