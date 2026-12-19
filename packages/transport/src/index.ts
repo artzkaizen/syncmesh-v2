@@ -35,17 +35,15 @@ export type { SnapshotDocs } from "./join-docs.js";
 export { NO_DOCS, SnapshotDocsFailed } from "./join-docs.js";
 export { createJoinExchange } from "./join.js";
 export type {
-  Accepted,
   BelowFloor,
   BelowFloorReason,
   BelowInstalledFloor,
   BelowPeerFloor,
   BelowRelayFloor,
-  Rejoins,
-  RejoinSession,
-  RejoinSessionDeps,
-} from "./rejoin.js";
-export { belowPeerFloor, belowRelayFloor, createRejoins } from "./rejoin.js";
+} from "./below-floor.js";
+export { belowPeerFloor, belowRelayFloor } from "./below-floor.js";
+export type { Accepted, Rejoins, RejoinSession, RejoinSessionDeps } from "./rejoin.js";
+export { createRejoins } from "./rejoin.js";
 export type { SnapshotFrame } from "./snap-frame.js";
 export {
   SNAP,
