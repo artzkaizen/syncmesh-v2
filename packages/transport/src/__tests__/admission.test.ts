@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { Neighbour } from "../admission.js";
 
-import { admit, createBackoff, scoreNeighbour } from "../admission.js";
+import { admit, createBackoff, jittered, scoreNeighbour } from "../admission.js";
 
 /** A fixture peer id from one hex digit. */
 const peer = (digit: string) => {
@@ -92,7 +92,8 @@ describe("waiting before dialling a peer again", () => {
 
   test("a failed dial is not retried on the next sighting, which is the loop it prevents", () => {
     const time = clock();
-    const backoff = createBackoff({ now: time.now, firstMs: 400 });
+    // `random: () => 1` pins the jitter to the full wait, so the bounds here are exact
+    const backoff = createBackoff({ now: time.now, firstMs: 400, random: () => 1 });
 
     backoff.failed("a");
     expect(backoff.ready("a")).toBe(false);
@@ -105,7 +106,7 @@ describe("waiting before dialling a peer again", () => {
   test("each failure waits twice as long, up to a ceiling", () => {
     const time = clock();
     const waitAfter = (failures: number) => {
-      const fresh = createBackoff({ now: time.now, firstMs: 400, maxMs: 1_600 });
+      const fresh = createBackoff({ now: time.now, firstMs: 400, maxMs: 1_600, random: () => 1 });
       for (let i = 0; i < failures; i += 1) fresh.failed("a");
       let waited = 0;
       while (!fresh.ready("a") && waited < 10_000) {
@@ -122,7 +123,7 @@ describe("waiting before dialling a peer again", () => {
 
   test("a session that opens clears the debt, so one bad night costs nothing tomorrow", () => {
     const time = clock();
-    const backoff = createBackoff({ now: time.now, firstMs: 400 });
+    const backoff = createBackoff({ now: time.now, firstMs: 400, random: () => 1 });
 
     backoff.failed("a");
     backoff.failed("a");
@@ -140,5 +141,33 @@ describe("waiting before dialling a peer again", () => {
     backoff.failed("a");
     expect(backoff.ready("a")).toBe(false);
     expect(backoff.ready("b")).toBe(true);
+  });
+
+  test("the wait is jittered over its top half, so peers that failed together return apart", () => {
+    // the two ends of the draw: the floor is half the wait, never less, and the ceiling is
+    // the wait itself — a short draw still suppresses the redial loop
+    expect(jittered(400, () => 0)).toBe(200);
+    expect(jittered(400, () => 1)).toBe(400);
+
+    const time = clock();
+    const backoff = createBackoff({ now: time.now, firstMs: 400, random: () => 0 });
+    backoff.failed("a");
+    time.pass(199);
+    expect(backoff.ready("a")).toBe(false); // the floor still holds off the next sighting
+    time.pass(1);
+    expect(backoff.ready("a")).toBe(true); // ready at 200, where an unjittered wait ran to 400
+  });
+
+  test("jitter spreads the wait served, never the doubling underneath it", () => {
+    const time = clock();
+    // a low draw on every wait must not slow the climb toward the ceiling
+    const backoff = createBackoff({ now: time.now, firstMs: 400, maxMs: 1_600, random: () => 0 });
+    backoff.failed("a");
+    backoff.failed("a");
+    backoff.failed("a"); // bases 400, 800, 1600 — served as 200, 400, 800
+    time.pass(799);
+    expect(backoff.ready("a")).toBe(false);
+    time.pass(1);
+    expect(backoff.ready("a")).toBe(true);
   });
 });

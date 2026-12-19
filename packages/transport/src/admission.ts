@@ -113,7 +113,21 @@ export interface BackoffOptions {
   readonly now?: () => number;
   readonly firstMs?: number;
   readonly maxMs?: number;
+  /** Uniform `0..1`. Injected so a test is deterministic, like {@link AdmissionOptions.rotate}. */
+  readonly random?: () => number;
 }
+
+/**
+ * Spreads a wait over `[wait / 2, wait)` — equal jitter.
+ *
+ * Doubling alone keeps every device on the same schedule: peers that lost a relay together come
+ * back together, and a retry that was polite one at a time arrives as a stampede the moment the
+ * outage that synchronised them ends. The bottom half is kept rather than jittered away because
+ * the floor is what suppresses the redial loop {@link createBackoff} exists to stop — a wait
+ * that can land near zero is no wait at all.
+ */
+export const jittered = (wait: number, random: () => number = Math.random): number =>
+  wait / 2 + random() * (wait / 2);
 
 /**
  * How long to wait before dialling a peer again (RFC-0012 §1).
@@ -128,7 +142,7 @@ export interface BackoffOptions {
 export interface Backoff {
   /** Whether enough time has passed to try this peer again. */
   readonly ready: (peer: string) => boolean;
-  /** A dial failed; the next attempt waits twice as long, to the ceiling. */
+  /** A dial failed; the next wait doubles to the ceiling, and lands {@link jittered}. */
   readonly failed: (peer: string) => void;
   /** A session opened: the peer starts fresh, so one bad night costs nothing tomorrow. */
   readonly succeeded: (peer: string) => void;
@@ -139,6 +153,7 @@ export function createBackoff(options: BackoffOptions = {}): Backoff {
   const now = options.now ?? (() => Date.now());
   const first = options.firstMs ?? FIRST_WAIT_MS;
   const ceiling = options.maxMs ?? MAX_WAIT_MS;
+  const random = options.random ?? Math.random;
   const waiting = new Map<string, { until: number; wait: number }>();
 
   return {
@@ -148,8 +163,9 @@ export function createBackoff(options: BackoffOptions = {}): Backoff {
     },
     failed: (peer) => {
       const held = waiting.get(peer);
+      // the doubling base stays exact; only the wait actually served is spread
       const wait = held === undefined ? first : Math.min(held.wait * 2, ceiling);
-      waiting.set(peer, { until: now() + wait, wait });
+      waiting.set(peer, { until: now() + jittered(wait, random), wait });
     },
     succeeded: (peer) => void waiting.delete(peer),
     forget: (peer) => void waiting.delete(peer),
