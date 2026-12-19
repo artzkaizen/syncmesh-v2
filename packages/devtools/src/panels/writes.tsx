@@ -73,7 +73,7 @@ export interface WritesSource extends Pick<
   DevtoolsSource,
   "writes" | "stranded" | "onChange" | "links"
 > {
-  readonly receiptsOf?:
+  readonly receipts?:
     | ((write: DevtoolsWrite) => Promise<Result<readonly DevtoolsReceipt[], StoreFailure>>)
     | undefined;
   /** Corrections against this device's own writes, as `mesh.internal.corrections.mine()` holds them. */

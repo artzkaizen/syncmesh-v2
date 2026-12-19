@@ -1,7 +1,7 @@
 import type { PeerId } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
-import { parsePartitionKey, readRow } from "@syncmesh/kernel";
+import { parsePartitionKey } from "@syncmesh/kernel";
 import { NO_ROLES, allow, deny, role } from "@syncmesh/policy";
 import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
@@ -34,7 +34,7 @@ const schema = syncSchema({
 const ISSUER = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 50 + i)).unwrap();
 const NOW = Temporal.Instant.fromEpochMilliseconds(1_700_000_000_000);
 
-const grantFor = (device: PeerId, account: string, grantRole: string): Grant =>
+const createTestGrant = (device: PeerId, account: string, grantRole: string): Grant =>
   verifyGrant(
     issueGrant(ISSUER, {
       account,
@@ -56,18 +56,18 @@ const peerAt = (peerId: typeof PEER_A, startMs: number, account = "acct_a", gran
     merge: schema.merge,
     validate: createValidator({
       schema,
-      grantFor: (peer) => grantFor(peer, account, grantRole),
+      getGrant: (peer) => createTestGrant(peer, account, grantRole),
       authority: PEER_B, // B is the authority; A is an ordinary device
     }),
   });
 
-const MEMBER = grantFor(PEER_A, "acct_a", "member");
+const MEMBER = createTestGrant(PEER_A, "acct_a", "member");
 
 /** What the device would ask on a screen: its own grant, its own rows, the instance in hand. */
 const asks = (device: ReturnType<typeof peerAt>, what: `${string}.${string}`) =>
   can(schema, MEMBER, what, undefined, undefined, {
     partition: ACME,
-    rows: (table, key) => readRow(device.state(), table, key),
+    rows: device.row,
   });
 
 const sync = async (from: ReturnType<typeof peerAt>, to: ReturnType<typeof peerAt>) =>
@@ -106,14 +106,12 @@ describe("can, against a synced policy doc", () => {
       { partition: ACME },
     );
     expect(denied.isErr() && denied.error._tag).toBe("PolicyDenied");
-    expect(readRow(device.state(), NOTES, N1)?.get(schema.tables.notes.columnNames.title)).toBe(
-      "edited",
-    );
+    expect(device.row(NOTES, N1)?.get(schema.tables.notes.columnNames.title)).toBe("edited");
 
     // newly permitted: the button lights up, and the write it offers lands
     expect(asks(device, "notes.delete")).toBe(true);
     (await device.mutate(DELETE, (tx) => tx.delete(NOTES, N1), { partition: ACME })).unwrap();
-    expect(readRow(device.state(), NOTES, N1)).toBeUndefined();
+    expect(device.row(NOTES, N1)).toBeUndefined();
   });
 
   test("a doc for another instance leaves this one's answers alone", async () => {
@@ -140,7 +138,7 @@ describe("can, against a synced policy doc", () => {
 const asksWhy = (device: ReturnType<typeof peerAt>, what: `${string}.${string}`) =>
   why(schema, MEMBER, what, undefined, undefined, {
     partition: ACME,
-    rows: (table, key) => readRow(device.state(), table, key),
+    rows: device.row,
   });
 
 describe("why — the verdict, the rung and the rule (U2)", () => {
@@ -196,7 +194,7 @@ describe("why — the verdict, the rung and the rule (U2)", () => {
     // a manifest entry with no rules: what a `user` or `local` table, or a hand-built one, is
     const bare = {
       entries: [{ table: schema.tables.notes, partition: "org", visibility: "partition" as const }],
-      rolesFor: () => NO_ROLES,
+      kindRoles: () => NO_ROLES,
     };
     expect(why(bare, MEMBER, "notes.read")).toEqual({ allowed: true, rung: "kind" });
     expect(why(bare, MEMBER, "notes.insert")).toEqual({ allowed: false, rung: "kind" });

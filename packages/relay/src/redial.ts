@@ -1,4 +1,10 @@
+import { omitUndefined } from "@syncmesh/result";
+
+import type { LinkReport } from "./link-report.js";
+import type { RelayTransportOptions } from "./transport.js";
 import type { RelayDial } from "./transport.js";
+
+import * as said from "./link-reasons.js";
 
 /**
  * Dialling a relay, and dialling it again (RFC-0005).
@@ -82,4 +88,35 @@ export function createRedial(options: RedialOptions): Redial {
     refused: () => void (backoff = Math.max(backoff, unsettled)),
     cancel: () => clearTimeout(timer),
   };
+}
+
+export function relayRedial(
+  options: RelayTransportOptions,
+  done: RedialOptions["done"],
+  onDialed: RedialOptions["onDialed"],
+  report: LinkReport,
+) {
+  return createRedial(
+    omitUndefined({
+      dial: options.dial,
+      done,
+      onDialed,
+      // a dial that never opened is not a link that closed: nothing was ever there to end, and this
+      // is the one ending a relay that is simply not running ever produces
+      onFailed: (cause: unknown) => report.undialled(said.causeText(cause, said.UNDIALLED)),
+      reconnectMs: options.reconnectMs,
+      maxReconnectMs: options.maxReconnectMs,
+    }),
+  );
+}
+export function sendRaw(live: RelayDial | undefined, out: Uint8Array, report: LinkReport) {
+  if (live === undefined) return false;
+  try {
+    live.send(out);
+    return true;
+  } catch (cause) {
+    // the frame did not leave; the reconnect's fresh join re-requests everything it covered
+    report.dropped(said.causeText(cause, said.UNSENT));
+    return false;
+  }
 }

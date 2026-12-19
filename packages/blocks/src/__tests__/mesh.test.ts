@@ -44,7 +44,7 @@ const schema = syncSchema({
     },
   },
 });
-const validate = createValidator({ schema, grantFor: null, docs: DOCS });
+const validate = createValidator({ schema, getGrant: null, docs: DOCS });
 
 const node = (n: number) => {
   let ms = 1_700_000_000_000 + n * 1000;

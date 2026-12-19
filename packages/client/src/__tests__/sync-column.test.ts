@@ -1,4 +1,4 @@
-import { operationOf, syncOf } from "@syncmesh/drizzle";
+import { rowOperationId, rowSyncState } from "@syncmesh/drizzle";
 import { createLink } from "@syncmesh/engine";
 import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
@@ -66,7 +66,7 @@ const open = async (device: typeof deviceA) => {
   return mesh;
 };
 
-describe("syncOf — row state is a column, not a lookup (book ch. 10)", () => {
+describe("rowSyncState — row state is a column, not a lookup (book ch. 10)", () => {
   test("a fresh write reads local, a peer's read remote, and an ack turns local into delivered", async () => {
     const a = await open(deviceA);
     const b = await open(deviceB);
@@ -74,7 +74,7 @@ describe("syncOf — row state is a column, not a lookup (book ch. 10)", () => {
     const hb = b.on("org:acme").unwrap();
 
     const listOn = (handle: typeof ha, self: typeof deviceA) =>
-      handle.db.select({ id: notes.id, sync: syncOf(self.peerId, notes) }).from(notes);
+      handle.db.select({ id: notes.id, sync: rowSyncState(self.peerId, notes) }).from(notes);
 
     await ha.db.insert(notes).values({ id: "n1", body: "hello" });
     expect(await listOn(ha, deviceA)).toEqual([{ id: "n1", sync: "local" }]);
@@ -94,7 +94,7 @@ describe("syncOf — row state is a column, not a lookup (book ch. 10)", () => {
   });
 
   /**
-   * **What a discarded state cache costs the `syncOf` column, and in which direction.**
+   * **What a discarded state cache costs the `rowSyncState` column, and in which direction.**
    *
    * `acked` is one row on the derived side — the highest stamp of this device's own writes any
    * peer has acknowledged — and RFC-0022 proposes throwing that side away whenever the schema
@@ -102,7 +102,7 @@ describe("syncOf — row state is a column, not a lookup (book ch. 10)", () => {
    * acknowledgement touches no row and leaves no event, so nothing in the log remembers it.
    *
    * So it is lost, and the answer to "is that acceptable" is that the loss only ever runs one
-   * way. `syncOf` reads `delivered` from the existence of a watermark above the row's stamp; with
+   * way. `rowSyncState` reads `delivered` from the existence of a watermark above the row's stamp; with
    * no watermark the `EXISTS` is false and the row reads `local`. A write that *had* been
    * confirmed reports as not-yet-confirmed — an understatement of progress, never an
    * overstatement, and never a claim that an undelivered write arrived.
@@ -123,7 +123,7 @@ describe("syncOf — row state is a column, not a lookup (book ch. 10)", () => {
     const b = await open(deviceB);
     const ha = a.on("org:acme").unwrap();
     const listOn = () =>
-      ha.db.select({ id: notes.id, sync: syncOf(deviceA.peerId, notes) }).from(notes);
+      ha.db.select({ id: notes.id, sync: rowSyncState(deviceA.peerId, notes) }).from(notes);
 
     await ha.db.insert(notes).values({ id: "n1", body: "hello" });
     const link = createLink(a.engine, b.engine, { now: () => T0 });
@@ -156,12 +156,12 @@ describe("syncOf — row state is a column, not a lookup (book ch. 10)", () => {
     await b.stop();
   });
 
-  test("operationOf is the join key into the ledger: the row names its own record", async () => {
+  test("rowOperationId is the join key into the ledger: the row names its own record", async () => {
     const a = await open(deviceA);
     const ha = a.on("org:acme").unwrap();
     await ha.db.insert(notes).values({ id: "n1", body: "hello" });
 
-    const [row] = await ha.db.select({ id: notes.id, op: operationOf(notes) }).from(notes);
+    const [row] = await ha.db.select({ id: notes.id, op: rowOperationId(notes) }).from(notes);
     const ledger = a.operations ?? undefined;
     const pending = (await (ledger ?? panicNoLedger()).unsettled()).unwrap();
     expect(row?.op).toBe(pending[0]?.id ?? "");
@@ -172,7 +172,7 @@ describe("syncOf — row state is a column, not a lookup (book ch. 10)", () => {
     await a.stop();
   });
 
-  test("a query that selects no syncOf carries no sync column at all", async () => {
+  test("a query that selects no rowSyncState carries no sync column at all", async () => {
     const a = await open(deviceA);
     const ha = a.on("org:acme").unwrap();
     await ha.db.insert(notes).values({ id: "n1", body: "hello" });

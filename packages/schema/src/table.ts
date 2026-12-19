@@ -14,6 +14,8 @@ export interface Table<
   C extends Columns = Columns,
   PK extends keyof C & string = keyof C & string,
 > {
+  /** Qualified PostgreSQL relation. Absent for a legacy flat or public table. */
+  readonly relation?: string;
   readonly name: TableName;
   readonly columns: C;
   readonly primaryKey: PK;
@@ -39,17 +41,17 @@ export type PrimaryKey<C extends Columns> = {
 
 /** A full row as the app sees it. */
 export type Row<T extends Table> = {
-  readonly [K in keyof T["columns"]]: Value<T["columns"][K]>;
+  readonly [K in keyof T["columns"] & string]: Value<T["columns"][K]>;
 };
 
 /** What `insert` requires: a nullable column may be omitted and reads as `null`, a lattice column as empty. */
 export type InsertRow<T extends Table> = {
   readonly [
-    K in keyof T["columns"] as IsOptionalOnInsert<T["columns"][K]> extends true ? never : K
+    K in keyof T["columns"] & string as IsOptionalOnInsert<T["columns"][K]> extends true ? never : K
   ]: Value<T["columns"][K]>;
 } & {
   readonly [
-    K in keyof T["columns"] as IsOptionalOnInsert<T["columns"][K]> extends true ? K : never
+    K in keyof T["columns"] & string as IsOptionalOnInsert<T["columns"][K]> extends true ? K : never
   ]?: Value<T["columns"][K]>;
 };
 

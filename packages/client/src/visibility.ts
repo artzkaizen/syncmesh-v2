@@ -71,7 +71,7 @@ export function createMeshVisibility(transports: () => readonly Transport[]): Me
  * in. Empty — and so absent — for a manifest that gates nothing, which is every manifest that
  * existed before the tier did.
  */
-export const gatedFor = (
+export const visibilitySettings = (
   schema: { readonly entries: Schema<ColumnsMap>["entries"] },
   authority: PeerId | undefined,
 ): { readonly withheld?: Withheld } => {

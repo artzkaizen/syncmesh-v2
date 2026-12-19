@@ -5,7 +5,7 @@ import { captureTests, storeTests } from "@syncmesh/storage/driver-tests";
 import { Temporal } from "@syncmesh/temporal";
 import { afterAll, afterEach, describe, test } from "bun:test";
 
-import { pgliteDriver, postgresDriver } from "../index.js";
+import { bunSqlDriver, pgliteDriver, postgresDriver } from "../index.js";
 
 describe("@syncmesh/postgres over PGlite passes the store contract", () => {
   // one in-process Postgres per database name: closing a driver keeps the data, so a suite case
@@ -95,3 +95,40 @@ for (const [tag, how, prepare] of clients)
       for (const c of [...storeTests(openDriver), ...captureTests(openDriver)]) test(c.name, c.run);
     },
   );
+
+describe.if(url !== "" && "Bun" in globalThis)(
+  "@syncmesh/postgres over a real server passes the store contract, on Bun's built-in client",
+  () => {
+    const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}b`;
+    const made = new Set<string>();
+    const databaseFor = (name: string) =>
+      `syncmesh_store_${run}_${name.replaceAll(/[^a-z0-9]/g, "_")}`.slice(0, 63);
+    const urlFor = (database: string) => {
+      const at = new URL(url);
+      at.pathname = `/${database}`;
+      return at.toString();
+    };
+    const openDriver = async (name: string) => {
+      const { SQL } = await import("bun");
+      const database = databaseFor(name);
+      if (!made.has(database)) {
+        const root = new SQL(url, { max: 1 });
+        await root.unsafe(`CREATE DATABASE "${database}"`);
+        await root.close();
+        made.add(database);
+      }
+      return bunSqlDriver(new SQL(urlFor(database), { max: 1 }));
+    };
+    afterAll(async () => {
+      const { SQL } = await import("bun");
+      const root = new SQL(url, { max: 4 });
+      await Promise.all(
+        [...made].map((database) =>
+          root.unsafe(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`),
+        ),
+      );
+      await root.close();
+    }, CLEANUP.total("milliseconds"));
+    for (const c of [...storeTests(openDriver), ...captureTests(openDriver)]) test(c.name, c.run);
+  },
+);

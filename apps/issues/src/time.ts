@@ -18,7 +18,7 @@ export const atOrNull = (when: Temporal.Instant | null): Date | null =>
   when === null ? null : at(when);
 
 /** A row's time column, as the app reads it. */
-export const instantOf = (when: Date): Temporal.Instant =>
+export const dateInstant = (when: Date): Temporal.Instant =>
   Temporal.Instant.fromEpochMilliseconds(when.getTime());
 
 /**

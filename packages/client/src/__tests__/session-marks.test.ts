@@ -126,7 +126,8 @@ describe("the log's session follows the app into the background and back (D39)",
         driver,
         dataDir: "",
         now: () => Temporal.Now.instant(),
-        grantFor: () => undefined,
+        getGrant: () => undefined,
+        latestGrant: () => undefined,
       })
     ).unwrap();
     const session = async () =>

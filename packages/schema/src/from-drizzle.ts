@@ -1,3 +1,10 @@
+import type {
+  DrizzleColumnInfo,
+  DrizzleColumnLike,
+  DrizzleTableLike,
+  DrizzleWarning,
+} from "./drizzle-source.js";
+export type { DrizzleColumnLike, DrizzleTableLike, DrizzleWarning } from "./drizzle-source.js";
 import type { StrategyName } from "@syncmesh/kernel";
 import type { Temporal } from "@syncmesh/temporal";
 
@@ -22,51 +29,7 @@ import {
   type MergeFor,
   type Value,
 } from "./column.js";
-
-/** The parts of a Drizzle column syncmesh reads, declared structurally so drizzle-orm is not a dependency. */
-export interface DrizzleColumnLike {
-  readonly _: {
-    readonly data: unknown;
-    readonly notNull: boolean;
-    readonly isPrimaryKey: boolean;
-  };
-}
-
-export interface DrizzleTableLike {
-  readonly _: {
-    readonly name: string;
-    readonly columns: Readonly<Record<string, DrizzleColumnLike>>;
-  };
-}
-
-interface DrizzleColumnInfo {
-  readonly name: string;
-  readonly dataType: string;
-  readonly columnType: string;
-  readonly notNull: boolean;
-  readonly primary: boolean;
-  readonly hasDefault: boolean;
-  readonly isUnique: boolean;
-  readonly generated?: object;
-  readonly generatedIdentity?: object;
-  /** Array depth; Drizzle 1.0 keeps the element's type in `dataType` and marks an array here. */
-  readonly dimensions?: number;
-}
-
-/** Drizzle keeps a table's runtime metadata under these symbols; reading them keeps drizzle-orm out of our runtime. */
-interface DrizzleRuntime {
-  readonly [NAME]: string;
-  readonly [COLUMNS]: Readonly<Record<string, DrizzleColumnInfo>>;
-}
-// SAFETY: a unique symbol type can only be declared, so the registry symbol is asserted onto it; the value is the registered symbol either way
-const NAME: unique symbol = Symbol.for("drizzle:Name") as never;
-// SAFETY: as above
-const COLUMNS: unique symbol = Symbol.for("drizzle:Columns") as never;
-
-export interface DrizzleWarning {
-  readonly column: string;
-  readonly message: string;
-}
+import { readRuntime, bindSource, type ImportedRelation } from "./drizzle-source.js";
 
 /**
  * Whether a Drizzle table names its key in its types. SQLite and MySQL columns still carry
@@ -88,7 +51,11 @@ type KeyFlag<D extends DrizzleTableLike, C extends DrizzleColumnLike> =
       ? boolean
       : false;
 
-export type ColumnsFromDrizzle<D extends DrizzleTableLike> = {
+export type ColumnsFromDrizzle<D extends DrizzleTableLike> = (D["_"] extends {
+  schema: infer G extends string;
+}
+  ? ImportedRelation<G, D["_"]["name"]>
+  : unknown) & {
   readonly [K in keyof D["_"]["columns"] & string]: Column<
     DrizzleValue<D["_"]["columns"][K]>,
     D["_"]["columns"][K]["_"]["isPrimaryKey"] extends true
@@ -232,14 +199,11 @@ function drizzleDef(
   return { ...def, ...mergeDef(merge) };
 }
 
-// SAFETY: a unique symbol type can only be declared, so the registry symbol is asserted onto it
-const SOURCE: unique symbol = Symbol.for("syncmesh:drizzleSource") as never;
-
-/** The Drizzle table a set of columns was imported from, if any; the manifest refuses a mismatched key. */
-export function sourceName(columns: Columns): string | undefined {
-  // SAFETY: SOURCE is set only by fromDrizzle, always to the table's name
-  return (columns as Columns & { readonly [SOURCE]?: string })[SOURCE];
-}
+/**
+ * The column syncmesh keeps on every synced table: the partition a row belongs to. On Postgres
+ * the app's own migrations create it (`syncedColumns()` from `@syncmesh/drizzle`).
+ */
+export const PARTITION_COLUMN = "_partition";
 
 /** One definition: a Drizzle table's columns with the frozen type mapping. Refusals throw; the rest warns. */
 export function fromDrizzle<const D extends DrizzleTableLike>(
@@ -250,7 +214,9 @@ export function fromDrizzle<const D extends DrizzleTableLike>(
   const rules: Readonly<Record<string, StrategyName | DocumentAdapter | undefined>> =
     options.merge ?? {};
   const mapped: Record<string, Column<AppValue, boolean, boolean>> = {};
-  for (const [key, info] of Object.entries(runtime[COLUMNS])) {
+  for (const [key, info] of Object.entries(runtime.columns)) {
+    // the mesh's own column, declared on the table so the app's migrations keep it: not app data
+    if (key === PARTITION_COLUMN) continue;
     const def = drizzleDef(info, rules[key], (message) =>
       options.onWarn?.({ column: key, message }),
     );
@@ -260,29 +226,19 @@ export function fromDrizzle<const D extends DrizzleTableLike>(
   }
   for (const key of options.retire ?? [])
     if (!(key in mapped))
-      panic(`${runtime[NAME]}.${key}: retire names a column the table does not have`);
+      panic(`${runtime.name}.${key}: retire names a column the table does not have`);
   for (const key of Object.keys(rules))
     if (!(key in mapped))
-      panic(`${runtime[NAME]}.${key}: merge names a column the table does not have`);
-  const primary = Object.values(runtime[COLUMNS]).filter((c) => c.primary);
+      panic(`${runtime.name}.${key}: merge names a column the table does not have`);
+  const primary = Object.values(runtime.columns).filter((c) => c.primary);
   if (primary.length !== 1)
     panic(
-      `${runtime[NAME]}: syncmesh needs exactly one primary-key column; found ${primary.length} (composite keys are not supported)`,
+      `${runtime.name}: syncmesh needs exactly one primary-key column; found ${primary.length} (composite keys are not supported)`,
     );
-  Object.defineProperty(mapped, SOURCE, { value: runtime[NAME], enumerable: false });
+  bindSource(mapped, runtime.schema, runtime.name);
   // SAFETY: mapped has one entry per Drizzle column, built by the frozen mapping that ColumnsFromDrizzle mirrors
   // oxlint-disable-next-line anti-slop/no-chained-type-assertions, anti-slop/no-known-value-widening -- the runtime record is shaped by the same mapping the type describes; TypeScript cannot relate them
   return mapped as Columns as ColumnsFromDrizzle<D>;
-}
-
-const isDrizzleTable = (value: DrizzleTableLike): boolean =>
-  Object.getOwnPropertySymbols(value).includes(NAME);
-
-function readRuntime(drizzle: DrizzleTableLike): DrizzleRuntime {
-  if (!isDrizzleTable(drizzle)) panic("fromDrizzle: not a Drizzle table");
-  // SAFETY: the drizzle:Name symbol is present, which only a Drizzle table carries; drizzle:Columns comes with it
-  // oxlint-disable-next-line anti-slop/no-chained-type-assertions, anti-slop/no-known-value-widening -- reading a foreign object's symbol-keyed runtime fields; there is no parser to run
-  return drizzle as unknown as DrizzleRuntime;
 }
 
 /**

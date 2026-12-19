@@ -10,7 +10,7 @@ import type {
 } from "@syncmesh/kernel";
 
 import { linkKey } from "@syncmesh/engine";
-import { eventId, hlcOf, parseAccountId, parseSeqNum } from "@syncmesh/kernel";
+import { eventId, createHlc, parseAccountId, parseSeqNum } from "@syncmesh/kernel";
 import { Temporal } from "@syncmesh/temporal";
 import {
   bytesToHex,
@@ -27,6 +27,7 @@ import {
   ADMIN,
   AUTHORITY,
   BETA,
+  ENDED,
   GAMMA,
   ISSUER,
   LEAD,
@@ -103,7 +104,7 @@ function createSigner() {
       id: eventId(author.peerId, seqNum),
       peerId: author.peerId,
       seqNum,
-      hlc: hlcOf(options.atMs ?? NOW_MS - MINUTE, 0),
+      hlc: createHlc(options.atMs ?? NOW_MS - MINUTE, 0),
       procedure: procedure("policy.vector"),
       changes: withLineage,
       ...(options.partition !== undefined && { partition: options.partition }),
@@ -148,6 +149,14 @@ export const grants: readonly GrantSpec[] = [
   { who: OUTSIDER, account: "acct_outsider", role: "admin", partitions: [BETA] },
   { who: REVOKED, account: "acct_revoked", role: "member", partitions: [ACME] },
   { who: LEAD, account: "acct_lead", role: "lead", partitions: [TEAM] },
+  // issued three hours ago and good for one: it ended two hours before this device judges
+  {
+    who: ENDED,
+    account: "acct_ended",
+    role: "member",
+    partitions: [ACME],
+    issuedMs: NOW_MS - 180 * MINUTE,
+  },
 ];
 
 /** A signed `_links` row for `device` in `instance`, written by `author`. */

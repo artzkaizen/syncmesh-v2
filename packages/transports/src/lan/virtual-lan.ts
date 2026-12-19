@@ -16,7 +16,7 @@ import type { LanAddress, LanNetwork, LanStream, Unsubscribe } from "./network.j
 
 export interface VirtualLan {
   /** A network for one device. `hears` names the devices whose announcements reach it. */
-  readonly networkFor: (name: string, hears?: readonly string[]) => LanNetwork;
+  readonly createNetwork: (name: string, hears?: readonly string[]) => LanNetwork;
   /** Bytes in flight settle. */
   readonly settle: () => Promise<void>;
   /** The next `count` writes vanish in transit — written successfully, never delivered. */
@@ -122,7 +122,7 @@ export function virtualLan(): VirtualLan {
   };
 
   return {
-    networkFor: (name, hears) => {
+    createNetwork: (name, hears) => {
       nextHost += 1;
       const device: Device = {
         name,

@@ -1,9 +1,9 @@
 import type { Mesh } from "@syncmesh/client";
-import type { Client } from "@syncmesh/orpc";
+import type { Client } from "@syncmesh/procedures";
 import type { Identity } from "@syncmesh/wire";
 
 import { createLink } from "@syncmesh/engine";
-import { createClient, createServer, httpLink, sqlite } from "@syncmesh/orpc";
+import { createClient, createServer, httpLink, sqlite } from "@syncmesh/procedures";
 import { panic } from "@syncmesh/result";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
@@ -42,11 +42,11 @@ export const CAST = [
 
 export type Who = (typeof CAST)[number]["who"];
 
-export const accountOf = (who: Who): string =>
+export const peerAccount = (who: Who): string =>
   CAST.find((one) => one.who === who)?.account ?? panic(`no such person: ${who}`);
 
 const identities = new Map<Who, Identity>();
-const identityOf = (who: Who): Identity => {
+const testIdentity = (who: Who): Identity => {
   const held = identities.get(who);
   if (held !== undefined) return held;
   const seed = CAST.find((one) => one.who === who)?.seed ?? panic(`no such person: ${who}`);
@@ -63,7 +63,7 @@ const identityOf = (who: Who): Identity => {
 const grants = CAST.map(({ who, account, role }) =>
   issueGrant(issuer, {
     account,
-    device: identityOf(who).peerId,
+    device: testIdentity(who).peerId,
     role,
     // SAFETY: the workspace this fixture runs under, in the documented kind:id form
     partitions: [WORKSPACE] as never,
@@ -82,7 +82,7 @@ const register = (mesh: WorkspaceMesh): void => {
 const base = (who: Who) => ({
   schema: issuesSchema(),
   procedures,
-  identity: identityOf(who),
+  identity: testIdentity(who),
   trust: { issuer: issuer.peerId },
   storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
   now: () => T0,

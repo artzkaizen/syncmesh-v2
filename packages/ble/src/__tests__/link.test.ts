@@ -1,9 +1,9 @@
-import { bodyOf, suitePeers, write } from "@syncmesh/transport/transport-tests";
+import { noteBody, suitePeers, write } from "@syncmesh/transport/transport-tests";
 import { describe, expect, test } from "bun:test";
 
 import type { LinkOptions } from "../link.js";
 
-import { hintOf } from "../advert.js";
+import { peerHint } from "../advert.js";
 import { base64ToBytes, bytesToBase64 } from "../base64.js";
 import { LINK_TAG_BYTES, bleLink } from "../link.js";
 import {
@@ -284,7 +284,7 @@ const room = async () => {
   const events: string[] = [];
   const transports = peers.map((peer, i) =>
     bleTransport({
-      radio: air.radioFor(hintOf(peer.identity.peerId)),
+      radio: air.createRadio(peerHint(peer.identity.peerId)),
       serviceUuid: SERVICE,
       characteristicUuid: CHAR,
       name: `ble:${i}`,
@@ -302,7 +302,7 @@ const room = async () => {
     }
   };
   await settle();
-  const crossed = (id: string, body: string) => peers.every((peer) => bodyOf(peer, id) === body);
+  const crossed = (id: string, body: string) => peers.every((peer) => noteBody(peer, id) === body);
   const stop = () => Promise.all(transports.map((transport) => transport.stop()));
   return { air, peers, events, transports, settle, crossed, stop };
 };

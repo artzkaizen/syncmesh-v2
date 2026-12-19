@@ -4,7 +4,7 @@ import type { LongFrameEntry, LongFrameWatch } from "../dom.js";
 import type { FrameBlame, FrameReading } from "../frames.js";
 import type { Severity } from "../tokens.js";
 
-import { framesOf, watchLongFrames } from "../dom.js";
+import { createFramePump, watchLongFrames } from "../dom.js";
 import { BUCKET_MS, createFrames } from "../frames.js";
 import { COLOR, SEVERITY_COLOR, SPACE, TEXT } from "../tokens.js";
 import { Spark } from "./primitives/charts.js";
@@ -83,7 +83,7 @@ export function useFrames(): FramesProps {
   const held = useRef(createFrames());
   const [seen, setSeen] = useState<FramesProps>({ reading: undefined });
   useEffect(() => {
-    const pump = framesOf();
+    const pump = createFramePump();
     if (pump === undefined) return;
     const frames = held.current;
     let handle = pump.request(function paint(atMs: number) {
@@ -162,7 +162,7 @@ export function Frames({ reading, attribution }: FramesProps) {
       <div style={{ width: 92 }}>
         <Spark
           height={14}
-          severityOf={(_, at) => BLAME_SEVERITY[reading.buckets[at]?.blame ?? "none"]}
+          bucketSeverity={(_, at) => BLAME_SEVERITY[reading.buckets[at]?.blame ?? "none"]}
           values={reading.buckets.map((bucket) => bucket.frames)}
         />
       </div>

@@ -1,4 +1,4 @@
-import { createServer, sqlite } from "@syncmesh/orpc";
+import { createServer, sqlite } from "@syncmesh/procedures";
 import { relayTransport, startRelay, webSocketDial } from "@syncmesh/relay";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import {

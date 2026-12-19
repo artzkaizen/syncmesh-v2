@@ -1,4 +1,5 @@
 import type {
+  Hlc,
   HlcClock,
   MergeSpec,
   PartitionKey,
@@ -6,11 +7,14 @@ import type {
   SchemaVersion,
   SyncEvent,
 } from "@syncmesh/kernel";
+import type { GrantRegistry } from "@syncmesh/wire";
 
 import type { Boot } from "./boot.js";
 import type { DocStore } from "./doc-log.js";
 import type { DocEngineOptions } from "./doc-path.js";
 import type { EngineError } from "./errors.js";
+import type { Log } from "./log.js";
+import type { NoticeArchive } from "./notices.js";
 import type { UnknownHandling } from "./quarantine.js";
 import type { DerivedRow, StateStore } from "./state-store.js";
 import type { EventStore } from "./store.js";
@@ -26,6 +30,9 @@ import type { Validator } from "./validate.js";
  */
 
 export interface EngineOptions extends DocEngineOptions {
+  /** Current issuer view for detecting a cutoff overtaken by a newer grant. */
+  readonly getGrant?: GrantRegistry["get"];
+  readonly notices?: NoticeArchive;
   readonly peerId: PeerId;
   readonly clock: HlcClock;
   readonly store: EventStore;
@@ -47,6 +54,13 @@ export interface EngineOptions extends DocEngineOptions {
   readonly unknownHandling?: UnknownHandling;
   /** Parked events kept per reason before the oldest is dropped — loudly, on `onError`. */
   readonly quarantineLimit?: number;
+  /**
+   * Where this engine and everything built on it report (D51): {@link Engine.log} writes to it.
+   * Absent, `consoleLog`.
+   */
+  readonly log?: Log;
+  /** The W3C `traceparent` of the work in progress, read when this engine writes an event. */
+  readonly traceparent?: () => string | undefined;
   /**
    * An error listener from before the engine exists, subscribed to the same hub `Engine.onError`
    * hands out.
@@ -98,8 +112,16 @@ export interface AtomicStores {
 
 /** Where a write goes, and the action it belongs to (event keys 10 and 11, RFC-0023 §5.2). */
 export interface MutateOptions extends Pick<SyncEvent, "action" | "undoOf"> {
+  /** Rechecks local authorization after waiting for the writer, immediately before append. */
+  readonly beforeAppend?: () => void;
   readonly partition?: PartitionKey;
   readonly local?: boolean;
+  /**
+   * A stamp this write must be stamped after. A correction names the stamp of the write it
+   * overrules: that write was refused, so this engine's clock never took its stamp, and an
+   * overwrite stamped at or before it would lose to the very value it corrects.
+   */
+  readonly after?: Hlc;
   /**
    * Runs inside the same transaction as the append, once the event is built — the operation
    * record's seat (book ch. 10): record and event land together or neither does. A throw here

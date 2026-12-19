@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { SqlRow } from "../contract.js";
 
-import { refusalFor } from "../source/sql.js";
+import { sqlRefusal } from "../source/sql.js";
 import { createStoreReader } from "../source/store.js";
 
 /**
@@ -86,6 +86,6 @@ describe("the storage reader", () => {
     const fake = driver({ [SQLITE_LOG]: LOG });
     await createStoreReader(fake.query, "sqlite")();
     // the weight of the log, never the log: `length(core)` and not `core`
-    for (const sql of fake.asked) expect(refusalFor(sql)).toBeUndefined();
+    for (const sql of fake.asked) expect(sqlRefusal(sql)).toBeUndefined();
   });
 });

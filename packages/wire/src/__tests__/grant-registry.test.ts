@@ -37,8 +37,8 @@ describe("GrantRegistry", () => {
     grants.onRegistered((g) => void seen.push(g.role ?? ""));
     const wire = issued();
     expect(grants.register(wire).unwrap().role).toBe("member");
-    expect(grants.grantFor(IDENTITY_B.peerId)?.account).toBe("acct_b");
-    const held = grants.wireFor(IDENTITY_B.peerId);
+    expect(grants.get(IDENTITY_B.peerId)?.account).toBe("acct_b");
+    const held = grants.wire(IDENTITY_B.peerId);
     expect(held !== undefined && bytesEqual(held, wire)).toBe(true);
     expect(grants.allWires()).toHaveLength(1);
     expect(seen).toEqual(["member"]);
@@ -50,7 +50,7 @@ describe("GrantRegistry", () => {
     const newer = issued({ role: "admin", now: at(T0.epochMilliseconds + 5_000) });
     grants.register(newer).unwrap();
     expect(grants.register(older).unwrap().role).toBe("admin");
-    expect(grants.grantFor(IDENTITY_B.peerId)?.role).toBe("admin");
+    expect(grants.get(IDENTITY_B.peerId)?.role).toBe("admin");
     expect(grants.allWires()).toHaveLength(1);
   });
 
@@ -58,16 +58,16 @@ describe("GrantRegistry", () => {
     const { grants, set } = registry();
     grants.register(issued()).unwrap();
     set(T0.add(HOUR).add(Temporal.Duration.from({ seconds: 1 })));
-    expect(grants.grantFor(IDENTITY_B.peerId)).toBeUndefined();
-    expect(grants.wireFor(IDENTITY_B.peerId)).toBeUndefined();
+    expect(grants.get(IDENTITY_B.peerId)).toBeUndefined();
+    expect(grants.wire(IDENTITY_B.peerId)).toBeUndefined();
     const renewed = issued({ now: T0.add(HOUR) });
     grants.register(renewed).unwrap();
-    expect(grants.grantFor(IDENTITY_B.peerId)?.issuedAt.epochMilliseconds).toBe(
+    expect(grants.get(IDENTITY_B.peerId)?.issuedAt.epochMilliseconds).toBe(
       T0.add(HOUR).epochMilliseconds,
     );
   });
 
-  test("a bad signature, a wrong issuer, or an already-expired grant is a value and changes nothing", () => {
+  test("a bad signature or a wrong issuer is a value and changes nothing", () => {
     const { grants } = registry(at(T0.epochMilliseconds + 2 * 3_600_000));
     const forged = issueGrant(createIdentity(SEED_B).unwrap(), {
       account: "x",
@@ -77,16 +77,25 @@ describe("GrantRegistry", () => {
       now: T0,
     });
     expect(grants.register(forged).isErr()).toBe(true);
-    const expired = grants.register(issued());
-    expect(expired.isErr() && expired.error._tag).toBe("GrantExpired");
     expect(grants.allWires()).toHaveLength(0);
+  });
+
+  test("a grant that has already ended is kept for the writes made under it, and is not live", () => {
+    const { grants } = registry(at(T0.epochMilliseconds + 2 * 3_600_000));
+    grants.register(issued()).unwrap();
+    // nothing deciding what the device may do now sees it
+    expect(grants.get(IDENTITY_B.peerId)).toBeUndefined();
+    expect(grants.wire(IDENTITY_B.peerId)).toBeUndefined();
+    // a write stamped before it ended is still judged by it, and it still travels
+    expect(grants.latest(IDENTITY_B.peerId)?.expiresAt).toEqual(T0.add(HOUR));
+    expect(grants.allWires()).toHaveLength(1);
   });
 
   test("revoke drops the grant locally", () => {
     const { grants } = registry();
     grants.register(issued()).unwrap();
     grants.revoke(IDENTITY_B.peerId);
-    expect(grants.grantFor(IDENTITY_B.peerId)).toBeUndefined();
+    expect(grants.get(IDENTITY_B.peerId)).toBeUndefined();
   });
 });
 
@@ -96,10 +105,10 @@ describe("all", () => {
     grants.register(issued()).unwrap();
     expect(grants.all()).toHaveLength(1);
 
-    // an hour on it has lapsed: `grantFor` reads it as absent, and `all` still shows it — a
+    // an hour on it has lapsed: `get` reads it as absent, and `all` still shows it — a
     // grant that expired while its device was dark is the one most worth renewing
     set(T0.add({ hours: 2 }));
-    expect(grants.grantFor(IDENTITY_B.peerId)).toBeUndefined();
+    expect(grants.get(IDENTITY_B.peerId)).toBeUndefined();
     expect(grants.all().map((g) => g.device)).toEqual([IDENTITY_B.peerId]);
   });
 

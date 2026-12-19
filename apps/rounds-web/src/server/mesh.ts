@@ -1,4 +1,6 @@
-import { createClient, createHandler, sqlite } from "@syncmesh/orpc";
+import type { Caller } from "@syncmesh/procedures";
+
+import { createCaller, createClient, sqlite } from "@syncmesh/procedures";
 import { relayTransport, webSocketDial } from "@syncmesh/relay";
 import { nodeSqliteDriver } from "@syncmesh/sqlite-node";
 import { Temporal } from "@syncmesh/temporal";
@@ -67,5 +69,16 @@ client.$grants
 
 await client.$mesh.settled();
 
-/** One POST, carrying a path and an input. Every browser call arrives here. */
-export const handle = createHandler({ procedures, api: client });
+/**
+ * Who every browser on this ward station is: the station itself. The page has no sign-in of its
+ * own, so the one caller this server vouches for is the role its own grant holds, in the one
+ * practice it serves. A deployment with accounts passes the session's caller instead.
+ */
+export const STATION = {
+  account: "acct_station",
+  role: "clinician",
+  partitions: [PRACTICE],
+} satisfies Caller;
+
+/** Runs one procedure by name. Every browser call arrives here, as {@link STATION}. */
+export const call = createCaller({ procedures, mesh: client.$mesh });

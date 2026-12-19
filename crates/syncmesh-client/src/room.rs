@@ -28,6 +28,7 @@ use syncmesh_core::relay_frames::{
     HANDSHAKE_VERSION, Join, PageScope, RELAY_PROTOCOL_VERSIONS, RelayFrame, ack_frame, blob_frame,
     blob_missing_frame, blob_stored_frame, challenge_frame, decode_relay_frame, error_frame,
     hello_frame, ka_frame, page_frame, relayed_frame, seated_frame, select_version,
+    speaks_handshake,
 };
 
 use crate::coverage::CoverageTracker;
@@ -40,7 +41,7 @@ pub type SocketId = u64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoomOptions {
-    /// Protocol versions this room accepts (D14). A room lists 3 alone or leaves it out: it
+    /// Protocol versions this room accepts (D14). A room lists 3 or 4 alone: it
     /// speaks a hello first or a challenge first, and a socket cannot be told both.
     pub versions: Vec<u64>,
     /// Cadence of `ka` frames; the client's liveness deadline is 2.5× this. Default 15000.
@@ -121,10 +122,6 @@ impl std::fmt::Debug for Room {
             .field("clients", &self.clients.len())
             .finish_non_exhaustive()
     }
-}
-
-fn speaks_handshake(versions: &[u64]) -> bool {
-    versions.contains(&HANDSHAKE_VERSION)
 }
 
 /// The sender a presence wire names, once its signature has been checked against that key. The
@@ -216,7 +213,7 @@ pub fn paged(
 impl Room {
     /// Opens the room over its log, walking it once for the cursors `hello` advertises.
     ///
-    /// Panics on a version list that mixes 3 with an older version: a definition mistake, since a
+    /// Panics on a version list that mixes handshake versions: a definition mistake, since a
     /// room speaks a hello first or a challenge first and one socket cannot be told both.
     pub fn new(
         identity: Identity,
@@ -225,8 +222,11 @@ impl Room {
     ) -> Result<Room, StoreError> {
         assert!(
             !(speaks_handshake(&options.versions)
-                && options.versions.iter().any(|&v| v != HANDSHAKE_VERSION)),
-            "a relay room lists {HANDSHAKE_VERSION} alone or leaves it out: the link handshake and the challenge cannot share one socket (got {:?})",
+                && options
+                    .versions
+                    .iter()
+                    .any(|v| Some(v) != options.versions.first())),
+            "a relay room lists {HANDSHAKE_VERSION} alone or 4 alone for sealed event content (got {:?})",
             options.versions
         );
         let boot = store.all()?;

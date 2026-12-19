@@ -88,7 +88,7 @@ export interface InstallDeps {
   /**
    * This device's own registry, narrowed to the one call that matters.
    *
-   * `Pick` rather than the whole of `mesh.grants`, because everything else on it — `grantFor`,
+   * `Pick` rather than the whole of `mesh.grants`, because everything else on it — `get`,
    * `allWires`, `forget` — is a door this module has no business holding open, and the narrowing
    * is what says that in the type rather than in a comment.
    */
@@ -278,7 +278,7 @@ const tally = (value: SqlValue | undefined): number => {
  * `undefined` where the mesh serves no `query` at all — a mesh over a bare event store — which
  * this app never builds, but the surface says so rather than asserting.
  */
-export async function scaleOf(mesh: FollowerMesh): Promise<Scale | undefined> {
+export async function readScale(mesh: FollowerMesh): Promise<Scale | undefined> {
   const counted = await mesh.query?.("SELECT count(*), sum(length(core)) FROM events");
   const stored = await mesh.query?.("SELECT count(*) FROM state_rows");
   if (counted === undefined || stored === undefined) return undefined;

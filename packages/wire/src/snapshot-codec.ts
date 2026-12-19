@@ -9,7 +9,7 @@ import type {
   TableName,
 } from "@syncmesh/kernel";
 
-import { compareStamp, hlcOf, parsePartitionKey, parsePeerId } from "@syncmesh/kernel";
+import { compareStamp, createHlc, parsePartitionKey, parsePeerId } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
 import type { CborValue } from "./cbor.js";
@@ -302,5 +302,5 @@ function readStamp(
   if (peer === undefined) return malformed("stamp peer index is out of range");
   return parsePeerId(peer)
     .mapError((e) => new MalformedSnapshot({ message: e.message }))
-    .map((parsed) => ({ hlc: hlcOf(ms, logical), peer: parsed }));
+    .map((parsed) => ({ hlc: createHlc(ms, logical), peer: parsed }));
 }

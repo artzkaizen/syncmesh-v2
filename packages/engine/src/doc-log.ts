@@ -208,10 +208,12 @@ export interface DocStore {
   ) => Promise<Result<void, StoreFailure>>;
   readonly heads: () => Promise<Result<readonly DocHead[], StoreFailure>>;
   /** One document's entries, by author, sequence and index. */
-  readonly entriesOf: (doc: DocAddress) => Promise<Result<readonly DocLogEntry[], StoreFailure>>;
+  readonly readEntries: (doc: DocAddress) => Promise<Result<readonly DocLogEntry[], StoreFailure>>;
   /** Commits a {@link DocCover}: snapshot, head and entry states together. */
   readonly cover: (doc: DocAddress, cover: DocCover) => Promise<Result<void, StoreFailure>>;
-  readonly snapshotOf: (doc: DocAddress) => Promise<Result<DocSnapshot | undefined, StoreFailure>>;
+  readonly readSnapshot: (
+    doc: DocAddress,
+  ) => Promise<Result<DocSnapshot | undefined, StoreFailure>>;
   /**
    * Per author, the highest sequence below every entry of theirs that is not `covered` — the
    * floor compaction may not pass (§8.3). An author with no such entry is absent: nothing here

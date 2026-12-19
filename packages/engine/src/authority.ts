@@ -1,5 +1,7 @@
 import type {
   CellValue,
+  Change,
+  Hlc,
   JsonValue,
   PartitionKey,
   Procedure,
@@ -114,6 +116,8 @@ export interface Correction {
   readonly reason: string;
   readonly detail?: JsonValue;
   readonly partition: PartitionKey;
+  /** The overruled event's stamp, where it is known: the correction is stamped after it. */
+  readonly after?: Hlc;
 }
 
 /**
@@ -133,9 +137,9 @@ export function correct(
   correction: Correction,
   fix: (tx: Tx) => void,
 ): Promise<Result<SyncEvent, MutateError>> {
-  const { event, table, key, reason, detail, partition } = correction;
+  const { event, table, key, reason, detail, partition, after } = correction;
   const cells = new Map([
-    [column("id"), `${event}:${table}:${key}`],
+    [column("id"), String(correctionKey(event, table, key))],
     [column("eventId"), event],
     [column("table"), table],
     [column("key"), key],
@@ -146,10 +150,44 @@ export function correct(
     CORRECT,
     (tx) => {
       fix(tx); // the overwrite and its reason are one event: a peer cannot fold one without the other
-      tx.insert(RESERVED.corrections, rowKey(`${event}:${table}:${key}`), cells);
+      tx.insert(RESERVED.corrections, correctionKey(event, table, key), cells);
     },
-    { partition } satisfies MutateOptions,
+    (after === undefined ? { partition } : { partition, after }) satisfies MutateOptions,
   );
+}
+
+/** The key a correction of one row of one event is filed under: one answer per row per event. */
+export const correctionKey = (event: string, table: string, key: string): RowKey =>
+  rowKey(`${event}:${table}:${key}`);
+
+/** One row as a correction names it, and as {@link correctedRows} files it. */
+export const correctedRow = (table: string, key: string): string => `${table}\u0000${key}`;
+
+const NO_ROWS: ReadonlySet<string> = new Set();
+
+/**
+ * The rows an event overwrites as the authority's correction: one for each `_corrections` row it
+ * carries, by the table and key that row names. Empty unless the authority wrote the event.
+ *
+ * A correction is the authority's answer to a write it will not accept, and it has to land on
+ * every peer that took that write. The table's own rules are about what a member may do; held to
+ * them, the authority could not put back a row it is not the owner of, or one in a state no rule
+ * lets anybody edit. So the overwrite a correction carries is not judged by those rules. It is
+ * judged by who wrote it, which is authorship and a signature, as every reserved table is.
+ */
+export function correctedRows(
+  event: { readonly peerId: PeerId; readonly changes: readonly Change[] },
+  authority: PeerId | undefined,
+): ReadonlySet<string> {
+  if (authority === undefined || event.peerId !== authority) return NO_ROWS;
+  const named = new Set<string>();
+  for (const change of event.changes) {
+    if (change.kind !== "insert" || String(change.table) !== String(RESERVED.corrections)) continue;
+    const table = change.row.get(column("table"));
+    const key = change.row.get(column("key"));
+    if (isText(table) && isText(key)) named.add(correctedRow(table, key));
+  }
+  return named;
 }
 
 /**
@@ -168,6 +206,9 @@ function splitDeviceKey(filed: RowKey | string) {
 
 /** The key a revocation is filed under. */
 export const revocationKey = deviceRowKey;
+
+// Serialize authority requests so a late retry cannot overwrite a newer cutoff.
+const revoking = new WeakMap<Engine, Promise<void>>();
 
 /** What one revocation records: whose powers were withdrawn, from where, when, and why. */
 export interface Revocation {
@@ -200,6 +241,7 @@ export function revokeDevice(
   engine: Engine,
   revocation: Revocation,
 ): Promise<Result<SyncEvent, MutateError>> {
+  const { notices } = engine;
   const { device, partition, reason } = revocation;
   const at = revocation.at ?? Temporal.Now.instant();
   const key = revocationKey(partition, device);
@@ -208,9 +250,32 @@ export function revokeDevice(
     [column("at"), at.epochMilliseconds],
     [column("reason"), reason],
   ]);
-  return engine.mutate(REVOKE, (tx: Tx) => tx.insert(RESERVED.revocations, key, cells), {
-    partition,
-  } satisfies MutateOptions);
+  const write = async () => {
+    const held = revokedAt(engine, partition, device);
+    return engine.mutate(
+      REVOKE,
+      (tx) => {
+        // An older request is an empty mutation. Batch retries report an already held decision.
+        if (held && held.epochMilliseconds >= at.epochMilliseconds) return;
+        tx.insert(RESERVED.revocations, key, cells);
+      },
+      {
+        partition,
+        ...(notices && {
+          record: (event: SyncEvent) => notices.record(partition, device, event),
+        }),
+      },
+    );
+  };
+  const result = (revoking.get(engine) ?? Promise.resolve()).then(write);
+  revoking.set(
+    engine,
+    result.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  return result;
 }
 
 /** A revocation as a reader sees it. */

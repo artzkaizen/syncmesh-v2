@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { ISSUE_STATUS, WORKSPACE, WORKSPACE_ID } from "../domain.js";
 import { seedConversation, seedWorkspace } from "../seed.js";
-import { T0, accountOf, openDevice, settle } from "./fixtures.js";
+import { T0, peerAccount, openDevice, settle } from "./fixtures.js";
 
 /**
  * The read surface a screen actually calls, over the seeded workspace — plus the two edges of
@@ -119,8 +119,8 @@ describe("the seeded workspace", () => {
 
     const written = await seedConversation(
       [
-        { account: accountOf("bo"), mesh: bo.$mesh.on(WORKSPACE).unwrap() },
-        { account: accountOf("chidi"), mesh: chidi.$mesh.on(WORKSPACE).unwrap() },
+        { account: peerAccount("bo"), mesh: bo.$mesh.on(WORKSPACE).unwrap() },
+        { account: peerAccount("chidi"), mesh: chidi.$mesh.on(WORKSPACE).unwrap() },
       ],
       workspace.issueIds,
       { now: T0 },
@@ -134,8 +134,8 @@ describe("the seeded workspace", () => {
         .forIssue({ workspaceId: WORKSPACE_ID, issueId })
         ["~mesh"].run())
         voices.add(row.authorId);
-    expect(voices).toContain(accountOf("bo"));
-    expect(voices).toContain(accountOf("chidi"));
+    expect(voices).toContain(peerAccount("bo"));
+    expect(voices).toContain(peerAccount("chidi"));
 
     // a thread pages backwards on `(createdAt, id)`: newest first, resuming strictly before the
     // oldest row drawn. Two pages must not overlap and must not skip — the `id` tiebreak is what

@@ -1,9 +1,10 @@
-import type { PeerId } from "@syncmesh/kernel";
+import type { PeerId, PartitionKey } from "@syncmesh/kernel";
 import type { Temporal } from "@syncmesh/temporal";
 import type { AdmissionAsk, RouteTable, TransportContext } from "@syncmesh/transport";
 import type { KeyRing } from "@syncmesh/wire";
 
-import { kindOf } from "@syncmesh/kernel";
+import { revokedAt } from "@syncmesh/engine";
+import { partitionKind } from "@syncmesh/kernel";
 import { omitUndefined } from "@syncmesh/result";
 import {
   createAdmissionGate,
@@ -21,7 +22,7 @@ import type { MeshShaping } from "./transports.js";
  * inside a verified grant addressed to this device — so the registry is the only feed, and a
  * device that never receives one carries every sealed event whole and reads none of it.
  */
-export function keyRingFor(
+export function createGrantKeyRing(
   identity: TransportContext["identity"],
   grants: TransportContext["grants"],
 ): KeyRing {
@@ -38,7 +39,7 @@ export function keyRingFor(
  * point may advertise, and a peer reachable on two media is one conversation. Built here rather
  * than in the mesh so that what a transport is handed has one owner.
  */
-export function transportContextFor(base: {
+export function createTransportContext(base: {
   readonly engine: TransportContext["engine"];
   readonly identity: TransportContext["identity"];
   readonly grants: TransportContext["grants"];
@@ -68,6 +69,7 @@ export function transportContextFor(base: {
    * peer only what its verified grant covers. Absent, the mesh is ungranted and links carry all.
    */
   readonly issuer?: PeerId;
+  readonly authority?: PeerId;
   /** The kinds whose content is sealed, which a link may carry to a peer that cannot read them. */
   readonly sealedKinds?: ReadonlySet<string>;
   /** The authority-visibility tables (D24), which no peer-to-peer link here carries. */
@@ -96,13 +98,27 @@ export function transportContextFor(base: {
     ...omitUndefined({ group: base.shaping?.group, handler: base.shaping?.admit }),
   });
   const sessions = createPeerSessions();
+  const revoked = (peer: PeerId, partition: PartitionKey) => {
+    const at = revokedAt(base.engine, partition, peer);
+    const issued = base.grants.get(peer)?.issuedAt;
+    return at !== undefined && (!issued || issued.epochMilliseconds <= at.epochMilliseconds);
+  };
   const context = {
     engine: base.engine,
     identity: base.identity,
     grants: base.grants,
     routes,
     sessions,
-    crypto: base.keys.crypto(),
+    requiresSealedEvents: !!base.sealedKinds?.size,
+    crypto: {
+      ...base.keys.crypto(),
+      requiresSeal: (partition: PartitionKey) => !!base.sealedKinds?.has(partitionKind(partition)),
+      canSend: (partition: PartitionKey) =>
+        !base.sealedKinds?.has(partitionKind(partition)) ||
+        (base.keys.currentKey(partition) !== undefined &&
+          base.grants.get(base.identity.peerId)?.partitions.includes(partition) === true &&
+          !revoked(base.identity.peerId, partition)),
+    },
     admits: oneSeatPerPeer(
       // the ask's own rung wins: spreading it *under* a fixed `proven` — which is what this did —
       // silently promoted every cheap dial-rung question to the strict one, so the ladder had two
@@ -130,9 +146,11 @@ export function transportContextFor(base: {
     const sealedKinds = base.sealedKinds ?? new Set<string>();
     const readGate = createReadGate({
       grants: base.grants,
+      revoked,
+      ...omitUndefined({ authority: base.authority }),
       self: base.identity.peerId,
       issuer: base.issuer,
-      sealed: (partition) => sealedKinds.has(kindOf(partition)),
+      sealed: (partition) => sealedKinds.has(partitionKind(partition)),
     });
     Object.assign(context, { readGate });
   }

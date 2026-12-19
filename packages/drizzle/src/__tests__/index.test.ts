@@ -64,7 +64,7 @@ const causeTag = (thrown: Error | string): string => {
 const open = async (as?: Principal) => {
   const driver = bunSqliteDriver(":memory:");
   const stores = (await openStores(driver, { tables: [schema.tables.jobs] })).unwrap();
-  const validate = createValidator({ schema, grantFor: null });
+  const validate = createValidator({ schema, getGrant: null });
   const engine = (
     await openEngine({
       peerId: device.peerId,
@@ -163,7 +163,7 @@ describe("Drizzle over a mesh", () => {
     const rows = async (as: Principal) => {
       const { db, read } = meshDrizzle({
         engine: seeded.engine,
-        validate: createValidator({ schema, grantFor: null }),
+        validate: createValidator({ schema, getGrant: null }),
         driver: seeded.driver,
         schema,
         partition: ACME,
@@ -184,7 +184,7 @@ describe("Drizzle over a mesh", () => {
       .values({ id: "j1", title: "one", status: "open", rank: 1, assignee: "tech7" });
     const asTech = meshDrizzle({
       engine: seeded.engine,
-      validate: createValidator({ schema, grantFor: null }),
+      validate: createValidator({ schema, getGrant: null }),
       driver: seeded.driver,
       schema,
       partition: ACME,
@@ -238,7 +238,7 @@ describe("scopeReads — the caller's view without asking for it", () => {
   const acting = async (seeded: Awaited<ReturnType<typeof open>>, as: Principal) =>
     meshDrizzle({
       engine: seeded.engine,
-      validate: createValidator({ schema, grantFor: null }),
+      validate: createValidator({ schema, getGrant: null }),
       driver: seeded.driver,
       schema,
       partition: ACME,

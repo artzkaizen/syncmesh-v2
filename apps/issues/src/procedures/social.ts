@@ -1,4 +1,4 @@
-import { mutation, query } from "@syncmesh/orpc";
+import { mutation, query } from "@syncmesh/procedures";
 import { Temporal } from "@syncmesh/temporal";
 import { and, asc, count, eq } from "drizzle-orm";
 import * as z from "zod";
@@ -138,7 +138,7 @@ export const issueLabels = {
   /**
    * Every attachment in the workspace, in one read.
    *
-   * `issues.labelsOf` is the same fact for one issue and is what a detail view wants; a *list*
+   * `issues.labels` is the same fact for one issue and is what a detail view wants; a *list*
    * wants it for every row at once, and asking the per-issue read once per card would be a
    * hundred subscriptions to draw one screen of chips. The whole table is a few hundred rows of
    * three short columns — smaller than the issues it decorates — so the cheap thing and the

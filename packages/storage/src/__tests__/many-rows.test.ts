@@ -49,6 +49,14 @@ describe("insertRows", () => {
     expect(ran.reduce((n, { params }) => n + params.length, 0)).toBe(100_000);
   });
 
+  test("keeps under the limit a connection states for itself, as a Durable Object does", async () => {
+    const { driver, ran } = recording("sqlite");
+    const narrow = { ...driver, maxBinds: 100 };
+    await insertRows(narrow, "INSERT INTO t (k, v) VALUES (?, ?)", rows(70));
+    // 50 rows of two binds would fit; chunks stay powers of two, so 32 is the most
+    expect(ran.map(({ params }) => params.length / 2)).toEqual([32, 32, 4, 2]);
+  });
+
   test("runs nothing for no rows, and refuses a bind outside the tuple", async () => {
     const { driver, ran } = recording("sqlite");
     await insertRows(driver, "INSERT INTO t (k) VALUES (?)", []);

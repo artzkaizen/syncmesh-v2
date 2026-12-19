@@ -6,7 +6,7 @@ import type { RelayDial } from "../transport.js";
 
 import { challengeFrame, helloFrame } from "../frames.js";
 import { relayTransport } from "../transport.js";
-import { bodyOf, dialTo, openRoom, peer, tick, write } from "./fixtures.js";
+import { relayNoteBody, dialTo, openRoom, peer, tick, write } from "./fixtures.js";
 
 describe("relayTransport", () => {
   test("two peers converge through the room; a late joiner catches up in pages, then stays live", async () => {
@@ -27,11 +27,11 @@ describe("relayTransport", () => {
     await tb.start(b.context);
     await tb.whenReady();
     await tick(20);
-    expect(bodyOf(b, "n3")).toBe("three"); // paged catch-up, grants first
+    expect(relayNoteBody(b, "n3")).toBe("three"); // paged catch-up, grants first
 
     await write(b, "n4", "four"); // live: b authors, a folds through the room
     await tick(20);
-    expect(bodyOf(a, "n4")).toBe("four");
+    expect(relayNoteBody(a, "n4")).toBe("four");
     expect(room.offset()).toBe(4);
     // each side has heard, in the other's own words, what it holds — what `delivered` settles on
     expect(Number(a.engine.acks().get(b.identity.peerId)?.get(a.identity.peerId))).toBe(3);
@@ -65,8 +65,8 @@ describe("relayTransport", () => {
     await tb.start(b.context);
     await tb.whenReady();
     await tick(100);
-    expect(bodyOf(b, "n1")).toBe("v1");
-    expect(bodyOf(b, `n${LONG}`)).toBe(`v${LONG}`);
+    expect(relayNoteBody(b, "n1")).toBe("v1");
+    expect(relayNoteBody(b, `n${LONG}`)).toBe(`v${LONG}`);
     expect(Number(b.engine.coverage().synced.get(a.identity.peerId))).toBe(LONG);
     expect(joiner.dials()).toBe(1); // no overflow, no rejoin
 

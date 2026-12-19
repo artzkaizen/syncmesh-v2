@@ -113,7 +113,7 @@ const WORDS =
     " ",
   );
 
-export const teamPartitions = (count: number): readonly PartitionKey[] =>
+export const tenantPartitions = (count: number): readonly PartitionKey[] =>
   Array.from({ length: count }, (_, i) => parsePartitionKey(`workspace:team${i}`).unwrap());
 
 export const tenantAuthors = (): readonly PeerId[] =>
@@ -134,7 +134,7 @@ export interface Tenant {
 /** A tenant's generator. Every call continues the same log: sequence numbers, clock and ids. */
 export function tenant(options: { readonly partitions: number; readonly seed: number }): Tenant {
   const random = seeded(options.seed);
-  const partitions = teamPartitions(options.partitions);
+  const partitions = tenantPartitions(options.partitions);
   const authors = tenantAuthors();
   const seqs = authors.map(() => 0);
   // per table, per team: a row lives in the team its event was written in, and stays there

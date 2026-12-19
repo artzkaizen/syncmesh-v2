@@ -2,6 +2,8 @@ import type { Interest, Unsubscribe } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 import type { Transport } from "@syncmesh/transport";
 
+import type { NoticeRecovery } from "./recovery.js";
+
 import { RelayLink } from "./relay-link.js";
 
 /**
@@ -11,7 +13,7 @@ import { RelayLink } from "./relay-link.js";
 export interface RelayDial {
   readonly send: (frame: Uint8Array) => void;
   readonly onFrame: (cb: (frame: Uint8Array) => void) => Unsubscribe;
-  readonly onClose: (cb: () => void) => Unsubscribe;
+  readonly onClose: (cb: (reason?: string) => void) => Unsubscribe;
   readonly close: () => void;
   /**
    * Bytes `send` took that have not left yet — `WebSocket.bufferedAmount`. While it is above zero
@@ -22,6 +24,8 @@ export interface RelayDial {
 }
 
 export interface RelayTransportOptions {
+  /** Fetch a signed withdrawal outside the room on a policy close. Never retries data admission. */
+  readonly recovery?: NoticeRecovery;
   /**
    * The link's name, `"relay"` by default. `$recovery` raises a relay's `retention` issue under it
    * (gaps U30), so two relay transports on one mesh need different names: under the same one, the

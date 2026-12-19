@@ -2,7 +2,6 @@ import { openEngine } from "@syncmesh/engine";
 import {
   createHlcClock,
   parsePeerId,
-  readRow,
   type ColumnName,
   type Procedure,
   type RowKey,
@@ -54,7 +53,7 @@ describe("defaultStore", () => {
         stateStore: second.state,
       })
     ).unwrap();
-    expect(readRow(reopened.state(), NOTES, N1)?.get(BODY)).toBe("hello");
+    expect(reopened.row(NOTES, N1)?.get(BODY)).toBe("hello");
     expect((await second.state.isEmpty()).unwrap()).toBe(false);
     await second.close();
   });

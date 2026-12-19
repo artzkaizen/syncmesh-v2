@@ -21,6 +21,8 @@ import { build } from "vite";
 
 import type { Stepped } from "./room.js";
 
+import { MOST_BINDS } from "../../driver.js";
+
 /**
  * Real workerd under Miniflare for the crash suite: `room.ts` bundled once, a runtime per open
  * over one persist directory, so a killed runtime's successor opens the same object's SQLite.
@@ -153,6 +155,7 @@ export async function startRuntime(script: string, persist: string): Promise<Run
 export const roomDriver = (room: RoomStub, runtime: Runtime): SqliteDriver => ({
   dialect: "sqlite",
   log: "inline",
+  maxBinds: MOST_BINDS,
   run: (statement, params = []) => room.run(statement, params),
   all: (statement, params = []) => room.all(statement, params),
   close: () => runtime.dispose(),

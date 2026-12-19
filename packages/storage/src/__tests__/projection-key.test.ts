@@ -38,7 +38,7 @@ const write = (record: RowRecord): RowWrite =>
   ({ table: "page" as TableName, key: "p1" as RowKey, record }) as RowWrite;
 
 describe("projecting a row into the app's table", () => {
-  test("a patch that arrives before its insert keys the row by its key, so the insert fills the same row", async () => {
+  test("a patch that arrives before its insert leaves no second row beside the one the insert makes", async () => {
     const driver = await openPair();
     (await installCapture(driver, tables)).unwrap();
     const projection = tablesProjection(driver, tables);

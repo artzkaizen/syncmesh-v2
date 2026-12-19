@@ -1,4 +1,4 @@
-import type { Api } from "@syncmesh/orpc";
+import type { Api } from "@syncmesh/procedures";
 
 import { useEffect } from "react";
 

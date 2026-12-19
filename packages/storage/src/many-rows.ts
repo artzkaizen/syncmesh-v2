@@ -4,7 +4,8 @@ import type { SqlDialect, SqlDriver, SqlValue } from "./driver.js";
 
 /**
  * Rows per statement at most, and never more binds than this: under SQLite's 32,766 and
- * Postgres's 65,535 alike, whatever the row's width.
+ * Postgres's 65,535 alike, whatever the row's width. A connection that takes fewer says so
+ * (`SqlDriver.maxBinds`).
  */
 const MOST_ROWS = 512;
 const MOST_BINDS = 30_000;
@@ -83,7 +84,8 @@ export async function insertRows(
   if (rows.length === 0) return;
   const dialect = driver.dialect ?? "sqlite";
   const insert = template(sql, dialect);
-  const most = Math.max(1, Math.min(MOST_ROWS, Math.floor(MOST_BINDS / Math.max(1, insert.width))));
+  const binds = Math.min(MOST_BINDS, driver.maxBinds ?? MOST_BINDS);
+  const most = Math.max(1, Math.min(MOST_ROWS, Math.floor(binds / Math.max(1, insert.width))));
   let at = 0;
   while (at < rows.length) {
     let count = 1;

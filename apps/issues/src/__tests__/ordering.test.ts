@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import { WORKSPACE, WORKSPACE_ID } from "../domain.js";
 import { seedWorkspace } from "../seed.js";
-import { T0, accountOf, openDevice, settle, type Device } from "./fixtures.js";
+import { T0, peerAccount, openDevice, settle, type Device } from "./fixtures.js";
 
 /**
  * The question this app exists to answer: two people drag cards on two planes, and then the
@@ -42,7 +42,7 @@ describe("manual order across a partition (book ch. 2, D25)", () => {
       await ada.issues.move({
         workspaceId: WORKSPACE_ID,
         id: last,
-        actorId: accountOf("ada"),
+        actorId: peerAccount("ada"),
         previousId: null,
         nextId: before[0] ?? null,
       }).committed
@@ -54,7 +54,7 @@ describe("manual order across a partition (book ch. 2, D25)", () => {
       await bo.issues.move({
         workspaceId: WORKSPACE_ID,
         id: second,
-        actorId: accountOf("bo"),
+        actorId: peerAccount("bo"),
         previousId: before[0] ?? null,
         nextId: before[1] ?? null,
       }).committed
@@ -83,7 +83,7 @@ describe("manual order across a partition (book ch. 2, D25)", () => {
       await ada.issues.move({
         workspaceId: WORKSPACE_ID,
         id: card.id,
-        actorId: accountOf("ada"),
+        actorId: peerAccount("ada"),
         status: "started",
         previousId: null,
         nextId: null,

@@ -12,7 +12,7 @@ import {
 import type { BleRadio, Unsubscribe } from "./radio.js";
 import type { BleSighting } from "./sighting.js";
 
-import { advertisement, groupTag, hintOf } from "./advert.js";
+import { advertisement, groupTag, peerHint } from "./advert.js";
 import { carrying } from "./carrying.js";
 import { discovery } from "./dial.js";
 import { createRestart, stopRadio, watchPower } from "./lifecycle.js";
@@ -269,7 +269,7 @@ export function bleTransport(options: BleOptions): Transport {
       stopLiveness = alive.stop;
       const seen = discovery(options.ttlMs === undefined ? {} : { ttlMs: options.ttlMs });
       const judging = {
-        self: hintOf(ctx.identity.peerId),
+        self: peerHint(ctx.identity.peerId),
         serviceUuid,
         // our fleet's group tag, which `inFleet` holds an advertisement to
         ours: options.group === undefined ? undefined : groupTag(options.group),

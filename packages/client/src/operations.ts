@@ -57,7 +57,7 @@ export interface OperationsView {
    * exists (`transport/src/custody.ts`) and reaches nothing yet, so a row is a peer's word.
    * Enough to report; not yet enough to license an eviction — see D28.
    */
-  readonly receiptsOf: (
+  readonly receipts: (
     peer: PeerId,
     seq: SeqNum,
   ) => Promise<Result<readonly ReceiptRow[], StoreFailure>>;
@@ -71,7 +71,7 @@ export interface OperationsView {
    */
   readonly soleCustody: () => Promise<Result<readonly OperationRow[], StoreFailure>>;
   /** Who signed for the event, out of which store, and when. */
-  readonly vouchesOf: (
+  readonly vouches: (
     peer: PeerId,
     seq: SeqNum,
   ) => Promise<Result<readonly VouchRow[], StoreFailure>>;
@@ -199,6 +199,11 @@ export function openOperations(deps: {
       return written;
     },
   };
+  /** A ledger write that failed is evidence, not silence: said on the engine's log. */
+  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- a cause is whatever the store returned or threw
+  const unrecorded = (message: string, cause: unknown): void =>
+    engine.log.warn("mesh.custody.unrecorded", message, { cause });
+
   /** The commits recorded since the last fold, cleared as they are announced. */
   const announce = (): void => {
     if (unannounced === 0) return;
@@ -212,7 +217,7 @@ export function openOperations(deps: {
       if (through === undefined) continue;
       void store.acknowledge(holder, self, through, now().epochMilliseconds).then((written) => {
         // a failed receipt is evidence, not silence: the next acknowledgement retries it anyway
-        if (written.isErr()) console.warn(`receipt for ${holder} failed:`, written.error);
+        if (written.isErr()) unrecorded(`a receipt for ${holder} was not recorded`, written.error);
         else changed();
       });
     }
@@ -228,7 +233,7 @@ export function openOperations(deps: {
     // a write that throws is logged and does not stop the ones queued behind it
     custodyWrites = custodyWrites
       .then(write)
-      .catch((cause: unknown) => console.warn("custody ledger write failed:", cause));
+      .catch((cause: unknown) => unrecorded("a custody ledger write failed", cause));
   };
 
   /**
@@ -252,7 +257,8 @@ export function openOperations(deps: {
         .then((written) => {
           // evidence, not silence: a holder signs again only when its run moves or this device
           // sits down again (U38), so a lost row stays lost until then
-          if (written.isErr()) console.warn(`vouch for ${receipt.holder} failed:`, written.error);
+          if (written.isErr())
+            unrecorded(`a vouch from ${receipt.holder} was not recorded`, written.error);
           else changed();
         }),
     );
@@ -276,7 +282,7 @@ export function openOperations(deps: {
           // evidence, not silence: the refuser says it again once per seating while it is parked
           // (D32, U38), so a lost row comes back when this device next sits down
           if (written.isErr())
-            console.warn(`refusal from ${refusal.refuser} failed:`, written.error);
+            unrecorded(`a refusal from ${refusal.refuser} was not recorded`, written.error);
           else changed();
         }),
     );
@@ -291,7 +297,7 @@ export function openOperations(deps: {
     inOrder(() =>
       store.retireLineages(holder, incarnation, self, held.get(self)).then((written) => {
         // evidence, not silence: the holder's stale vouches keep counting until it next signs
-        if (written.isErr()) console.warn(`lineage of ${holder} not recorded:`, written.error);
+        if (written.isErr()) unrecorded(`the lineage of ${holder} was not recorded`, written.error);
         else changed();
       }),
     );
@@ -308,7 +314,7 @@ export function openOperations(deps: {
       void store
         .correct(parsed.value.peerId, parsed.value.seqNum, by, row.reason)
         .then((marked) => {
-          if (marked.isErr()) console.warn(`correction mark failed:`, marked.error);
+          if (marked.isErr()) unrecorded("a correction was not marked on its write", marked.error);
           else changed();
         });
     }
@@ -333,7 +339,12 @@ export function openOperations(deps: {
     listeners.add(listener);
     return () => void listeners.delete(listener);
   };
-  const openRef = operationRefs({ get: store.get, vouchesOf: store.vouchesOf, onChange });
+  const openRef = operationRefs({
+    get: store.get,
+    vouches: store.vouches,
+    onChange,
+    unread: (message, cause) => engine.log.warn("mesh.operation.unread", message, { cause }),
+  });
 
   return {
     store: recording,
@@ -345,8 +356,8 @@ export function openOperations(deps: {
       byEvent: (peer, seq) => store.byEvent(peer, seq),
       unsettled: () => store.unsettled(),
       soleCustody: () => store.soleCustody(),
-      receiptsOf: (peer, seq) => store.receiptsOf(peer, seq),
-      vouchesOf: (peer, seq) => store.vouchesOf(peer, seq),
+      receipts: (peer, seq) => store.receipts(peer, seq),
+      vouches: (peer, seq) => store.vouches(peer, seq),
       refusals: (peer, seq) => store.refusals(peer, seq),
       onChange,
     },

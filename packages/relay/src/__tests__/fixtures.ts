@@ -10,7 +10,6 @@ import {
 import {
   createHlcClock,
   parsePartitionKey,
-  readRow,
   type CellValue,
   type ColumnName,
   type PartitionKey,
@@ -75,7 +74,7 @@ interface MintOptions {
   readonly partitions?: readonly PartitionKey[];
 }
 
-export const mintFor = (
+export const createRelayGrant = (
   device: Identity,
   account: string,
   { now = T0, partitions = [ACME, GLOBEX] }: MintOptions = {},
@@ -113,14 +112,15 @@ export const peer = (
 ) => {
   const identity = createIdentity(seed(n)).unwrap();
   const grants = createGrantRegistry({ issuer: ISSUER.peerId, now: () => T0 });
-  if (granted) grants.register(mintFor(identity, account, omitUndefined({ partitions }))).unwrap();
+  if (granted)
+    grants.register(createRelayGrant(identity, account, omitUndefined({ partitions }))).unwrap();
   let ms = startMs;
   const clock = createHlcClock({ now: () => Temporal.Instant.fromEpochMilliseconds(ms++) });
   const options: EngineOptions = {
     peerId: identity.peerId,
     clock,
     store: createMemoryEventStore(),
-    validate: createValidator({ schema, grantFor: (p) => grants.grantFor(p) }),
+    validate: createValidator({ schema, getGrant: (p) => grants.get(p) }),
     ...omitUndefined({
       schemaVersion,
       stateStore: compacts ? createMemoryStateStore() : undefined,
@@ -166,11 +166,11 @@ export const remove = async (p: Peer, id: string, partition = ACME): Promise<Uin
   return signEvent(event, p.identity).wire;
 };
 
-export const bodyOf = (p: Peer, id: string): CellValue | undefined =>
-  readRow(p.engine.state(), NOTES, key(id))?.get(BODY);
+export const relayNoteBody = (p: Peer, id: string): CellValue | undefined =>
+  p.engine.row(NOTES, key(id))?.get(BODY);
 
 /** The relay-side stored entry for a signed wire. */
-export const entryOf = (wire: Uint8Array) => decodeAndVerify(wire).unwrap();
+export const decodeTestEntry = (wire: Uint8Array) => decodeAndVerify(wire).unwrap();
 
 /** `size` bytes all set to `fill`: distinct blobs whose sizes a test can add up by eye. */
 export const filled = (fill: number, size: number) => Uint8Array.from({ length: size }, () => fill);
@@ -323,7 +323,7 @@ export const signedJoin = (
   );
 
 /** The challenge a scripted socket was sent — the room's first frame, or a throw naming its absence. */
-export const challengeOf = (s: ReturnType<typeof fakeSocket>): Uint8Array => {
+export const relayChallenge = (s: ReturnType<typeof fakeSocket>): Uint8Array => {
   const challenge = s.ofKind("challenge")[0];
   if (challenge === undefined) throw new Error("the room sent no challenge");
   return challenge.nonce;

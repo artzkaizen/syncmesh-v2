@@ -1,4 +1,4 @@
-import { parsePartitionKey, readRow } from "@syncmesh/kernel";
+import { parsePartitionKey } from "@syncmesh/kernel";
 import { local, partition, syncSchema, t } from "@syncmesh/schema";
 import { describe, expect, test } from "bun:test";
 
@@ -53,7 +53,7 @@ describe("snapshot", () => {
 
     const b = setup(PEER_B, 200);
     await b.engine.installSnapshot(snap);
-    expect(readRow(b.engine.state(), NOTES, N1)).toBeUndefined();
+    expect(b.engine.row(NOTES, N1)).toBeUndefined();
   });
 
   test("an interest narrows it, and the snapshot says which slice it is complete for", async () => {
@@ -92,7 +92,7 @@ describe("snapshot", () => {
     const b = setup(PEER_B, 200);
     await b.engine.installSnapshot(snap);
     expect(b.engine.coverage().scope).toBe(interestText(window));
-    expect(readRow(b.engine.state(), NOTES, key("n3"))).toBeUndefined();
+    expect(b.engine.row(NOTES, key("n3"))).toBeUndefined();
   });
 
   test("a window of no whole rows is no window: the whole slice travels (O13)", async () => {
@@ -111,7 +111,7 @@ describe("installSnapshot", () => {
     const b = setup(PEER_B, 200);
     const installed = (await b.engine.installSnapshot(a.engine.snapshot())).unwrap();
     expect(installed.rows).toBe(20);
-    expect(readRow(b.engine.state(), NOTES, key("n7"))?.get(TITLE)).toBe("title 7");
+    expect(b.engine.row(NOTES, key("n7"))?.get(TITLE)).toBe("title 7");
 
     // the coverage came with the rows, so b will not ask a for those twenty events again
     expect(Number(b.engine.coverage().synced.get(PEER_A))).toBe(20);
@@ -143,14 +143,14 @@ describe("installSnapshot", () => {
 
     const b = setup(PEER_B, 200);
     await b.engine.installSnapshot(stale);
-    expect(readRow(b.engine.state(), NOTES, N1)?.get(TITLE)).toBe("old");
+    expect(b.engine.row(NOTES, N1)?.get(TITLE)).toBe("old");
 
     // b learns of the delete, then the stale snapshot arrives again from a slower source
     (await remove(a, "n1")).unwrap();
     (await b.engine.receiveBatch((await a.engine.eventsSince(new Map())).unwrap())).unwrap();
-    expect(readRow(b.engine.state(), NOTES, N1)).toBeUndefined();
+    expect(b.engine.row(NOTES, N1)).toBeUndefined();
     await b.engine.installSnapshot(stale);
-    expect(readRow(b.engine.state(), NOTES, N1)).toBeUndefined(); // the delete is newer, and wins
+    expect(b.engine.row(NOTES, N1)).toBeUndefined(); // the delete is newer, and wins
   });
 
   test("installing twice is installing once, and an older snapshot never lowers coverage", async () => {
@@ -214,7 +214,7 @@ describe("a local table never travels in a snapshot (gaps U36)", () => {
   const DRAFTS = schema.tables.drafts.name;
 
   const drafting = async () => {
-    const a = setup(PEER_A, 100, { validate: createValidator({ schema, grantFor: null }) });
+    const a = setup(PEER_A, 100, { validate: createValidator({ schema, getGrant: null }) });
     const shared = row({ id: "n1", title: "shared" });
     (
       await a.engine.mutate(CREATE, (tx) => tx.insert(NOTES, key("n1"), shared), {
@@ -230,7 +230,7 @@ describe("a local table never travels in a snapshot (gaps U36)", () => {
         alone,
       )
     ).unwrap();
-    expect(readRow(a.engine.state(), DRAFTS, key("d1"))).toBeDefined();
+    expect(a.engine.row(DRAFTS, key("d1"))).toBeDefined();
     return a;
   };
 
@@ -247,8 +247,8 @@ describe("a local table never travels in a snapshot (gaps U36)", () => {
     const a = await drafting();
     const b = setup(PEER_B, 200);
     (await b.engine.installSnapshot(a.engine.snapshot())).unwrap();
-    expect(readRow(b.engine.state(), DRAFTS, key("d1"))).toBeUndefined();
-    expect(readRow(b.engine.state(), NOTES, key("n1"))).toBeDefined();
+    expect(b.engine.row(DRAFTS, key("d1"))).toBeUndefined();
+    expect(b.engine.row(NOTES, key("n1"))).toBeDefined();
   });
 
   test("a caller can still name which tables stay home", async () => {

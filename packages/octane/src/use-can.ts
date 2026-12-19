@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "octane";
 
 /**
- * A rehearsal descriptor — `api.products.create.can(input)`. `@syncmesh/orpc`'s `CanCall`
+ * A rehearsal descriptor — `api.products.create.can(input)`. `@syncmesh/procedures`'s `CanCall`
  * satisfies it structurally and is not imported, the same way `LiveCall` is not.
  */
 export interface CanCall {

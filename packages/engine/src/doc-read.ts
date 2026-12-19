@@ -25,10 +25,10 @@ export function readTail(
 ): Promise<Result<DocTail, StoreFailure>> {
   return Result.gen(async function* () {
     const lineage = docLineage(getRecord(bindings.getState(), doc.table, doc.key), doc.column);
-    const entries = yield* Result.await(docStore.entriesOf(doc));
+    const entries = yield* Result.await(docStore.readEntries(doc));
     const heads = yield* Result.await(docStore.heads());
     const head = heads.find((h) => docKey(h) === docKey(doc));
-    const held = yield* Result.await(docStore.snapshotOf(doc));
+    const held = yield* Result.await(docStore.readSnapshot(doc));
     // `adapter-missing` too: an entry folded before this engine had the adapter keeps that label
     const live = entries.filter((e) => e.lineage === lineage && inTail(e.state));
     const updates = yield* Result.await(readUpdates(events, bindings, live));
@@ -102,10 +102,10 @@ export function readLineageLog(
   lineage: LineageId | undefined,
 ): Promise<Result<LineageLog, StoreFailure>> {
   return Result.gen(async function* () {
-    const entries = (yield* Result.await(docStore.entriesOf(doc))).filter(
+    const entries = (yield* Result.await(docStore.readEntries(doc))).filter(
       (e) => e.lineage === lineage,
     );
-    const held = yield* Result.await(docStore.snapshotOf(doc));
+    const held = yield* Result.await(docStore.readSnapshot(doc));
     const snapshot = held !== undefined && held.lineage === lineage ? held : undefined;
     if (snapshot !== undefined) {
       const heads = yield* Result.await(docStore.heads());

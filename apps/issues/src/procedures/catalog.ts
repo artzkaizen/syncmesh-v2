@@ -1,4 +1,4 @@
-import { mutation, query } from "@syncmesh/orpc";
+import { mutation, query } from "@syncmesh/procedures";
 import { Temporal } from "@syncmesh/temporal";
 import { and, asc, count, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import * as z from "zod";

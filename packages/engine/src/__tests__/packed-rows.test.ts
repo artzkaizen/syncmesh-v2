@@ -2,7 +2,7 @@
 
 import type { ColumnName, RowKey, RowRecord, Stamp, State, TableName } from "@syncmesh/kernel";
 
-import { getRecord, hlcOf, mergeRecord, parsePeerId } from "@syncmesh/kernel";
+import { getRecord, createHlc, mergeRecord, parsePeerId } from "@syncmesh/kernel";
 import { encodeRecord } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
@@ -11,7 +11,7 @@ import { WARM_ROWS, packedTable } from "../packed-rows.js";
 const PEER = parsePeerId("aa".repeat(32)).unwrap();
 const NOTES = "notes" as TableName;
 
-const stamp = (ms: number): Stamp => ({ hlc: hlcOf(ms, 0), peer: PEER });
+const stamp = (ms: number): Stamp => ({ hlc: createHlc(ms, 0), peer: PEER });
 
 const record = (body: string, ms: number): RowRecord => ({
   cells: new Map([["body" as ColumnName, { value: body, stamp: stamp(ms) }]]),

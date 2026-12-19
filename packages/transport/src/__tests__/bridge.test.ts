@@ -11,7 +11,7 @@ import type { FrameLink } from "../link.js";
 import { bridgeFramedLink } from "../bridge.js";
 import { cursorsFrame, decodeFrame } from "../frame.js";
 import { loopbackPair } from "../link.js";
-import { ISSUER, T0, bodyOf, connect, mintFor, peer, write } from "./fixtures.js";
+import { ISSUER, T0, peerNoteBody, connect, createPeerGrant, peer, write } from "./fixtures.js";
 
 describe("the bridge over a loopback", () => {
   test("an event a peer says it already holds above its cursor is not sent again", async () => {
@@ -59,11 +59,11 @@ describe("the bridge over a loopback", () => {
     const { settle } = connect(alice, bob);
     await settle();
     expect(quarantined).toEqual([]);
-    expect(bodyOf(bob, "n1")).toBe("from-alice");
+    expect(peerNoteBody(bob, "n1")).toBe("from-alice");
 
     (await write(bob, "n2", "from-bob")).unwrap();
     await settle();
-    expect(bodyOf(alice, "n2")).toBe("from-bob");
+    expect(peerNoteBody(alice, "n2")).toBe("from-bob");
   });
 
   test("gap rule: a dropped middle frame is held out, never jumped; resync recovers it", async () => {
@@ -78,17 +78,17 @@ describe("the bridge over a loopback", () => {
     (await write(alice, "n2", "two")).unwrap();
     (await write(alice, "n3", "three")).unwrap();
     await settle();
-    expect(bodyOf(bob, "n1")).toBe("one");
-    expect(bodyOf(bob, "n2")).toBeUndefined(); // held out — a max cursor would have jumped it
-    expect(bodyOf(bob, "n3")).toBeUndefined();
+    expect(peerNoteBody(bob, "n1")).toBe("one");
+    expect(peerNoteBody(bob, "n2")).toBeUndefined(); // held out — a max cursor would have jumped it
+    expect(peerNoteBody(bob, "n3")).toBeUndefined();
     expect((await bob.engine.cursors()).unwrap().get(alice.identity.peerId)).toBe(
       (await alice.engine.eventsSince(new Map())).unwrap()[0]?.event.seqNum,
     );
 
     by.resync();
     await settle();
-    expect(bodyOf(bob, "n2")).toBe("two");
-    expect(bodyOf(bob, "n3")).toBe("three");
+    expect(peerNoteBody(bob, "n2")).toBe("two");
+    expect(peerNoteBody(bob, "n3")).toBe("three");
   });
 
   test("three peers: A's events and grant reach C through B, with A's original signature", async () => {
@@ -99,13 +99,13 @@ describe("the bridge over a loopback", () => {
 
     const ab = connect(alice, bob);
     await ab.settle();
-    expect(bodyOf(bob, "n1")).toBe("hello-carol");
+    expect(peerNoteBody(bob, "n1")).toBe("hello-carol");
 
     // B↔C only — A is out of range. B relays A's grant (registered during A↔B) and A's event.
     const bc = connect(bob, carol);
     await bc.settle();
-    expect(bodyOf(carol, "n1")).toBe("hello-carol");
-    expect(carol.grants.grantFor(alice.identity.peerId)).toBeDefined();
+    expect(peerNoteBody(carol, "n1")).toBe("hello-carol");
+    expect(carol.grants.get(alice.identity.peerId)).toBeDefined();
   });
 
   test("grant-request: an ungranted newcomer asks, the far side answers, writes light up", async () => {
@@ -131,7 +131,7 @@ describe("the bridge over a loopback", () => {
         if (r.invite !== undefined) Object.assign(seen, { invite: r.invite });
         requests.push(seen);
         // "M forwards to the issuer and carries the answer back" — registering emits the grant frame
-        member.grants.register(mintFor(newcomer.identity, "acct_n")).unwrap();
+        member.grants.register(createPeerGrant(newcomer.identity, "acct_n")).unwrap();
       },
     });
     const bn = bridgeFramedLink(b, {
@@ -146,7 +146,7 @@ describe("the bridge over a loopback", () => {
     // the grant it was asked for, and the grant frame comes back
     for (let round = 0; round < 3; round += 1) await control.flush();
     expect(requests).toEqual([{ peerId: String(newcomer.identity.peerId), invite: "inv-42" }]);
-    expect(newcomer.grants.grantFor(newcomer.identity.peerId)?.account).toBe("acct_n");
+    expect(newcomer.grants.get(newcomer.identity.peerId)?.account).toBe("acct_n");
   });
 
   test("send on a dead link is a loud error value, not silence", async () => {
@@ -163,7 +163,7 @@ describe("the bridge over a loopback", () => {
     control.setOnline(true);
     by.resync(); // the receiver re-requests — it is the side missing data
     await settle();
-    expect(bodyOf(bob, "n1")).toBe("lost");
+    expect(peerNoteBody(bob, "n1")).toBe("lost");
   });
 
   test("each side's schema version reaches the other's fleet reading, on cursors and on events (D31)", async () => {
@@ -181,7 +181,7 @@ describe("the bridge over a loopback", () => {
 
     (await write(alice, "n1", "one")).unwrap();
     await settle();
-    expect(bodyOf(bob, "n1")).toBe("one");
+    expect(peerNoteBody(bob, "n1")).toBe("one");
     // and the event carries its stamp through the wire, signed with the rest of the core
     expect(bob.engine.quarantine()).toEqual([]);
     expect<number | undefined>(bob.engine.oldestSchema().get(alice.identity.peerId)?.version).toBe(

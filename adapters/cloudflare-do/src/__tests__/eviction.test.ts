@@ -25,7 +25,7 @@ const ACME = parsePartitionKey("org:acme").unwrap();
 const tick = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms));
 const identity = (n: number) => createIdentity(seed(n)).unwrap();
 
-const mintFor = (device: ReturnType<typeof identity>) =>
+const createRoomGrant = (device: ReturnType<typeof identity>) =>
   issueGrant(ISSUER, {
     account: "acct_a",
     device: device.peerId,
@@ -69,7 +69,7 @@ describe("what an eviction may not lose", () => {
     collect(live);
     live.send(joinFrame([1], a.peerId, new Map()));
     await tick(60);
-    live.send(grantFrame(mintFor(a)));
+    live.send(grantFrame(createRoomGrant(a)));
     await tick(60);
     expect(await grantsPagedTo(object, 120)).toHaveLength(1);
 
@@ -176,7 +176,7 @@ describe("what an eviction may not lose on a sealed link (D36)", () => {
 
     // asleep again, now with the session in the attachment: a sealed grant opens after the wake
     object.evict();
-    a.send(grantFrame(mintFor(a.identity)));
+    a.send(grantFrame(createRoomGrant(a.identity)));
     await tick(60);
     expect(a.frames.filter((f) => f.kind === "error")).toHaveLength(0);
 

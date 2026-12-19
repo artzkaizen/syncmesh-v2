@@ -1,11 +1,12 @@
 import type {
   EngineError,
   EventStore,
+  Log,
   Narrowed,
   RetiredAuthority,
   StateStore,
 } from "@syncmesh/engine";
-import type { PeerId } from "@syncmesh/kernel";
+import type { PeerId, PartitionKey } from "@syncmesh/kernel";
 import type { ColumnsMap, PresenceMap, Schema } from "@syncmesh/schema";
 import type {
   BlobStore,
@@ -18,7 +19,7 @@ import type {
 } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
 import type { Transport, TransportContext } from "@syncmesh/transport";
-import type { Entropy, Identity, PartitionKeys } from "@syncmesh/wire";
+import type { Entropy, Identity, PartitionKeys, LocalProtection } from "@syncmesh/wire";
 
 import type { SessionProvider } from "./auth.js";
 import type { MeshDocuments } from "./documents.js";
@@ -29,7 +30,7 @@ import type { Knock, MeshShaping } from "./transports.js";
  *
  * Four groups, because there were always four decisions: where the data lives (`storage`), who is
  * trusted (`trust`), what the radios are (`transports`, `knocks`, `mesh`, `admission`), and who is
- * calling (`auth`). An app passes these to `createClient` from `@syncmesh/orpc`, which takes the
+ * calling (`auth`). An app passes these to `createClient` from `@syncmesh/procedures`, which takes the
  * same shape with `identity` optional and `procedures` beside it.
  *
  * **No tenant, workspace or shop appears here.** Scope is input, never construction (book ch. 3);
@@ -138,6 +139,17 @@ export interface MeshOptions<
    * open down with it. Keep it to reporting.
    */
   readonly onError?: (error: EngineError) => void;
+  /**
+   * Where everything this node reports goes (D51): what it used to print, its grants issued and
+   * revoked, each event it writes and folds, and every telemetry event at `debug`. Absent,
+   * `consoleLog`: warnings and errors on the console, and nothing below them.
+   */
+  readonly log?: Log;
+  /**
+   * The W3C `traceparent` of the work in progress, read when this node writes an event so the
+   * write's log entry links to it. `activeTraceparent` from `@syncmesh/otel` reads OpenTelemetry's.
+   */
+  readonly traceparent?: () => string | undefined;
   readonly now?: () => Temporal.Instant;
   /**
    * How far ahead of this device's clock a peer's stamp may run and still be folded (D34).
@@ -175,6 +187,8 @@ export interface Trust {
   readonly retired?: readonly RetiredAuthority[];
   /** The issuer's private half. Only the org's root of trust holds this; it unlocks `grants.issue`. */
   readonly issuerKey?: Identity;
+  /** Consult the host's withdrawal journal before automatic renewal or redistribution. */
+  readonly pendingRemoval?: (device: PeerId, partition: PartitionKey) => boolean;
   /**
    * The issuer's content keys for sealed partitions (D40), the other secret only the issuer holds.
    * Given, every grant `grants.issue` and `grants.renew` mint carries the keys for the sealed
@@ -219,7 +233,7 @@ export interface SqliteStorage {
    */
   readonly strict?: StrictCapture;
   /**
-   * Stores someone else opened — what `scopedStores().storeFor(scope)` hands back (D07).
+   * Stores someone else opened — what `scopedStores().open(scope)` hands back (D07).
    *
    * This is how a device runs **one mesh per top-level instance, over one database each**: an
    * org's log, state and tables live in a file that holds nothing of any other org, so leaving
@@ -244,6 +258,8 @@ export interface SqliteStorage {
    */
   readonly store?: EventStore;
   readonly stateStore?: StateStore;
+  /** Protect draft values using a host-provisioned local key. */
+  readonly draftProtection?: LocalProtection;
   /** Where fetched bytes are cached (D18); absent, an in-memory cache for the process. */
   readonly blobs?: BlobStore;
 }
@@ -285,6 +301,8 @@ export interface PostgresStorage {
    * `pg_restore` or a `COPY` into a synced table needs `--disable-triggers`.
    */
   readonly strict?: StrictCapture;
+  /** Protect draft values using a host-provisioned local key. */
+  readonly draftProtection?: LocalProtection;
   /** Where fetched bytes are cached (D18); absent, an in-memory cache for the process. */
   readonly blobs?: BlobStore;
 }
@@ -307,7 +325,7 @@ export const sqlite = (options: Omit<SqliteStorage, "dialect"> = {}): SqliteStor
  * Postgres on a connection you opened.
  *
  * @example
- * import { postgres } from "@syncmesh/orpc";
+ * import { postgres } from "@syncmesh/procedures";
  * import { postgresDriver } from "@syncmesh/postgres";
  *
  * const server = await createServer({

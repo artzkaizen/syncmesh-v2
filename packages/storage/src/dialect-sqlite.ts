@@ -76,7 +76,7 @@ const capture: CaptureSql = {
   selectLog: `SELECT tbl, key, op, old, new FROM ${CHANGES} ORDER BY seq`,
   clearLog: `DELETE FROM ${CHANGES}`,
   stampPartition: (table, pk, partitionColumn) =>
-    `UPDATE ${quote(table)} SET "${partitionColumn.replaceAll('"', '""')}" = ? WHERE ${quote(pk)} = ?`,
+    `UPDATE ${quote(table.name)} SET "${partitionColumn.replaceAll('"', '""')}" = ? WHERE ${quote(pk)} = ?`,
   selectDefaults: "SELECT name, dflt_value FROM pragma_table_info(?) WHERE dflt_value IS NOT NULL",
   defaultImage: (columns, defaults) =>
     `SELECT ${image(columns, "d")} FROM (SELECT ${columns

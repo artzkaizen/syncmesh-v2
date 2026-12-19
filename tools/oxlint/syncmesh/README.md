@@ -4,6 +4,19 @@ Repository-specific lint rules, written the same way as the vendored `anti-slop`
 (`defineRule` + `eslintCompatPlugin`) but kept in their own plugin so re-vendoring `anti-slop` from
 its skill cannot clobber them.
 
+## `syncmesh/no-of-for-suffix`
+
+The [naming guide](../../../.agents/skills/naming/SKILL.md) applies to all exported helpers,
+including fixtures, named re-exports and default functions. No names are exempt. The rule
+also checks callable members declared directly on exported interfaces and object type aliases,
+including nullable callbacks. It skips data fields such as `validFor` and `undoOf`.
+See the [API migration guide](../../../research/api-renames.md) for the replacement names.
+
+From `tools/oxlint/syncmesh/fixture`, run
+`../../../../node_modules/.bin/oxlint --config .oxlintrc.json naming.ts`.
+Expect nine diagnostics covering two helpers, three interface members, one object type method,
+a previously exempt name, an alias and a default function.
+
 ## `syncmesh/no-floating-result`
 
 Reports a `Result` whose value is thrown away — in an expression statement, in a non-final operand
@@ -57,27 +70,6 @@ Eleven is correct for `cases.ts`: ten "should report" statements, with the comma
 twice because both of its operands are discarded. `shadowing.ts` is the other half of the contract —
 a name the rule matches on is redeclared in a nested scope, so it forgets that name for the whole
 file and stays quiet rather than reporting the local one.
-
-## `syncmesh/no-of-for-suffix`
-
-Reports any name this code *declares* with a camelCase `Of`/`For` suffix — a `const`, `let`,
-function, parameter, destructured local or import alias, an interface or class member, and an
-object literal's key (an option key, a member of a returned object). Test files and fixtures are
-held to it like everything else, and there is no allowlist. A *reference* is never reported: the
-rule looks at where an identifier is declared, so `list.indexOf(x)` and `toBeInstanceOf` — names a
-library chose — pass. Types are out of its reach (`TablesOf<C>`), because they start uppercase.
-
-The fix is a rename, never a suppression: `.agents/skills/naming/SKILL.md` has the table.
-
-### Checking the rule
-
-`fixture/naming.ts` holds one declaration per position the rule covers, and the references and
-English endings it must leave alone:
-
-```
-cd tools/oxlint/syncmesh/fixture
-../../../../node_modules/.bin/oxlint --config .oxlintrc.json naming.ts   # 12 diagnostics
-```
 
 ## `syncmesh/no-server-import-in-app`
 

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use syncmesh_core::event::PeerId;
-use syncmesh_core::grant::{Grant, GrantError, read_grant_origin, verify_grant};
+use syncmesh_core::grant::{Grant, GrantError, parse_grant, read_grant_origin};
 use syncmesh_core::signed::Signed;
 
 /// What an engine holds about other peers' grants. Newest-issued wins, so a replay of an older
@@ -55,9 +55,11 @@ impl GrantRegistry {
             .map(|(newer, grant)| newer.then(|| grant.device.clone()))
     }
 
-    /// The grant held for the device after `wire` is offered, and whether `wire` became it.
-    fn hold(&mut self, wire: &[u8], now_ms: i64) -> Result<(bool, &Grant), GrantError> {
-        let signed = verify_grant(wire, &self.issuer, now_ms)?;
+    /// The grant held for the device after `wire` is offered, and whether `wire` became it. A
+    /// grant that has already ended is kept too: `get` reads it as absent, and `latest` is what a
+    /// write made before it ended is judged by. So the clock is not read here.
+    fn hold(&mut self, wire: &[u8], _now_ms: i64) -> Result<(bool, &Grant), GrantError> {
+        let signed = parse_grant(wire, &self.issuer)?;
         let device = signed.value.device.clone();
         match self.held.entry(device) {
             Entry::Occupied(mut current) => {
@@ -83,12 +85,18 @@ impl GrantRegistry {
 
     /// The device's grant, or `None` once it has expired — staleness, not a tombstone. Anything
     /// deciding what a device may do asks here.
-    pub fn grant_for(&self, device: &PeerId, now_ms: i64) -> Option<&Grant> {
+    pub fn get(&self, device: &PeerId, now_ms: i64) -> Option<&Grant> {
         self.live(device, now_ms).map(|signed| &signed.value)
     }
 
+    /// The newest grant held for the device, ended or not. What a write is judged by, against
+    /// the write's own time. Anything deciding what a device may do now asks `get`.
+    pub fn latest(&self, device: &PeerId) -> Option<&Grant> {
+        self.held.get(device).map(|signed| &signed.value)
+    }
+
     /// The exact bytes received for a live grant, for byte-identical re-forwarding.
-    pub fn wire_for(&self, device: &PeerId, now_ms: i64) -> Option<&[u8]> {
+    pub fn wire(&self, device: &PeerId, now_ms: i64) -> Option<&[u8]> {
         self.live(device, now_ms)
             .map(|signed| signed.wire.as_slice())
     }
@@ -237,7 +245,7 @@ mod tests {
         );
         assert_eq!(registry.all_wires(), vec![narrow.clone()]);
         assert_eq!(
-            registry.wire_for(device.peer_id(), NOW + 2_000),
+            registry.wire(device.peer_id(), NOW + 2_000),
             Some(narrow.as_slice())
         );
         assert_eq!(registry.all().len(), 1);
@@ -245,7 +253,7 @@ mod tests {
         assert!(registry.revoke(device.peer_id()));
         assert!(!registry.revoke(device.peer_id()), "already gone");
         assert!(registry.all().is_empty());
-        assert_eq!(registry.grant_for(device.peer_id(), NOW), None);
+        assert_eq!(registry.get(device.peer_id(), NOW), None);
     }
 
     #[test]
@@ -284,24 +292,25 @@ mod tests {
             )
             .unwrap();
         assert!(
-            registry.grant_for(device.peer_id(), NOW + HOUR).is_some(),
+            registry.get(device.peer_id(), NOW + HOUR).is_some(),
             "the last valid ms"
         );
-        assert_eq!(registry.grant_for(device.peer_id(), NOW + HOUR + 1), None);
-        assert_eq!(registry.wire_for(device.peer_id(), NOW + HOUR + 1), None);
-        assert!(
-            registry
-                .grant_for(other.peer_id(), NOW + HOUR + 1)
-                .is_some()
-        );
+        assert_eq!(registry.get(device.peer_id(), NOW + HOUR + 1), None);
+        assert_eq!(registry.wire(device.peer_id(), NOW + HOUR + 1), None);
+        assert!(registry.get(other.peer_id(), NOW + HOUR + 1).is_some());
         assert_eq!(registry.all().len(), 2, "expiry is not a tombstone");
         assert_eq!(registry.all_wires().len(), 2);
 
-        // registering a grant that is already expired is refused at the door
-        assert!(matches!(
-            registry.register(&mint(&issuer, &device, &[], NOW), NOW + 2 * HOUR),
-            Err(GrantError::Expired { .. })
-        ));
+        // a grant that has already ended is kept for the writes made under it, and is not live
+        let late = seed(103);
+        registry
+            .register(&mint(&issuer, &late, &["org:acme"], NOW), NOW + 2 * HOUR)
+            .unwrap();
+        assert_eq!(registry.get(late.peer_id(), NOW + 2 * HOUR), None);
+        assert_eq!(
+            registry.latest(late.peer_id()).map(|g| g.expires_at_ms),
+            Some(NOW + HOUR)
+        );
     }
 
     #[test]

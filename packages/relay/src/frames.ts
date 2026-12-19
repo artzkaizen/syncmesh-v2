@@ -4,6 +4,7 @@ import type { Frame } from "@syncmesh/transport";
 import type { CborValue } from "@syncmesh/wire";
 
 import { interestText } from "@syncmesh/engine";
+import { Result } from "@syncmesh/result";
 import { cursorPairs } from "@syncmesh/transport";
 import { encodeCbor, hexToBytes } from "@syncmesh/wire";
 
@@ -45,21 +46,33 @@ export const KIND = {
 /**
  * The protocol this build speaks; `join` offers, `hello` picks the highest in common.
  *
+ * **4** requires support for sealed event content and uses the same handshake as 3.
  * **3** — the socket runs the link handshake: both ends send a signed hello first, everything
  * after travels sealed, and the join names the key the hello proved (D36). **2** — the room
  * challenges first and the join proves the key it names (D33); the link's secrecy is `wss://`'s.
  * **1** — the bare join, believed on its word. Neither 1 nor 2 is offered by this build; a room
- * admits them only when its operator lists them, and a room lists 3 alone or not at all: it speaks
+ * admits them only when its operator lists them, and a room lists 3 or 4 alone: it speaks
  * a hello first or a challenge first, and a socket cannot be told both.
  */
 export const RELAY_PROTOCOL_VERSIONS: readonly number[] = [3];
 
 /** The version from which a relay socket is a sealed link (D36). */
 export const HANDSHAKE_VERSION = 3;
+/** Rooms carrying end-to-end sealed events require this version on both sides. */
+export const SEALED_EVENT_VERSION = 4;
+
+/** A sealed client never advertises compatibility with clear-event rooms. */
+export function clientVersions(requested: readonly number[] | undefined, sealed = false) {
+  if (!sealed && !requested?.includes(SEALED_EVENT_VERSION))
+    return Result.ok(requested ?? RELAY_PROTOCOL_VERSIONS);
+  if (requested && (requested.length !== 1 || requested[0] !== SEALED_EVENT_VERSION))
+    return Result.err(new RangeError("Sealed partitions require relay version 4"));
+  return Result.ok([SEALED_EVENT_VERSION]);
+}
 
 /** Whether a room or a client offering these versions opens every socket with the link handshake. */
 export const speaksHandshake = (versions: readonly number[]): boolean =>
-  versions.includes(HANDSHAKE_VERSION);
+  versions.includes(HANDSHAKE_VERSION) || versions.includes(SEALED_EVENT_VERSION);
 
 /** What a challenge is: this many bytes, fresh per socket, and nothing else. */
 export const CHALLENGE_BYTES = 32;

@@ -1,5 +1,5 @@
 import { deviceIdentity } from "@syncmesh/client";
-import { createClient, sqlite } from "@syncmesh/orpc";
+import { createClient, sqlite } from "@syncmesh/procedures";
 import { syncedTables } from "@syncmesh/schema";
 import { wasmSqliteDriver } from "@syncmesh/sqlite-wasm";
 import { schemaName } from "@syncmesh/storage";

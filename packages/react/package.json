@@ -27,7 +27,7 @@
     "@syncmesh/docs": "workspace:*",
     "@syncmesh/engine": "workspace:*",
     "@syncmesh/kernel": "workspace:*",
-    "@syncmesh/orpc": "workspace:*",
+    "@syncmesh/procedures": "workspace:*",
     "@syncmesh/schema": "workspace:*",
     "@syncmesh/sqlite-bun": "workspace:*",
     "@syncmesh/storage": "workspace:*",

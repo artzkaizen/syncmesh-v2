@@ -29,7 +29,7 @@ const WEIGHED = /\b(?:octet_)?length\s*\(\s*core\s*\)/giu;
 const CORE = /\bcore\b/iu;
 
 /** Why this statement will not be carried, or `undefined` when it will. */
-export function refusalFor(sql: string): string | undefined {
+export function sqlRefusal(sql: string): string | undefined {
   const statement = sql.trim().replace(/;\s*$/u, "");
   if (!READS.test(statement))
     return "this door carries one SELECT or PRAGMA and nothing else — writes go through the app's own handle, where they become signed events";
@@ -43,7 +43,7 @@ export function refusalFor(sql: string): string | undefined {
 export function createSqlDoor(query: NonNullable<Mesh["query"]>): DevtoolsSql {
   return {
     query: async (sql, params) => {
-      const refusal = refusalFor(sql);
+      const refusal = sqlRefusal(sql);
       if (refusal !== undefined) return Result.err(new QueryRefused({ sql, message: refusal }));
       return Result.tryPromise({
         try: () => query(sql, params),

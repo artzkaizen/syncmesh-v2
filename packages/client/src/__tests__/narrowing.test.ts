@@ -6,7 +6,7 @@ import { seed } from "@syncmesh/kernel/test-fixtures";
 import { relayTransport, startRelay, webSocketDial } from "@syncmesh/relay";
 import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
-import { hashOf, sqlBlobStore } from "@syncmesh/storage";
+import { blobHash, sqlBlobStore } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, type Identity } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
@@ -279,7 +279,7 @@ describe("blobs in a grant-gated room, at the app surface (D44)", () => {
       // the hash is known to bob — it leaked — and the room answers as if it held nothing
       const asked = await bob.mesh.blobs.fetch(secret, { timeoutMs: 2000 });
       expect(asked.isErr() && asked.error._tag).toBe("BlobNotFound");
-      expect(hashOf(payslip)).toBe(secret);
+      expect(blobHash(payslip)).toBe(secret);
 
       await Promise.all([authority.stop(), bob.mesh.stop()]);
     } finally {

@@ -1,6 +1,7 @@
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
 import type { SqlDialect } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
+import type { GrantRegistry } from "@syncmesh/wire";
 
 import { omitUndefined, panic } from "@syncmesh/result";
 
@@ -36,7 +37,11 @@ export function checkTrust(trust: Trust): void {
 /** The grouped options, read into what boot takes: the one place a group meets the engine's names. */
 export function bootSettings<C extends ColumnsMap, D extends SqlDialect, PC extends PresenceMap>(
   options: MeshOptions<C, D, PC>,
-  opened: Pick<BootOptions, "grantFor"> & { readonly now: () => Temporal.Instant },
+  opened: {
+    readonly now: () => Temporal.Instant;
+    /** The grants this mesh holds: `get` for what a device may do now, `latest` for what it wrote. */
+    readonly grants: Pick<GrantRegistry, "get" | "latest">;
+  },
 ): BootOptions {
   const { storage, trust = {} } = options;
   const { local, served } = splitStorage(storage);
@@ -45,7 +50,8 @@ export function bootSettings<C extends ColumnsMap, D extends SqlDialect, PC exte
     identity: options.identity,
     dataDir: local?.dir ?? ".syncmesh",
     now: opened.now,
-    grantFor: opened.grantFor,
+    getGrant: opened.grants.get,
+    latestGrant: opened.grants.latest,
     ...omitUndefined({
       issuer: trust.issuer,
       authority: trust.authority,
@@ -65,6 +71,8 @@ export function bootSettings<C extends ColumnsMap, D extends SqlDialect, PC exte
           : new Set(options.documents.adapters.map((adapter) => adapter.id)),
       clockDrift: options.clockDrift,
       onError: options.onError,
+      log: options.log,
+      traceparent: options.traceparent,
     }),
   };
 }

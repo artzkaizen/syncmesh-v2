@@ -25,12 +25,12 @@ import type { DevtoolsStorage } from "./persist.js";
  */
 export { PREFIX, STYLESHEET } from "./css.js";
 
-export const documentOf = (): Document | undefined =>
+export const browserDocument = (): Document | undefined =>
   // SAFETY: the DOM lib declares `document` as always present, which is false in every runtime
   // that is not a browser; a property read off globalThis is absent there instead of throwing.
   (globalThis as { document?: Document }).document;
 
-export const windowOf = (): Window | undefined =>
+export const browserWindow = (): Window | undefined =>
   // SAFETY: as above — the lib's global is a browser assumption, this read is not.
   (globalThis as { window?: Window }).window;
 
@@ -38,7 +38,7 @@ export const windowOf = (): Window | undefined =>
  * Absent in a worker and in a sandboxed iframe, and throwing on *access* in some privacy modes —
  * which is why the caller gets `undefined` and every use of it afterwards is a `Result`.
  */
-export const localStorageOf = (): DevtoolsStorage | undefined => {
+export const browserStorage = (): DevtoolsStorage | undefined => {
   // SAFETY: read through the three calls in DevtoolsStorage and nothing else; a browser's Storage
   // is a superset of that shape, and anywhere without one the caller takes the undefined branch.
   const held = (globalThis as { localStorage?: DevtoolsStorage }).localStorage;
@@ -58,7 +58,7 @@ export interface FramePump {
  * nothing at all rather than a zero, because "this runtime does not paint" and "this tab has
  * stopped painting" are different facts and only the second one is a finding.
  */
-export const framesOf = (): FramePump | undefined => {
+export const createFramePump = (): FramePump | undefined => {
   // SAFETY: both are declared by the DOM lib as always present, which is false off a browser; read
   // off globalThis they are absent instead of throwing, and bound so `this` survives the unpacking.
   const host = globalThis as {

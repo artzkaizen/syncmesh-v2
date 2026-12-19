@@ -18,7 +18,7 @@ import type { BaseCollectionConfig, SyncConfig } from "@tanstack/db";
 
 /**
  * The slice of a mesh query this adapter needs, under the key every adapter opens (book ch. 9);
- * `@syncmesh/orpc`'s `QueryCall` satisfies it.
+ * `@syncmesh/procedures`'s `QueryCall` satisfies it.
  */
 export interface MeshQuery<T> {
   readonly "~mesh": {

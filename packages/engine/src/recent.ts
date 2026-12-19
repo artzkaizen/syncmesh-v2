@@ -97,7 +97,7 @@ const tablesOf = (event: SyncEvent): readonly TableName[] | undefined =>
  * is taken by encoding one — the same bytes a SQL store writes into its `core` column on the way
  * in, so the number means the same thing wherever the log happens to live.
  */
-export const headerOf = (entry: StoredEvent): EventHeader => ({
+export const eventHeader = (entry: StoredEvent): EventHeader => ({
   id: entry.event.id,
   peer: entry.event.peerId,
   seq: entry.event.seqNum,
@@ -124,7 +124,7 @@ export function recentHeaders(
   return store.all().then((held) =>
     held.map((entries) =>
       entries
-        .map(headerOf)
+        .map(eventHeader)
         .filter((header) => before === undefined || compareHlc(header.hlc, before) < 0)
         .sort(byStampDescending)
         .slice(0, limit),

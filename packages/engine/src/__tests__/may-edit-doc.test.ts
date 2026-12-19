@@ -45,7 +45,7 @@ const roles = new Map<PeerId, string>([
   [PEER_A, "editor"],
   [PEER_B, "viewer"],
 ]);
-const grantFor = (device: PeerId): Grant | undefined => {
+const getGrant = (device: PeerId): Grant | undefined => {
   const role = roles.get(device);
   if (role === undefined) return undefined;
   return verifyGrant(
@@ -67,7 +67,7 @@ const peer = (peerId: PeerId) =>
     peerId,
     clock: fakeClock(NOW.epochMilliseconds),
     store: createMemoryEventStore(),
-    validate: createValidator({ schema, grantFor, authority: PEER_C, docs: DOCS }),
+    validate: createValidator({ schema, getGrant, authority: PEER_C, docs: DOCS }),
     docs: DOCS,
   });
 

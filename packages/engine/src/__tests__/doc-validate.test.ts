@@ -1,5 +1,5 @@
 import {
-  hlcOf,
+  createHlc,
   parseAdapterId,
   parseLineageId,
   parsePartitionKey,
@@ -84,7 +84,7 @@ const owner = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 170 + i))
 const NOW = Temporal.Instant.fromEpochMilliseconds(1_700_000_000_000);
 const W1 = parsePartitionKey("workspace:w1").unwrap();
 
-const grantFor = (device: PeerId, role: string): Grant =>
+const createTestGrant = (device: PeerId, role: string): Grant =>
   verifyGrant(
     issueGrant(issuer, {
       account: `acct_${role}`,
@@ -99,11 +99,11 @@ const grantFor = (device: PeerId, role: string): Grant =>
   ).unwrap();
 
 const grants = new Map([
-  [editor.peerId, grantFor(editor.peerId, "editor")],
-  [viewer.peerId, grantFor(viewer.peerId, "viewer")],
-  [owner.peerId, grantFor(owner.peerId, "owner")],
+  [editor.peerId, createTestGrant(editor.peerId, "editor")],
+  [viewer.peerId, createTestGrant(viewer.peerId, "viewer")],
+  [owner.peerId, createTestGrant(owner.peerId, "owner")],
 ]);
-const validator = createValidator({ schema, grantFor: (peer) => grants.get(peer), docs: DOCS });
+const validator = createValidator({ schema, getGrant: (peer) => grants.get(peer), docs: DOCS });
 
 const existing = row({ id: "n1", title: "t" });
 const HELD: StateLookup = { row: () => existing, partition: () => W1 };
@@ -185,12 +185,12 @@ describe("a doc change against the schema (RFC-0023 §10)", () => {
   });
 
   test("an anchor naming its own genesis, or stamped no earlier than it, is refused (gaps U21)", () => {
-    const at = { seqNum: seq(4), hlc: hlcOf(NOW.epochMilliseconds, 0) };
+    const at = { seqNum: seq(4), hlc: createHlc(NOW.epochMilliseconds, 0) };
     const derived = deriveLineage(editor.peerId, seq(4), 0);
     const parent = parseLineageId("0a".repeat(16)).unwrap();
     const anchor = (ms: number, lineage = parent) => ({
       lineage,
-      stamp: { hlc: hlcOf(ms, 0), peer: editor.peerId },
+      stamp: { hlc: createHlc(ms, 0), peer: editor.peerId },
     });
     const settling = (settles: DocChange["settles"]) =>
       doc({ genesis: true, lineage: derived, parent, ...(settles !== undefined && { settles }) });
@@ -212,9 +212,9 @@ describe("a doc change against the schema (RFC-0023 §10)", () => {
   test("an anchor on an edit is refused, as the codec refuses it (gaps U21)", () => {
     const anchor = {
       lineage: parseLineageId("0a".repeat(16)).unwrap(),
-      stamp: { hlc: hlcOf(NOW.epochMilliseconds - 1, 0), peer: editor.peerId },
+      stamp: { hlc: createHlc(NOW.epochMilliseconds - 1, 0), peer: editor.peerId },
     };
-    const at = { seqNum: seq(4), hlc: hlcOf(NOW.epochMilliseconds, 0) };
+    const at = { seqNum: seq(4), hlc: createHlc(NOW.epochMilliseconds, 0) };
     for (const when of [at, undefined])
       expect(verdict([doc({ settles: anchor })], when)).toEqual({
         tag: "DocChangeRefused",
@@ -296,14 +296,12 @@ describe("a doc change against the policy (RFC-0023 §11)", () => {
       validator.validate({ peerId: viewer.peerId, partition: W1, changes }, before);
     // the viewer may start a board and write its first content
     expect(probe([insert, doc(boards)], NONE).isOk()).toBe(true);
-    // but repeating the held row's values is no way to edit, or replace, its document
-    for (const [change, op] of [
-      [doc(boards), "update"],
-      [doc({ ...boards, genesis: true }), "replace"],
-    ] as const) {
+    // but repeating the held row's values is no way to edit, or replace, its document: the
+    // second insert of a held row is judged as the update it is, before any doc change is read
+    for (const change of [doc(boards), doc({ ...boards, genesis: true })]) {
       const r = probe([insert, change], HELD);
       expect(r.isErr() && r.error._tag).toBe("PolicyDenied");
-      expect(r.isErr() && "op" in r.error && r.error.op).toBe(op);
+      expect(r.isErr() && "op" in r.error && r.error.op).toBe("update");
     }
   });
 

@@ -61,7 +61,7 @@ const schema = syncSchema({
     },
   },
 });
-const validate = createValidator({ schema, grantFor: null, docs: DOCS });
+const validate = createValidator({ schema, getGrant: null, docs: DOCS });
 
 /** An engine of the mesh: the doc columns declared, the adapter held or not. */
 const node = (peer: PeerId, ms: number, adapter: boolean) =>

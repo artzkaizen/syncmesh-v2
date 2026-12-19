@@ -1,6 +1,6 @@
-import type { PeerId, RowKey, TableName } from "@syncmesh/kernel";
+import type { PeerId, TableName } from "@syncmesh/kernel";
 
-import { parseAccountId, parsePartitionKey, parsePeerId, readRow } from "@syncmesh/kernel";
+import { parseAccountId, parsePartitionKey, parsePeerId } from "@syncmesh/kernel";
 import { partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import {
@@ -71,7 +71,7 @@ const peer = (peerId: PeerId, forger = false) => {
     store: createMemoryEventStore(),
     merge: schema.merge,
   };
-  const validate = createValidator({ schema, grantFor: null, accounts: true });
+  const validate = createValidator({ schema, getGrant: null, accounts: true });
   return { engine: forger ? createEngine(base) : createEngine({ ...base, validate }) };
 };
 
@@ -106,7 +106,7 @@ const signedFor = (device: PeerId, partition = ACME, at = NOW) =>
 
 /** The state a validator would be handed for these rows — `records` is what resolves a link. */
 const lookupOf = (engine: Engine) => ({
-  row: (table: TableName, key: RowKey) => readRow(engine.state(), table, key),
+  row: engine.row,
   partition: () => undefined,
   // read live, not captured: a test that installs a second snapshot must see it
   records: (table: TableName) => engine.state().get(table),

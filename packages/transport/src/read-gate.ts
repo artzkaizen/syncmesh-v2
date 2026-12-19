@@ -2,7 +2,7 @@ import type { Interest } from "@syncmesh/engine";
 import type { PartitionKey, PeerId, SyncEvent } from "@syncmesh/kernel";
 import type { GrantRegistry } from "@syncmesh/wire";
 
-import { entitledInterest, interestText } from "@syncmesh/engine";
+import { entitledInterest, interestText, targetTime } from "@syncmesh/engine";
 
 /**
  * What a peer may be sent in a granted mesh (D40): the read half of a grant, asked by the sender
@@ -57,6 +57,9 @@ export interface ReadGate {
 export interface ReadGateOptions {
   readonly grants: GrantRegistry;
   readonly self: PeerId;
+  /** Pinned signer of the sole control event a withdrawn device may still receive. */
+  readonly authority?: PeerId;
+  readonly revoked?: (device: PeerId, partition: PartitionKey) => boolean;
   /** The issuer, which reads everything: the authority every grant traces back to. */
   readonly issuer?: PeerId;
   /** Whether a partition's content is sealed, and so may travel to a peer that cannot read it. */
@@ -66,7 +69,10 @@ export interface ReadGateOptions {
 export function createReadGate(options: ReadGateOptions): ReadGate {
   const { grants, self, issuer, sealed } = options;
   const granted = (peer: PeerId | undefined): readonly PartitionKey[] =>
-    (peer === undefined ? undefined : grants.grantFor(peer)?.partitions) ?? [];
+    peer === undefined
+      ? []
+      : (grants.get(peer)?.partitions.filter((partition) => !options.revoked?.(peer, partition)) ??
+        []);
   const scope = (peer: PeerId | undefined): string =>
     interestText(entitledInterest(undefined, granted(peer)));
   const whole = (peer: PeerId | undefined): boolean => peer !== undefined && peer === issuer;
@@ -75,6 +81,11 @@ export function createReadGate(options: ReadGateOptions): ReadGate {
       const partition = event.partition;
       if (partition === undefined || sealed?.(partition) === true) return false;
       if (peer === undefined || peer === issuer) return false;
+      if (
+        options.authority &&
+        targetTime(event, { authority: options.authority, device: peer, partition }) !== undefined
+      )
+        return false;
       return !granted(peer).includes(partition);
     },
     scope,

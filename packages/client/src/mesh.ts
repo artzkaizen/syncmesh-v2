@@ -1,5 +1,5 @@
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
-import type { BlobStore, SqlDialect, SqlValue, TxReceipt } from "@syncmesh/storage";
+import type { BlobStore, SqlDialect, TxReceipt } from "@syncmesh/storage";
 import type { SnapshotInstalled } from "@syncmesh/transport";
 
 import { createHub } from "@syncmesh/engine";
@@ -21,7 +21,6 @@ import { openMeshEngine } from "./boot.js";
 import { createPolicyQuestions } from "./can.js";
 import { createDelivered, createReceived } from "./delivered.js";
 import { createSnapshotDocs, openDocuments } from "./documents.js";
-import { createDrafts } from "./drafts.js";
 import { createFlush } from "./flush.js";
 import { openGrants, restoreGrants, type MeshGrants } from "./grants.js";
 import { openHandles, readableWith } from "./handles.js";
@@ -29,6 +28,7 @@ import { historyView } from "./history-view.js";
 import { createHandleTally, createInspect, meterHandles } from "./inspect.js";
 import { openInternal } from "./internal.js";
 import { joinIfEmpty } from "./join.js";
+import { openProtectedWorkspace, attachLocal } from "./local.js";
 import { createNarrowing, type watchNarrowing } from "./narrowing.js";
 import { wireOperations } from "./operations.js";
 import { createPeers } from "./peers.js";
@@ -42,9 +42,9 @@ import { createMeshSweep } from "./sweep.js";
 import { createSyncStates } from "./sync-state.js";
 import { createSynced } from "./synced.js";
 import { followTelemetry } from "./telemetry.js";
-import { keyRingFor, transportContextFor } from "./transport-context.js";
+import { createGrantKeyRing, createTransportContext } from "./transport-context.js";
 import { runTransports } from "./transports.js";
-import { createMeshVisibility, gatedFor } from "./visibility.js";
+import { createMeshVisibility, visibilitySettings } from "./visibility.js";
 
 export type { MeshOptions } from "./options.js";
 export type { Handle, OnOptions } from "./handles.js";
@@ -58,7 +58,7 @@ export type { TxReceipt };
  * and capture, and hands out Drizzle handles per instance and principal. Async because boot is
  * (D05): the clock must pass every stored stamp before a write is numbered.
  *
- * **Not the app's constructor** (D47). An app calls `createClient` from `@syncmesh/orpc`, which
+ * **Not the app's constructor** (D47). An app calls `createClient` from `@syncmesh/procedures`, which
  * opens a mesh with this and puts procedures on top; this is reached through
  * `@syncmesh/client/internal` by the layers under the app — that client, adapters that serve a
  * mesh, and the harnesses that test one — and takes the same grouped options minus `procedures`.
@@ -82,10 +82,10 @@ export async function createMesh<
   const registry = createGrantRegistry({ issuer: issuer ?? identity.peerId, now });
   const { grants, bind } = openGrants(registry, {
     now,
-    ...omitUndefined({ issuerKey, partitionKeys }),
+    ...omitUndefined({ issuerKey, partitionKeys, pendingRemoval: trust.pendingRemoval }),
   });
   // plain await, not Result.gen: a definition-time panic in `assemble` must reach the caller as itself
-  const booted = await openMeshEngine(bootSettings(options, { now, grantFor: grants.grantFor }));
+  const booted = await openMeshEngine(bootSettings(options, { now, grants }));
   if (booted.isErr()) return booted;
   // a grant registering from here on re-offers what its device wrote ahead of it (gaps U42)
   const regranted = bind(booted.value.engine);
@@ -98,7 +98,7 @@ export async function createMesh<
   );
   // after boot, because the grants live in the database boot opens; before any session, because
   // a peer that reconnects first would meet a device that had forgotten who everyone is
-  const remembered = await restoreGrants(registry, booted.value.driver, narrowing.idle);
+  const remembered = await restoreGrants(registry, booted.value, narrowing.idle);
   if (remembered.isErr()) return remembered;
   narrowing.closeAfter(remembered.value);
   // the grant writes queue behind purges (D45): closing the database under them would lose a
@@ -151,7 +151,7 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
   if (booted.operations !== undefined) Object.assign(wiredDeps, { store: booted.operations });
   const wired = wireOperations(wiredDeps);
   Object.assign(wired.extras, { sessionPrincipal: auth.principal });
-  const keys = keyRingFor(identity, grants);
+  const keys = createGrantKeyRing(identity, grants);
   Object.assign(wired.extras, { canRead: readableWith(schema, keys) });
   const on = meterHandles<D>(tally, openHandles<C, D, PC>(schema, booted, wired.extras));
   const flush = createFlush({ transports: () => links.list() });
@@ -161,24 +161,24 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
   const recovery = openRecovery(engine, { ...rescue, ...omitUndefined({ stores: swept.stores }) });
   const internal = openInternal({ engine, self: identity.peerId });
 
-  // the watermark behind the `syncOf` column: one update per acknowledgement, however many rows
+  // the watermark behind the `rowSyncState` column: one update per acknowledgement, however many rows
   // it settles. It answers nothing directly any more — the column is the read — but it is what
   // makes the column's answer move when a peer says it holds this device's writes
   const syncStates = createSyncStates(engine, identity.peerId, booted.rowSync);
 
   const shipped = { identity, ...trust };
-  const { accounts, accountOf, author } = openAccounts(shipped, { engine, grants, now });
+  const { accounts, peerAccount, author } = openAccounts(shipped, { engine, grants, now });
   const questions = createPolicyQuestions({ schema, engine, author });
 
-  const history = historyView({ schema, store: booted.store, accountOf });
+  const history = historyView({ schema, store: booted.store, peerAccount });
 
-  const presence = openPresence(identity, schema.presence, { now, accountOf }, (wire) =>
+  const presence = openPresence(identity, schema.presence, { now, peerAccount }, (wire) =>
     links.sendPresence(wire),
   );
   const blobs = openBlobs(tally, blobStore, () => links.withBlobs());
   const telemetry = followTelemetry(engine);
   const pageDocs = createSnapshotDocs(schema, options.documents);
-  const transportContext = transportContextFor({
+  const transportContext = createTransportContext({
     engine,
     identity,
     grants,
@@ -192,14 +192,14 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
     onSnapshot: (installed) => snapshots.emit(installed),
     servesAuthority: trust?.authority === identity.peerId,
     // the gated tables, which reach a device only through the authority's gate (D24)
-    ...gatedFor(schema, trust?.authority),
+    ...visibilitySettings(schema, trust?.authority),
     purge: narrowing.purge,
     // one record for every session, so a request count outlives the link it was made on (D46)
     rejoins: rescue.rejoins,
     keys,
     sealedKinds: schema.sealedKinds,
     // our own partitions, which is what the door's grant-derived default compares against
-    partitions: () => (grants.grantFor(identity.peerId)?.partitions ?? []).map(String),
+    partitions: () => (grants.get(identity.peerId)?.partitions ?? []).map(String),
     ...omitUndefined({
       shaping: options.mesh,
       onGrantRequest: options.admission,
@@ -210,6 +210,7 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
       snapshotDocs: pageDocs.snapshotDocs,
       // a granted mesh gates reads on every link (D40)
       issuer: trust?.issuer,
+      authority: trust?.authority,
     }),
   });
   const { routes } = transportContext;
@@ -231,12 +232,15 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
   });
   pageDocs.bind(docs?.documents, identity);
 
+  const closed = new AbortController();
   const surface: Mesh<D, PC> = {
     engine,
     grants,
     // the manifest itself, narrowed by the type: there is nothing to project and so nothing to
     // fall out of step with what the validator and the fold are reading
     schema,
+    workspace: (request) =>
+      openProtectedWorkspace(surface, options, booted, wired.extras, tally, closed.signal, request),
     on,
     history,
     // SAFETY: table names and keys are opaque strings in the kernel — the same laundering
@@ -286,6 +290,7 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
     },
     transports: transportsSurface(links),
     stop: async () => {
+      closed.abort();
       await docs?.stop(); // a paced burst goes, and a blob offer under way ends, before transports close
       swept.stop();
       wired.stop();
@@ -301,14 +306,6 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
   };
   if (wired.view !== undefined) Object.assign(surface, { operations: wired.view });
   if (docs !== undefined) Object.assign(surface, { docs: docs.documents });
-  // drafts and the read-only door both live on the app's own connection; a mesh over a bare
-  // event store keeps neither, and says so by leaving them absent
-  if (booted.driver !== undefined) {
-    const { driver } = booted;
-    Object.assign(surface, {
-      drafts: createDrafts(driver),
-      query: (sql: string, params?: readonly SqlValue[]) => driver.all(sql, params),
-    });
-  }
+  attachLocal(surface, booted.driver, options.storage?.draftProtection);
   return surface;
 }

@@ -8,7 +8,7 @@ import {
   groupFrom,
   groupTag,
   hintFrom,
-  hintOf,
+  peerHint,
 } from "../advert.js";
 import { shouldDial } from "../dial.js";
 
@@ -25,8 +25,10 @@ describe("what a device says before anyone has connected", () => {
 
   test("the same hint travels in both fields, because the platforms disagree about which survives", () => {
     const advert = advertisement(PEER_A, SERVICE);
-    expect(hintFrom({ localName: advert.localName }, SERVICE)).toBe(hintOf(PEER_A));
-    expect(hintFrom({ serviceDataBase64: advert.serviceDataBase64 }, SERVICE)).toBe(hintOf(PEER_A));
+    expect(hintFrom({ localName: advert.localName }, SERVICE)).toBe(peerHint(PEER_A));
+    expect(hintFrom({ serviceDataBase64: advert.serviceDataBase64 }, SERVICE)).toBe(
+      peerHint(PEER_A),
+    );
   });
 
   test("someone else's advertisement reads as nothing rather than as a peer", () => {
@@ -37,22 +39,22 @@ describe("what a device says before anyone has connected", () => {
   });
 
   test("different peers get different hints, and the dial rule holds on them", () => {
-    const a = hintOf(PEER_A);
-    const b = hintOf(PEER_B);
+    const a = peerHint(PEER_A);
+    const b = peerHint(PEER_B);
     expect(a).not.toBe(b);
     expect(shouldDial(a, b)).not.toBe(shouldDial(b, a));
   });
 
   test("a hint is a prefix of the id and nothing more — identity is the bridge's job", () => {
-    expect(String(PEER_A).startsWith(hintOf(PEER_A))).toBe(true);
-    expect(hintOf(PEER_A)).toHaveLength(HINT_CHARS);
+    expect(String(PEER_A).startsWith(peerHint(PEER_A))).toBe(true);
+    expect(peerHint(PEER_A)).toHaveLength(HINT_CHARS);
   });
 });
 
 describe("the group, in the four bytes the scan response has to spare", () => {
   test("a hint still reads back whole when a group follows it", () => {
     const advert = advertisement(PEER_A, SERVICE, "ward-3");
-    expect(hintFrom(advert, SERVICE)).toBe(hintOf(PEER_A));
+    expect(hintFrom(advert, SERVICE)).toBe(peerHint(PEER_A));
   });
 
   test("two fleets tag differently; the same fleet tags the same on every device", () => {

@@ -12,7 +12,7 @@ import { answeredFrom } from "./answered.js";
 export type LiveDiff<T> = Extract<LiveSnapshot<T>, { readonly answered: true }>["diff"];
 
 /**
- * The slice of a bound call these hooks need. `@syncmesh/orpc`'s `QueryCall` satisfies it
+ * The slice of a bound call these hooks need. `@syncmesh/procedures`'s `QueryCall` satisfies it
  * structurally and is not imported: the same reason `@syncmesh/ble` takes a `BleRadio` rather
  * than the module that supplies one — a test can drive this hook with three functions.
  *

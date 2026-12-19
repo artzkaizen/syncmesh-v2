@@ -1,5 +1,5 @@
-import { createServer, postgres, sqlite } from "@syncmesh/orpc";
 import { postgresDriver } from "@syncmesh/postgres";
+import { createServer, postgres, sqlite } from "@syncmesh/procedures";
 import { relayTransport, webSocketDial } from "@syncmesh/relay";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
@@ -79,7 +79,7 @@ const storage = async () => {
    * process. What it is for is the gap between the two other answers: a file is not Postgres and
    * proves nothing about this path, and standing up a server is more than anyone will do to try
    * a demo. (It is the test runner PGlite's filesystem cannot abide, not Bun — see the
-   * `dumpDataDir` note in `packages/orpc`'s postgres test.)
+   * `dumpDataDir` note in `packages/procedures`'s postgres test.)
    */
   if (DATABASE_URL.startsWith("pglite://")) {
     const dir = DATABASE_URL.slice("pglite://".length) || ".syncmesh/pg";

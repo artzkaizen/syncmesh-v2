@@ -62,11 +62,12 @@ export interface RelayConnection {
   /** The host's socket buffer drained: flush this connection's backlog in order. */
   readonly drain: () => void;
   /** The socket is gone; the host must call this exactly once. */
-  readonly closed: () => void;
+  readonly closed: (code?: number) => void;
 }
 
 /** How a host opens a connection it is picking back up rather than starting. */
 export interface ConnectionOptions {
+  readonly authorized?: () => boolean;
   /**
    * The challenge this socket already holds — a hibernating host waking a socket it challenged
    * before it slept. Given, no new one is sent, because the client is about to answer the old one.
@@ -78,6 +79,8 @@ export interface ConnectionOptions {
   readonly session?: LinkSession;
   /** The handshake completed on this socket: what a host must keep to open it again after a sleep. */
   readonly onSecured?: (session: LinkSession) => void;
+  /** This socket's label in the room's log, given by whoever watches it (D51). */
+  readonly label?: string;
 }
 
 /** A socket that seals what the room sends once the link has a key, and passes the hello before. */
@@ -146,11 +149,10 @@ function sitDown(
     room.toClients(cursorsFrame(peer, theirs), peer);
     return here.length;
   });
-  room.report({
-    type: "relay.join",
-    sizes: { cursors: theirs.size, presence: greeted },
-    duration,
-  });
+  room.report(
+    { type: "relay.join", sizes: { cursors: theirs.size, presence: greeted }, duration },
+    omitUndefined({ socket: conversation.socket, peer }),
+  );
 }
 
 /**
@@ -202,6 +204,7 @@ export function createConnection(
   const conversation: Conversation = {
     room,
     sender,
+    ...omitUndefined({ authorized: options.authorized, socket: options.label }),
     budget: createBudget(room.limits, room.now),
     refuse,
   };

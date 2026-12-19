@@ -25,7 +25,7 @@ export interface AdmissionFacts {
   /** What this device holds, per author. */
   readonly held: () => ReadonlyMap<PeerId, SeqNum>;
   /** The partitions a device's grant names, or `undefined` where it has no grant here. */
-  readonly partitionsOf: (device: PeerId) => readonly string[] | undefined;
+  readonly grantedPartitions: (device: PeerId) => readonly string[] | undefined;
   readonly self: PeerId;
 }
 
@@ -42,8 +42,8 @@ const behindBy = (facts: AdmissionFacts, peer: PeerId): number => {
 
 /** Partitions this peer's grant names that ours does too. A peer sharing none can tell us nothing. */
 const sharedWith = (facts: AdmissionFacts, peer: PeerId): number => {
-  const mine = facts.partitionsOf(facts.self);
-  const theirs = facts.partitionsOf(peer);
+  const mine = facts.grantedPartitions(facts.self);
+  const theirs = facts.grantedPartitions(peer);
   if (mine === undefined || theirs === undefined) return 0;
   const held = new Set(mine);
   return theirs.filter((partition) => held.has(partition)).length;
@@ -71,7 +71,7 @@ export const boundable = (transport: Transport): boolean =>
  * Quality is `0` for every peer, and honestly so: no transport reports RSSI or a throughput
  * average yet, and inventing one would make the tiebreak look considered when it is arbitrary.
  */
-export const neighboursOf = (
+export const neighbours = (
   facts: AdmissionFacts,
   reached: ReadonlySet<PeerId>,
 ): readonly Neighbour[] =>
@@ -89,7 +89,7 @@ export function enforceBudget(transport: Transport, facts: AdmissionFacts): read
   if (reached === undefined || budget === undefined || transport.drop === undefined) return [];
   if (reached.size <= budget) return [];
 
-  const keeping = new Set(admit(neighboursOf(facts, reached), { maxLinks: budget }));
+  const keeping = new Set(admit(neighbours(facts, reached), { maxLinks: budget }));
   const dropped = [...reached].filter((peer) => !keeping.has(peer));
   for (const peer of dropped) transport.drop(peer);
   return dropped;
@@ -119,7 +119,7 @@ export function enforceCeiling(
   if (links.length <= ceiling) return [];
 
   const worth = new Map(
-    neighboursOf(facts, new Set(links.map((link) => link.peer))).map((n) => [n.peer, n]),
+    neighbours(facts, new Set(links.map((link) => link.peer))).map((n) => [n.peer, n]),
   );
   const cheapestFirst = [...links].sort((x, y) => {
     const [a, b] = [worth.get(x.peer), worth.get(y.peer)];

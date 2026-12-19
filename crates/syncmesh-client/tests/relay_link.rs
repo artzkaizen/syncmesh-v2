@@ -1564,3 +1564,79 @@ fn a_retention_refusal_hands_over_what_the_room_lacks_before_hanging_up() {
         "{last:?}"
     );
 }
+
+#[test]
+fn v4_room_keeps_events_opaque_during_catch_up_and_live_delivery() {
+    use syncmesh_core::sealing::EventKeys;
+    let mut keys = EventKeys::default();
+    keys.insert(acme(), 1, [7; 32]).unwrap();
+    let mut net = Net::new(room_with(vec![4], 15_000));
+    let a = net.add_device(
+        RelayLink::new(identity(1), RelayOptions::default()).with_event_keys(keys.clone()),
+        engine(1),
+    );
+    let b = net.add_device(
+        RelayLink::new(identity(2), RelayOptions::default()).with_event_keys(keys.clone()),
+        engine(2),
+    );
+    net.write(a, "first", "offline", Some(acme()));
+    net.dial(a);
+    net.dial(b);
+    assert_eq!(
+        body_of(&net.devices[b].engine, "first").as_deref(),
+        Some("offline")
+    );
+    net.write(a, "second", "live", Some(acme()));
+    assert_eq!(
+        body_of(&net.devices[b].engine, "second").as_deref(),
+        Some("live")
+    );
+    let stored = net.room.store().all().unwrap();
+    assert_eq!(stored.len(), 2);
+    assert!(
+        stored
+            .iter()
+            .all(|e| e.event.sealed && e.event.changes.is_empty())
+    );
+    let legacy = net.add(3, RelayOptions::default());
+    net.dial(legacy);
+    assert!(net.devices[legacy].link.is_refused());
+    let no_key = net.add(
+        4,
+        RelayOptions {
+            versions: vec![3, 4],
+            ..Default::default()
+        },
+    );
+    net.dial(no_key);
+    assert!(net.devices[no_key].link.is_refused());
+    assert!(!net.devices[no_key].link.caught_up());
+    assert!(net.devices[no_key].engine.coverage().synced.is_empty());
+    #[cfg(feature = "sqlite")]
+    {
+        use syncmesh_client::{EventStore, sqlite::SqliteEventStore};
+        let mut log = SqliteEventStore::open_in_memory()
+            .unwrap()
+            .with_event_keys(keys);
+        log.append_batch(&stored).unwrap();
+        let recovered = log.all().unwrap();
+        assert_eq!(recovered[0].event.changes, vec![insert("first", "offline")]);
+        assert_eq!(recovered[0].envelope(), stored[0].envelope());
+    }
+}
+
+#[test]
+fn a_temporary_authority_outage_and_a_permanent_denial_have_different_redial_behavior() {
+    let mut link = RelayLink::new(identity(4), RelayOptions::default());
+    assert!(matches!(
+        link.on_closed_with_reason(0, "Workspace authority unavailable")
+            .as_slice(),
+        [Action::Redial { .. }]
+    ));
+    assert!(matches!(
+        link.on_closed_with_reason(1, "Workspace access ended")
+            .as_slice(),
+        [Action::Refused { .. }]
+    ));
+    assert!(link.is_refused());
+}

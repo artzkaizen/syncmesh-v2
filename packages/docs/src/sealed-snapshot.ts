@@ -3,7 +3,7 @@ import type { LineageId, PartitionKey } from "@syncmesh/kernel";
 import type { KeyRing } from "@syncmesh/wire";
 
 import { Result } from "@syncmesh/result";
-import { encodeCbor, epochOf, openPayload, sealPayload } from "@syncmesh/wire";
+import { encodeCbor, payloadEpoch, openPayload, sealPayload } from "@syncmesh/wire";
 
 import { CheckpointRefused, SnapshotUnsealable } from "./errors.js";
 
@@ -11,7 +11,7 @@ import { CheckpointRefused, SnapshotUnsealable } from "./errors.js";
  * The content keys a device holds for sealed partitions (D40): the newest epoch to seal under, any
  * epoch a payload names to open it. A mesh's key ring is one.
  */
-export type SealingKeys = Pick<KeyRing, "keyFor" | "keyAt" | "epochFor">;
+export type SealingKeys = Pick<KeyRing, "currentKey" | "keyAt" | "currentEpoch">;
 
 /**
  * The four bytes a sealed snapshot starts with, ahead of the sealed payload (`sm` `S` `1`): what
@@ -37,7 +37,7 @@ const snapshotAad = (address: DocAddress, lineage: LineageId | undefined) =>
 export function isSealedSnapshot(bytes: Uint8Array): boolean {
   if (bytes.length <= SEALED_SNAPSHOT.length) return false;
   if (!SEALED_SNAPSHOT.every((byte, i) => bytes[i] === byte)) return false;
-  return epochOf(bytes.subarray(SEALED_SNAPSHOT.length)) !== undefined;
+  return payloadEpoch(bytes.subarray(SEALED_SNAPSHOT.length)) !== undefined;
 }
 
 /**
@@ -52,8 +52,8 @@ export function sealSnapshot(
   lineage: LineageId | undefined,
   snapshot: Uint8Array,
 ): Result<Uint8Array, SnapshotUnsealable> {
-  const key = keys?.keyFor(partition);
-  const epoch = keys?.epochFor(partition);
+  const key = keys?.currentKey(partition);
+  const epoch = keys?.currentEpoch(partition);
   if (key === undefined || epoch === undefined)
     return Result.err(
       new SnapshotUnsealable({
@@ -83,7 +83,7 @@ export function openSnapshot(
       }),
     );
   const payload = sealed.subarray(SEALED_SNAPSHOT.length);
-  const epoch = epochOf(payload);
+  const epoch = payloadEpoch(payload);
   const key = epoch === undefined ? undefined : keys?.keyAt(partition, epoch);
   if (key === undefined)
     return Result.err(

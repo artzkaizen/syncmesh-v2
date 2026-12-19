@@ -57,7 +57,7 @@ function verified(room: RoomState, wire: Uint8Array): Grant | undefined {
 
 /** The grant this room holds for a device, verified, or `undefined` when it holds none that is. */
 export function entitlement(room: RoomState, device: PeerId): Grant | undefined {
-  const wire = room.grants.wireFor(device);
+  const wire = room.grants.wire(device);
   const grant = wire === undefined ? undefined : verified(room, wire);
   return grant?.device === device ? grant : undefined;
 }

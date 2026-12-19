@@ -9,7 +9,7 @@ import type { RelayDial } from "../transport.js";
 
 import { openRelayRoom } from "../room.js";
 import { relayTransport } from "../transport.js";
-import { ACME, GLOBEX, bodyOf, peer, tick, write } from "./fixtures.js";
+import { ACME, GLOBEX, relayNoteBody, peer, tick, write } from "./fixtures.js";
 
 /** An in-process dial to a live room: frames both ways, async delivery, a closable end. */
 const dialTo = (room: RelayRoom) => (): RelayDial => {
@@ -94,9 +94,9 @@ describe("a cursor that asked for less", () => {
     await tb.whenReady();
     await tick(30);
 
-    expect(bodyOf(joiner, "a1")).toBe("acme one");
-    expect(bodyOf(joiner, "a2")).toBe("acme two"); // the event after the hole
-    expect(bodyOf(joiner, "g1")).toBeUndefined(); // still filtered, as asked
+    expect(relayNoteBody(joiner, "a1")).toBe("acme one");
+    expect(relayNoteBody(joiner, "a2")).toBe("acme two"); // the event after the hole
+    expect(relayNoteBody(joiner, "g1")).toBeUndefined(); // still filtered, as asked
     const cursor = joiner.engine.coverage().synced.get(author.identity.peerId);
     expect(Number(cursor)).toBe(3);
 
@@ -138,7 +138,7 @@ describe("a cursor that asked for less", () => {
     await narrow.start(device.context);
     await narrow.whenReady();
     await tick(30);
-    expect(bodyOf(device, "g1")).toBeUndefined();
+    expect(relayNoteBody(device, "g1")).toBeUndefined();
     await narrow.stop();
 
     // the same device, same engine, now asking for everything — the cursor at 3 would silently
@@ -147,7 +147,7 @@ describe("a cursor that asked for less", () => {
     await wide.start(device.context);
     await wide.whenReady();
     await tick(30);
-    expect(bodyOf(device, "g1")).toBe("globex");
+    expect(relayNoteBody(device, "g1")).toBe("globex");
     expect(device.engine.coverage().scope).toBeUndefined();
     expect(Number(device.engine.coverage().synced.get(author.identity.peerId))).toBe(3);
 
@@ -162,16 +162,16 @@ describe("a cursor that asked for less", () => {
     // joined by state, the newest acme row only: its cursor stands at 3 for that window alone
     const windowed: Interest = { partitions: [ACME], window: { newest: 1 } };
     await device.engine.installSnapshot(author.engine.snapshot({ interest: windowed }));
-    expect(bodyOf(device, "a2")).toBe("acme two");
-    expect(bodyOf(device, "a1")).toBeUndefined();
+    expect(relayNoteBody(device, "a2")).toBe("acme two");
+    expect(relayNoteBody(device, "a1")).toBeUndefined();
 
     // the whole of acme now: the cursor at 3 claims nothing about a1, so the join asks from nothing
     const whole = relayTransport({ dial: dialTo(room), reconnectMs: 10, interest: ACME_ONLY });
     await whole.start(device.context);
     await whole.whenReady();
     await tick(30);
-    expect(bodyOf(device, "a1")).toBe("acme one");
-    expect(bodyOf(device, "g1")).toBeUndefined();
+    expect(relayNoteBody(device, "a1")).toBe("acme one");
+    expect(relayNoteBody(device, "g1")).toBeUndefined();
     expect(device.engine.coverage().scope).toBe(interestText(ACME_ONLY));
 
     await whole.stop();
@@ -189,7 +189,7 @@ describe("a cursor that asked for less", () => {
     await tick(30);
     // proven through what the client ended up holding rather than by reading frames: a coverage
     // applied before its pages landed would claim events this device had not folded
-    expect(bodyOf(joiner, "a2")).toBe("acme two");
+    expect(relayNoteBody(joiner, "a2")).toBe("acme two");
     expect(seen).toEqual([]);
 
     await tb.stop();

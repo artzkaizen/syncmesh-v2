@@ -18,7 +18,7 @@ import {
   SORTS,
   SORT_LABEL,
   countText,
-  countsFor,
+  statusCounts,
   moreIn,
   dropBetween,
   groupByStatus,
@@ -27,7 +27,7 @@ import {
   shownStatuses,
   sortIssues,
   taggedWith,
-  totalOf,
+  totalCount,
 } from "./view.js";
 
 /**
@@ -191,7 +191,7 @@ export function List(props: ListProps) {
   const counts = useMemo(
     // no page-length inference left: the badge is a GROUP BY with no LIMIT and the rows are a
     // window over the same filters, so `atLeast` survives only where there is no count read
-    () => countsFor(statuses, groups, tally.data, false),
+    () => statusCounts(statuses, groups, tally.data, false),
     [statuses, groups, tally.data],
   );
   const chips = useMemo(() => labelsByIssue(tags), [tags]);
@@ -229,7 +229,7 @@ export function List(props: ListProps) {
     <section
       style={{ display: "flex", flex: 1, flexDirection: "column", minWidth: 0, overflow: "hidden" }}
     >
-      <SortBar onSort={props.onSort} shown={totalOf(counts)} sort={sort} />
+      <SortBar onSort={props.onSort} shown={totalCount(counts)} sort={sort} />
       <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
         {/* the screen's own gate, inside the list: `answered` walks none → local → settled, and
             each step is a different sentence. An empty *local* answer is the first launch —

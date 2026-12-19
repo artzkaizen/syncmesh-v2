@@ -1,4 +1,4 @@
-import { createServer, sqlite } from "@syncmesh/orpc";
+import { createServer, sqlite } from "@syncmesh/procedures";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { mkdirSync } from "node:fs";
 

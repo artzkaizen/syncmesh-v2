@@ -154,9 +154,6 @@ const replayJournal = (driver: SqlDriver): Promise<Result<number, StoreFailure>>
         return driver.transaction === undefined ? replay() : driver.transaction(replay);
       }),
     );
-    console.warn(
-      `[syncmesh] the last write committed its rows but not its log entry before the process stopped; replayed ${statements.length} statements into the log`,
-    );
     return Result.ok(statements.length);
   });
 

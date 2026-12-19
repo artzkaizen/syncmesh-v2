@@ -1,4 +1,4 @@
-import { createClient, sqlite } from "@syncmesh/orpc";
+import { createClient, sqlite } from "@syncmesh/procedures";
 import { relayTransport, webSocketDial } from "@syncmesh/relay";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { mkdirSync } from "node:fs";

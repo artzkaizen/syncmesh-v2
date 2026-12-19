@@ -59,7 +59,7 @@ export async function runPolicyMesh(mesh: Mesh) {
   for (const spec of grants) registry.register(hexToBytes(grantWire(spec)).unwrap()).unwrap();
   const validate = createValidator({
     schema: policySchema,
-    grantFor: mesh.granted ? registry.grantFor : null,
+    getGrant: mesh.granted ? registry.latest : null,
     authority: AUTHORITY.peerId,
     now: () => NOW,
     maxDrift: Temporal.Duration.from({ minutes: 5 }),

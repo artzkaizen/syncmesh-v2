@@ -3,7 +3,7 @@ import type { AdapterId, DocColumns, Hlc, PeerId } from "@syncmesh/kernel";
 import type { Temporal } from "@syncmesh/temporal";
 import type { Identity } from "@syncmesh/wire";
 
-import { hlcOf } from "@syncmesh/kernel";
+import { createHlc } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
 import type { AnyAdapter, columnAdapter } from "./adapter.js";
@@ -85,7 +85,7 @@ export function createCheckpoints(deps: CheckpointDeps) {
           canOpen: (head) => deps.adapters.has(head.adapter),
           checkpoint,
           install,
-          at: () => hlcOf(now().epochMilliseconds, 0),
+          at: () => createHlc(now().epochMilliseconds, 0),
         },
         producer,
       ),

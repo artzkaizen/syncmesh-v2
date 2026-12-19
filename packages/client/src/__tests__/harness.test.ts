@@ -5,7 +5,7 @@ import * as harness from "../harness.js";
 import * as root from "../index.js";
 
 /**
- * D47: an app has one constructor, `createClient` from `@syncmesh/orpc`. This package's root is
+ * D47: an app has one constructor, `createClient` from `@syncmesh/procedures`. This package's root is
  * public surface, so it carries no constructor of its own; `createMesh` lives at the subpath the
  * layers under an app import.
  */

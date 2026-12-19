@@ -2,14 +2,14 @@ import type { TelemetryEvent } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 
 import { createMemoryEventStore } from "@syncmesh/engine";
-import { hashOf, memoryBlobStore } from "@syncmesh/storage";
+import { blobHash, memoryBlobStore } from "@syncmesh/storage";
 import { eventFrame } from "@syncmesh/transport";
 import { describe, expect, test } from "bun:test";
 
 import type { RelayTelemetry } from "../telemetry.js";
 
 import { blobGetFrame, blobPutFrame, joinFrame } from "../frames.js";
-import { entryOf, fakeSocket, scriptedRoom, peer, tick, write } from "./fixtures.js";
+import { decodeTestEntry, fakeSocket, scriptedRoom, peer, tick, write } from "./fixtures.js";
 
 const join = (peerId: PeerId) => joinFrame([1], peerId, new Map());
 
@@ -66,9 +66,9 @@ describe("what the relay reports (D17)", () => {
     // SAFETY: the two writes above
     const [w1, w2] = wires as [Uint8Array, Uint8Array];
     const store = createMemoryEventStore();
-    await store.append(entryOf(w1));
+    await store.append(decodeTestEntry(w1));
     // the shape a rotation leaves: the event, and no signature anybody here can replace
-    await store.append({ event: entryOf(w2).event });
+    await store.append({ event: decodeTestEntry(w2).event });
 
     const { room, of } = await watched({ store });
     const s = fakeSocket();
@@ -123,9 +123,9 @@ describe("what the relay reports (D17)", () => {
     ca.receive(join(a.identity.peerId));
     await tick();
 
-    ca.receive(blobPutFrame(hashOf(bytes), bytes));
+    ca.receive(blobPutFrame(blobHash(bytes), bytes));
     await tick();
-    ca.receive(blobGetFrame(hashOf(bytes)));
+    ca.receive(blobGetFrame(blobHash(bytes)));
     ca.receive(blobGetFrame("b3:not-a-hash-anyone-holds"));
     await tick();
 
@@ -152,13 +152,13 @@ describe("no relay variant carries identity (D48)", () => {
     await tick();
     const wire = await write(a, "n1", "the body of the note");
     ca.receive(eventFrame(wire));
-    ca.receive(blobPutFrame(hashOf(bytes), bytes));
+    ca.receive(blobPutFrame(blobHash(bytes), bytes));
     await tick();
     // a second joiner catches up over the event the log now holds, then fetches the blob
     const cb = served.connect(fakeSocket().socket);
     cb.receive(join(b.identity.peerId));
     await tick();
-    cb.receive(blobGetFrame(hashOf(bytes)));
+    cb.receive(blobGetFrame(blobHash(bytes)));
     await tick();
     // and a retention pass, which reports the blob sweep
     await served.sweep();
@@ -186,7 +186,7 @@ describe("no relay variant carries identity (D48)", () => {
     for (const named of [
       a.identity.peerId,
       b.identity.peerId,
-      entryOf(wire).event.id,
+      decodeTestEntry(wire).event.id,
       room,
       "the body of the note",
     ])

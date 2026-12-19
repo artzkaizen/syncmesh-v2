@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { WORKSPACE, WORKSPACE_ID } from "../domain.js";
 import { seedWorkspace } from "../seed.js";
-import { T0, accountOf, openDevice } from "./fixtures.js";
+import { T0, peerAccount, openDevice } from "./fixtures.js";
 
 /**
  * Finding an issue by the thing a person has in front of them.
@@ -51,7 +51,7 @@ describe("searching for an issue", () => {
     // a title carrying the digits of another issue's number is the case a `LIKE` gets wrong
     await ada.issues.create({
       workspaceId: WORKSPACE_ID,
-      actorId: accountOf("ada"),
+      actorId: peerAccount("ada"),
       teamId,
       title: "Bump the timeout to 7 seconds",
     }).committed;

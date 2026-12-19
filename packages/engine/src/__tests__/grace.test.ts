@@ -1,7 +1,7 @@
 import type { PeerId } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
-import { parsePartitionKey, parsePeerId, readRow } from "@syncmesh/kernel";
+import { parsePartitionKey, parsePeerId } from "@syncmesh/kernel";
 import { role } from "@syncmesh/policy";
 import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
@@ -47,7 +47,7 @@ const LATE = 4 * MINUTE;
 /** When each device's grant was issued; a test renews by moving this forward. */
 const issued = new Map<PeerId, Temporal.Instant>();
 
-const grantFor = (device: PeerId): Grant =>
+const getGrant = (device: PeerId): Grant =>
   verifyGrant(
     issueGrant(ISSUER, {
       account: "acct_a",
@@ -68,7 +68,7 @@ const grantFor = (device: PeerId): Grant =>
 const peerAt = (peerId: PeerId, clocked = true) => {
   let ms = NOW.epochMilliseconds;
   const clock = fakeClock(ms);
-  const options = { schema, grantFor, authority: PEER_B } satisfies ValidatorOptions;
+  const options = { schema, getGrant, authority: PEER_B } satisfies ValidatorOptions;
   if (clocked) Object.assign(options, { now: () => Temporal.Instant.fromEpochMilliseconds(ms) });
   const engine = createEngine({
     peerId,
@@ -127,7 +127,7 @@ describe("a partition's grace window", () => {
 
     const refused = await writeNote(device, "n1");
     expect(tag(refused)).toBe("GrantStale");
-    expect(readRow(device.engine.state(), NOTES, key("n1"))).toBeUndefined();
+    expect(device.engine.row(NOTES, key("n1"))).toBeUndefined();
   });
 
   test("it binds one instance and not the device: elsewhere the same grant still writes", async () => {
@@ -147,7 +147,7 @@ describe("a partition's grace window", () => {
     // the device reaches the authority and is re-issued; nothing else about it changed
     issued.set(PEER_A, NOW.add({ minutes: 4 }));
     expect(tag(await writeNote(device, "n2"))).toBe("ok");
-    expect(readRow(device.engine.state(), NOTES, key("n2"))).toBeDefined();
+    expect(device.engine.row(NOTES, key("n2"))).toBeDefined();
   });
 
   test("a validator with no clock skips it, so nothing that worked before starts failing", async () => {
@@ -165,7 +165,7 @@ describe("a partition's grace window", () => {
     third.at(LATE);
     const report = await sync(device, third);
     expect(report.quarantined).toBe(0);
-    expect(readRow(third.engine.state(), NOTES, key("n1"))).toBeDefined();
+    expect(third.engine.row(NOTES, key("n1"))).toBeDefined();
   });
 
   test("the authority is not locked out by the window it published", async () => {

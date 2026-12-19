@@ -59,7 +59,7 @@ export interface ForcedMedium {
  * switched off has said, and said no. A stand-in that stayed silent would leave the route scorer
  * treating it as up — `online.get(t) ?? true` — and put frames on a radio that cannot carry them.
  */
-export function standInFor(real: Transport, as: TransportCondition): Transport {
+export function createTransportStandIn(real: Transport, as: TransportCondition): Transport {
   return {
     name: real.name,
     start: () => Promise.resolve(),
@@ -123,7 +123,7 @@ export function createForcing(deps: ForcingDeps): Forcing {
         return Result.err(
           new NoSuchTransport({ transport: name, message: `no medium named ${name} is running` }),
         );
-      const standIn = standInFor(real, as);
+      const standIn = createTransportStandIn(real, as);
       held.set(name, { real, standIn, as });
       // the seat is taken over from whatever holds it: the real medium the first time, and the
       // previous stand-in when the condition of an already-held medium is being changed

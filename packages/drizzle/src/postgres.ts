@@ -2,6 +2,7 @@ import type { EmptyRelations } from "drizzle-orm";
 import type { PgDialect, PgTable, SubqueryWithSelection } from "drizzle-orm/pg-core";
 import type { PgRemoteQueryResultHKT, RemoteCallback } from "drizzle-orm/pg-proxy";
 
+import { databaseName } from "@syncmesh/schema";
 import { principalSettings } from "@syncmesh/storage";
 import { getTableName } from "drizzle-orm";
 import { PgAsyncTransaction } from "drizzle-orm/pg-core";
@@ -13,6 +14,7 @@ import { commitHub } from "./face.js";
 import { createLive } from "./live.js";
 import { createProxy } from "./proxy.js";
 import { readColumns, readPredicate, readScope } from "./read.js";
+import { readSource, selectiveFolds } from "./selective.js";
 import { tableIdentity } from "./tree.js";
 
 export type PostgresMeshDb = PgRemoteDatabase<EmptyRelations>;
@@ -64,7 +66,7 @@ class CapturingSession extends PgRemoteSession<EmptyRelations> {
 export function postgresFace(deps: FaceDeps) {
   const { engine, partition, actor, driver, writer, pgDialect } = deps;
   const hub = commitHub();
-  const proxyDeps = { driver, writer, onCommit: hub.emit };
+  const proxyDeps = { check: deps.check, driver, writer, onCommit: hub.emit };
   if (partition !== undefined) Object.assign(proxyDeps, { partition });
   if (actor !== undefined || partition !== undefined) {
     // the caller's principal and pin land as transaction-local settings: what RLS policies read.
@@ -114,7 +116,7 @@ export function postgresFace(deps: FaceDeps) {
     const selecting = columns === undefined ? db.select() : db.select(columns as never);
     const aliased = selecting.from(source).where(rule).as(getTableName(table));
     // SAFETY: the alias wraps exactly the table's columns — what `.as()` would have typed had `from` taken T
-    return aliased as Source<T>;
+    return readSource(aliased) as Source<T>;
   };
   return {
     db,
@@ -126,7 +128,11 @@ export function postgresFace(deps: FaceDeps) {
      */
     span: newSpan,
     read,
-    live: createLive(engine),
+    live: createLive(
+      engine,
+      deps.selective ? selectiveFolds(deps) : undefined,
+      new Map(deps.schema.entries.map(({ table }) => [table.name, databaseName(table)])),
+    ),
     onCommit: hub.onCommit,
     /** Runs a write under what the caller knows about it: its id, and the procedure it is. */
     under,

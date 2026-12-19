@@ -1,7 +1,7 @@
 import type { PeerId } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
-import { parsePartitionKey, parsePeerId, readRow } from "@syncmesh/kernel";
+import { parsePartitionKey, parsePeerId } from "@syncmesh/kernel";
 import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, verifyGrant } from "@syncmesh/wire";
@@ -39,7 +39,7 @@ const AFTER = 5_000;
 /** When each device's grant was issued; a test re-issues by moving this forward. */
 const issued = new Map<PeerId, Temporal.Instant>();
 
-const grantFor = (device: PeerId): Grant =>
+const getGrant = (device: PeerId): Grant =>
   verifyGrant(
     issueGrant(ISSUER, {
       account: "acct_a",
@@ -63,7 +63,7 @@ const peerAt = (peerId: PeerId, offset: number) => {
     merge: schema.merge,
     validate: createValidator({
       schema,
-      grantFor,
+      getGrant,
       authority: PEER_B, // B is the authority; A is an ordinary device
     }),
   });
@@ -127,8 +127,8 @@ describe("revoking a device", () => {
     // n1 stands and n2 does not: the verdict follows when each was written, not what this peer
     // happened to fold first — two peers holding both facts always reach the same answer
     expect(quarantined).toEqual(["GrantRevoked"]);
-    expect(readRow(third.engine.state(), NOTES, N1)).toBeDefined();
-    expect(readRow(third.engine.state(), NOTES, key("n2"))).toBeUndefined();
+    expect(third.engine.row(NOTES, N1)).toBeDefined();
+    expect(third.engine.row(NOTES, key("n2"))).toBeUndefined();
   });
 
   test("once it folds the revocation, the device refuses its own writes", async () => {
@@ -186,7 +186,7 @@ describe("revoking a device", () => {
     // the device is found; the issuer mints a fresh grant, and no second verb is needed
     issued.set(PEER_A, REVOKED_AT.add({ seconds: 1 }));
     expect(tag(await writeNote(device, "n2"))).toBe("ok");
-    expect(readRow(device.engine.state(), NOTES, key("n2"))).toBeDefined();
+    expect(device.engine.row(NOTES, key("n2"))).toBeDefined();
   });
 
   test("a revocation reads back with who, where, when and why", async () => {
@@ -242,6 +242,17 @@ describe("revoking a device", () => {
     ).unwrap();
 
     // revocation withdraws the power to write, and rewrites no history: N1 is still there
-    expect(readRow(authority.engine.state(), NOTES, N1)).toBeDefined();
+    expect(authority.engine.row(NOTES, N1)).toBeDefined();
   });
+});
+
+test("a delayed retry cannot roll back a later cutoff even with overlapping calls", async () => {
+  issued.clear();
+  const authority = peerAt(PEER_B, AFTER);
+  const revoke = (at: Temporal.Instant) =>
+    revokeDevice(authority.engine, { partition: ACME, device: PEER_A, reason: "lost", at });
+  const [later, earlier] = await Promise.all([revoke(REVOKED_AT), revoke(NOW)]);
+  expect(tag(later)).toBe("ok");
+  expect(tag(earlier)).toBe("EmptyMutation");
+  expect(revocations(authority.engine)[0]?.at).toEqual(REVOKED_AT);
 });

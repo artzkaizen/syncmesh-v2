@@ -35,7 +35,7 @@ const T0 = Temporal.Instant.fromEpochMilliseconds(1_700_000_000_000);
 // registry to take, so B's ladder finds no grant for A and parks A's write
 const LATER = T0.add({ hours: 2 });
 
-const grantFor = (device: Identity, account: string, now: Temporal.Instant) =>
+const createTestGrant = (device: Identity, account: string, now: Temporal.Instant) =>
   issueGrant(issuer, {
     account,
     device: device.peerId,
@@ -75,9 +75,9 @@ describe("the author's ledger over a relay (D32, U17)", () => {
     try {
       const a = await open(() => relay.url, deviceA, T0);
       const b = await open(() => relay.url, deviceB, LATER);
-      a.grants.register(grantFor(deviceA, "acct_a", T0)).unwrap();
-      a.grants.register(grantFor(deviceB, "acct_b", LATER)).unwrap();
-      b.grants.register(grantFor(deviceB, "acct_b", LATER)).unwrap();
+      a.grants.register(createTestGrant(deviceA, "acct_a", T0.subtract({ hours: 2 }))).unwrap();
+      a.grants.register(createTestGrant(deviceB, "acct_b", LATER)).unwrap();
+      b.grants.register(createTestGrant(deviceB, "acct_b", LATER)).unwrap();
       await Promise.all([a.ready(), b.ready()]);
 
       await a.on("org:acme").unwrap().db.insert(notes).values({ id: "n1", body: "hello" });
@@ -87,17 +87,17 @@ describe("the author's ledger over a relay (D32, U17)", () => {
       const refusedBy = async () =>
         (await ledger.refusals(deviceA.peerId, first)).unwrap().map((r) => r.refuser);
       expect(await until(async () => (await refusedBy()).length > 0)).toBe(true);
-      expect(b.recovery.list().map((issue) => issue.verdict)).toEqual(["NoGrant"]);
+      expect(b.recovery.list().map((issue) => issue.verdict)).toEqual(["GrantStale"]);
       expect((await ledger.byEvent(deviceA.peerId, first)).unwrap()?.refusals).toEqual([
-        { by: deviceB.peerId, reason: "refused", verdict: "NoGrant" },
+        { by: deviceB.peerId, reason: "refused", verdict: "GrantStale" },
       ]);
 
       // the grant renewed where B can see it: the parked write folds, and B's vouch, carried
       // through the relay like the refusal was, retires the refusal
-      b.grants.register(grantFor(deviceA, "acct_a", LATER)).unwrap();
+      b.grants.register(createTestGrant(deviceA, "acct_a", LATER)).unwrap();
       (await b.recovery.run()).unwrap();
       expect(await until(async () => (await refusedBy()).length === 0)).toBe(true);
-      const vouched = (await ledger.vouchesOf(deviceA.peerId, first)).unwrap();
+      const vouched = (await ledger.vouches(deviceA.peerId, first)).unwrap();
       expect(vouched.map((v) => v.holder)).toEqual([deviceB.peerId]);
 
       await a.stop();
@@ -121,7 +121,7 @@ describe("the relay room as a holder (D28, U38)", () => {
     });
     try {
       const a = await open(() => relay.url, deviceA, T0);
-      a.grants.register(grantFor(deviceA, "acct_a", T0)).unwrap();
+      a.grants.register(createTestGrant(deviceA, "acct_a", T0.subtract({ hours: 2 }))).unwrap();
       await a.ready();
       await a.on("org:acme").unwrap().db.insert(notes).values({ id: "n1", body: "hello" });
       const ledger = a.operations ?? panicNoLedger();
@@ -131,7 +131,7 @@ describe("the relay room as a holder (D28, U38)", () => {
       );
       // SAFETY: this device's first write, so its event is sequence 1 — a branded integer
       const first = 1 as SeqNum;
-      const vouched = (await ledger.vouchesOf(deviceA.peerId, first)).unwrap();
+      const vouched = (await ledger.vouches(deviceA.peerId, first)).unwrap();
       expect(vouched.map((v) => v.holder)).toEqual([relay.peerId]);
       await a.stop();
     } finally {
@@ -156,7 +156,7 @@ describe("a relay room that lost its log (D28 §2, U38)", () => {
     let relay = signing;
     try {
       const a = await open(() => url, deviceA, T0);
-      a.grants.register(grantFor(deviceA, "acct_a", T0)).unwrap();
+      a.grants.register(createTestGrant(deviceA, "acct_a", T0.subtract({ hours: 2 }))).unwrap();
       await a.ready();
       await a.on("org:acme").unwrap().db.insert(notes).values({ id: "n1", body: "hello" });
       const ledger = a.operations ?? panicNoLedger();
@@ -174,7 +174,7 @@ describe("a relay room that lost its log (D28 §2, U38)", () => {
       expect(await until(async () => (await sole()) === 1)).toBe(true);
       // SAFETY: this device's first write, so its event is sequence 1 — a branded integer
       const first = 1 as SeqNum;
-      expect((await ledger.vouchesOf(deviceA.peerId, first)).unwrap()).toEqual([]);
+      expect((await ledger.vouches(deviceA.peerId, first)).unwrap()).toEqual([]);
       await a.stop();
     } finally {
       await relay.stop();
@@ -199,7 +199,7 @@ describe("a relay room restored from a backup (D28 §2)", () => {
     let url = relay.url;
     try {
       const a = await open(() => url, deviceA, T0);
-      a.grants.register(grantFor(deviceA, "acct_a", T0)).unwrap();
+      a.grants.register(createTestGrant(deviceA, "acct_a", T0.subtract({ hours: 2 }))).unwrap();
       await a.ready();
       const db = a.on("org:acme").unwrap().db;
       await db.insert(notes).values({ id: "n1", body: "hello" });
@@ -223,12 +223,12 @@ describe("a relay room restored from a backup (D28 §2)", () => {
       expect(await until(async () => (await sole()) === 1)).toBe(true);
       // SAFETY: this device's second write, so its event is sequence 2 — a branded integer
       const second = 2 as SeqNum;
-      expect((await ledger.vouchesOf(deviceA.peerId, second)).unwrap()).toEqual([]);
+      expect((await ledger.vouches(deviceA.peerId, second)).unwrap()).toEqual([]);
       // SAFETY: its first, sequence 1, which the restored log still holds
       const first = 1 as SeqNum;
-      expect((await ledger.vouchesOf(deviceA.peerId, first)).unwrap().map((v) => v.holder)).toEqual(
-        [relay.peerId],
-      );
+      expect((await ledger.vouches(deviceA.peerId, first)).unwrap().map((v) => v.holder)).toEqual([
+        relay.peerId,
+      ]);
       await a.stop();
     } finally {
       await relay.stop();

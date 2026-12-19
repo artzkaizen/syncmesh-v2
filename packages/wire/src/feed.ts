@@ -147,7 +147,7 @@ export function verifyChunk(chunk: FeedChunk, at: FeedHead): Result<FeedHead, Br
 }
 
 /** A head from its two stored halves, for a receiver that keeps chains across restarts. */
-export const feedHeadOf = (seq: number, hash: Uint8Array): Result<FeedHead, BrokenFeed> =>
+export const parseFeedHead = (seq: number, hash: Uint8Array): Result<FeedHead, BrokenFeed> =>
   parseSeqNum(seq)
     .map((parsed): FeedHead => ({ seq: parsed, hash }))
     .mapError((e) => new BrokenFeed({ peer: "", seq, message: e.message }));

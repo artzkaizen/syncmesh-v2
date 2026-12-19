@@ -3,6 +3,9 @@ import type { PartitionKey } from "@syncmesh/kernel";
 import type { Compiled, SqlDialect } from "@syncmesh/storage";
 import type { SQL } from "drizzle-orm";
 
+import { syncedRules, type Engine } from "@syncmesh/engine";
+import { partitionKind } from "@syncmesh/kernel";
+import { databaseName } from "@syncmesh/schema";
 import { compileField, compileRead } from "@syncmesh/storage";
 import { getColumns, sql, type Column, type Table } from "drizzle-orm";
 
@@ -31,6 +34,7 @@ export interface ReadSchema extends ValidatorSchema {
 }
 
 export interface ReadScope {
+  readonly check?: () => void;
   readonly schema: ReadSchema;
   readonly dialect: SqlDialect;
   readonly partition?: PartitionKey;
@@ -42,11 +46,26 @@ export const readScope = (
   dialect: SqlDialect,
   deps: {
     readonly schema: ReadSchema;
+    readonly check?: (() => void) | undefined;
+    readonly engine?: Engine;
     readonly partition?: PartitionKey;
     readonly actor?: Principal;
   },
 ): ReadScope => {
-  const scope: ReadScope = { schema: deps.schema, dialect };
+  const { engine, partition } = deps;
+  const schema =
+    !deps.check || !engine
+      ? deps.schema
+      : {
+          ...deps.schema,
+          kindRoles: deps.schema.kindRoles.bind(deps.schema),
+          entries: deps.schema.entries.map((entry) => {
+            const allow = syncedRules(entry.table.name, partition, engine.row);
+            return allow ? { ...entry, allow } : entry;
+          }),
+        };
+  const scope: ReadScope = { schema, dialect };
+  if (deps.check) Object.assign(scope, { check: deps.check });
   if (deps.partition !== undefined) Object.assign(scope, { partition: deps.partition });
   if (deps.actor !== undefined) Object.assign(scope, { actor: deps.actor });
   return scope;
@@ -55,11 +74,14 @@ export const readScope = (
 /** The `WHERE` a source carries: the actor's `read` rule and the pin, or nothing to filter. */
 export const readPredicate = (name: string, scope: ReadScope): SQL => {
   const { schema, dialect, partition, actor } = scope;
-  const entry = schema.entries.find((e) => String(e.table.name) === name);
+  const entry = schema.entries.find((e) => databaseName(e.table, dialect) === name);
+  scope.check?.();
+  if (scope.check && (!partition || !entry || entry.partition !== partitionKind(partition)))
+    throw new RangeError("Table outside workspace");
   const filters: SQL[] = [];
   if (actor !== undefined && entry !== undefined) {
-    // SAFETY: rolesFor is typed by the manifest's own kinds; this entry's partition is one of them
-    const roles = schema.rolesFor(entry.partition as never);
+    // SAFETY: kindRoles is typed by the manifest's own kinds; this entry's partition is one of them
+    const roles = schema.kindRoles(entry.partition as never);
     filters.push(fragment(compileRead(entry.table, roles, entry.allow, actor, { dialect })));
   }
   if (partition !== undefined) filters.push(sql`"_partition" = ${String(partition)}`);
@@ -86,11 +108,11 @@ export const readColumns = (
   scope: ReadScope,
 ): Readonly<Record<string, Column | SQL.Aliased>> | undefined => {
   const { schema, dialect, actor } = scope;
-  const entry = schema.entries.find((e) => String(e.table.name) === name);
+  const entry = schema.entries.find((e) => databaseName(e.table, dialect) === name);
   const fields = entry?.fields;
   if (actor === undefined || entry === undefined || fields === undefined) return undefined;
-  // SAFETY: rolesFor is typed by the manifest's own kinds; this entry's partition is one of them
-  const roles = schema.rolesFor(entry.partition as never);
+  // SAFETY: kindRoles is typed by the manifest's own kinds; this entry's partition is one of them
+  const roles = schema.kindRoles(entry.partition as never);
   /** The syncmesh column key a Drizzle column answers to, by its SQL name or its key. */
   const ruleOf = (jsKey: string, column: Column) =>
     Object.entries(fields).find(

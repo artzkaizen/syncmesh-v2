@@ -74,7 +74,7 @@ export {
   createStoreReader,
   createWritesReader,
   inspectFailures,
-  refusalFor,
+  sqlRefusal,
   watchMediums,
 } from "./source/index.js";
 

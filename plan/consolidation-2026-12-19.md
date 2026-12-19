@@ -10,10 +10,7 @@ Every uncommitted checkout of this repository was saved before anything was merg
 - `syncmesh-drizzle1`: `syncmesh-blocks`, `syncmesh-exact`, and the client's `schema` module.
 - `syncmesh-solid-docs`: engine, client, storage, transport, relay, orpc and browser fixes; `@syncmesh/solid` (on Solid 1.9), `@syncmesh/octane`, `@syncmesh/blocks`. Its `packages/loro` was dropped: it reused the name `@syncmesh/loro` for September's adapter, which `adapters/loro` replaces.
 - `api-surface-d26` and `t3code-8d5681ce`: everything listed under "Brought over" in their sections below.
-
-## Not merged yet
-
-- `t3/syncmesh-access-and-live-queries` (the "remove oRPC, host on the app's server" thread): 632 uncommitted paths, still a design in progress. Merge it once that thread commits. Its state today is `refs/backup/2026-12-19/t3-syncmesh-access-and--de897a32e85c363c`.
+- `wip/2026-12-19/access-and-live-queries` (`de9b6ef9`, the "remove oRPC, host on the app's server" thread), once it committed. Where the two sides had done one thing two ways its shape was kept: `@syncmesh/procedures` for `packages/orpc` (D50), the insert-over-a-held-row rule as D52 decided it (`refusedOperation`, in both runtimes) in place of `overwrite.ts`, its projection fix for an edit folded before its insert, and its `no-of-for-suffix` rule with no allowlist.
 
 ## Decisions after the per-file plan
 

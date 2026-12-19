@@ -89,7 +89,7 @@ export interface UpgraderDeps {
    * it, and a peer's presented grant is registered before the door is asked a second time. See
    * {@link PRESENTATION_WAIT}.
    */
-  readonly grants?: Pick<GrantRegistry, "register" | "wireFor">;
+  readonly grants?: Pick<GrantRegistry, "register" | "wire">;
   readonly onDropped?: (why: string) => void;
 }
 
@@ -207,7 +207,7 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
 
     /** Our own grant, first, so a door that has not heard of us can read it (see `PRESENTATION_WAIT`). */
     const present = (): void => {
-      const own = deps.grants?.wireFor(deps.identity.peerId);
+      const own = deps.grants?.wire(deps.identity.peerId);
       const secured = session;
       if (own === undefined || secured === undefined) return;
       const sent = Result.try({
@@ -258,12 +258,7 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
       // a peer whose grant this device holds was refused for what the grant says, not for
       // lacking one: only a stranger to the registry is waited on
       const grants = deps.grants;
-      if (
-        allowed === false &&
-        !closed &&
-        grants !== undefined &&
-        grants.wireFor(proven) === undefined
-      )
+      if (allowed === false && !closed && grants !== undefined && grants.wire(proven) === undefined)
         allowed = (await presentation()) && ((await deps.admits?.(ask)) ?? true);
       if (closed) return;
       // deny is retry-after-backoff and never a verdict: the next sighting asks again, and a

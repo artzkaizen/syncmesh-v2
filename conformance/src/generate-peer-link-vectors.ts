@@ -22,7 +22,7 @@ import { bridgeFramedLink, cursorsFrame, eventFrame, type FrameLink } from "@syn
 import { bytesToHex, createGrantRegistry, decodeAndVerify, hexToBytes } from "@syncmesh/wire";
 
 import { ACME, NOW, part } from "./policy/schema.js";
-import { A, B, HOLDER, JOINER, engineFor, history } from "./snapshot/holder.js";
+import { A, B, HOLDER, JOINER, createSnapshotEngine, history } from "./snapshot/holder.js";
 
 /** A link that keeps what the bridge sends, and hands it frames as the far side would. */
 const capture = () => {
@@ -62,7 +62,7 @@ const bridged = (engine: Engine, self: typeof HOLDER, peer: PeerId, interest?: I
 
 /** The holder: the snapshot vectors' history, folded. */
 async function holder(): Promise<Engine> {
-  const engine = engineFor(HOLDER.peerId);
+  const engine = createSnapshotEngine(HOLDER.peerId);
   const entries = history().map((hex) => decodeAndVerify(hexToBytes(hex).unwrap()).unwrap());
   (await engine.receiveBatch(entries)).unwrap();
   return engine;
@@ -110,7 +110,7 @@ async function answer(spec: AnswerCase) {
  */
 async function receive(description: string, order: readonly number[]) {
   const events = history();
-  const session = bridged(engineFor(JOINER.peerId), JOINER, HOLDER.peerId);
+  const session = bridged(createSnapshotEngine(JOINER.peerId), JOINER, HOLDER.peerId);
   const open = await session.settle();
   const steps = [];
   for (const index of order) {

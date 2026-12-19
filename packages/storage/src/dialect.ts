@@ -243,7 +243,7 @@ export interface CaptureSql {
     mode: (table: Table) => GuardMode,
   ) => readonly string[];
   /** Drops the strict guard from one table, whether or not it carries one. */
-  readonly unguardDdl: (table: TableName) => readonly string[];
+  readonly unguardDdl: (table: TableName, on?: string) => readonly string[];
   /** One row per table that carries a strict guard now: its name, in the first cell. */
   readonly guardedTables: string;
   /**
@@ -260,7 +260,7 @@ export interface CaptureSql {
   readonly selectLog: string;
   readonly clearLog: string;
   /** Stamps the partition (bind 1) onto the row with this key (bind 2), guard at rest. */
-  readonly stampPartition: (table: TableName, pk: ColumnName, partitionColumn: string) => string;
+  readonly stampPartition: (table: Table, pk: ColumnName, partitionColumn: string) => string;
   /** `name, expression` for each column of the table (bind 1) that declares a SQL `DEFAULT`, as the database stores the expression. */
   readonly selectDefaults: string;
   /**

@@ -115,7 +115,9 @@ export function watchNarrowing(deps: NarrowingDeps) {
   const purgeQuietly = async (scope: PurgeScope): Promise<void> => {
     const purged = await engine.purge(scope);
     if (purged.isErr()) {
-      console.warn("a narrowed entitlement could not be purged:", purged.error);
+      engine.log.warn("mesh.narrowing.failed", "a narrowed entitlement could not be purged", {
+        cause: purged.error,
+      });
       return;
     }
     await dropBlobs(deps, purged.value);
@@ -130,7 +132,10 @@ export function watchNarrowing(deps: NarrowingDeps) {
       catch: (cause) => cause,
     });
     // the hook is the app's; one that throws has still been told, and the purge goes ahead
-    if (told.isErr()) console.warn("onNarrowed threw; purging anyway:", told.error);
+    if (told.isErr())
+      engine.log.warn("mesh.narrowing.failed", "onNarrowed threw; purging anyway", {
+        cause: told.error,
+      });
     await purgeQuietly(scope);
   };
 

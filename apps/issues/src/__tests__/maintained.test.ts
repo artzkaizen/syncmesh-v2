@@ -6,7 +6,7 @@ import type { Device } from "./fixtures.js";
 
 import { WORKSPACE, WORKSPACE_ID } from "../domain.js";
 import { seedWorkspace } from "../seed.js";
-import { T0, accountOf, openDevice } from "./fixtures.js";
+import { T0, peerAccount, openDevice } from "./fixtures.js";
 
 /**
  * The tracker's own reads, checked against the thing that makes them cheap.
@@ -67,8 +67,8 @@ describe("the tracker's lists are maintained rather than re-read", () => {
     await ada.issues.assign({
       workspaceId: WORKSPACE_ID,
       id: moved,
-      actorId: accountOf("ada"),
-      assigneeId: accountOf("bo"),
+      actorId: peerAccount("ada"),
+      assigneeId: peerAccount("bo"),
     }).committed;
     await tick();
 
@@ -98,7 +98,7 @@ describe("the tracker's lists are maintained rather than re-read", () => {
     await ada.issues.move({
       workspaceId: WORKSPACE_ID,
       id: before[0]?.id ?? "",
-      actorId: accountOf("ada"),
+      actorId: peerAccount("ada"),
       previousId: before.at(-1)?.id ?? null,
     }).committed;
     await tick();
@@ -125,7 +125,7 @@ describe("the tracker's lists are maintained rather than re-read", () => {
     await ada.issues.setStatus({
       workspaceId: WORKSPACE_ID,
       id: open?.id ?? "",
-      actorId: accountOf("ada"),
+      actorId: peerAccount("ada"),
       status: "done",
     }).committed;
     await tick();

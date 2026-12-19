@@ -61,11 +61,11 @@ describe("bound combinators", () => {
     if (update === undefined) throw new Error("fixture");
     const grant = { account: "acct_a", role: "member", claims: {} };
     const row = new Map([[schema.tables.books.columnNames.createdBy, "acct_a"]]);
-    expect(evaluate(update, { grant, roles: schema.rolesFor("shelf"), row })).toBe(true);
+    expect(evaluate(update, { grant, roles: schema.kindRoles("shelf"), row })).toBe(true);
     expect(
       evaluate(update, {
         grant: { ...grant, account: "acct_b" },
-        roles: schema.rolesFor("shelf"),
+        roles: schema.kindRoles("shelf"),
         row,
       }),
     ).toBe(false);

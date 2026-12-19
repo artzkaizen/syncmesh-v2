@@ -146,7 +146,7 @@ export async function eventually(check: () => Promise<boolean> | boolean, label:
 
 const org = partition("org", { roles: ladder("system", "viewer") });
 
-export const schemaFor = (table: string) =>
+export const createReplicationSchema = (table: string) =>
   syncSchema({
     tables: {
       [table]: {
@@ -177,7 +177,7 @@ const authorityGrant = verifyGrant(
   NOW,
 ).unwrap();
 
-export function authorityEngine(schema: ReturnType<typeof schemaFor>) {
+export function authorityEngine(schema: ReturnType<typeof createReplicationSchema>) {
   return createEngine({
     peerId: authority.peerId,
     clock: createHlcClock({ now: () => Temporal.Now.instant() }),
@@ -185,13 +185,16 @@ export function authorityEngine(schema: ReturnType<typeof schemaFor>) {
     merge: schema.merge,
     validate: createValidator({
       schema,
-      grantFor: (peer: PeerId) => (peer === authority.peerId ? authorityGrant : undefined),
+      getGrant: (peer: PeerId) => (peer === authority.peerId ? authorityGrant : undefined),
       authority: authority.peerId,
     }),
   });
 }
 
-export const mappingsFor = (table: string, schema: ReturnType<typeof schemaFor>) => {
+export const createReplicationMappings = (
+  table: string,
+  schema: ReturnType<typeof createReplicationSchema>,
+) => {
   const collection = schema.tables[table];
   if (collection === undefined) throw new Error(`no collection ${table}`);
   return {

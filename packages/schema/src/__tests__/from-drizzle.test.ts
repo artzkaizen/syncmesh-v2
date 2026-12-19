@@ -254,7 +254,7 @@ describe("drizzleTable — role() is typed against the referenced kind", () => {
     expect(called.entries[0]?.allow).toEqual(spread.entries[0]?.allow);
     expect(called.kinds).toEqual(["workspace"]);
     expect(called.merge.get(called.tables.books.name)?.size).toBe(1);
-    expect(called.rolesFor("workspace")).toBe(workspace.roles);
+    expect(called.kindRoles("workspace")).toBe(workspace.roles);
   });
 
   test("a role the kind does not have is a compile error", () => {
@@ -288,7 +288,7 @@ describe("drizzleTable — role() is typed against the referenced kind", () => {
       },
     });
     expect(schema.entries[0]?.allow?.read).toEqual({ kind: "role", role: "guest" });
-    expect(schema.rolesFor("embargo")).toBe(workspace.roles);
+    expect(schema.kindRoles("embargo")).toBe(workspace.roles);
     expect(schema.sealedKinds.has("embargo")).toBe(true);
   });
 

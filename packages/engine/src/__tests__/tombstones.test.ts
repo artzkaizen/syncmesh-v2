@@ -1,4 +1,4 @@
-import { getRecord, hlcOf, isVisible, readRow } from "@syncmesh/kernel";
+import { createHlc, getRecord, isVisible } from "@syncmesh/kernel";
 import { Temporal } from "@syncmesh/temporal";
 import { describe, expect, test } from "bun:test";
 
@@ -30,8 +30,7 @@ const insert = (engine: Engine, k: string, body: string) =>
 const remove = (engine: Engine, k: string) =>
   engine.mutate(CREATE, (tx) => tx.delete(NOTES, key(k)));
 const record = (engine: Engine, k: string) => getRecord(engine.state(), NOTES, key(k));
-const body = (engine: Engine, k: string) =>
-  readRow(engine.state(), NOTES, key(k))?.get(column("body"));
+const body = (engine: Engine, k: string) => engine.row(NOTES, key(k))?.get(column("body"));
 const digest = (engine: Engine) => tableDigests(engine.state()).get(NOTES);
 
 /** An authority and two devices, each linked to the authority, every state persisted. */
@@ -140,10 +139,10 @@ describe("tombstone collection — gaps O1", () => {
 describe("tombstoneFrontier", () => {
   test("is the oldest floor stamp over every author, and absent while any has none", () => {
     const stamps = new Map([
-      [PEER_A, hlcOf(500, 0)],
-      [PEER_B, hlcOf(300, 2)],
+      [PEER_A, createHlc(500, 0)],
+      [PEER_B, createHlc(300, 2)],
     ]);
-    expect(tombstoneFrontier([PEER_A, PEER_B], stamps)).toEqual(hlcOf(300, 2));
+    expect(tombstoneFrontier([PEER_A, PEER_B], stamps)).toEqual(createHlc(300, 2));
     expect(tombstoneFrontier([PEER_A, PEER_B, PEER_C], stamps)).toBeUndefined();
     expect(tombstoneFrontier([], stamps)).toBeUndefined();
   });

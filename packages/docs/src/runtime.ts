@@ -3,7 +3,7 @@ import type { AdapterId, DocColumns, EventId, PeerId, Procedure } from "@syncmes
 import type { DeriveFailed, Derivers } from "@syncmesh/schema";
 
 import { docKey } from "@syncmesh/engine";
-import { getRecord, kindOf } from "@syncmesh/kernel";
+import { getRecord, partitionKind } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
@@ -100,7 +100,7 @@ const sealedAt = (
   address: DocAddress,
 ) => {
   const partition = getRecord(engine.state(), address.table, address.key)?.partition;
-  return partition !== undefined && kinds?.has(kindOf(partition)) === true;
+  return partition !== undefined && kinds?.has(partitionKind(partition)) === true;
 };
 
 /**
@@ -190,9 +190,9 @@ export function createDocuments(options: DocumentsOptions) {
       return values;
     };
   };
-  const handles = createHandles({
+  const handleOptions = {
     derive: flushDerive,
-    onFlushFailed: (address) => rederive?.flushFailed(address),
+    onFlushFailed: (address: DocAddress) => rederive?.flushFailed(address),
     engine,
     docs,
     adapters,
@@ -201,7 +201,8 @@ export function createDocuments(options: DocumentsOptions) {
     nonce,
     ...(options.onError !== undefined && { onError: options.onError }),
     ...(blobs !== undefined && { blobs }),
-  });
+  };
+  const handles = createHandles(handleOptions);
   const writes = createWrites({
     engine,
     docs,
@@ -243,6 +244,23 @@ export function createDocuments(options: DocumentsOptions) {
   if (options.rederiveAtStart !== false) void rederive?.rederive();
 
   return {
+    /** Isolates paced edits so a different session cannot flush them after revocation. */
+    async isolated<D>(address: DocAddress, canFlush: () => boolean) {
+      const replica = createHandles({ ...handleOptions, derive, canFlush });
+      const opened = await replica.open<D>(address);
+      if (opened.isErr()) replica.stop();
+      return opened.map((handle) => ({
+        handle,
+        detach() {
+          try {
+            return replica.detach(address);
+          } finally {
+            replica.stop();
+          }
+        },
+        stop: replica.stop,
+      }));
+    },
     /** Opens a document column; two opens share one replica, and the last close lets it go. */
     open: <D>(address: DocAddress): Promise<Result<OpenDoc<D>, OpenError>> =>
       handles.open<D>(address),

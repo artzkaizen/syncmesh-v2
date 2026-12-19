@@ -7,7 +7,7 @@ import {
   applyChange,
   emptyState,
   getRecord,
-  hlcOf,
+  createHlc,
   docLineage,
   parseLineageId,
   type LineageId,
@@ -166,7 +166,7 @@ export const foldGeneses = (geneses: readonly HeldGenesis[]) =>
           ...(g.parent !== undefined && { parent: g.parent }),
           ...(g.settles !== undefined && { settles: g.settles }),
         },
-        { hlc: hlcOf(g.ms, g.logical), peer: g.peer },
+        { hlc: createHlc(g.ms, g.logical), peer: g.peer },
       ),
     emptyState(),
   );
@@ -186,7 +186,7 @@ export const lineageTreeVectors = (author: PeerId, producer: PeerId) =>
           ? undefined
           : {
               lineage: id16(anchor[0]),
-              stamp: { hlc: hlcOf(T0 + anchor[1], 0), peer: peer(anchor[2]) },
+              stamp: { hlc: createHlc(T0 + anchor[1], 0), peer: peer(anchor[2]) },
             },
     }));
     const record = getRecord(foldGeneses(held), NOTES, N1);

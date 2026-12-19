@@ -2,7 +2,7 @@ import type { Engine, Hub, Interest, StoredEvent } from "@syncmesh/engine";
 import type { EventCrypto, Identity } from "@syncmesh/wire";
 
 import { TaggedError, omitUndefined } from "@syncmesh/result";
-import { relayEnvelope, signEvent } from "@syncmesh/wire";
+import { relayEnvelope, outgoingEvent } from "@syncmesh/wire";
 
 import type { BridgeOptions } from "./bridge.js";
 import type { FrameClass } from "./frame-parts.js";
@@ -90,9 +90,9 @@ export function createOutbound(deps: OutboundDeps) {
    * This device signs its own events, encoding them once as it signs; another peer's is relayed
    * as the bytes it arrived as, which `relayEnvelope` is the one place that decides.
    */
-  const envelopeOf = (entry: StoredEvent): Uint8Array | undefined => {
+  const encodeEnvelope = (entry: StoredEvent): Uint8Array | undefined => {
     if (entry.event.peerId === identity.peerId)
-      return signEvent(entry.event, identity, deps.crypto).wire;
+      return outgoingEvent(entry.event, identity, deps.crypto);
     const wire = relayEnvelope(entry);
     if (wire === undefined) {
       errors.emit(
@@ -142,5 +142,5 @@ export function createOutbound(deps: OutboundDeps) {
       send(KIND.cursors, "cursors", frame);
     });
 
-  return { send, drain, envelopeOf, sendDigest, cursorsAfter };
+  return { send, drain, encodeEnvelope, sendDigest, cursorsAfter };
 }

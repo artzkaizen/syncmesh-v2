@@ -1,4 +1,3 @@
-import { readRow } from "@syncmesh/kernel";
 import { describe, expect, test } from "bun:test";
 
 import { createLink } from "../link.js";
@@ -34,7 +33,7 @@ const apart = async () => {
 };
 
 const cellOf = (engine: ReturnType<typeof setup>["engine"], name: string) =>
-  readRow(engine.state(), NOTES, N1)?.get(column(name));
+  engine.row(NOTES, N1)?.get(column(name));
 
 describe("a cell is atomic, whatever type it declares", () => {
   test("a JSON array loses one of two concurrent writes", async () => {

@@ -71,9 +71,7 @@
     {
       "description": "a session with an interest digests only the rows in its slice",
       "interest": {
-        "partitions": [
-          "org:acme"
-        ]
+        "partitions": ["org:acme"]
       },
       "open": [
         "84025820755c4cb9256ca7cdc4acfdc6cfeeda849017e5b9f9514e99191bd67e0b0d4276828258209c7aba247d4b9a8b79b56eab182574e5f8cd9540289a1f895a069e005b58b3ca03825820d785b49583ee736c66cf55dc87474f4f337c971bfc3d69cba1e21e67763653af0380"
@@ -87,9 +85,7 @@
   "receives": [
     {
       "description": "a run in order folds one event at a time, each announced",
-      "open": [
-        "840258201ef7dac4d02588a8225565b1e0efcefeddc4f59f7b2e55493f9b4f307e3474f28080"
-      ],
+      "open": ["840258201ef7dac4d02588a8225565b1e0efcefeddc4f59f7b2e55493f9b4f307e3474f28080"],
       "steps": [
         {
           "index": 0,
@@ -116,9 +112,7 @@
     },
     {
       "description": "an event past a hole waits for it, then the run folds whole",
-      "open": [
-        "840258201ef7dac4d02588a8225565b1e0efcefeddc4f59f7b2e55493f9b4f307e3474f28080"
-      ],
+      "open": ["840258201ef7dac4d02588a8225565b1e0efcefeddc4f59f7b2e55493f9b4f307e3474f28080"],
       "steps": [
         {
           "index": 1,
@@ -141,9 +135,7 @@
     },
     {
       "description": "an event already held is taken once and announced once",
-      "open": [
-        "840258201ef7dac4d02588a8225565b1e0efcefeddc4f59f7b2e55493f9b4f307e3474f28080"
-      ],
+      "open": ["840258201ef7dac4d02588a8225565b1e0efcefeddc4f59f7b2e55493f9b4f307e3474f28080"],
       "steps": [
         {
           "index": 3,

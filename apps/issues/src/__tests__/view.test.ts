@@ -5,16 +5,16 @@ import type { IssueDetailRow, IssueRow, PanelRead } from "../app/view.js";
 import {
   NO_FILTERS,
   countText,
-  countsFor,
+  statusCounts,
   dropBetween,
   groupByStatus,
   isDraggable,
   labelsByIssue,
-  panelFor,
+  issuePanel,
   shownStatuses,
   sortIssues,
   taggedWith,
-  totalOf,
+  totalCount,
 } from "../app/view.js";
 import { ISSUE_STATUS, OPEN_STATUS } from "../domain.js";
 import { sequence } from "../rank.js";
@@ -119,7 +119,7 @@ describe("what a badge is allowed to claim", () => {
   test("the count read answers, and the page under it is never counted", () => {
     // one row on screen, 1,240 in the store: the badge is the store's answer, not the page's
     const groups = groupByStatus([rowAt(0, { status: "todo" })], [...OPEN_STATUS]);
-    const counts = countsFor(
+    const counts = statusCounts(
       [...OPEN_STATUS],
       groups,
       [{ status: "todo", total: 1240 }],
@@ -134,12 +134,12 @@ describe("what a badge is allowed to claim", () => {
 
   test("with no count read, a truncated page says 'at least' rather than a number", () => {
     const groups = groupByStatus([rowAt(0, { status: "todo" })], [...OPEN_STATUS]);
-    const capped = countsFor([...OPEN_STATUS], groups, undefined, true);
+    const capped = statusCounts([...OPEN_STATUS], groups, undefined, true);
     expect(capped.get("todo")).toEqual({ kind: "atLeast", value: 1 });
     expect(countText(capped.get("todo") ?? { kind: "unknown" })).toBe("1+");
 
     // the same rows, known to be all of them, are an exact count and lose the `+`
-    const whole = countsFor([...OPEN_STATUS], groups, undefined, false);
+    const whole = statusCounts([...OPEN_STATUS], groups, undefined, false);
     expect(whole.get("todo")).toEqual({ kind: "exact", value: 1 });
     expect(countText(whole.get("todo") ?? { kind: "unknown" })).toBe("1");
   });
@@ -149,15 +149,15 @@ describe("what a badge is allowed to claim", () => {
       ["todo", { kind: "exact", value: 3 }],
       ["backlog", { kind: "exact", value: 4 }],
     ] as const);
-    expect(totalOf(exact)).toEqual({ kind: "exact", value: 7 });
+    expect(totalCount(exact)).toEqual({ kind: "exact", value: 7 });
 
     // one `atLeast` among them makes the sum a floor, which is the whole point of carrying it
     const mixed = new Map([
       ["todo", { kind: "exact", value: 3 }],
       ["backlog", { kind: "atLeast", value: 500 }],
     ] as const);
-    expect(totalOf(mixed)).toEqual({ kind: "atLeast", value: 503 });
-    expect(countText(totalOf(mixed))).toBe("503+");
+    expect(totalCount(mixed)).toEqual({ kind: "atLeast", value: 503 });
+    expect(countText(totalCount(mixed))).toBe("503+");
   });
 });
 
@@ -238,11 +238,11 @@ describe("labels", () => {
  * a moment" and "wrong issue reassigned" are the same sentence here.
  *
  * **Why the three tests that were here before did not catch a real "not on this device".** They
- * were exhaustive over the two booleans `panelFor` took — and the bug was that two booleans were
+ * were exhaustive over the two booleans `issuePanel` took — and the bug was that two booleans were
  * not enough to ask the question with. `isPending` was set by hand in every case, so the one
  * origin of `isPending: false` that mattered could not be written down: a read that *threw* is
  * neither pending nor successful, and calling it settled turns a failed read into a confident
- * empty one. And `panelFor` had one source of rows, so an empty answer that contradicted the
+ * empty one. And `issuePanel` had one source of rows, so an empty answer that contradicted the
  * rows on screen — which is what a leader handover produces, and what the user saw — had no way
  * of being expressed at all. Both gaps are inputs, not assertions, which is why passing tests sat
  * over a false sentence for a day.
@@ -266,7 +266,7 @@ describe("the detail panel's state", () => {
 
   test("opens on the row it was named after, and on no other", () => {
     const row = detail(0);
-    expect(panelFor("issue-0", read([row]), NONE)).toEqual({
+    expect(issuePanel("issue-0", read([row]), NONE)).toEqual({
       kind: "open",
       row,
       operation: "op-1",
@@ -274,23 +274,23 @@ describe("the detail panel's state", () => {
     });
     // the read for issue-1 has not landed and the previous issue's row is all there is: the panel
     // has nothing to draw, rather than drawing issue-0's assignee under issue-1's name
-    expect(panelFor("issue-1", read([row]), NONE)).toEqual({ kind: "missing" });
+    expect(issuePanel("issue-1", read([row]), NONE)).toEqual({ kind: "missing" });
   });
 
   test("a read still in flight is never reported missing", () => {
-    expect(panelFor("issue-0", read(undefined), NONE)).toEqual({ kind: "waiting" });
+    expect(issuePanel("issue-0", read(undefined), NONE)).toEqual({ kind: "waiting" });
     // A device with no transport settles before its own first read comes back, so "everything has
     // answered" was never a licence to call an unarrived answer an empty one. `answered` makes
     // that state unrepresentable — `"settled"` requires the store — and this pins the belt beside
     // the braces: rows that are not there are not an absence, whatever the progression says.
-    expect(panelFor("issue-0", read(undefined, { answered: "settled" }), NONE)).toEqual({
+    expect(issuePanel("issue-0", read(undefined, { answered: "settled" }), NONE)).toEqual({
       kind: "waiting",
     });
   });
 
   test("a read that fell over says so, rather than reporting the issue absent", () => {
     const failed = read(undefined, { error: new Error("the port closed mid-query") });
-    expect(panelFor("issue-0", failed, NONE)).toEqual({
+    expect(issuePanel("issue-0", failed, NONE)).toEqual({
       kind: "unreadable",
       reason: "the port closed mid-query",
     });
@@ -301,26 +301,26 @@ describe("the detail panel's state", () => {
     // the exact shape of the leader handover: the panel's read re-runs mid-promotion, comes back
     // successful and empty, and the list beside it has not moved. Two disagreeing reads of one
     // table are this device failing to answer, not the issue being gone
-    expect(panelFor("issue-0", read([]), [listed])).toEqual({
+    expect(issuePanel("issue-0", read([]), [listed])).toEqual({
       kind: "open",
       row: listed,
       operation: undefined,
       sync: undefined,
     });
     // and the same while the read has not answered at all, which is the ordinary click
-    expect(panelFor("issue-0", read(undefined), [listed])).toEqual({
+    expect(issuePanel("issue-0", read(undefined), [listed])).toEqual({
       kind: "open",
       row: listed,
       operation: undefined,
       sync: undefined,
     });
     // the list's row is matched by id here, never taken as the first of them
-    expect(panelFor("issue-1", read([]), [listed])).toEqual({ kind: "missing" });
+    expect(issuePanel("issue-1", read([]), [listed])).toEqual({ kind: "missing" });
   });
 
   test("the detail read wins over the list's row, because it carries the operation", () => {
     const row = detail(0);
-    expect(panelFor("issue-0", read([row]), [rowAt(0)])).toEqual({
+    expect(issuePanel("issue-0", read([row]), [rowAt(0)])).toEqual({
       kind: "open",
       row,
       operation: "op-1",
@@ -329,9 +329,9 @@ describe("the detail panel's state", () => {
   });
 
   test("absent here and absent everywhere are two sentences", () => {
-    expect(panelFor("issue-0", read([]), NONE)).toEqual({ kind: "missing" });
+    expect(issuePanel("issue-0", read([]), NONE)).toEqual({ kind: "missing" });
     // an issue authored on a device this one has not heard from is not on this device *yet*
-    expect(panelFor("issue-0", read([], { answered: "local" }), NONE)).toEqual({
+    expect(issuePanel("issue-0", read([], { answered: "local" }), NONE)).toEqual({
       kind: "catching-up",
     });
   });
@@ -345,28 +345,28 @@ describe("the detail panel's state", () => {
    * for convergence is the only thing that tells them apart, and it reaches here as one boolean.
    */
   test("deleted is not the same absence as never-heard-of", () => {
-    expect(panelFor("issue-0", read([]), NONE, true)).toEqual({ kind: "deleted" });
-    expect(panelFor("issue-0", read([]), NONE, false)).toEqual({ kind: "missing" });
+    expect(issuePanel("issue-0", read([]), NONE, true)).toEqual({ kind: "deleted" });
+    expect(issuePanel("issue-0", read([]), NONE, false)).toEqual({ kind: "missing" });
   });
 
   test("a delete this device already holds outranks a catch-up that cannot undo it", () => {
     const behind = read([], { answered: "local" });
-    expect(panelFor("issue-0", behind, NONE, true)).toEqual({ kind: "deleted" });
+    expect(issuePanel("issue-0", behind, NONE, true)).toEqual({ kind: "deleted" });
     // and it is still the honest answer while this panel's own read is in flight
-    expect(panelFor("issue-0", read(undefined), NONE, true)).toEqual({ kind: "deleted" });
+    expect(issuePanel("issue-0", read(undefined), NONE, true)).toEqual({ kind: "deleted" });
   });
 
   test("a row that came back beats the tombstone underneath it", () => {
     const row = detail(0);
     // a concurrent edit stamped above the delete makes the row visible again; the panel opens on
     // it rather than reporting a deletion the replica has already overruled
-    expect(panelFor("issue-0", read([row]), NONE, true)).toEqual({
+    expect(issuePanel("issue-0", read([row]), NONE, true)).toEqual({
       kind: "open",
       row,
       operation: "op-1",
       sync: "local",
     });
-    expect(panelFor("issue-0", read([]), [rowAt(0)], true)).toEqual({
+    expect(issuePanel("issue-0", read([]), [rowAt(0)], true)).toEqual({
       kind: "open",
       row: rowAt(0),
       operation: undefined,

@@ -21,7 +21,7 @@ import {
   ago,
   statusStyle,
 } from "./ui.js";
-import { panelFor } from "./view.js";
+import { issuePanel } from "./view.js";
 
 /**
  * One issue, opened.
@@ -208,7 +208,7 @@ function Blank({ panel }: { readonly panel: Exclude<Panel, { kind: "open" }> }) 
 /**
  * Mounted **once per issue**, so switching issues replaces this panel rather than updating it.
  *
- * Gating the controls on the row having arrived — which `view.ts`'s `panelFor` also does — shortens the
+ * Gating the controls on the row having arrived — which `view.ts`'s `issuePanel` also does — shortens the
  * window in which the wrong thing is on screen; remounting closes it. Were the panel merely
  * updated, the fiber, its DOM nodes and, decisively, the browser's focus would all survive the
  * move from one issue to the next, so the `<select>` the last issue was assigned with would still
@@ -229,7 +229,7 @@ function Blank({ panel }: { readonly panel: Exclude<Panel, { kind: "open" }> }) 
  * renders. That frame was being spent re-fetching an issue this tab already had in memory — the
  * identical row, out of the identical query, sitting one pane to the left — so the panel is built
  * from it and the read it asks for supplies the one column the list does not select. See
- * `view.ts`'s `panelFor`.
+ * `view.ts`'s `issuePanel`.
  */
 export function Detail({ id, onClose }: { readonly id: string; readonly onClose: () => void }) {
   const api = useApi();
@@ -237,7 +237,7 @@ export function Detail({ id, onClose }: { readonly id: string; readonly onClose:
   const mesh = useFollower();
   const catalog = useCatalog();
   const found = useQuery(api.issues.get({ workspaceId: WORKSPACE_ID, id }));
-  const panel = panelFor(id, found, useShownRows(), useDeleted(mesh, id, found.data));
+  const panel = issuePanel(id, found, useShownRows(), useDeleted(mesh, id, found.data));
 
   useOpened(api, id, panel.kind === "open" ? panel.row.number : undefined);
 

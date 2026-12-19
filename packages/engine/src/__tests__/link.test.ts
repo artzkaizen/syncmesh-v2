@@ -1,4 +1,3 @@
-import { readRow } from "@syncmesh/kernel";
 import { describe, expect, test } from "bun:test";
 
 import { createLink } from "../link.js";
@@ -14,19 +13,19 @@ describe("Link", () => {
 
     await a.engine.mutate(CREATE, (tx) => tx.insert(NOTES, N1, row({ title: "t", body: "b" })));
     await link.flush();
-    expect(readRow(b.engine.state(), NOTES, N1)).toEqual(row({ title: "t", body: "b" }));
+    expect(b.engine.row(NOTES, N1)).toEqual(row({ title: "t", body: "b" }));
 
     link.setOnline(false);
     await a.engine.mutate(CREATE, (tx) => tx.update(NOTES, N1, row({ title: "A's title" })));
     await b.engine.mutate(CREATE, (tx) => tx.update(NOTES, N1, row({ body: "B's body" })));
     await link.flush();
-    expect(readRow(b.engine.state(), NOTES, N1)).toEqual(row({ title: "t", body: "B's body" }));
+    expect(b.engine.row(NOTES, N1)).toEqual(row({ title: "t", body: "B's body" }));
 
     link.setOnline(true);
     (await link.catchUp()).unwrap();
     const merged = row({ title: "A's title", body: "B's body" });
-    expect(readRow(a.engine.state(), NOTES, N1)).toEqual(merged);
-    expect(readRow(b.engine.state(), NOTES, N1)).toEqual(merged);
+    expect(a.engine.row(NOTES, N1)).toEqual(merged);
+    expect(b.engine.row(NOTES, N1)).toEqual(merged);
   });
 
   test("a third device keeps receiving across repeated reunions (silence is an acknowledgement)", async () => {
@@ -48,7 +47,7 @@ describe("Link", () => {
       for (let round = 0; round < 3; round += 1)
         for (const link of links) (await link.catchUp()).unwrap();
     };
-    const bodyOn = (who: typeof a) => readRow(who.engine.state(), NOTES, N1)?.get(column("body"));
+    const bodyOn = (who: typeof a) => who.engine.row(NOTES, N1)?.get(column("body"));
 
     await a.engine.mutate(CREATE, (tx) => tx.insert(NOTES, N1, row({ body: "first" })));
     await reunite();
@@ -101,8 +100,8 @@ describe("Link", () => {
     (await link.catchUp()).unwrap();
 
     const merged = row({ title: "before", body: "written offline" });
-    expect(readRow(a.engine.state(), NOTES, N1)).toEqual(merged);
-    expect(readRow(b.engine.state(), NOTES, N1)).toEqual(merged);
+    expect(a.engine.row(NOTES, N1)).toEqual(merged);
+    expect(b.engine.row(NOTES, N1)).toEqual(merged);
   });
 
   /**
@@ -122,14 +121,14 @@ describe("Link", () => {
     const refused = await link.catchUp();
     expect(refused.isErr()).toBe(true);
     expect(refused.isErr() && refused.error._tag).toBe("LinkOffline");
-    expect(readRow(b.engine.state(), NOTES, N1)).toBeUndefined();
+    expect(b.engine.row(NOTES, N1)).toBeUndefined();
 
     link.setOnline(true);
     link.close(); // close takes the link back offline, and the refusal survives it
     await a.engine.mutate(CREATE, (tx) => tx.update(NOTES, N1, row({ x: 2 })));
     await link.flush();
     expect((await link.catchUp()).isErr()).toBe(true);
-    expect(readRow(b.engine.state(), NOTES, N1)).toBeUndefined();
+    expect(b.engine.row(NOTES, N1)).toBeUndefined();
   });
 
   test("a link says what it holds above its cursor, so a run past a hole is not re-offered", async () => {

@@ -30,7 +30,7 @@ const schema = () =>
 const T0 = Temporal.Instant.fromEpochMilliseconds(1_700_000_000_000);
 
 /** What the auth route does, wherever the issuer key lives: a server, or the owner's phone. */
-const mintFor = (issuer: Identity, account: string, device: Identity, role: string) =>
+const createOnboardingGrant = (issuer: Identity, account: string, device: Identity, role: string) =>
   issueGrant(issuer, {
     account,
     device: device.peerId,
@@ -65,7 +65,7 @@ describe("onboarding through the mesh — a grant is bytes, any peer can carry t
     const newcomer = createIdentity(seed(80)).unwrap(); // N: offline, new account
 
     const m = await open(member, issuer);
-    m.grants.register(mintFor(issuer, "acct_m", member, "member")).unwrap();
+    m.grants.register(createOnboardingGrant(issuer, "acct_m", member, "member")).unwrap();
 
     // N is fully offline: identity minted locally, nothing writable in the org yet
     const n = await open(newcomer, issuer);
@@ -80,7 +80,7 @@ describe("onboarding through the mesh — a grant is bytes, any peer can carry t
 
     // BLE hop 1: N -> M carries only N's peerId. M has internet and calls the grant
     // route with N's peerId — the route from use-cases §1, verbatim.
-    const wire = mintFor(issuer, "acct_n", newcomer, "member");
+    const wire = createOnboardingGrant(issuer, "acct_n", newcomer, "member");
     // BLE hop 2: M -> N carries the signed grant; N verifies it offline.
     const grant = n.grants.register(wire).unwrap();
     expect(grant.account).toBe("acct_n");
@@ -99,7 +99,7 @@ describe("onboarding through the mesh — a grant is bytes, any peer can carry t
     const newcomer = createIdentity(seed(80)).unwrap();
     const carrier = createIdentity(seed(120)).unwrap();
 
-    const wire = mintFor(issuer, "acct_n", newcomer, "member");
+    const wire = createOnboardingGrant(issuer, "acct_n", newcomer, "member");
     const tampered = Uint8Array.from(wire);
     // SAFETY: flipping one payload byte to prove the signature covers it
     tampered[tampered.length - 20] = (tampered[tampered.length - 20]! + 1) % 256;
@@ -204,7 +204,7 @@ describe("onboarding through the mesh — a grant is bytes, any peer can carry t
 
     const meshA = await open(a, issuer);
     const meshB = await open(b, issuer);
-    const grantA = mintFor(issuer, "acct_a", a, "member");
+    const grantA = createOnboardingGrant(issuer, "acct_a", a, "member");
     meshA.grants.register(grantA).unwrap();
     const ha = meshA.on("org:acme").unwrap();
     await ha.db.insert(controls).values({ id: "c1", title: "early", by: "acct_a" });

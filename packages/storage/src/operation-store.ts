@@ -90,7 +90,7 @@ export interface OperationStore {
     throughSeq: SeqNum,
     atMs: number,
   ) => Promise<ResultType<void, StoreFailure>>;
-  readonly receiptsOf: (
+  readonly receipts: (
     peer: PeerId,
     seq: SeqNum,
   ) => Promise<ResultType<readonly ReceiptRow[], StoreFailure>>;
@@ -122,7 +122,7 @@ export interface OperationStore {
     incarnation: string,
     atMs: number,
   ) => Promise<ResultType<void, StoreFailure>>;
-  readonly vouchesOf: (
+  readonly vouches: (
     peer: PeerId,
     seq: SeqNum,
   ) => Promise<ResultType<readonly VouchRow[], StoreFailure>>;
@@ -311,7 +311,7 @@ export function operationStore(
             await driver.run(sql.deleteUnheldVouches, [holder, author, held ?? 0]);
           }),
         ),
-      vouchesOf: (peer, seq) =>
+      vouches: (peer, seq) =>
         Result.gen(async function* () {
           const held = yield* Result.await(rows(sql.selectVouches, [peer, seq]));
           return Result.all(
@@ -333,7 +333,7 @@ export function operationStore(
           driver.run(sql.insertRefusal, [refuser, reason, verdict, atMs, author, seq, refuser]),
         ),
       refusals: (peer, seq) => refusalsAt(peer, seq),
-      receiptsOf: (peer, seq) =>
+      receipts: (peer, seq) =>
         Result.gen(async function* () {
           const held = yield* Result.await(rows(sql.selectReceipts, [peer, seq]));
           return Result.all(

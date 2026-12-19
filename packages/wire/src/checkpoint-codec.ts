@@ -11,7 +11,13 @@ import type {
   TableName,
 } from "@syncmesh/kernel";
 
-import { hlcOf, parseAdapterId, parseLineageId, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
+import {
+  createHlc,
+  parseAdapterId,
+  parseLineageId,
+  parsePeerId,
+  parseSeqNum,
+} from "@syncmesh/kernel";
 import { Result, TaggedError } from "@syncmesh/result";
 
 import type { CborKey, CborValue } from "./cbor.js";
@@ -176,7 +182,14 @@ export function decodeCheckpointCore(
         asCheckpointError,
       );
       const derived = yield* rowFromCbor(value.get(CHECKPOINT.derived)).mapError(asCheckpointError);
-      return Result.ok({ ...address, covers, version, snapshot, derived, at: hlcOf(ms, logical) });
+      return Result.ok({
+        ...address,
+        covers,
+        version,
+        snapshot,
+        derived,
+        at: createHlc(ms, logical),
+      });
     }),
   );
 }

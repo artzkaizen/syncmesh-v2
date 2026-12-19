@@ -345,9 +345,7 @@ describe("the Redis-fleet shape in one process: two relays, one fan-out (D09-B, 
 
       // the grant crosses; nothing else folds on alice's side, so only the grant can release it
       held.release();
-      expect(await until(() => Promise.resolve(alice.grants.grantFor(daveId) !== undefined))).toBe(
-        true,
-      );
+      expect(await until(() => Promise.resolve(alice.grants.get(daveId) !== undefined))).toBe(true);
       expect(await until(async () => (await count()) === 1)).toBe(true);
       expect(parked()).toEqual([]);
     } finally {

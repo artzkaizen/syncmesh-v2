@@ -4,7 +4,7 @@ import type { Result as ResultType } from "@syncmesh/result";
 import type { DetachRefused, ScopedStoreSet, StoreScope } from "@syncmesh/storage";
 import type { GrantRegistry } from "@syncmesh/wire";
 
-import { kindOf } from "@syncmesh/kernel";
+import { partitionKind } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import { global, local, user } from "@syncmesh/schema";
 import { detachScope } from "@syncmesh/storage";
@@ -49,7 +49,7 @@ export interface StoreSweep {
   readonly candidates: () => readonly SweepCandidate[];
   /**
    * Fires when a grant lands or is withdrawn from the registry. Expiry fires nothing — it is a
-   * bound read against the clock, as `grantFor` reads it — so a screen re-reads on its own tick.
+   * bound read against the clock, as `get` reads it — so a screen re-reads on its own tick.
    */
   readonly subscribe: (listener: () => void) => Unsubscribe;
   /**
@@ -62,7 +62,7 @@ export interface StoreSweep {
 export interface SweepDeps {
   /** This device — the one whose grant decides what it may hold. */
   readonly self: PeerId;
-  readonly grants: Pick<GrantRegistry, "grantFor" | "all" | "onRegistered" | "onForgotten">;
+  readonly grants: Pick<GrantRegistry, "get" | "all" | "onRegistered" | "onForgotten">;
   /** The scopes this device holds open — `ScopedStoreSet.opened()`. */
   readonly scopes: () => readonly StoreScope[];
   /** Scopes a grant has been asked for and not yet answered; never candidates while it is open. */
@@ -73,8 +73,8 @@ export interface SweepDeps {
 
 export function createSweep(deps: SweepDeps): StoreSweep {
   const candidateReason = (scope: StoreScope): SweepReason | undefined => {
-    if (scope === "user" || RESERVED_KINDS.has(kindOf(scope))) return undefined;
-    const live = deps.grants.grantFor(deps.self);
+    if (scope === "user" || RESERVED_KINDS.has(partitionKind(scope))) return undefined;
+    const live = deps.grants.get(deps.self);
     if (live !== undefined) return live.partitions.includes(scope) ? undefined : "not-granted";
     return deps.grants.all().some((grant) => grant.device === deps.self)
       ? "grant-lapsed"

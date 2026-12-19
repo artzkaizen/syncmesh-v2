@@ -1,4 +1,4 @@
-import { mutation, query } from "@syncmesh/orpc";
+import { mutation, query } from "@syncmesh/procedures";
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 

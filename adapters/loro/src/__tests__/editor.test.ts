@@ -202,7 +202,7 @@ describe("two TipTap editors on one loro@1 column, through the mesh", () => {
     await scenario((_d, name) =>
       lan({
         id: "the-desk",
-        network: air.networkFor(name, [name === "a" ? "b" : "a"]),
+        network: air.createNetwork(name, [name === "a" ? "b" : "a"]),
         name: `lan:${name}`,
       }),
     );

@@ -10,7 +10,7 @@ import { runChaos } from "./run-chaos.js";
  */
 describe("chaos smoke", () => {
   test("a small seeded run converges, holds every acknowledged event, and leaks nothing", async () => {
-    const { code, out } = await runChaos(["--seed", "12", "--devices", "4", "--ticks", "8"]);
+    const { code, out } = await runChaos(["--seed", "13", "--devices", "4", "--ticks", "8"]);
     expect(out).toContain("converged");
     expect(out).toContain("0 violation(s); digests agree");
     expect(code).toBe(0);
@@ -31,6 +31,16 @@ describe("chaos smoke", () => {
 
   test("seed 11, 4 devices, 8 ticks: the same", async () => {
     const { code } = await runChaos(["--seed", "11", "--devices", "4", "--ticks", "8"]);
+    expect(code).toBe(0);
+  }, 60_000);
+
+  /**
+   * The same fault again, moved by the runtime instead of by a merge: seed 12 converged on Bun
+   * 1.4.0 and failed on every run on Bun 1.4.5 with no source change between the two, which is
+   * why the smoke runs seed 13. With the link named in every packet it converges again.
+   */
+  test("seed 12, 4 devices, 8 ticks: the seed the fault moved to on Bun 1.4.5", async () => {
+    const { code } = await runChaos(["--seed", "12", "--devices", "4", "--ticks", "8"]);
     expect(code).toBe(0);
   }, 60_000);
 });

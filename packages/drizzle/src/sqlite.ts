@@ -11,6 +11,7 @@ import { commitHub } from "./face.js";
 import { createLive } from "./live.js";
 import { createProxy } from "./proxy.js";
 import { readColumns, readPredicate, readScope } from "./read.js";
+import { readSource, selectiveFolds } from "./selective.js";
 import { tableIdentity } from "./tree.js";
 
 export type SqliteMeshDb = SqliteRemoteDatabase<EmptyRelations>;
@@ -19,7 +20,7 @@ export type SqliteMeshDb = SqliteRemoteDatabase<EmptyRelations>;
 export function sqliteFace(deps: FaceDeps) {
   const { engine, partition, driver, writer } = deps;
   const hub = commitHub();
-  const proxyDeps = { driver, writer, onCommit: hub.emit };
+  const proxyDeps = { check: deps.check, driver, writer, onCommit: hub.emit };
   if (partition !== undefined) Object.assign(proxyDeps, { partition });
   const { callback, scope: mintSink, rehearse: rehearseOn, under } = createProxy(proxyDeps);
   const db: SqliteMeshDb = drizzle((statement, params, method) =>
@@ -51,7 +52,9 @@ export function sqliteFace(deps: FaceDeps) {
     // SAFETY: `columns` is the table's own column map with ruled entries swapped for aliased
     // expressions of the same name and decoder, which is a selection Drizzle accepts as-is
     const selecting = columns === undefined ? db.select() : db.select(columns as never);
-    return selecting.from(table).where(readPredicate(name, reading)).as(getTableName(table));
+    return readSource(
+      selecting.from(table).where(readPredicate(name, reading)).as(getTableName(table)),
+    );
   };
   return {
     db,
@@ -77,7 +80,7 @@ export function sqliteFace(deps: FaceDeps) {
      */
     span: newSpan,
     read,
-    live: createLive(engine),
+    live: createLive(engine, deps.selective ? selectiveFolds(deps) : undefined),
     onCommit: hub.onCommit,
     /** Runs a write under what the caller knows about it: its id, and the procedure it is. */
     under,

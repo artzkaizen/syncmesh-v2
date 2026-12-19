@@ -8,7 +8,7 @@ import type {
   TableName,
 } from "@syncmesh/kernel";
 
-import { hlcOf, parsePartitionKey, parsePeerId } from "@syncmesh/kernel";
+import { createHlc, parsePartitionKey, parsePeerId } from "@syncmesh/kernel";
 import { describe, expect, test } from "bun:test";
 
 import { encodeCbor, type CborValue } from "../cbor.js";
@@ -36,7 +36,7 @@ const key = (value: string) => {
   return value as RowKey;
 };
 
-const stamp = (ms: number, peer = PEER): Stamp => ({ hlc: hlcOf(ms, 0), peer });
+const stamp = (ms: number, peer = PEER): Stamp => ({ hlc: createHlc(ms, 0), peer });
 const cell = (value: string, at: Stamp): Cell => ({ value, stamp: at });
 
 const noteAt = (ms: number, values: Readonly<Record<string, string>>): RowRecord => ({

@@ -109,7 +109,7 @@ export function withBlobs(engine: DocsEngine, blobs: DocBlobs | undefined): Docs
       const tail = await engine.docTail(address);
       return tail.isErr() ? tail : Result.ok(await resolveTail(tail.value, blobs));
     },
-    docLogOf: engine.docLogOf,
+    docEntries: engine.docEntries,
     docLineageLog: engine.docLineageLog,
     coverDoc: engine.coverDoc,
     docHeads: engine.docHeads,

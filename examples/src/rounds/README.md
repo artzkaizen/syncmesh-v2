@@ -73,7 +73,7 @@ function Reading({ observation }: { readonly observation: Observation }) {
 ```
 
 `isSettled` is the difference between _there are no readings_ and _the relay has not answered
-yet_. `syncOf` is the difference between a reading that has reached another device and one still
+yet_. `rowSyncState` is the difference between a reading that has reached another device and one still
 waiting for a radio — per row, so it survives the app restarting, which a promise from the call
 that made the write does not.
 

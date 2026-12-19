@@ -27,6 +27,8 @@ import type { SyncedOptions } from "./synced.js";
 import type { MeshTelemetrySeam } from "./telemetry.js";
 import type { RunningTransports } from "./transports.js";
 import type { MeshVisibility } from "./visibility.js";
+import type { WorkspaceUnavailable } from "./workspace-error.js";
+import type { Workspace, WorkspaceOptions } from "./workspace.js";
 
 /** One table as anything outside the app's own generics reads it: the entry the manifest built. */
 export type MeshSchemaEntry = SchemaEntry;
@@ -37,7 +39,7 @@ export type MeshSchemaEntry = SchemaEntry;
  *
  * A narrowing rather than a copy: `mesh.schema` **is** the manifest the validator and the fold
  * are reading, and this type is all of it anything outside can see — so there is nothing here to
- * keep in step. What it leaves out it leaves out on purpose. `merge`, `rolesFor` and the typed
+ * keep in step. What it leaves out it leaves out on purpose. `merge`, `kindRoles` and the typed
  * `tables` map are the fold's and the validator's business, and handing them out would be a
  * second way to reach the write path.
  */
@@ -60,6 +62,7 @@ export interface Mesh<
   D extends SqlDialect = "sqlite",
   PC extends PresenceMap = Record<string, never>,
 > {
+  readonly workspace: (options: WorkspaceOptions) => Result<Workspace<D>, WorkspaceUnavailable>;
   readonly engine: Engine;
   readonly grants: MeshGrants;
   /**

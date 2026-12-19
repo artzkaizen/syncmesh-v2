@@ -52,6 +52,9 @@ export const tableIdentity = (table: Table): string => {
   /* oxlint-disable-next-line anti-slop/no-runtime-typeof -- a symbol Drizzle keeps holds whatever Drizzle put there: this is the parse */
   const name = typeof original === "string" ? original : getTableName(table);
   /* oxlint-disable-next-line anti-slop/no-runtime-typeof -- as above */
+  if (name.includes(".") || (typeof schema === "string" && schema.includes(".")))
+    throw new RangeError("Schema and table must be separate identifiers");
+  /* oxlint-disable-next-line anti-slop/no-runtime-typeof -- Drizzle stores this optional identifier under its schema symbol. */
   if (typeof schema !== "string" || schema === "public") return name;
   return `${schema}.${name}`;
 };
@@ -115,9 +118,11 @@ const BETWEEN = String.fromCharCode(0);
 export const queryIdentity = (query: SQLWrapper): string => {
   const parts: string[] = [];
   walkSql(query.getSQL(), (chunk) => {
-    if (is(chunk, Table)) parts.push(`t:${getTableName(chunk)}`);
+    if (is(chunk, Table)) parts.push(`t:${tableIdentity(chunk)}:${getTableName(chunk)}`);
     else if (is(chunk, Column))
-      parts.push(`c:${getTableName(getColumnTable(chunk))}.${chunk.name}`);
+      parts.push(
+        `c:${tableIdentity(getColumnTable(chunk))}:${getTableName(getColumnTable(chunk))}.${chunk.name}`,
+      );
     else if (is(chunk, Param)) parts.push(`p:${JSON.stringify(chunk.value) ?? "?"}`);
     else if (is(chunk, StringChunk)) parts.push(`s:${chunk.value.join("")}`);
     // a chunk kind this build does not name: never shared, always safe

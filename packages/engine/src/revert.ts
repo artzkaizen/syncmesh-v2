@@ -21,7 +21,7 @@ import type { DocWrite, Tx } from "./tx.js";
 import type { Validator } from "./validate.js";
 
 import { CannotRevert, type RevertError } from "./errors.js";
-import { docWriteOf } from "./tx.js";
+import { documentWrite } from "./tx.js";
 import { compensate, type Reverted, type Skipped, type Undo } from "./undo.js";
 
 const revertProcedure = (): Procedure => {
@@ -36,7 +36,7 @@ export const replay = (tx: Tx, changes: readonly Change[]): void => {
     if (c.kind === "insert") tx.insert(c.table, c.key, c.row);
     else if (c.kind === "update") tx.update(c.table, c.key, c.patch);
     else if (c.kind === "delete") tx.delete(c.table, c.key);
-    else if (c.kind === "doc") tx.doc(c.table, c.key, docWriteOf(c));
+    else if (c.kind === "doc") tx.doc(c.table, c.key, documentWrite(c));
   }
 };
 

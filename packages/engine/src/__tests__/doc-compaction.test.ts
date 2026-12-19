@@ -1,4 +1,4 @@
-import { hlcOf, parseAdapterId, type ColumnName } from "@syncmesh/kernel";
+import { createHlc, parseAdapterId, type ColumnName } from "@syncmesh/kernel";
 import { Temporal } from "@syncmesh/temporal";
 import { describe, expect, test } from "bun:test";
 
@@ -47,7 +47,7 @@ const coveredStore = (covered: readonly number[]): DocStore => {
       author: PEER_A,
       seq: seq(n),
       index: 0,
-      hlc: hlcOf(0, 0),
+      hlc: createHlc(0, 0),
       size: 1,
       state: "covered" as const,
     })),

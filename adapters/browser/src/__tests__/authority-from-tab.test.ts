@@ -1,4 +1,4 @@
-import { mutation } from "@syncmesh/orpc";
+import { mutation } from "@syncmesh/procedures";
 import { Result } from "@syncmesh/result";
 import { afterEach, describe, expect, test } from "bun:test";
 import * as z from "zod";

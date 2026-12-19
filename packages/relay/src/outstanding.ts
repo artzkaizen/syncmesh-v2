@@ -2,13 +2,18 @@ import type { Cursors, StoredEvent } from "@syncmesh/engine";
 import type { TransportContext } from "@syncmesh/transport";
 
 import { eventFrame } from "@syncmesh/transport";
-import { relayEnvelope, signEvent } from "@syncmesh/wire";
+import { relayEnvelope, outgoingEvent, decodeEventCore } from "@syncmesh/wire";
 
 /** A stored event as bytes to send: this device signs its own, and relays another's verbatim. */
-const outgoingEnvelope = (entry: StoredEvent, ctx: TransportContext): Uint8Array | undefined =>
-  entry.event.peerId === ctx.identity.peerId
-    ? signEvent(entry.event, ctx.identity).wire
-    : relayEnvelope(entry);
+const outgoingEnvelope = (entry: StoredEvent, ctx: TransportContext): Uint8Array | undefined => {
+  const { event, core } = entry;
+  if (event.peerId === ctx.identity.peerId) return outgoingEvent(event, ctx.identity, ctx.crypto);
+  // Only the original author can seal and re-sign clear history from an older deployment.
+  if (event.partition && ctx.crypto?.requiresSeal?.(event.partition)) {
+    if (!core || !decodeEventCore(core).unwrapOr(undefined)?.sealed) return;
+  }
+  return relayEnvelope(entry);
+};
 
 /**
  * Everything this device holds above `relayCursors`, whoever wrote it, sent to the room — and the

@@ -1,6 +1,5 @@
 import type { DerivedRow, DocColumnBytes, RowWrite, WriteKeys } from "@syncmesh/engine";
-import type { CellValue } from "@syncmesh/kernel";
-import type { ColumnKind, Table } from "@syncmesh/schema";
+import type { Table } from "@syncmesh/schema";
 
 import { counterValue, isVisible } from "@syncmesh/kernel";
 
@@ -9,12 +8,8 @@ import type { RowSync } from "./row-sync.js";
 
 import { driverDialect } from "./dialect.js";
 import { folding } from "./guard.js";
-import { tableColumns, quote, valueColumns } from "./identifiers.js";
+import { pgRelation, tableColumns, quote, valueColumns } from "./identifiers.js";
 import { insertRows } from "./many-rows.js";
-
-/** A row key as the value of its key column: keys are text on the wire, an integer key reads back as a number. */
-const keyValue = (kind: ColumnKind, key: string): CellValue =>
-  kind === "integer" && /^-?\d+$/.test(key) ? Number(key) : key;
 
 /** A cell in the form the column's SQL type holds it on SQLite — what the fold writes and what a compiled rule compares against. */
 
@@ -42,9 +37,9 @@ export interface Projection {
 
 export interface ProjectionOptions {
   /**
-   * Keeps the row-sync table in step with every fold, so `syncOf(table)` is a column a query
+   * Keeps the row-sync table in step with every fold, so `rowSyncState(table)` is a column a query
    * joins rather than a lookup an app correlates by hand (book ch. 10). Absent, the table is
-   * left alone and a query that selects `syncOf` finds nothing.
+   * left alone and a query that selects `rowSyncState` finds nothing.
    */
   readonly rowSync?: RowSync;
   /**
@@ -70,6 +65,8 @@ export function tablesProjection(
   const dialect = driverDialect(driver);
   const partitionColumn = options.partitionColumn ?? "_partition";
   const byName = new Map(tables.map((t) => [String(t.name), t]));
+  const relation = (table: Table) =>
+    dialect.name === "postgres" ? pgRelation(table) : quote(table.name);
   const statements = new Map(
     tables.map((table) => {
       const columns = valueColumns(table);
@@ -82,8 +79,8 @@ export function tablesProjection(
       const marks = names
         .map((_, i) => dialect.placeholder(i + 1, columns[i]?.[2].def.kind))
         .join(", ");
-      const upsert = `INSERT INTO ${quote(table.name)} (${names.join(", ")}) VALUES (${marks}) ON CONFLICT(${key}) DO UPDATE SET ${updates}`;
-      const remove = `DELETE FROM ${quote(table.name)} WHERE ${key} = ${dialect.placeholder(1)}`;
+      const upsert = `INSERT INTO ${relation(table)} (${names.join(", ")}) VALUES (${marks}) ON CONFLICT(${key}) DO UPDATE SET ${updates}`;
+      const remove = `DELETE FROM ${relation(table)} WHERE ${key} = ${dialect.placeholder(1)}`;
       const derived = new Map(
         tableColumns(table)
           .filter(([, , column]) => column.def.derived !== undefined)
@@ -94,12 +91,12 @@ export function tablesProjection(
           .filter(([, , column]) => column.def.doc !== undefined)
           .map(([, name, column]) => [
             name,
-            `UPDATE ${quote(table.name)} SET ${quote(name)} = ${dialect.placeholder(1, column.def.kind)} WHERE ${key} = ${dialect.placeholder(2)}`,
+            `UPDATE ${relation(table)} SET ${quote(name)} = ${dialect.placeholder(1, column.def.kind)} WHERE ${key} = ${dialect.placeholder(2)}`,
           ]),
       );
       return [
         String(table.name),
-        { columns, upsert, remove, key, pk, derived, documents },
+        { columns, upsert, remove, key, pk, derived, documents, target: relation(table) },
       ] as const;
     }),
   );
@@ -113,17 +110,15 @@ export function tablesProjection(
       for (const { table, key, record } of rows) {
         const plan = statements.get(String(table));
         if (plan === undefined) continue;
-        if (!isVisible(record)) {
+        // a record whose insert has not arrived holds no key column: an edit folded ahead of
+        // its row has nothing to be a row of yet, and lands with the insert, already merged
+        const inserted = plan.pk === undefined || record.cells.has(plan.pk);
+        if (!isVisible(record) || !inserted) {
           await driver.run(plan.remove, [String(key)]);
           continue;
         }
         const values = plan.columns.map(([, name, column]) => {
-          // The key column always holds the row's key. A patch can reach a device before the insert it follows (two
-          // authors, any order); its record then has cells for the patched columns only, and without this the row was
-          // projected with a NULL key — beside the real row once the insert landed (SQLite allows a NULL text key).
-          const held =
-            record.cells.get(name)?.value ??
-            (name === plan.pk ? keyValue(column.def.kind, key) : null);
+          const held = record.cells.get(name)?.value ?? null;
           // a counter cell stores per-author totals; the app's table holds the read — their sum
           const value = column.def.merge === "counter" && held !== null ? counterValue(held) : held;
           return dialect.cell(column.def.kind, value);
@@ -150,7 +145,7 @@ export function tablesProjection(
           )
           .join(", ");
         await driver.run(
-          `UPDATE ${quote(table)} SET ${assignments} WHERE ${plan.key} = ${dialect.placeholder(set.length + 1)}`,
+          `UPDATE ${plan.target} SET ${assignments} WHERE ${plan.key} = ${dialect.placeholder(set.length + 1)}`,
           [...set.map(([, column, value]) => dialect.cell(column.def.kind, value)), String(key)],
         );
       }
@@ -163,7 +158,7 @@ export function tablesProjection(
     },
     clear: async () => {
       await rowSync?.clear();
-      for (const table of byName.values()) await driver.run(`DELETE FROM ${quote(table.name)}`);
+      for (const table of byName.values()) await driver.run(`DELETE FROM ${relation(table)}`);
     },
     remove: async (keys) => {
       await rowSync?.remove(keys);

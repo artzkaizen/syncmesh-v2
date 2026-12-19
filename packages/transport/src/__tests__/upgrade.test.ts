@@ -85,7 +85,7 @@ describe("a peer presents its own grant at the door", () => {
     await meet(x, y);
     expect(x.attached).toEqual([y.identity.peerId]);
     expect(y.attached).toEqual([x.identity.peerId]);
-    expect(x.grants.grantFor(y.identity.peerId)?.device).toBe(y.identity.peerId);
+    expect(x.grants.get(y.identity.peerId)?.device).toBe(y.identity.peerId);
     expect(x.refused).toEqual([]);
   });
 
@@ -94,6 +94,6 @@ describe("a peer presents its own grant at the door", () => {
     await meet(x, y);
     expect(x.attached).toEqual([]);
     expect(x.refused).toEqual([y.identity.peerId]);
-    expect(x.grants.grantFor(y.identity.peerId)).toBeUndefined();
+    expect(x.grants.get(y.identity.peerId)).toBeUndefined();
   });
 });

@@ -134,7 +134,8 @@ export interface WriteDeps {
   readonly getState: () => State;
   readonly fold: (entries: readonly StoredEvent[], source: FoldSource) => FoldBatch;
   readonly persist: (batch: FoldBatch, into: PersistInto) => Promise<void>;
-  readonly notify: (batch: FoldBatch) => void;
+  /** Tells the fold's listeners; `folded` are the remote events the batch made durable. */
+  readonly notify: (batch: FoldBatch, folded?: readonly StoredEvent[]) => void;
   readonly derive: FoldPath["derive"];
   readonly outbound: Hub<SyncEvent>;
   readonly telemetry: Hub<TelemetryEvent>;
@@ -167,7 +168,6 @@ export function createWritePath(deps: WriteDeps) {
     persist,
     notify,
     derive,
-    outbound,
     telemetry,
   } = deps;
   const durably = reportCommits(deps.atomically, telemetry);
@@ -187,7 +187,7 @@ export function createWritePath(deps: WriteDeps) {
     const verdict = probeVerdict(validate, probeEvent(peerId, changes, options), before);
     if (verdict !== undefined && verdict.isErr()) return Result.err(verdict.error);
     const image = undoDepth > 0 ? rowsBefore(getState(), changes) : [];
-    const hlc = clock.tick();
+    const hlc = clock.tick(options.after);
     telemetry.emit({ type: "engine.mutate", sizes: { changes: changes.length }, duration });
     return Result.ok({ procedure, changes, options, image, hlc });
   };
@@ -210,6 +210,7 @@ export function createWritePath(deps: WriteDeps) {
       mutateOptions,
       replacesAt(getState, deps.settleAfter, hlc),
     );
+    mutateOptions.beforeAppend?.();
     (await scoped.events.append({ event })).unwrap();
     /**
      * **The ledger row belongs to the durable half, so it lands with the event.**
@@ -238,7 +239,7 @@ export function createWritePath(deps: WriteDeps) {
       undo.push({ event: built.event, before: image });
       if (undo.length > undoDepth) undo.shift();
     }
-    if (built.event.local !== true) outbound.emit(built.event);
+    if (built.event.local !== true) deps.outbound.emit(built.event);
   };
 
   const mutate: Engine["mutate"] = (procedure: Procedure, fn, mutateOptions = {}) =>
@@ -323,7 +324,7 @@ export function createWritePath(deps: WriteDeps) {
           catch: (cause) => asStoreFailure(cause),
         }),
       );
-      notify(batch);
+      notify(batch, fresh);
       return Result.ok({
         folded: fresh.length,
         skipped: entries.length - fresh.length - quarantined,

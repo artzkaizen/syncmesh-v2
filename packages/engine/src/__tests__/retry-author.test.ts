@@ -1,7 +1,7 @@
 import type { PeerId } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
-import { parsePartitionKey, readRow } from "@syncmesh/kernel";
+import { parsePartitionKey } from "@syncmesh/kernel";
 import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, verifyGrant } from "@syncmesh/wire";
@@ -54,7 +54,7 @@ const peer = (peerId: PeerId, held: Map<PeerId, Grant>) =>
     clock: fakeClock(NOW.epochMilliseconds),
     store: createMemoryEventStore(),
     merge: schema.merge,
-    validate: createValidator({ schema, grantFor: (device) => held.get(device) }),
+    validate: createValidator({ schema, getGrant: (device) => held.get(device) }),
   });
 
 const note =
@@ -81,7 +81,7 @@ describe("an event that arrives before its author's grant", () => {
     const retried = (await reader.retryAuthor(PEER_B)).unwrap();
     expect(retried.folded).toBe(1);
     expect(reader.quarantine()).toEqual([]);
-    expect(readRow(reader.state(), NOTES, key("n1"))).toBeDefined();
+    expect(reader.row(NOTES, key("n1"))).toBeDefined();
   });
 
   test("re-offers that author's events, and leaves another author's parked for its own grant", async () => {
@@ -109,6 +109,6 @@ describe("an event that arrives before its author's grant", () => {
     expect(reader.quarantine().map((p) => [p.entry.event.peerId, p.verdict._tag])).toEqual([
       [PEER_C, "NoGrant"],
     ]);
-    expect(readRow(reader.state(), NOTES, key("c1"))).toBeUndefined();
+    expect(reader.row(NOTES, key("c1"))).toBeUndefined();
   });
 });

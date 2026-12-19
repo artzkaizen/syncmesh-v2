@@ -3,7 +3,7 @@ import type { Accessor } from "solid-js";
 import { createComputed, createMemo, createSignal, onCleanup } from "solid-js";
 
 /**
- * A rehearsal descriptor — `api.pages.create.can(input)`. `@syncmesh/orpc`'s `CanCall` satisfies
+ * A rehearsal descriptor — `api.pages.create.can(input)`. `@syncmesh/procedures`'s `CanCall` satisfies
  * it structurally and is not imported.
  */
 export interface CanCall {

@@ -6,7 +6,7 @@ import { bytesToHex } from "@syncmesh/wire";
 
 import type { CaptureSql, StagedSql } from "./dialect.js";
 
-import { literal, quote, tableColumns, type TableColumns } from "./identifiers.js";
+import { pgRelation, literal, quote, tableColumns, type TableColumns } from "./identifiers.js";
 
 /*
  * The strict-capture guard in each dialect (gaps U5): triggers that refuse a write to a synced
@@ -191,15 +191,15 @@ export const pgStageFunctionName = (table: TableName) => {
 
 const pgStageFunction = (table: TableName) => `syncmesh."${pgStageFunctionName(table)}"`;
 
-const pgUnstage = (table: TableName) => [
-  `DROP TRIGGER IF EXISTS ${PG_STAGE} ON ${quote(table)}`,
+const pgUnstage = (table: TableName, on = quote(table)) => [
+  `DROP TRIGGER IF EXISTS ${PG_STAGE} ON ${on}`,
   `DROP FUNCTION IF EXISTS ${pgStageFunction(table)}()`,
 ];
 
-const pgUnguard = (table: TableName) => [
-  `DROP TRIGGER IF EXISTS ${PG_ROWS} ON ${quote(table)}`,
-  `DROP TRIGGER IF EXISTS ${PG_TRUNCATE} ON ${quote(table)}`,
-  ...pgUnstage(table),
+const pgUnguard = (table: TableName, on = quote(table)) => [
+  `DROP TRIGGER IF EXISTS ${PG_ROWS} ON ${on}`,
+  `DROP TRIGGER IF EXISTS ${PG_TRUNCATE} ON ${on}`,
+  ...pgUnstage(table, on),
 ];
 
 /** Refuses a `TRUNCATE` but the fold's, which no row trigger sees: staged or refused, a table keeps it. */
@@ -218,7 +218,7 @@ const pgTruncateGuard = (on: string) => [
 const pgStaging = (table: Table, image: Image): readonly string[] => {
   const pk = table.columnNames[table.primaryKey];
   if (pk === undefined) return [];
-  const on = quote(table.name);
+  const on = pgRelation(table);
   const columns = tableColumns(table);
   const file = (values: string) =>
     `INSERT INTO ${PG_STAGED} (tbl, op, key, part, old, new) VALUES (${literal(table.name)}, ${values});`;
@@ -264,16 +264,17 @@ export const postgresGuard = (image: Image): GuardSql => ({
   // a transaction-local setting needs nothing created
   guardRow: [],
   // only tables an unqualified name reaches: the ones this database's synced tables resolve to
-  guardedTables: `SELECT DISTINCT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
-    WHERE t.tgname IN ('syncmesh.strict', 'syncmesh.strict_truncate', 'syncmesh.stage') AND pg_table_is_visible(c.oid)`,
+  guardedTables: `SELECT DISTINCT c.relname, n.nspname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_proc f ON f.oid = t.tgfoid
+    WHERE t.tgname IN ('syncmesh.strict', 'syncmesh.strict_truncate', 'syncmesh.stage') AND f.pronamespace = 'syncmesh'::regnamespace`,
   unguardDdl: pgUnguard,
   guardDdl: (tables, mode) => [
     GUARD_FUNCTION,
     ...(tables.some((table) => mode(table) === "stage") ? POSTGRES_STAGED_SQL.ddl : []),
     ...tables.flatMap((table) => {
-      const on = quote(table.name);
+      const on = pgRelation(table);
       const chosen = mode(table);
-      if (chosen === "off") return pgUnguard(table.name);
+      if (chosen === "off") return pgUnguard(table.name, on);
       if (chosen === "stage") {
         return [
           `DROP TRIGGER IF EXISTS ${PG_ROWS} ON ${on}`,
@@ -282,7 +283,7 @@ export const postgresGuard = (image: Image): GuardSql => ({
         ];
       }
       return [
-        ...pgUnstage(table.name),
+        ...pgUnstage(table.name, on),
         `CREATE OR REPLACE TRIGGER ${PG_ROWS} BEFORE INSERT OR UPDATE OR DELETE ON ${on} FOR EACH ROW EXECUTE FUNCTION ${GUARD}()`,
         ...pgTruncateGuard(on),
         `ALTER TABLE ${on} ENABLE ALWAYS TRIGGER ${PG_ROWS}`,

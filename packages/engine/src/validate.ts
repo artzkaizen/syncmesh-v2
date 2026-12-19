@@ -6,7 +6,6 @@ import type {
   PeerId,
   Row,
   RowKey,
-  Stamp,
   SyncEvent,
   TableName,
 } from "@syncmesh/kernel";
@@ -15,8 +14,6 @@ import type { Temporal } from "@syncmesh/temporal";
 import type { Grant } from "@syncmesh/wire";
 
 import {
-  evaluate,
-  resolveAllow,
   type AllowBlock,
   type Operation,
   type PolicyContext,
@@ -27,7 +24,7 @@ import { Result, omitUndefined } from "@syncmesh/result";
 import { type Table } from "@syncmesh/schema";
 
 import { checkAuthor } from "./author.js";
-import { RESERVED_TABLE_NAMES } from "./authority.js";
+import { RESERVED_TABLE_NAMES, correctedRow, correctedRows } from "./authority.js";
 import { checkClock } from "./clock-check.js";
 import { checkCells, policyPatch } from "./doc-rules.js";
 import {
@@ -37,8 +34,7 @@ import {
   WrongPartition,
   type ValidationError,
 } from "./errors.js";
-import { eventStamp, overwritten } from "./overwrite.js";
-import { createRuleDenied, sourced, type SourcedRules } from "./policy-why.js";
+import { createRuleDenied, refusedOperation, sourced, type SourcedRules } from "./policy-why.js";
 import { checkReserved } from "./reserved.js";
 import { resolveEntry, retiredColumn } from "./retired.js";
 import { resolveAuthority, type RetiredAuthority } from "./rotation.js";
@@ -60,7 +56,7 @@ export interface ValidatorSchema {
    */
   readonly dropped?: ReadonlySet<string>;
   /** The roles a kind's rules may name, and whether their order is seniority. */
-  rolesFor(kind: string): RoleSet;
+  kindRoles(kind: string): RoleSet;
   /** The manifest's own tables (`_policy`, `_corrections`); absent, they cannot be written at all. */
   readonly reserved?: readonly Table[];
 }
@@ -101,8 +97,12 @@ export interface ValidatorOptions {
   /**
    * `null` is ungranted mode: grant and policy steps are skipped; schema never is. So a `deny`
    * rule is not enforced here — there is nobody to deny, because no write names a grant.
+   *
+   * Otherwise the newest grant held for the peer, **ended or not** (`GrantRegistry.latest`):
+   * whether it was still good is read against the stamp each event carries, never against the
+   * moment this validator happens to run.
    */
-  readonly grantFor: ((peer: PeerId) => Grant | undefined) | null;
+  readonly getGrant: ((peer: PeerId) => Grant | undefined) | null;
   /** The one peer whose events may write `global` tables; named like the issuer is, checked against the event's author. Absent, global tables are read-only everywhere. */
   readonly authority?: PeerId;
   /**
@@ -163,12 +163,10 @@ export function createValidator(options: ValidatorOptions): Validator {
   const validate: Validator["validate"] = (event, before) => {
     const clock = checkClock(event, now, maxDrift);
     if (clock !== undefined) return Result.err(clock);
-    const resolved = resolveAuthority(event, options.authority, options.retired);
-    if (resolved.isErr()) return resolved;
-    const authority = resolved.value;
-    const verdict = checkAuthor(event, before, { ...options, ...omitUndefined({ authority }) });
-    if (verdict.isErr()) return verdict;
-    const author = verdict.value;
+    const writer = resolveWriter(event, before, options);
+    if (writer.isErr()) return writer;
+    const { authority, author } = writer.value;
+    const corrected = correctedRows(event, authority);
     for (const [index, change] of event.changes.entries()) {
       const table = String(change.table);
       if (RESERVED_TABLE_NAMES.has(table)) {
@@ -190,10 +188,12 @@ export function createValidator(options: ValidatorOptions): Validator {
       const cells = checkCells(entry.table, options.docs, change, event, index, before.row);
       if (cells.isErr()) return cells;
       if (cells.value === "settled") continue;
+      // the authority's overwrite of a row it is correcting is not a member's write
+      if (corrected.has(correctedRow(table, String(change.key)))) continue;
       const synced = syncedRules(entry.table.name, event.partition, before.row);
       const rules =
         synced === undefined ? sourced(entry.allow, "manifest") : sourced(synced, "policy-doc");
-      const policy = checkPolicy(entry, rules, change, author, before, schema, eventStamp(event));
+      const policy = checkPolicy(entry, rules, change, author, before.row, schema);
       if (policy.isErr()) return policy;
     }
     return Result.ok(undefined);
@@ -209,6 +209,15 @@ export function createValidator(options: ValidatorOptions): Validator {
     localTable: (table) => entries.get(table)?.partition === "local",
   };
 }
+
+/** The authority an event is judged against, a retired one for its own history, and who wrote it. */
+const resolveWriter = (event: ProbeEvent, before: StateLookup, options: ValidatorOptions) =>
+  resolveAuthority(event, options.authority, options.retired).andThen((authority) =>
+    checkAuthor(event, before, { ...options, ...omitUndefined({ authority }) }).map((author) => ({
+      authority,
+      author,
+    })),
+  );
 
 type Entry = ValidatorSchema["entries"][number];
 
@@ -291,28 +300,18 @@ function checkPolicy(
   rules: SourcedRules | undefined,
   change: Change,
   author: Author | undefined,
-  before: StateLookup,
+  before: RowLookup,
   schema: ValidatorSchema,
-  stamp: Stamp | undefined,
 ): Result<void, ValidationError> {
   if (author === undefined || rules === undefined) return Result.ok(undefined);
   const op: Operation =
     change.kind === "doc" ? (change.genesis === true ? "replace" : "update") : change.kind;
-  const row = before.row(change.table, change.key);
+  const row = before(change.table, change.key);
   const patch = policyPatch(change);
-  const roles = schema.rolesFor(entry.partition);
-  const context = policyContext(author, roles, row, patch);
-  const deny = (asked: Operation, judged: PolicyContext) =>
-    Result.err(createRuleDenied(entry.table.name, change.key, asked, rules, judged));
-  if (!evaluate(resolveAllow(rules.block, op), context)) return deny(op, context);
-  const changed = overwritten(change, row, {
-    record: before.records?.(change.table)?.get(change.key),
-    stamp,
-  });
-  if (changed === undefined) return Result.ok(undefined);
-  const update = policyContext(author, roles, row, changed);
-  if (evaluate(resolveAllow(rules.block, "update"), update)) return Result.ok(undefined);
-  return deny("update", update);
+  const context = policyContext(author, schema.kindRoles(entry.partition), row, patch);
+  const refused = refusedOperation(op, row, entry.table, rules.block, context);
+  if (refused === undefined) return Result.ok(undefined);
+  return Result.err(createRuleDenied(entry.table.name, change.key, refused, rules, context));
 }
 
 /** Builds the evaluator's context with absent (not undefined) optionals. */

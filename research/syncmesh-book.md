@@ -727,31 +727,35 @@ correlated by hand against rows that came out of a **handwritten** query. That c
 queries are the app's own Drizzle — joins, projections, renames — so the framework does not
 know which table a row "is", and asking the developer to restate it as a string is the bug,
 not the fix. The place that already names the table, typed, is the query. So that is where
-row state lives — as a selectable value:
+row state lives. In this example the caller supplies `shopId`. The query handler receives
+the validated `input`, the scoped Drizzle database `db` and the local device’s peer ID
+`self`. The shop schema supplies `tables.products`. Import `columns` and `rowSyncState`
+from `@syncmesh/drizzle`. Each product returned to the caller includes its delivery state
+in `sync`.
 
 ```ts
 list: query
   .input(z.object({ shopId: z.string() }))
-  .handler(({ input, db }) =>
-    db.select({ ...columns(tables.products), sync: syncOf(tables.products) })
+  .handler(({ input, db, self }) =>
+    db.select({ ...columns(tables.products), sync: rowSyncState(self, tables.products) })
       .from(tables.products)
       .where(eq(tables.products.shopId, input.shopId)),
   ),
 ```
 
 `.sync` is not framework magic on the result — it is a column the handler put in its own
-`select`, exactly like `name`. A query whose handler never selects `syncOf` returns rows
+`select`, exactly like `name`. A query whose handler never selects `rowSyncState` returns rows
 with no `.sync`, and the type says so.
 
 **Cost, concretely.** The engine keeps per-row write progress once, in one internal state
 table (row key → state), maintained regardless of who asks — that is what acks update.
-`syncOf(table)` compiles to a join against that table on the named table's primary key at
+`rowSyncState(self, table)` compiles to a join against that table on the named table's primary key at
 query time; nothing is stored per query. This is *cheaper* than the alternative: a
 `useSyncOf` hook per row means one subscription per visible row all poked by a global
 "something acked" signal, while a selected column means sync transitions invalidate only the
-queries that asked — a query that selects no `syncOf` never re-runs on an ack at all. It is
+queries that asked — a query that selects no `rowSyncState` never re-runs on an ack at all. It is
 opt-in per query on purpose: the two screens with a sync badge select it; reports, pickers
-and settings queries don't and pay nothing. `operationOf(table)` is the sibling column
+and settings queries don't and pay nothing. `rowOperationId(table)` is the sibling column
 carrying the row's pending operation id — the join key into `$operations`. There is
 deliberately no `correctionOf` column: a correction's *why* matters to the author of the
 displaced write, and lives on their operation record — to a reader who never wrote the old
@@ -816,7 +820,7 @@ defaults to the schema's primary key, `getKey` overrides for joins. Mutation han
 explicit bindings to procedures and **non-optimistic passthroughs** returning `.committed`:
 the local commit is already the fast path, and layering TanStack's optimistic overlay on a
 local-first store is where phantom rollbacks come from. Per-row sync state rides the rows
-themselves — a query that selects `syncOf` carries it into the collection as an ordinary
+themselves — a query that selects `rowSyncState` carries it into the collection as an ordinary
 column.
 
 ## Chapter 12. Blobs and diagnostics
@@ -1560,7 +1564,7 @@ events on the server put them on phone B first, when B is the one in BLE range: 
 the envelope and A's grant, stores the events, issues the receipt (`remoteCopies: 1`) — and
 hands them to the server whenever *B* next connects. A → B → server, with nobody configured
 as anything. Forwarding budgets and grants bound it: a peer carries only scopes it is
-granted, and custody is never acceptance — a carried write reports `syncOf: "delivered"`,
+granted, and custody is never acceptance — a carried write reports `sync: "delivered"`,
 nothing more.
 
 A pure-custody box — the clinic's LAN relay, an untrusted regional host — is not a future
@@ -1854,7 +1858,7 @@ flattened to `Error` at the one boundary that matters, no `counter` merge (a tes
 opposite), no LAN/AWDL/Wi-Fi Aware adapters, no per-peer multiplexer, no signed checkpoints, no
 sealed partitions.
 
-**Re-audited 2026-09-22.** Already built and not owed: the `syncOf`/`operationOf` columns,
+**Re-audited 2026-09-22.** Already built and not owed: the `rowSyncState`/`rowOperationId` columns,
 the `.authority()` terminal, `client.$transports.add`/`.remove`. `waitFor` on the `Write`
 handle was deleted on purpose by D27, not left unbuilt. Landed since the first audit:
 partition kinds as values (`partition(...)`, `ladder(...)`, the reserved `global`/`user`/
@@ -1914,7 +1918,7 @@ was already gone, the wire already revived tags — what remained were five bare
 mint sites, now `InputInvalid`, `SchemaNotSynchronous`, `NothingWritten`,
 `AuthorityUnreachable`, `NoBodyBound`); `Interest.tables`/
 `Interest.where` → partition-granular interest; `redis-fanout.ts` → `postgresFanout`;
-`startRelay` → `createServer`-with-no-handlers; `mesh.syncOf()`+`useSyncOf` → the `syncOf`
+`startRelay` → `createServer`-with-no-handlers; `mesh.syncOf()`+`useSyncOf` → the `rowSyncState`
 column; per-link `Bridge` → `PeerSession`; fail-open budget → fail-closed gate;
 `provisional` snapshots → `CheckpointCertificate`; the `@syncmesh/errors` package → classes
 in their owning packages.
@@ -1932,7 +1936,7 @@ signature from 0–3.
 | 0 | The TaggedError catalog on `@syncmesh/result` (declared per owning package); Disposable handles + `$inspect.handles()`; store lock-on-open; failure reproductions preserved | every failure path returns a named TaggedError with `cause`; chaos epilogue asserts zero handles; double-open fails typed; every existing incident has a red test |
 | 1 | Durability: operation records, outbox/inbox, custody receipts, `Write` handle, read-your-own-writes | kill -9 at every commit boundary; every acknowledged write reopens intact |
 | 2 | Recovery + corrections: fixed-point retry, `$recovery`, authority corrections with reasons, watchdogs | update-before-insert, grant-after-event, route-change scenarios converge or report a stable cause |
-| 3 | The typed surface: the `query`/`mutation` builders with `.handler()`/`.authority()` terminals, `createClient`/`createServer`, `AuthorityHandlers`, hooks, TanStack adapter, `syncOf`/`operationOf` columns | the worked app compiles and runs against the real engine |
+| 3 | The typed surface: the `query`/`mutation` builders with `.handler()`/`.authority()` terminals, `createClient`/`createServer`, `AuthorityHandlers`, hooks, TanStack adapter, `rowSyncState`/`rowOperationId` columns | the worked app compiles and runs against the real engine |
 | 4 | Transports: `lan` + `awdl` + `wifiAware` adapters, peer session, mesh shaping, `$status` diagnosis | thirty simulated peers in one room: no islands, budgets hold, transfers survive link swaps |
 | 5 | Presence graph + admission gate + N-hop routing | A→B→C→server round trip survives B leaving mid-request |
 | 6 | Partition lifecycle: detach/re-attach + storage budget, `merge: "counter"`, blob progress + streams | a device detaches an idle partition under pressure and re-attaches from checkpoint + tail, converging; detach refuses while unsent intent exists; concurrent +1/+1 folds to 2 |
@@ -1954,7 +1958,7 @@ signature from 0–3.
    this device is decided by grants over partitions, never by a descriptor.
 5. Writes are statements. Effects are watched reactively; the operation record is orthogonal
    axes that survive restart; nothing conflates delivered with accepted.
-6. No string coordinates. Row facts (`syncOf`, `operationOf`) are columns the query selects;
+6. No string coordinates. Row facts (`rowSyncState`, `rowOperationId`) are columns the query selects;
    hooks take one descriptor built from typed references — a procedure call or its `.can`
    rehearsal, an operation ref — never a name the type system already knows.
 7. Every read answer carries coverage; empty is never silently authoritative.
@@ -2023,10 +2027,10 @@ Every export of the new version, by package — if it is not on this list, it is
 
 | Package | Exports |
 | --- | --- |
-| `@syncmesh/schema` | `syncSchema`, `drizzleTable`, `ladder`, `flat`; the shared column/write helpers `columns`, `syncOf`, `operationOf`, `increment` (schema-layer, importable from shared code — never from `@syncmesh/client`); a schema value exposes `tables`, `rows`, `inputs`, `manifest` — derived at construction, nothing generated |
+| `@syncmesh/schema` | `syncSchema`, `drizzleTable`, `ladder`, `flat`; import `columns`, `rowSyncState` and `rowOperationId` from `@syncmesh/drizzle`; a schema value exposes `tables`, `rows`, `inputs`, `manifest` — derived at construction, nothing generated |
 | `@syncmesh/procedures` | `query`, `mutation` — kind first; the terminal decides: `.handler(fn)` runs at the replica, `.output(schema).authority()` declares the authority's half |
 | `@syncmesh/result` | the in-repo better-result: `Result`, `Result.try`, `Result.tryPromise`, `TaggedError`, `matchError` — the error catalog (`StoreLocked`, `Unreachable`, `BlobDeleted`, `HistoryUnavailable`, …) is built on it, each class declared in the package that owns the failure |
-| `@syncmesh/orpc` | both constructors, beside the procedures they serve (D47, decided 2026-11-08). `createClient` → procedures at the top level (each with the `.can(input)` rehearsal descriptor; `procedures` optional, for a device that only carries) plus `$operations`, `$recovery`, `$transports`, `$peers`, `$routes`, `$status`, `$auth`, `$grants`, `$drafts`, `$presence`, `$blobs`, `$inspect`, `$start`, `$flush`, `$close`; `createServer` → the same surface plus `server.api`, `server.fetch`, `server.openapi`; `AuthorityHandlers<R>`; `watch`; `systemProcedure`; `sqlite()`, `postgres()` |
+| `@syncmesh/procedures` | both constructors, beside the procedures they serve (D47, decided 2026-11-08). `createClient` → procedures at the top level (each with the `.can(input)` rehearsal descriptor; `procedures` optional, for a device that only carries) plus `$operations`, `$recovery`, `$transports`, `$peers`, `$routes`, `$status`, `$auth`, `$grants`, `$drafts`, `$presence`, `$blobs`, `$inspect`, `$start`, `$flush`, `$close`; `createServer` → the same surface plus `server.api`, `server.fetch`, `server.openapi`; `AuthorityHandlers<R>`; `watch`; `systemProcedure`; `sqlite()`, `postgres()` |
 | `@syncmesh/client` | no constructor: the `Mesh` that `$mesh` returns, and the grouped options `createClient` takes (`MeshOptions`, `Trust`, `Storage`) with `sqlite()` and `postgres()`. `createMesh` lives at `@syncmesh/client/internal`, for adapters and test harnesses, and is not public |
 | `@syncmesh/react` | `useQuery`, `useOperation`, `useCan` |
 | `@syncmesh/tanstack-db` | `syncmeshCollection` |

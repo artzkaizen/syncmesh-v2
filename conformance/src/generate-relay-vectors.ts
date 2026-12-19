@@ -83,6 +83,13 @@ const blobQuotaVectors = () => [
   },
 ];
 
+const sealedJoin: RelayVector = {
+  description: "join, v4 with sealed event content and authenticated link",
+  kind: "join",
+  tag: 8,
+  wireHex: bytesToHex(joinFrame([4], PEER, CURSORS)),
+};
+
 export function relayVectors() {
   const signed = joinVectors();
   const cases: readonly RelayVector[] = [
@@ -227,6 +234,7 @@ export function relayVectors() {
       tag: 23,
       wireHex: bytesToHex(seatedFrame(PEER)),
     },
+    sealedJoin,
   ];
   return { protocolVersions: [...RELAY_PROTOCOL_VERSIONS], vectors: cases };
 }

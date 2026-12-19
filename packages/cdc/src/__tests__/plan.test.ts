@@ -159,7 +159,7 @@ describe("a retired column (D31) the database still holds", () => {
       merge: retiring.merge,
       validate: createValidator({
         schema: retiring,
-        grantFor: (peer) => grants.get(peer),
+        getGrant: (peer) => grants.get(peer),
         authority: authority.peerId,
       }),
     });

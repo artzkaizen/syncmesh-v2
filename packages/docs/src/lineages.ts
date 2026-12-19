@@ -32,7 +32,7 @@ export interface DocLineage {
 }
 
 /** The DocsEngine members the lineage readers use. */
-export type LineageEngine = Pick<DocsEngine, "state" | "docLogOf" | "docLineageLog">;
+export type LineageEngine = Pick<DocsEngine, "state" | "docEntries" | "docLineageLog">;
 
 /**
  * Every lineage of the document at `address`: those its lineage cell holds and those its doc log
@@ -47,7 +47,7 @@ export function listLineages(
       getRecord(engine.state(), address.table, address.key)?.cells.get(address.column)?.value,
     );
     const winner = winningLineage(cell.geneses, cell.settled);
-    const entries = yield* Result.await(engine.docLogOf(address));
+    const entries = yield* Result.await(engine.docEntries(address));
     const counts = new Map<LineageId | undefined, number>();
     for (const e of entries) counts.set(e.lineage, (counts.get(e.lineage) ?? 0) + 1);
     const byLineage = new Map(cell.geneses.map((g) => [g.lineage, g]));

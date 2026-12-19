@@ -2,13 +2,13 @@ import type { Transport } from "@syncmesh/transport";
 
 import { column, row } from "@syncmesh/kernel/test-fixtures";
 import { createPresenceStore } from "@syncmesh/transport";
-import { ACME, T0, bodyOf, peer, write } from "@syncmesh/transport/test-fixtures";
+import { ACME, T0, peerNoteBody, peer, write } from "@syncmesh/transport/test-fixtures";
 import { decodeAndVerifyPresence, signPresence } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
 import type { BleRadio } from "../radio.js";
 
-import { hintOf } from "../advert.js";
+import { peerHint } from "../advert.js";
 import { virtualAir } from "../testing/virtual-air.js";
 import { bleTransport } from "../transport.js";
 
@@ -65,8 +65,8 @@ const pair = async () => {
   const air = virtualAir(185, { random: seeded(19) });
   const a = peer(40, "acct_a");
   const b = peer(80, "acct_b");
-  const names = [hintOf(a.identity.peerId), hintOf(b.identity.peerId)];
-  const sender = throttled(air.radioFor(names[0] ?? "a", [names[1] ?? "b"]));
+  const names = [peerHint(a.identity.peerId), peerHint(b.identity.peerId)];
+  const sender = throttled(air.createRadio(names[0] ?? "a", [names[1] ?? "b"]));
   let elapsedMs = 0;
   const now = () => T0.add({ milliseconds: elapsedMs });
   /** The receiver's last value per `(topic, instance, peer)` — the store every hop uses. */
@@ -85,7 +85,7 @@ const pair = async () => {
       name: "ble:a",
     }),
     bleTransport({
-      radio: air.radioFor(names[1] ?? "b", [names[0] ?? "a"]),
+      radio: air.createRadio(names[1] ?? "b", [names[0] ?? "a"]),
       serviceUuid: SERVICE,
       characteristicUuid: CHAR,
       name: "ble:b",
@@ -179,7 +179,7 @@ describe("a BLE-shaped drop (E19, RFC-0012 §2)", () => {
       await turn();
     }
     // every event crossed while the cursor was still moving: none of them waited behind presence
-    for (const id of notes) expect(bodyOf(room.b, id)).toBeDefined();
+    for (const id of notes) expect(peerNoteBody(room.b, id)).toBeDefined();
     expect(room.arrived()).toBeLessThan(SETS / 4);
     room.sender.open();
     await room.settle();
@@ -206,7 +206,7 @@ describe("a BLE-shaped drop (E19, RFC-0012 §2)", () => {
     room.air.setLoss(0);
     room.resync();
     await room.settle();
-    for (const id of [...notes, ...late]) expect(bodyOf(room.b, id)).toBeDefined();
+    for (const id of [...notes, ...late]) expect(peerNoteBody(room.b, id)).toBeDefined();
     room.set(SETS + 10);
     await room.settle();
     expect(room.cursor()).toBe(SETS + 10);

@@ -48,7 +48,13 @@ const attempt = () => {
   return made;
 };
 
-current = attempt();
+if (location.search === "?protected") {
+  const worker = new Worker(new URL("./protected.ts", import.meta.url), { type: "module" });
+  worker.onmessage = (event) => {
+    Object.assign(globalThis, { protectedResult: event.data });
+    worker.terminate();
+  };
+} else current = attempt();
 
 /** The page's visibility, as the test sets it: headless pages are always shown otherwise. */
 let visibility: DocumentVisibilityState = "visible";

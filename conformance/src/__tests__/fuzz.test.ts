@@ -14,7 +14,6 @@ import {
   eventId,
   parsePeerId,
   parseSeqNum,
-  readRow,
   type Procedure,
 } from "@syncmesh/kernel";
 import { Temporal } from "@syncmesh/temporal";
@@ -92,7 +91,7 @@ describe("fuzz — the wire cannot throw, poison dedup, or touch state", () => {
     );
     expect(await feed(engine, frames)).toBe(0);
     expect((await store.all()).unwrap()).toHaveLength(0);
-    expect(readRow(engine.state(), NOTES, K1)).toBeUndefined();
+    expect(engine.row(NOTES, K1)).toBeUndefined();
   });
 
   test("300 bit-flips and truncations of a valid frame: rejected unless byte-identical; pristine bytes still apply afterwards", async () => {
@@ -131,7 +130,7 @@ describe("fuzz — the wire cannot throw, poison dedup, or touch state", () => {
       skipped: 0,
       quarantined: 0,
     });
-    expect(readRow(engine.state(), NOTES, K1)).toEqual(row({ title: "t", n: 1 }));
+    expect(engine.row(NOTES, K1)).toEqual(row({ title: "t", n: 1 }));
   });
 
   test("a garbage frame carrying a valid-looking id cannot pre-empt the real event", async () => {

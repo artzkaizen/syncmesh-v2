@@ -52,12 +52,13 @@ pub mod grant;
 pub mod receipt;
 pub mod record_codec;
 pub mod refusal;
+pub mod sealing;
 pub mod signed;
 pub mod snapshot_codec;
 
 pub use account::{AccountCore, LinkOp, sign_link, verify_link};
 pub use checkpoint::{CheckpointCertificate, CheckpointRow, checkpoint_hash, verify_checkpoint};
-pub use grant::{Grant, issue_grant, verify_grant};
+pub use grant::{Grant, issue_grant, parse_grant, verify_grant};
 pub use receipt::{CustodyReceipt, issue_receipt, verify_receipt};
 pub use record_codec::{decode_record, encode_record};
 pub use refusal::{QuarantineReason, RefusalReceipt, issue_refusal, verify_refusal};

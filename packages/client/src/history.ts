@@ -35,7 +35,7 @@ export interface HistoryOptions {
   readonly merge: MergeSpec;
   /** Only events of this instance count; `undefined` reads the whole table (global, user, local). */
   readonly partition: PartitionKey | undefined;
-  readonly accountOf: (peer: PeerId) => string | undefined;
+  readonly peerAccount: (peer: PeerId) => string | undefined;
 }
 
 interface Touch {
@@ -73,7 +73,7 @@ export function rowHistory<T extends Table>(
       const cells = readRow(state, table.name, key);
       revisions.push({
         at: event.hlc[0],
-        by: options.accountOf(event.peerId),
+        by: options.peerAccount(event.peerId),
         peerId: event.peerId,
         eventId: event.id,
         procedure: String(event.procedure),

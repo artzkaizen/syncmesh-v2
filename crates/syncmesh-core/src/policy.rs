@@ -150,10 +150,10 @@ pub fn evaluate(node: &PolicyNode, ctx: &PolicyContext<'_>) -> bool {
         PolicyNode::Deny => false,
         PolicyNode::Role(wanted) => role_at_least(ctx.roles, ctx.grant.role, wanted),
         PolicyNode::Owner(column) => {
-            matches!(cell(ctx, column), Some(CellValue::Text(s)) if s == ctx.grant.account)
+            matches!(stored_cell(ctx, column), Some(CellValue::Text(s)) if s == ctx.grant.account)
         }
         PolicyNode::ClaimHas { claim, column } => {
-            match (claim_at(ctx.grant.claims, claim), cell(ctx, column)) {
+            match (claim_at(ctx.grant.claims, claim), stored_cell(ctx, column)) {
                 (Some(JsonValue::Array(list)), Some(value)) => {
                     list.iter().any(|item| same_scalar(&json_cell(item), value))
                 }
@@ -166,17 +166,20 @@ pub fn evaluate(node: &PolicyNode, ctx: &PolicyContext<'_>) -> bool {
                 if list.iter().any(|item| same_scalar(&json_cell(item), &wanted)))
         }
         PolicyNode::ClaimEquals { claim, column } => {
-            match (claim_at(ctx.grant.claims, claim), cell(ctx, column)) {
+            match (claim_at(ctx.grant.claims, claim), stored_cell(ctx, column)) {
                 (Some(held), Some(value)) => same_scalar(&json_cell(held), value),
                 _ => false,
             }
         }
         PolicyNode::RowIs(want) => want
             .iter()
-            .all(|(column, expected)| cell(ctx, column).is_some_and(|v| same_scalar(v, expected))),
-        PolicyNode::Compare { column, op, value } => compare_cells(cell(ctx, column), *op, value),
+            .all(|(column, expected)| stored_cell(ctx, column).is_some_and(|v| same_scalar(v, expected))),
+        PolicyNode::Compare { column, op, value } => {
+            compare_cells(written_cell(ctx, column), *op, value)
+        }
         PolicyNode::IsIn { column, values } => {
-            cell(ctx, column).is_some_and(|v| values.iter().any(|item| same_scalar(item, v)))
+            written_cell(ctx, column)
+                .is_some_and(|v| values.iter().any(|item| same_scalar(item, v)))
         }
         PolicyNode::PatchOnly(columns) => ctx
             .patch
@@ -187,8 +190,19 @@ pub fn evaluate(node: &PolicyNode, ctx: &PolicyContext<'_>) -> bool {
     }
 }
 
-/// The value a rule sees for a column: the incoming write first, then the stored row.
-fn cell<'a>(ctx: &PolicyContext<'a>, column: &str) -> Option<&'a CellValue> {
+/// The value a rule sees for a column that says whose a row is or what state it is in: the
+/// stored row, and the incoming write only where no stored row has the column. A writer who puts
+/// their own account in the column an `owner` rule reads is still judged against the account
+/// that was there.
+fn stored_cell<'a>(ctx: &PolicyContext<'a>, column: &str) -> Option<&'a CellValue> {
+    ctx.row
+        .and_then(|r| r.get(column))
+        .or_else(|| ctx.patch.and_then(|p| p.get(column)))
+}
+
+/// The value a rule sees for a column whose new value it checks: the incoming write first, then
+/// the stored row.
+fn written_cell<'a>(ctx: &PolicyContext<'a>, column: &str) -> Option<&'a CellValue> {
     ctx.patch
         .and_then(|p| p.get(column))
         .or_else(|| ctx.row.and_then(|r| r.get(column)))

@@ -6,7 +6,7 @@ import { POSTGRES_GAPS, POSTGRES_GAP_TABLES } from "./dialect-gaps.js";
 import { PG_ARMED, postgresGuard } from "./dialect-guard.js";
 import { POSTGRES_OPERATIONS } from "./dialect-operations.js";
 import { postgresCell, sqlType } from "./dialect-postgres-cells.js";
-import { tableColumns, literal, quote, type TableColumns } from "./identifiers.js";
+import { pgRelation, tableColumns, literal, quote, type TableColumns } from "./identifiers.js";
 import { ladder } from "./ladder.js";
 import { namespaceDdl } from "./namespace.js";
 
@@ -58,7 +58,7 @@ const capture: CaptureSql = {
       const constraint = key === table.primaryKey ? " PRIMARY KEY" : "";
       return `${quote(name)} ${sqlType(column.def.kind)}${constraint}`;
     });
-    return `CREATE TABLE IF NOT EXISTS ${quote(table.name)} (${[...columns, '"_partition" TEXT'].join(", ")})`;
+    return `CREATE TABLE IF NOT EXISTS ${pgRelation(table)} (${[...columns, '"_partition" TEXT'].join(", ")})`;
   },
   captureDdl: (tables) => {
     const statements = [
@@ -85,7 +85,7 @@ const capture: CaptureSql = {
           END IF;
           RETURN NULL;
         END $$`,
-        `CREATE OR REPLACE TRIGGER "syncmesh_${String(table.name)}" AFTER INSERT OR UPDATE OR DELETE ON ${quote(table.name)} FOR EACH ROW EXECUTE FUNCTION ${fn}()`,
+        `CREATE OR REPLACE TRIGGER "syncmesh_${String(table.name)}" AFTER INSERT OR UPDATE OR DELETE ON ${pgRelation(table)} FOR EACH ROW EXECUTE FUNCTION ${fn}()`,
       );
     }
     return statements;
@@ -96,9 +96,9 @@ const capture: CaptureSql = {
   selectLog: `SELECT tbl, key, op, old, new FROM ${CHANGES} ORDER BY seq`,
   clearLog: `DELETE FROM ${CHANGES}`,
   stampPartition: (table, pk, partitionColumn) =>
-    `UPDATE ${quote(table)} SET "${partitionColumn.replaceAll('"', '""')}" = $1 WHERE ${quote(pk)} = $2`,
+    `UPDATE ${pgRelation(table)} SET "${partitionColumn.replaceAll('"', '""')}" = $1 WHERE ${quote(pk)} = $2`,
   selectDefaults:
-    "SELECT a.attname, pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = to_regclass(quote_ident($1)) AND a.attgenerated = ''",
+    "SELECT a.attname, pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = to_regclass($1) AND a.attgenerated = ''",
   defaultImage: (columns, defaults) =>
     `SELECT ${image(columns, "d")} FROM (SELECT ${columns
       .map(([, name]) => `${defaults.get(name) ?? "NULL"} AS ${quote(name)}`)

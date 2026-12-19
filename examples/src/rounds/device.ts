@@ -1,6 +1,6 @@
 import type { Transport } from "@syncmesh/transport";
 
-import { createClient, sqlite } from "@syncmesh/orpc";
+import { createClient, sqlite } from "@syncmesh/procedures";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createFrameTransport, loopbackPair } from "@syncmesh/transport";

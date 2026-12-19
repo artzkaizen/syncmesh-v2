@@ -81,6 +81,8 @@ export default defineConfig({
         },
       ],
 
+      "syncmesh/no-of-for-suffix": "error",
+
       // Two rules about one mistake: a number on screen that is a fact about this page rather
       // than about the data. Both were written from bugs this repository shipped — a status badge
       // drawn from `group.rows.length` that sat at 0 while rows were written into it, and a

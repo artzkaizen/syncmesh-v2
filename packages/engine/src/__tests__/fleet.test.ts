@@ -116,9 +116,9 @@ describe("oldestSchema: which builds are still writing (D31)", () => {
         notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: user },
       },
     });
-    const b = author(PEER_B, { validate: createValidator({ schema: v1, grantFor: null }) });
+    const b = author(PEER_B, { validate: createValidator({ schema: v1, getGrant: null }) });
     const memo = await b(1_000, undefined, MEMOS);
-    const validate = createValidator({ schema: v3, grantFor: null });
+    const validate = createValidator({ schema: v3, getGrant: null });
     const device = setup(PEER_A, 100, { validate }).engine;
     (await device.receive({ event: memo })).unwrap();
     expect(device.quarantine().map((p) => p.reason)).toEqual(["dropped-table"]);

@@ -1,5 +1,5 @@
 import type { JsonValue } from "@syncmesh/kernel";
-import type { AuthorityDef, MutationDef, QueryDef, WriteResult } from "@syncmesh/orpc";
+import type { AuthorityDef, MutationDef, QueryDef, WriteResult } from "@syncmesh/procedures";
 
 import { createServerFn } from "@tanstack/react-start";
 
@@ -33,12 +33,12 @@ const call = createServerFn({ method: "POST" })
   .validator((body: { readonly path: string; readonly input?: unknown }) => body)
   .handler(async ({ data }): Promise<Answer> => {
     // in-process: this function already holds the server, so it asks it rather than posting to itself
-    const { handle } = await import("../server/mesh.js");
-    const answered = await handle.call(data.path, data.input);
-    // thrown here, not inside `match`: a handler that throws is a panic there, and its message is lost
-    if (answered.isErr()) throw new Error(answered.error.message);
+    const { STATION, call: run } = await import("../server/mesh.js");
+    const ended = await run(data.path, data.input, { caller: STATION });
+    if (ended.outcome === "unknown") throw new Error(`no procedure ${ended.name}`);
+    if (ended.outcome !== "answered") throw new Error(ended.error.message);
     // SAFETY: what a leaf answers is what its procedure declared, which is JSON-shaped by construction
-    return { data: answered.value as JsonValue };
+    return { data: ended.data as JsonValue };
   });
 
 /**

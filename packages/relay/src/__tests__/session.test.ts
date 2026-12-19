@@ -7,7 +7,17 @@ import type { RelayDial } from "../transport.js";
 
 import { challengeFrame, helloFrame, pageFrame } from "../frames.js";
 import { relayTransport } from "../transport.js";
-import { T0, dialTo, entryOf, mintFor, openRoom, peer, tick, until, write } from "./fixtures.js";
+import {
+  T0,
+  dialTo,
+  decodeTestEntry,
+  createRelayGrant,
+  openRoom,
+  peer,
+  tick,
+  until,
+  write,
+} from "./fixtures.js";
 
 describe("a relay session's cursors frame (D31)", () => {
   test("carries the schema this build declares, and the other end's fleet reading takes it", async () => {
@@ -78,10 +88,10 @@ describe("a peer's floor the room passes on (gaps U52)", () => {
     const bob = peer(80, "acct_b");
     const wires = [await write(author, "n1", "one"), await write(author, "n2", "two")];
     for (const device of [alice, bob])
-      device.grants.register(mintFor(author.identity, "acct_c")).unwrap();
+      device.grants.register(createRelayGrant(author.identity, "acct_c")).unwrap();
     // alice took the author's run, a neighbour said it holds it too, and alice compacted it away
     // before she ever reached the room
-    (await alice.engine.receiveBatch(wires.map(entryOf))).unwrap();
+    (await alice.engine.receiveBatch(wires.map(decodeTestEntry))).unwrap();
     const later = T0.add(Temporal.Duration.from({ hours: 1 }));
     const run = new Map([[author.identity.peerId, parseSeqNum(wires.length).unwrap()]]);
     alice.engine.acknowledge(peer(160, "acct_d").identity.peerId, run, later);
@@ -112,7 +122,7 @@ describe("a peer's floor the room passes on (gaps U52)", () => {
     // reading the list, or a status subscribed to the change stays blocked
     let changes = 0;
     rejoins.onChange(() => (changes += 1));
-    (await bob.engine.receiveBatch(wires.map(entryOf))).unwrap();
+    (await bob.engine.receiveBatch(wires.map(decodeTestEntry))).unwrap();
     expect(changes).toBe(1);
     expect(rejoins.issues()).toEqual([]);
 
@@ -124,7 +134,7 @@ describe("a peer's floor the room passes on (gaps U52)", () => {
     const author = peer(120, "acct_c");
     const alice = peer(40, "acct_a");
     const bob = peer(80, "acct_b");
-    bob.grants.register(mintFor(author.identity, "acct_c")).unwrap();
+    bob.grants.register(createRelayGrant(author.identity, "acct_c")).unwrap();
     const wires: Uint8Array[] = [];
     for (let n = 0; n < 4; n += 1) wires.push(await write(author, `n${n}`, "x"));
     const run = new Map([[author.identity.peerId, parseSeqNum(wires.length).unwrap()]]);
@@ -175,7 +185,7 @@ describe("a peer's floor the room passes on (gaps U52)", () => {
     const alice = peer(40, "acct_a", 100, { compacts: true });
     const bob = peer(80, "acct_b");
     for (const device of [alice, bob])
-      device.grants.register(mintFor(author.identity, "acct_c")).unwrap();
+      device.grants.register(createRelayGrant(author.identity, "acct_c")).unwrap();
     const wires: Uint8Array[] = [];
     for (let n = 0; n < 40; n += 1) wires.push(await write(author, `n${n}`, "x"));
     // the author hands its run to the room and leaves
@@ -185,7 +195,7 @@ describe("a peer's floor the room passes on (gaps U52)", () => {
     expect(await until(() => room.offset() >= 40, 2000)).toBe(true);
     await authorLink.stop();
     // alice holds it compacted away: her cursors frames name it as her floor
-    (await alice.engine.receiveBatch(wires.map(entryOf))).unwrap();
+    (await alice.engine.receiveBatch(wires.map(decodeTestEntry))).unwrap();
     const later = T0.add(Temporal.Duration.from({ hours: 1 }));
     const run = new Map([[author.identity.peerId, parseSeqNum(wires.length).unwrap()]]);
     alice.engine.acknowledge(peer(160, "acct_d").identity.peerId, run, later);

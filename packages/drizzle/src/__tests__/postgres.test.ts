@@ -65,7 +65,7 @@ const causeTag = (thrown: Error | string): string => {
 const open = async (as?: Principal) => {
   const driver = pgliteDriver(new PGlite());
   const stores = (await openStores(driver, { tables: [schema.tables.jobs] })).unwrap();
-  const validate = createValidator({ schema, grantFor: null });
+  const validate = createValidator({ schema, getGrant: null });
   const engine = (
     await openEngine({
       peerId: device.peerId,
@@ -182,7 +182,7 @@ describe("Drizzle over a mesh — the Postgres face", () => {
     const rows = async (as: Principal) => {
       const { db, read } = meshDrizzle({
         engine: seeded.engine,
-        validate: createValidator({ schema, grantFor: null }),
+        validate: createValidator({ schema, getGrant: null }),
         driver: seeded.driver,
         schema,
         partition: ACME,
@@ -203,7 +203,7 @@ describe("Drizzle over a mesh — the Postgres face", () => {
       .values({ id: "j1", title: "one", status: "open", rank: 1, assignee: "tech7" });
     const asTech = meshDrizzle({
       engine: seeded.engine,
-      validate: createValidator({ schema, grantFor: null }),
+      validate: createValidator({ schema, getGrant: null }),
       driver: seeded.driver,
       schema,
       partition: ACME,
@@ -265,7 +265,7 @@ describe("RLS through the face — read() retired at the call site", () => {
     const handleFor = (as: Principal) =>
       meshDrizzle({
         engine: seeded.engine,
-        validate: createValidator({ schema, grantFor: null }),
+        validate: createValidator({ schema, getGrant: null }),
         driver: seeded.driver,
         schema,
         partition: ACME,

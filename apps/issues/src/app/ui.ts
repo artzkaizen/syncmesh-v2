@@ -6,7 +6,7 @@ import { Temporal } from "@syncmesh/temporal";
 import type { IssueStatus } from "../domain.js";
 
 import { PRIORITY_NAME } from "../domain.js";
-import { instantOf } from "../time.js";
+import { dateInstant } from "../time.js";
 
 /**
  * The app's surface, borrowed from the inspector rather than invented beside it.
@@ -118,7 +118,7 @@ export const priorityName = (priority: number): string =>
  * number does not.
  */
 export function ago(when: Date, now: Temporal.Instant = Temporal.Now.instant()): string {
-  const elapsed = now.since(instantOf(when));
+  const elapsed = now.since(dateInstant(when));
   const minutes = Math.round(elapsed.total("minutes"));
   if (minutes < 1) return "now";
   if (minutes < 60) return `${String(minutes)}m`;

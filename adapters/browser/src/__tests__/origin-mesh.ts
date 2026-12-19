@@ -1,5 +1,5 @@
 import type { Knock } from "@syncmesh/client";
-import type { AuthorityLink, Router } from "@syncmesh/orpc";
+import type { AuthorityLink, Router } from "@syncmesh/procedures";
 import type { Transport } from "@syncmesh/transport";
 
 import { sqlite } from "@syncmesh/client";

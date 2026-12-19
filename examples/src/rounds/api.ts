@@ -1,5 +1,5 @@
-import { syncOf } from "@syncmesh/drizzle";
-import { mutation, query } from "@syncmesh/orpc";
+import { rowSyncState } from "@syncmesh/drizzle";
+import { mutation, query } from "@syncmesh/procedures";
 import { asc, desc, eq } from "drizzle-orm";
 import * as z from "zod";
 
@@ -37,7 +37,7 @@ export const observations = {
   /** Where one reading's own write got to — a column, selected with the row it is about. */
   reach: query.input(inPractice({ id: z.string() })).handler(({ input, db, self }) =>
     db
-      .select({ id: observation.id, sync: syncOf(self, observation) })
+      .select({ id: observation.id, sync: rowSyncState(self, observation) })
       .from(observation)
       .where(eq(observation.id, input.id)),
   ),

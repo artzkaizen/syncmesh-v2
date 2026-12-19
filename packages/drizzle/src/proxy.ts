@@ -60,6 +60,7 @@ export type ProxySink = (
 ) => Promise<ProxyResult>;
 
 export interface ProxyDeps {
+  readonly check?: (() => void) | undefined;
   readonly driver: SqlDriver;
   readonly writer: Write;
   readonly partition?: PartitionKey;
@@ -331,7 +332,12 @@ export function createProxy(deps: ProxyDeps) {
 
   /** A sink is its own author: the closure's identity is what its transaction remembers. */
   const sink = (): ProxySink => {
-    const own: ProxySink = (statement, params, method) => dispatch(own, statement, params, method);
+    const own: ProxySink = async (statement, params, method) => {
+      deps.check?.();
+      const result = await dispatch(own, statement, params, method);
+      deps.check?.();
+      return result;
+    };
     return own;
   };
 

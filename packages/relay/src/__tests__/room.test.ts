@@ -21,9 +21,9 @@ import {
   ACME,
   GLOBEX,
   T0,
-  entryOf,
+  decodeTestEntry,
   fakeSocket,
-  mintFor,
+  createRelayGrant,
   scriptedRoom as open,
   peer,
   tick,
@@ -42,7 +42,7 @@ describe("handshake (D14)", () => {
       await write(a, "n2", "two"),
       await write(a, "n3", "three"),
     ];
-    for (const wire of wires) (await store.append(entryOf(wire))).unwrap();
+    for (const wire of wires) (await store.append(decodeTestEntry(wire))).unwrap();
     const room = await open({ store });
 
     const s = fakeSocket();
@@ -168,7 +168,7 @@ describe("ingest", () => {
     await tick();
     sb.sent.length = 0;
 
-    const grantWire = mintFor(a.identity, "acct_a");
+    const grantWire = createRelayGrant(a.identity, "acct_a");
     const framed = grantFrame(grantWire);
     ca.receive(framed);
     await tick();
@@ -215,8 +215,8 @@ describe("the room's grant cache", () => {
 
   test("a re-issued grant supersedes the older one: one wire per device, the newest", async () => {
     const { a, room, ca, watcher } = await roomWithClient();
-    const broad = mintFor(a.identity, "acct_a");
-    const narrow = mintFor(a.identity, "acct_a", { now: later, partitions: [ACME] });
+    const broad = createRelayGrant(a.identity, "acct_a");
+    const narrow = createRelayGrant(a.identity, "acct_a", { now: later, partitions: [ACME] });
     ca.receive(grantFrame(broad));
     ca.receive(grantFrame(narrow));
     await tick();
@@ -228,8 +228,8 @@ describe("the room's grant cache", () => {
 
   test("an older grant arriving late is not cached and stops at the relay", async () => {
     const { a, room, ca, watcher } = await roomWithClient();
-    const broad = mintFor(a.identity, "acct_a");
-    const narrow = mintFor(a.identity, "acct_a", { now: later, partitions: [ACME] });
+    const broad = createRelayGrant(a.identity, "acct_a");
+    const narrow = createRelayGrant(a.identity, "acct_a", { now: later, partitions: [ACME] });
     ca.receive(grantFrame(narrow));
     ca.receive(grantFrame(broad)); // a replay, or a slower path's copy
     ca.receive(grantFrame(narrow)); // and the echo of what it already holds
@@ -243,8 +243,8 @@ describe("the room's grant cache", () => {
   test("grants for different devices both survive", async () => {
     const { a, room, ca } = await roomWithClient();
     const b = peer(160, "acct_b");
-    const mine = mintFor(a.identity, "acct_a");
-    const theirs = mintFor(b.identity, "acct_b");
+    const mine = createRelayGrant(a.identity, "acct_a");
+    const theirs = createRelayGrant(b.identity, "acct_b");
     ca.receive(grantFrame(mine));
     ca.receive(grantFrame(theirs));
     await tick();
@@ -526,7 +526,7 @@ describe("fanout (D09-B)", () => {
     const ca = one.connect(fakeSocket().socket);
     ca.receive(join(a.identity.peerId));
     await tick();
-    const grant = mintFor(a.identity, "acct_a");
+    const grant = createRelayGrant(a.identity, "acct_a");
     ca.receive(grantFrame(grant));
     await tick();
 

@@ -33,7 +33,7 @@ const seq = (n: number) => n as SeqNum;
 describe("a retired authority (key rotation)", () => {
   const validator = createValidator({
     schema,
-    grantFor: null,
+    getGrant: null,
     authority: now.peerId,
     retired: [{ peer: old.peerId, through: seq(670) }],
   });

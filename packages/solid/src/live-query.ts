@@ -14,7 +14,7 @@ import { answeredFrom } from "./answered.js";
 export type LiveDiff<T> = Extract<LiveSnapshot<T>, { readonly answered: true }>["diff"];
 
 /**
- * The slice of a bound call this reads. `@syncmesh/orpc`'s `QueryCall` satisfies it structurally
+ * The slice of a bound call this reads. `@syncmesh/procedures`'s `QueryCall` satisfies it structurally
  * and is not imported, so a test can drive a live query with three functions. Read under `~mesh`
  * because that is where a descriptor keeps its adapter surface; a screen holding the same
  * descriptor sees only `then`.

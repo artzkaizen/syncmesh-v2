@@ -7,7 +7,7 @@ import type { SqlDriver } from "../driver.js";
 import type { OpenDriver } from "./index.js";
 
 import { sqlEventStore } from "../event-store.js";
-import { A, ACME, B, entry, ids2 as ids, seq, sqlOf } from "./fixtures.js";
+import { A, ACME, B, entry, ids2 as ids, seq, driverSql } from "./fixtures.js";
 
 const open = async (driver: SqlDriver) => (await sqlEventStore(driver)).unwrap();
 
@@ -50,7 +50,7 @@ export const batchCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
       equal(ids(read), ids(kept), "kept");
       // a page lost under an event the read decodes nothing of is still a hole in A's run
       const [lost] = dropped;
-      await driver.run(`DELETE FROM ${sqlOf(driver).events} WHERE seq = 2`);
+      await driver.run(`DELETE FROM ${driverSql(driver).events} WHERE seq = 2`);
       const torn = await store.allSince(new Map(), "synced", [ACME]);
       check(torn.isErr() && /log has a hole/.test(torn.error.message), "the hole is refused");
       check(lost !== undefined, "the case deleted an event it wrote");

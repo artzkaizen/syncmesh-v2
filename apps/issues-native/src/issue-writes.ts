@@ -1,4 +1,4 @@
-import type { Write } from "@syncmesh/orpc";
+import type { Write } from "@syncmesh/procedures";
 
 import { WORKSPACE_ID } from "@syncmesh/issues";
 import { useCallback, useRef, useState } from "react";

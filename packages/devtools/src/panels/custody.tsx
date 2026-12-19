@@ -15,7 +15,7 @@ import { FONT_MONO, shortPeer, since } from "./link-kit.js";
 /**
  * Who holds a write, and since when.
  *
- * Not on {@link DevtoolsSource} yet: `$operations.receiptsOf(peer, seq)` is the read behind it and
+ * Not on {@link DevtoolsSource} yet: `$operations.receipts(peer, seq)` is the read behind it and
  * the contract carries no member for it, so the panel takes it as an optional extra and says so
  * where the table would have been rather than drawing an empty one.
  */
@@ -26,12 +26,12 @@ export interface DevtoolsReceipt {
 
 const CANNOT_ASK = note(
   "Custody cannot be read here",
-  "This source carries no reader for receipts, so who holds a write cannot be shown. The read behind it is $operations.receiptsOf(peer, seq); a host that wires it in gets this table.",
+  "This source carries no reader for receipts, so who holds a write cannot be shown. The read behind it is $operations.receipts(peer, seq); a host that wires it in gets this table.",
 );
 
 export interface CustodyProps {
   readonly source: Pick<DevtoolsSource, "links"> & {
-    readonly receiptsOf?:
+    readonly receipts?:
       | ((write: DevtoolsWrite) => Promise<Result<readonly DevtoolsReceipt[], StoreFailure>>)
       | undefined;
   };
@@ -41,7 +41,7 @@ export interface CustodyProps {
 
 /** Who holds the selected write, as a share of the peers this device knows about. */
 export function Custody({ source, chosen, nowMs }: CustodyProps) {
-  const ask = source.receiptsOf;
+  const ask = source.receipts;
   const [held, setHeld] = useState<readonly DevtoolsReceipt[]>([]);
   useEffect(() => {
     setHeld([]);

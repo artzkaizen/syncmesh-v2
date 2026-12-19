@@ -58,9 +58,11 @@ export class GrantRevoked extends TaggedError("GrantRevoked")<{
   message: string;
 }> {}
 /**
- * The grant is unexpired but too old for the instance being written to, which set a grace window
- * (RFC-0016). Its own tag and not `NoGrant`: "renew and try again" is a different thing to put in
- * front of a person than "we do not know who you are", and only one of them is recoverable.
+ * The author's grant was too old when the write was made: it had ended, or the instance being
+ * written to set a grace window (RFC-0016) and the grant was inside it. Its own tag and not
+ * `NoGrant`: "renew and try again" is a different thing to put in front of a person than "we do
+ * not know who you are", and only one of them is recoverable. The write is kept and taken once a
+ * newer grant for its author arrives.
  */
 export class GrantStale extends TaggedError("GrantStale")<{
   peer: PeerId;

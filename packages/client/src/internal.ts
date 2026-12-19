@@ -4,7 +4,7 @@ import type { EventId, PeerId, Row, RowKey, TableName } from "@syncmesh/kernel";
 import {
   RESERVED_TABLE_NAMES,
   corrections as correctionsOf,
-  links as linksOf,
+  links as deviceLinks,
   revocations as revocationsOf,
 } from "@syncmesh/engine";
 import { readRows } from "@syncmesh/kernel";
@@ -92,6 +92,6 @@ export function openInternal(deps: InternalDeps): MeshInternal {
       forEvent: (event) => correctionsOf(engine).filter((c) => c.event === String(event)),
     },
     revocations: () => revocationsOf(engine),
-    links: () => linksOf(engine),
+    links: () => deviceLinks(engine),
   };
 }

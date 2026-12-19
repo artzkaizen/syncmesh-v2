@@ -1,7 +1,7 @@
-import type { PeerId, Row, RowKey, Stamp, State, TableName } from "@syncmesh/kernel";
+import type { PeerId } from "@syncmesh/kernel";
 
-import { emptyState, getRecord, mergeRecord, readRow, readRowsIn } from "@syncmesh/kernel";
-import { type EventId, type PartitionKey, type Procedure, type SyncEvent } from "@syncmesh/kernel";
+import { emptyState, getRecord, mergeRecord } from "@syncmesh/kernel";
+import { type EventId, type Procedure, type SyncEvent } from "@syncmesh/kernel";
 import { Result, omitUndefined } from "@syncmesh/result";
 
 import type { CompactError, CompactOptions, Compaction } from "./compaction.js";
@@ -9,6 +9,7 @@ import type { RepairApi } from "./digest.js";
 import type { DocApi } from "./doc-path.js";
 import type { FeedApi } from "./feed.js";
 import type { FleetApi } from "./fleet.js";
+import type { NoticeArchive } from "./notices.js";
 import type { EngineOptions, MutateOptions } from "./options.js";
 import type { Parked } from "./quarantine.js";
 import type { EventHeader, RecentEvents } from "./recent.js";
@@ -38,15 +39,18 @@ import { createFleet } from "./fleet.js";
 import { createFoldPath, type FoldBatch } from "./fold.js";
 import { gatedTransactions } from "./gate.js";
 import { createHub, type Unsubscribe } from "./listeners.js";
+import { createEngineLog, saidFolds, type Logger } from "./log.js";
+import { saidResumed } from "./own-position.js";
 import { type PurgeApi, createPurge } from "./purge.js";
 import { createQuarantine, createRetries, withRetry } from "./quarantine.js";
 import { recentHeaders } from "./recent.js";
 import { createRevert, type DocCompensator } from "./revert.js";
+import { createRowReads, type RowReadApi } from "./row-reads.js";
 import { createSnapshotPath } from "./snapshot.js";
 import { strandedWrites, type StrandedWrites } from "./stranded.js";
 import { mergeAhead } from "./sync.js";
 import { type TelemetryEvent, type TelemetryListener } from "./telemetry.js";
-import { collectTombstones, deleteStamp } from "./tombstones.js";
+import { collectTombstones } from "./tombstones.js";
 import { createWritePath, type WritePathApi } from "./writes.js";
 
 export type { AtomicStores, EngineOptions, MutateOptions } from "./options.js";
@@ -67,7 +71,18 @@ export interface Quarantined {
 }
 
 export interface Engine
-  extends CoverageApi, FeedApi, RepairApi, SnapshotApi, DocApi, WritePathApi, PurgeApi, FleetApi {
+  extends
+    CoverageApi,
+    FeedApi,
+    RepairApi,
+    SnapshotApi,
+    DocApi,
+    WritePathApi,
+    PurgeApi,
+    FleetApi,
+    RowReadApi {
+  readonly getGrant?: EngineOptions["getGrant"];
+  readonly notices?: NoticeArchive;
   readonly peerId: PeerId;
   /** Records, stamps, numbers, appends, folds, then hands the event to `onOutbound` — a write is real once appended. */
   readonly mutate: (
@@ -80,26 +95,6 @@ export interface Engine
     entries: readonly StoredEvent[],
   ) => Promise<Result<ReceiveReport, StoreFailure>>;
   readonly receive: (entry: StoredEvent) => Promise<Result<ReceiveReport, StoreFailure>>;
-  readonly state: () => State;
-  /** The visible rows of `table` that belong to `partition`. */
-  readonly rowsIn: (table: TableName, partition: PartitionKey) => ReadonlyMap<RowKey, Row>;
-  /**
-   * The delete that is currently hiding the row — `undefined` for a row that is visible, and for
-   * one this device has never held.
-   *
-   * The named way to ask a question the row reads cannot answer. A tombstoned record leaves every
-   * read above it — {@link Engine.rowsIn}, `readRow`, and the app's own tables, which the storage
-   * projection hard-deletes from — so *deleted* and *never heard of* arrive at a screen as the
-   * same empty answer, and a detail view has no way to tell them apart. The record itself is kept
-   * regardless, because a concurrent edit has to be able to beat the delete (RFC-0014 §1), so the
-   * fact was always here; what was missing was a name for it.
-   *
-   * The stamp rather than a boolean, because it is what the kernel holds and both halves are real:
-   * the peer is the **device** that deleted the row and the HLC is that device's clock. Neither is
-   * an account and neither is this device's wall time, so what a screen can honestly draw from
-   * this is that the row was deleted — the rest wants the event log to join against.
-   */
-  readonly deletedAt: (table: TableName, key: RowKey) => Stamp | undefined;
   /**
    * Writes the compensating event for one of this engine's last `undoDepth` writes, in that
    * event's partition. Its document updates are compensated by `docs` — a document runtime's
@@ -193,22 +188,15 @@ export interface Engine
    */
   readonly stranded: () => Promise<Result<readonly StrandedWrites[], StoreFailure>>;
   readonly onTelemetry: (listener: TelemetryListener) => Unsubscribe;
+  /**
+   * Where this engine reports, and what everything built on it reports through (D51): the
+   * `log` it was constructed with, or the console default.
+   */
+  readonly log: Logger;
 }
 
 export function createEngine(options: EngineOptions): Engine {
-  const {
-    peerId,
-    schemaVersion,
-    clock,
-    store,
-    undoDepth = 0,
-    validate,
-    stateStore,
-    boot,
-    atomic,
-    unknownHandling = "warn",
-    quarantineLimit,
-  } = options;
+  const { peerId, clock, store, undoDepth = 0, validate, stateStore, boot, atomic } = options;
   const undo: Undo[] = [];
   const docPath = createDocPath(options, peerId, undo);
   const { merge, hasAdapter, store: docStore } = docPath;
@@ -222,13 +210,14 @@ export function createEngine(options: EngineOptions): Engine {
   const folds = createHub<FoldBatch>(report("onFoldBatch"));
   const outbound = createHub<SyncEvent>(report("onOutbound"));
   const telemetry = createHub<TelemetryEvent>();
+  const log = createEngineLog(options, { telemetry, outbound });
   const quarantine = createHub<Quarantined>();
   // the acks and the schema each peer was seen on (D31): every folded event is a reading
-  const fleet = createFleet(schemaVersion, report("onAcknowledge"));
+  const fleet = createFleet(options.schemaVersion, report("onAcknowledge"));
   // declared before the fold path, which advances an author's chain as its events land
   const feeds = trackFeeds();
   const parked = createQuarantine({
-    limit: quarantineLimit,
+    limit: options.quarantineLimit,
     onEvict: errors.emit,
     cursors: () => coverage.current().synced,
   });
@@ -257,8 +246,9 @@ export function createEngine(options: EngineOptions): Engine {
   docPath.bind({ ...foldPath, coverage: coverage.current, atomically });
   fold(boot?.replay ?? [], "boot");
 
+  const reads = createRowReads(getState);
   const before = {
-    row: (table, key) => readRow(getState(), table, key),
+    row: reads.row,
     records: (table) => getState().get(table),
     partition: (table, key) => getRecord(getState(), table, key)?.partition,
   } satisfies StateLookup;
@@ -299,7 +289,7 @@ export function createEngine(options: EngineOptions): Engine {
     ...foldPath,
     fold,
     peerId,
-    schemaVersion,
+    schemaVersion: options.schemaVersion,
     clock,
     validate,
     before,
@@ -310,6 +300,7 @@ export function createEngine(options: EngineOptions): Engine {
     atomic: atomic !== undefined,
     outbound,
     telemetry,
+    notify: saidFolds(log, foldPath.notify),
     admitEntries: (entries) =>
       admit(entries, {
         peerId,
@@ -319,7 +310,7 @@ export function createEngine(options: EngineOptions): Engine {
         parked,
         quarantine,
         errors,
-        unknownHandling,
+        unknownHandling: options.unknownHandling ?? "warn",
         noteParked: fleet.note,
       }),
   });
@@ -330,14 +321,15 @@ export function createEngine(options: EngineOptions): Engine {
 
   return {
     peerId,
+    ...(options.getGrant && { getGrant: options.getGrant }),
+    ...(options.notices && { notices: options.notices }),
     ...createDocEditor({ validate, docs: options.docs, getState, before }),
     ...writes,
+    adoptOwnPosition: saidResumed(log, writes.adoptOwnPosition),
     receiveBatch: receiveAndRetry,
     receive: (entry) => receiveAndRetry([entry]),
     ...createFeedPath({ store, feeds, receiveBatch }),
-    state: getState,
-    rowsIn: (table, partition) => readRowsIn(getState(), table, partition),
-    deletedAt: (table, key) => deleteStamp(getState(), table, key),
+    ...reads,
     revert,
     canRevert: (id) => undo.some((u) => u.event.id === id),
     cursors: () => Promise.resolve(Result.ok(coverage.current().synced)),
@@ -359,6 +351,7 @@ export function createEngine(options: EngineOptions): Engine {
     stranded: () => strandedWrites(store, peerId),
     purge: createPurge({ ...purging, exclusive }),
     onTelemetry: telemetry.subscribe,
+    log,
     ...docPath.api,
   };
 }

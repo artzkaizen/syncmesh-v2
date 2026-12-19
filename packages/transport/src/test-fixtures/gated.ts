@@ -11,7 +11,6 @@ import type { PeerId, SyncEvent } from "@syncmesh/kernel";
 import { createEngine, createMemoryEventStore, createValidator } from "@syncmesh/engine";
 import {
   createHlcClock,
-  readRow,
   type CellValue,
   type ColumnName,
   type Procedure,
@@ -66,7 +65,7 @@ export const gatedPeer = (n: number, believes: PeerId = AUTHORITY.peerId, startM
     peerId: identity.peerId,
     clock,
     store: createMemoryEventStore(),
-    validate: createValidator({ schema: gatedSchema, grantFor: null, authority: believes }),
+    validate: createValidator({ schema: gatedSchema, getGrant: null, authority: believes }),
   });
   const withheld = {
     tables: new Set(authorityTables(gatedSchema)),
@@ -118,7 +117,7 @@ export const idsIn = (p: HasEngine, table: TableName): readonly string[] =>
 
 /** Whether one row is held here at all. */
 export const holds = (p: HasEngine, table: TableName, id: string): boolean =>
-  readRow(p.engine.state(), table, key(id)) !== undefined;
+  p.engine.row(table, key(id)) !== undefined;
 
 /** The clinics an event's consult rows name, as cells: what an entitlement in these tests admits on. */
 export const clinicsIn = (event: SyncEvent): readonly (CellValue | undefined)[] =>

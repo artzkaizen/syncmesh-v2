@@ -3,7 +3,7 @@ import type { PeerId, SeqNum, SyncEvent } from "@syncmesh/kernel";
 import type { EventCrypto, Identity } from "@syncmesh/wire";
 
 import { interestFrom, narrows } from "@syncmesh/engine";
-import { signEvent } from "@syncmesh/wire";
+import { outgoingEvent } from "@syncmesh/wire";
 
 import type { FrameClass } from "./frame-parts.js";
 import type { ReadGate } from "./read-gate.js";
@@ -52,7 +52,7 @@ export function splitDiff(
 }
 
 /** The frame naming what was kept back, or `undefined` when nothing was. */
-export const withheldFor = (
+export const createWithheldNotice = (
   gate: ReadGate,
   peer: PeerId | undefined,
   withheld: Ahead,
@@ -88,11 +88,13 @@ export const offerEvent = (
   // what the far peer may not read is named instead of sent (D40), on every link alike: routing
   // decides which link carries a frame, never whether a peer may read it
   if (readGate?.withholds(peer, event) === true) {
-    const named = withheldFor(readGate, peer, new Map([[event.peerId, [event.seqNum]]]));
+    const named = createWithheldNotice(readGate, peer, new Map([[event.peerId, [event.seqNum]]]));
     if (named !== undefined) emit(KIND.withheld, "withheld", named);
     return;
   }
-  const frame = eventFrame(signEvent(event, identity, crypto).wire);
+  const wire = outgoingEvent(event, identity, crypto);
+  if (!wire) return;
+  const frame = eventFrame(wire);
   if (carries?.({ cls: KIND.event, bytes: frame.length }) !== false)
     emit(KIND.event, "event", frame);
 };
@@ -108,19 +110,19 @@ export function sendOwed(
     readonly gate: ReadGate | undefined;
     readonly peer: PeerId | undefined;
     readonly withheld: Withheld | undefined;
-    readonly envelopeOf: (entry: StoredEvent) => Uint8Array | undefined;
+    readonly encodeEnvelope: (entry: StoredEvent) => Uint8Array | undefined;
     readonly send: Emit;
   },
 ): void {
-  const { gate, peer, envelopeOf, send } = deps;
+  const { gate, peer, encodeEnvelope, send } = deps;
   const owed = diff.filter((entry) => !withholds(deps.withheld, entry.event));
   const split =
     gate === undefined ? { send: owed, withheld: new Map() } : splitDiff(owed, gate, peer);
   for (const entry of split.send) {
-    const wire = envelopeOf(entry);
+    const wire = encodeEnvelope(entry);
     if (wire !== undefined) send(KIND.event, "event", eventFrame(wire));
   }
-  const named = gate === undefined ? undefined : withheldFor(gate, peer, split.withheld);
+  const named = gate === undefined ? undefined : createWithheldNotice(gate, peer, split.withheld);
   if (named !== undefined) send(KIND.withheld, "withheld", named);
 }
 

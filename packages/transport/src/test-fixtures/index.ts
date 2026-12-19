@@ -10,7 +10,7 @@ import type { EngineOptions } from "@syncmesh/engine";
 import type { ColumnName, Procedure, RowKey, TableName } from "@syncmesh/kernel";
 
 import { createEngine, createMemoryEventStore, createValidator } from "@syncmesh/engine";
-import { createHlcClock, parsePartitionKey, readRow, type PartitionKey } from "@syncmesh/kernel";
+import { createHlcClock, parsePartitionKey, type PartitionKey } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
@@ -45,7 +45,7 @@ interface MintOptions {
   readonly partitions?: readonly PartitionKey[];
 }
 
-export const mintFor = (
+export const createPeerGrant = (
   device: Identity,
   account: string,
   { now = T0, partitions = [ACME, GLOBEX] }: MintOptions = {},
@@ -67,14 +67,14 @@ export const peer = (
 ) => {
   const identity = createIdentity(seed(n)).unwrap();
   const grants = createGrantRegistry({ issuer: ISSUER.peerId, now: () => T0 });
-  grants.register(mintFor(identity, account)).unwrap();
+  grants.register(createPeerGrant(identity, account)).unwrap();
   let ms = startMs;
   const clock = createHlcClock({ now: () => Temporal.Instant.fromEpochMilliseconds(ms++) });
   const options: EngineOptions = {
     peerId: identity.peerId,
     clock,
     store: createMemoryEventStore(),
-    validate: createValidator({ schema, grantFor: (p) => grants.grantFor(p) }),
+    validate: createValidator({ schema, getGrant: (p) => grants.get(p) }),
     ...extra,
   };
   const engine = createEngine(options);
@@ -111,6 +111,6 @@ export const write = (p: Pick<Peer, "engine">, id: string, body: string, partiti
   );
 
 /** What a peer's state says that row's body is, or `undefined` where the row never arrived. */
-export const bodyOf = (p: Peer, id: string) => readRow(p.engine.state(), NOTES, key(id))?.get(BODY);
+export const peerNoteBody = (p: Peer, id: string) => p.engine.row(NOTES, key(id))?.get(BODY);
 
 export * from "./gated.js";

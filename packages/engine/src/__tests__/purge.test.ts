@@ -142,9 +142,9 @@ describe("engine.purge (D45)", () => {
     const again = (
       await openEngine({ peerId: PEER_A, clock: fakeClock(900), store: a.store })
     ).unwrap();
-    expect(readRow(again.state(), NOTES, N2)?.get(BODY)).toBeUndefined();
-    expect(readRow(again.state(), NOTES, N2)?.get(NOTE)).toBe("mine");
-    expect(readRow(again.state(), NOTES, N1)?.get(TITLE)).toBe("acme");
+    expect(again.row(NOTES, N2)?.get(BODY)).toBeUndefined();
+    expect(again.row(NOTES, N2)?.get(NOTE)).toBe("mine");
+    expect(again.row(NOTES, N1)?.get(TITLE)).toBe("acme");
   });
 
   test("the state store loses the rows too, so a boot that opens it does not see them", async () => {
@@ -172,8 +172,8 @@ describe("engine.purge (D45)", () => {
     (await a.engine.purge(lost(PAYROLL))).unwrap();
     const report = (await a.engine.receiveBatch((await b.store.all()).unwrap())).unwrap();
     expect(report.folded).toBe(2);
-    expect(readRow(a.engine.state(), NOTES, N2)?.get(BODY)).toBe("secret");
-    expect(readRow(a.engine.state(), NOTES, N2)?.get(NOTE)).toBe("mine");
+    expect(a.engine.row(NOTES, N2)?.get(BODY)).toBe("secret");
+    expect(a.engine.row(NOTES, N2)?.get(NOTE)).toBe("mine");
   });
 
   test("listeners hear one purge fold naming the rows it touched", async () => {
@@ -211,9 +211,9 @@ describe("engine.purge (D45)", () => {
     stall.release();
     (await purging).unwrap();
     (await writing).unwrap();
-    expect(readRow(a.engine.state(), NOTES, N9)?.get(TITLE)).toBe("kept");
+    expect(a.engine.row(NOTES, N9)?.get(TITLE)).toBe("kept");
     expect(readRow((await stall.store.loadAll()).unwrap(), NOTES, N9)?.get(TITLE)).toBe("kept");
-    expect(readRow(a.engine.state(), NOTES, N2)?.get(BODY)).toBeUndefined();
+    expect(a.engine.row(NOTES, N2)?.get(BODY)).toBeUndefined();
   });
 
   test("a write to a row the purge rebuilds, made while it is in flight, is not rebuilt away", async () => {
@@ -232,9 +232,9 @@ describe("engine.purge (D45)", () => {
     stall.release();
     (await purging).unwrap();
     (await writing).unwrap();
-    expect(readRow(a.engine.state(), NOTES, N2)?.get(TITLE)).toBe("mine now");
+    expect(a.engine.row(NOTES, N2)?.get(TITLE)).toBe("mine now");
     expect(readRow((await stall.store.loadAll()).unwrap(), NOTES, N2)?.get(TITLE)).toBe("mine now");
-    expect(readRow(a.engine.state(), NOTES, N2)?.get(BODY)).toBeUndefined();
+    expect(a.engine.row(NOTES, N2)?.get(BODY)).toBeUndefined();
   });
 
   test("a remote fold landing while a purge is in flight stays", async () => {
@@ -257,7 +257,7 @@ describe("engine.purge (D45)", () => {
     stall.release();
     (await purging).unwrap();
     (await receiving).unwrap();
-    expect(readRow(a.engine.state(), NOTES, N8)?.get(TITLE)).toBe("late");
+    expect(a.engine.row(NOTES, N8)?.get(TITLE)).toBe("late");
     expect(readRow((await stall.store.loadAll()).unwrap(), NOTES, N8)?.get(TITLE)).toBe("late");
   });
 
@@ -272,7 +272,7 @@ describe("engine.purge (D45)", () => {
     stall.release();
     (await purging).unwrap();
     await installing;
-    expect(readRow(a.engine.state(), NOTES, N4)).toBeUndefined();
+    expect(a.engine.row(NOTES, N4)).toBeUndefined();
     const disk = (await stall.store.loadAll()).unwrap();
     expect(readRow(disk, NOTES, N4)).toBeUndefined();
     expect(readRow(disk, NOTES, N1)?.get(TITLE)).toBe("acme");
@@ -288,7 +288,7 @@ describe("engine.purge (D45)", () => {
     stall.release();
     (await purging).unwrap();
     await repairing;
-    expect(readRow(a.engine.state(), NOTES, N4)).toBeUndefined();
+    expect(a.engine.row(NOTES, N4)).toBeUndefined();
     const disk = (await stall.store.loadAll()).unwrap();
     expect(readRow(disk, NOTES, N4)).toBeUndefined();
     expect(readRow(disk, NOTES, N1)?.get(TITLE)).toBe("acme");

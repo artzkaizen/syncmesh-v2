@@ -11,7 +11,7 @@ import type { Change, EventId, PartitionKey, Procedure, SyncEvent } from "@syncm
 import type { Table } from "@syncmesh/schema";
 
 import { createPolicyDenied, can, why, type PolicyDenied } from "@syncmesh/engine";
-import { getRecord, readRow } from "@syncmesh/kernel";
+import { getRecord } from "@syncmesh/kernel";
 import { Result, TaggedError } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
@@ -49,6 +49,8 @@ export interface WriteOptions {
 export type WriteError = MutateError | StoreFailure;
 
 export interface WriterDeps {
+  /** Recheck a protected session while a refused write can still roll back. */
+  readonly check?: (() => void) | undefined;
   readonly engine: Engine;
   readonly validate: Validator;
   /**
@@ -111,7 +113,7 @@ export function createWriter(deps: WriterDeps): Write {
       .map((entry) => String(entry.table.name)),
   );
   const before: StateLookup = {
-    row: (table, key) => readRow(engine.state(), table, key),
+    row: engine.row,
     partition: (table, key) => getRecord(engine.state(), table, key)?.partition,
   };
   /**
@@ -152,6 +154,7 @@ export function createWriter(deps: WriterDeps): Write {
   const judge =
     (options: WriteOptions) =>
     (captured: readonly Change[]): Result<void, WriteError> => {
+      deps.check?.();
       if (captured.length === 0) return Result.ok(undefined);
       const denied = captured
         .map((change) => actorDenies(change, options.partition))
@@ -222,6 +225,7 @@ export function createWriter(deps: WriterDeps): Write {
               const changes = captured.value;
               const name = label instanceof Function ? label(changes) : label;
               const mutateOptions = mutateSettings(options, changes);
+              if (deps.check) Object.assign(mutateOptions, { beforeAppend: deps.check });
               // local-only writes never travel, so they get no record
               const seat =
                 changes.length > 0 && !("local" in mutateOptions)

@@ -1,6 +1,5 @@
 import type { SyncEvent } from "@syncmesh/kernel";
 
-import { readRow } from "@syncmesh/kernel";
 import { describe, expect, test } from "bun:test";
 
 import type { FoldBatch } from "../index.js";
@@ -66,7 +65,7 @@ describe("receive / receiveBatch", () => {
     expect(batches.seen).toHaveLength(1);
     expect(batches.seen[0]?.source).toBe("remote");
     expect(batches.seen[0]?.eventCount).toBe(3);
-    expect(readRow(engine.state(), NOTES, N1)).toEqual(row({ c0: 0, c1: 1, c2: 2 }));
+    expect(engine.row(NOTES, N1)).toEqual(row({ c0: 0, c1: 1, c2: 2 }));
     expect((await store.all()).unwrap()).toHaveLength(3);
   });
 
@@ -154,7 +153,7 @@ describe("convergence — two engines, offline edits to different fields", () =>
     await b.engine.receive({ event: fromA });
 
     const merged = row({ title: "A's title", body: "B's body" });
-    expect(readRow(a.engine.state(), NOTES, N1)).toEqual(merged);
-    expect(readRow(b.engine.state(), NOTES, N1)).toEqual(merged);
+    expect(a.engine.row(NOTES, N1)).toEqual(merged);
+    expect(b.engine.row(NOTES, N1)).toEqual(merged);
   });
 });

@@ -6,22 +6,23 @@ export type PolicyNode =
   | { readonly kind: "deny" }
   /** The grant's role is this one or more senior in the kind's ladder. */
   | { readonly kind: "role"; readonly role: string }
-  /** The row's column equals the grant's account. */
+  /** The row's column equals the grant's account. Read from the stored row; from the write only where no stored row has the column. */
   | { readonly kind: "owner"; readonly column: string }
-  /** The row's column value is in the list the grant carries under `claim` (dotted path). */
+  /** The row's column value is in the list the grant carries under `claim` (dotted path). Read as `owner` reads its column. */
   | { readonly kind: "claimHas"; readonly claim: string; readonly column: string }
   | { readonly kind: "claimEquals"; readonly claim: string; readonly column: string }
   /** A constant is in the list the grant carries under `claim` — `can(module, action)` is this. */
   | { readonly kind: "claimIncludes"; readonly claim: string; readonly value: string }
+  /** The row is in this state: each column equals its constant. Read from the stored row, as `owner` reads its column. */
   | { readonly kind: "rowIs"; readonly where: Readonly<Record<string, CellValue>> }
-  /** The row's column stands in this relation to a constant. Equality is `rowIs`; this is the rest. */
+  /** The column stands in this relation to a constant, read from the write first: a check on the value being written. `rowIs` is the state the row is already in. */
   | {
       readonly kind: "compare";
       readonly column: string;
       readonly op: CompareOp;
       readonly value: CellValue;
     }
-  /** The row's column is one of these constants. */
+  /** The column is one of these constants, read from the write first, as `compare` reads it. */
   | { readonly kind: "isIn"; readonly column: string; readonly values: readonly CellValue[] }
   /** Every column the write touches is one of these. */
   | { readonly kind: "patchOnly"; readonly columns: readonly string[] }

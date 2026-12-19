@@ -2,7 +2,7 @@
 id: api-gaps
 title: The API coherence plan — what the comparison found, and what to build
 status: plan
-touches: [schema, orpc, client, react, storage, transport]
+touches: [schema, procedures, client, react, storage, transport, relay, engine]
 ---
 
 > Written 2026-09-22, out of a Zero / Ditto / syncmesh API comparison and the questions it
@@ -662,3 +662,126 @@ contract a bare `expoSqliteDriverOver(fakeExpo(":memory:"))` — hence 5× "the 
 as `syncmesh`" and 19× "open failed" from migrations against a namespace that resolved to nothing.
 `attachLog(driver, ":memory:")` once per fake database (`attachLog`'s own doc names `:memory:`
 as what a test wants; the fake connection outlives every `close`): 36/36.
+
+## 7 · The host review, 2026-12-19: what a real server hits
+
+> Reviewed on `t3/syncmesh-access-and-live-queries` against the trial of the Nine Yards server
+> (`~/Developer/outputs/nine-yards-host-trial`: one Elysia app, one port, the only server). Each
+> row was reproduced in this checkout before it was changed. Decisions: **D50** (procedures
+> without oRPC, served by the host) and **D51** (one log seam, names only when asked, a trace by
+> the event's id). `@syncmesh/orpc` is now `@syncmesh/procedures`; earlier sections of this file
+> keep the name they were written under.
+
+| # | Found | Decided and built | Proof |
+| --- | --- | --- | --- |
+| 1 | `@orpc/client`, `@orpc/contract` and `@orpc/server` carried a JSON envelope, an error class and a contract nobody consumed | D50. No `@orpc/*` in any manifest or the lockfile. The wire is `wire.ts` (`httpAnswer`, `failureBody`, `parseAnswer`); `toContract`, `routeMeta`, `kindMeta` and `withMesh` are deleted | `procedures/__tests__/http.test.ts`, `contract.test.ts` |
+| 2 | `server.fetch` was a second API; a `.route()` path was described and not served; `call` was not on `Server` | `server.routes` lists every procedure (name, kind, method, path, params, tags, the schemas, declared errors) and `server.call(name, input, { caller })` answers `answered`, `refused`, `failed` or `unknown`. `server.fetch` and `httpLink` are built on the two, so they speak the same routes. A procedure with no `.route()` is served at `POST /<group>/<leaf>`; a `GET` carries its input in the query string; `{name}` in a path is a field of the input, and the path wins over the body | `server.test.ts` "a host with its own router", `http.test.ts` "the routes" |
+| 3 | A call ran as the server's own node: whoever reached a route read and wrote under the server's grant | `Caller` (`account`, `role`, `claims`, `partitions`) per call. A `query` and a `mutation` run as the caller: `mesh.on(scope, { as })`, the role holding only inside the caller's partitions. No caller is nobody. An `.authority()` body keeps the server's `db`, is handed `caller`, and `read(table)` is the caller's view. `server.fetch` learns the caller from `authenticate(request)` | `caller.test.ts`: a caller without a grant reads no rows and is refused the write with 403 |
+| 4 | Rooms on a framework socket | `server.custody` is the room host: `gate(request, room)` before the upgrade, `accept(bunRelaySocket(raw), room)` after it. `bunRelaySocket` is exported so a host does not write Bun's send codes by hand. Elysia 2 runs a route's hooks again for every WebSocket message, so the sync route is registered before the app's hooks and its entry check is a route-local `derive` (`packages/procedures/README.md`) | the trial's drill: refused before a socket opens, frames write no request log |
+| 5 | 27 `console.warn` calls in library code; telemetry had sizes and durations only; no trace | D51. `log` at construction on `createClient`, `createServer`, `createRelayHost` and the hosted presets. The only `console` call left is `consoleLog`, the default. New entries: a socket accepted, refused (reason), hung up on (reason), closed (code, how long); a room opened, evicted, failed to open; `procedure.call` (name, outcome, duration); grants issued and withdrawn; each event written and folded. `identify: true` on a relay host names the room, the peer and the event in its log; telemetry stays anonymous (D48). `eventTrace(id)` gives every node the same trace for one event. `@syncmesh/otel` is the bridge | `relay/__tests__/log.test.ts`, `procedures/__tests__/caller.test.ts`, `adapters/otel`, the drill's "a device's note is followed" |
+| 6 | With custody on its own port the server's node held nothing its rooms held unless it dialled itself over a real socket | `custody.join` names the rooms the server's own node joins through `hostDial`, a link that never leaves the process. It joins as any device does; its own grant is still one `grants.issue` | `server.test.ts` "with no socket to itself" |
+| 7 | A node restarted over an empty store under a key its room knows. **Not reproduced as "holds nothing"**: RFC 0024 G7 already takes the node's own writes back and numbers above them. It said nothing | The engine warns `mesh.store.empty` with how many writes the room held | `server.test.ts` "a node that comes back with an empty store" |
+| 8 | `postgresDriver` is structural, but Bun's client differs in three ways: `begin` answers its own wrapper type, an `int8` is a `bigint`, `bytea` is a `Buffer` | `bunSqlDriver(sql)` in `@syncmesh/postgres` | the store contract, 78 cases, on Postgres 17 (`store-suite.test.ts`, needs `SYNCMESH_PG_URL`) |
+| 9a | `server.openapi()` passed no converter, so every schema read `true` | The schemas' own Standard JSON Schema (`~standard.jsonSchema`, zod 4) is read by default; `jsonSchema` overrides. A `GET`'s fields are query parameters, a `{name}` a path parameter | `contract.test.ts`, the drill's "OpenAPI describes the syncmesh route with its real input" |
+| 9b | A room whose log failed to open while a socket was being accepted rejected a promise nobody held, and the table kept the rejection: the room never opened again in that process | The socket is hung up on with `room-unavailable`, `relay.room.failed` is logged, and the failed entry is dropped so the next dial opens the room | `relay/__tests__/host.test.ts` |
+
+Found by the review, beyond the list:
+
+| Found | Decided and built |
+| --- | --- |
+| A failure nobody declared crossed HTTP with its message (a driver's text, a connection string) | It crosses as `{ code: "UnhandledException", message: "the call failed" }`; the error itself goes to the log |
+| A request that never arrived was an untagged `Error`, and a 401 from the host was indistinguishable from it | `httpLink` answers `AuthorityUnreachable` and `NeedsAuth`; `queuedLink` keeps both for the next drain |
+| The request-id answer store was memory only: a restart between a call and its retry ran the call twice | `sqlIdempotency(driver)` keeps answers in the node's own database; `call` takes the `requestId`, so a host with a router gets the same replay |
+| `queuedLink` kept a path and an input, not where the procedure is served | The route is kept in the row |
+| With `verifyJoin` (a cookie) and no `allowedOrigins`, any site's page could open the socket as the signed-in person | Beside `verifyJoin`, a stated `Origin` must be the request's own host unless `allowedOrigins` lists it |
+| `apps/rounds-web` ran every browser call as the station's node with no caller named | It names one: `STATION`, the role its own grant holds |
+
+Still open:
+
+- **A sync link that is refused for its grant reads `connecting-failed`**, the same word as a dead
+  network (`relay/src/link-report.ts`), and `MeshHealth` has no `needs-auth`
+  (`client/src/status.ts` says why: nothing reported it). Procedure calls now tell the two apart;
+  the sync link does not. Adding the condition touches the devtools panels and both apps.
+- **The server's own grant** is still one explicit `grants.issue` after `createServer`.
+- **`apps/issues`' authority** serves strangers: its gate ignores `caller`. It says so in its own
+  comment (a demo binary on a laptop).
+- **No span has a real root.** The event's trace has the event as its notional root (D51).
+
+## 8 · What building a real app found, 2026-12-19
+
+> `apps/notes`: Postgres and Drizzle with drizzle-kit migrations, better-auth organizations, one
+> Elysia server, a React client over an OPFS replica. Written after Jace rejected a scripted
+> walkthrough for using SQLite on the server, a static session table, an invite constant and a
+> watchdog bound to one workspace. Each row below was hit while making the app real.
+
+| Found | Built |
+| --- | --- |
+| No integration with the app's sign-in. Every app hand-rolled enrolment (an invite string, `member-enrol.ts` in company-os) and the mapping from a session to a caller | `@syncmesh/better-auth` (`adapters/better-auth`): `syncmeshAuth({ kind })` gives the better-auth plugin (`GET /syncmesh/config`, `POST /syncmesh/enroll`), `caller(auth, request)` for `server.call`, and `verifyJoin(auth)` for the rooms. A device is enrolled from the signed-in member's role in the organization. `@syncmesh/better-auth/client` is the device's half |
+| `posture.rooms` and `custody.join` were fixed lists. A workspace made at runtime had no room the server's node was in | `server.hold(room)` joins the server's own node to a room when it comes to exist; the better-auth integration calls it per organization and keeps the node's own grant covering every organization it holds |
+| On Postgres a synced table needs a `_partition` column. If the app's migrations own the table, nothing declared it; company-os wrote its own migration planner around this | `syncedColumns()` in `@syncmesh/drizzle`, spread into the `pgTable`; `drizzleTable` leaves it out of the manifest. drizzle-kit then owns the whole table |
+| **An edit folded before its row's insert was written to the SQL table with a NULL key**, and stayed as a ghost row beside the real one (SQLite), or failed the fold (Postgres). Any catch-up that pages one author's edits before another author's insert hit it | The projection writes no row until the insert has arrived, then one row with the edit merged in (`storage/src/projection.ts`, `client/__tests__/edit-before-insert.test.ts`) |
+| A device with no cookie jar (Bun, Node, React Native) could not send its session on the sync socket | `webSocketDial(url, { headers })` |
+| better-auth needs zod 4.6. The workspace then resolved two zods, which installed two copies of drizzle-orm and made an app's own `eq` a type error against syncmesh's | The catalog pins zod to the exact version the frozen vectors were made with (4.4.3); better-auth carries its own |
+| On zod 4.6 the portable manifest stated a case-insensitive regex as a plain `pattern`, and required a field that a `catch` answers for: a port would be stricter than the check. zod moved its regexes off `bag.patterns` | `schema/src/portable.ts` reads them from both places and keeps a take-anything field out of `required`; the suite passes on 4.4.3 and 4.6.7 |
+| The Elysia host wrote the same glue twice (the trial and the app): a loop that turns each route into a handler, and a socket route with a hand-typed `derive` | `@syncmesh/elysia` (`adapters/elysia`): `app.use(syncmesh(server, { caller, rooms: "/sync" }))` mounts every procedure as a route run as the caller, and the rooms on one socket route whose door is judged once per socket |
+| **A body the server ran for a caller was handed the server's own session as `principal`**, not the caller. A handler could not write "who did this" without taking it from the input | The body's `principal` is the caller the host named (`procedures/src/binding.ts`, `caller.test.ts`) |
+| A device enrolled from a membership held a grant and no session, so `principal` was `undefined` in every body on the device. The grant carried no claims, so a rule could not compare a column to what the server says about the member | `enrolDevice` sets the device's session from the grant it registers. `syncmeshAuth({ claims })` puts the app's facts about a member in the grant and in the caller |
+
+Still open, found by the app. A proposal that answers most of these by rethinking the whole
+surface is in `plan/api-redesign.md` (2026-12-19, not agreed, not built):
+
+- **A server on Postgres still keeps a SQLite file per room.** `custody` opens each room over its
+  own log (`bunRoomStore`, one SQLite file under `dataDir`), because a room was written for a
+  relay with no database. The server's node then joins that room as one more member and stores
+  the same events again in `syncmesh.events`. So every event is held twice, and a Postgres
+  deployment has a folder of SQLite files it must keep and back up. Jace, 2026-12-19: the server
+  has Postgres and needs no SQLite. Not fixed. What is in the way:
+  - a room reads its whole log when it opens and counts from it what each device is missing;
+  - a room stores an incoming event itself, acks it, and only then passes it on. Its log holds
+    any signed event, past a gap or refused; the node's log holds what its engine took. Borrowing
+    the node's log changes what an ack promises (`mesh.synced()`, D42);
+  - the node's own writes reach the room through its in-process link, and the room drops an event
+    its log already holds, so on a shared log they would never be passed on;
+  - retention must not trim a log the room does not own, and the room's blob store is SQLite too;
+  - only `@syncmesh/better-auth` knows that a room is one organization's partition; the relay has
+    no such mapping, and the Postgres schema name `syncmesh` is fixed, so a log per room in
+    Postgres has nowhere to go either.
+
+  Needs a decision record: a room on a server keeps no log and serves the node's, per partition.
+
+- **A check's verdict depends on the zod a device bundles.** `z.email()` refuses a value on zod
+  4.6 that 4.4 accepts: regenerating `conformance/policy-vectors.json` on 4.6 moved one frozen
+  verdict from folded to quarantined. Two builds on two zods can disagree about one event. The
+  pin holds it for this repo; an app that brings its own zod is not held by it.
+
+- **A write the server makes for a caller is the server's event.** A rule about who the writer is
+  (`owner("authorId")`, `claim("name").equals(…)`) is judged for the caller before commit, and then
+  for the signer, which is the server: account `server`, no claims. So the rule refuses every write
+  a route makes for a member. The app gives the server's node a role of its own above the members'
+  and writes the rule as `any(role("server"), all(role("member"), owner(…)))`. The event itself
+  does not say whom it was written for; a peer reads only that the server wrote it. Needs a
+  decision: an event that carries the caller it was made for, or this rule shape as the answer.
+- **A device has one session, and a role is per partition.** A device in two organizations with
+  different roles is pre-checked with the role of the organization it enrolled for last.
+- **`principal` is optional and its claims are untyped.** A body that needs a signed-in member
+  parses it by hand; there is no way to declare "this procedure needs a caller with these claims".
+- **The chaos smoke's seed moved with the runtime.** Seed 12 converges on Bun 1.4.0 and loses a
+  late update on a Bluetooth-only device on Bun 1.4.5, with no source change: the BLE fault the
+  seed 4 and seed 11 todos describe. The smoke runs seed 13; seed 12 is a todo beside them.
+- **Column names.** `drizzleTable` names a column by its key, and the device's table is built from
+  that, so a `pgTable` column declared `text("author_id")` under the key `authorId` does not match
+  on the device. The app keeps names equal to keys.
+- **Procedure bodies are typed for SQLite.** One body runs on both dialects, but it must be
+  written against `sqliteReplica(schema.tables.x)`; the `pgTable` itself works at run time and is
+  a type error.
+- **Presence and blobs from a browser tab.** `FollowerClient` carries neither over the worker link.
+- **Grant renewal and withdrawal.** A grant is renewed when the page loads; removing a member in
+  better-auth does not withdraw the member's device grants.
+- **A room the server's node is in is never idle**, so it is never evicted.
+- **A watchdog is bound to one scope.** `watch(api.x.list({ orgId }))` watches one workspace; there
+  is no watch across every workspace a server holds.
+- **`requestGrant` before the link is up is dropped** without a word.
+- **Elysia 2 does not type `derive` on a socket route**, the one hook that runs once per socket.
+  `@syncmesh/elysia` declares it with its own types, in one place.
+- **Elysia 2's socket route does not open on Bun 1.4.0** and does on 1.4.5, so the repo's Bun is
+  now 1.4.5.

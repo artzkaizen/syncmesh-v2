@@ -1,6 +1,6 @@
 import type { PeerId, SeqNum } from "@syncmesh/kernel";
 
-import { compareHlc, parsePeerId, readRow } from "@syncmesh/kernel";
+import { compareHlc, parsePeerId } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 import { describe, expect, test } from "bun:test";
@@ -43,7 +43,7 @@ const write = (engine: Engine, k: string, body: string, local?: true) =>
 const count = async (store: EventStore) => (await store.all()).unwrap().length;
 const bodies = (engine: Engine) =>
   [...(engine.state().get(NOTES)?.keys() ?? [])].map((k) =>
-    readRow(engine.state(), NOTES, k)?.get(column("body")),
+    engine.row(NOTES, k)?.get(column("body")),
   );
 const cursors = (entries: readonly (readonly [PeerId, SeqNum])[]) => new Map(entries);
 

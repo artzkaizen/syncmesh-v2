@@ -53,7 +53,7 @@ const device = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 90 + i))
 const open = async () => {
   const driver = bunSqliteDriver(":memory:");
   const stores = (await openStores(driver, { tables: [schema.tables.jobs] })).unwrap();
-  const validate = createValidator({ schema, grantFor: null });
+  const validate = createValidator({ schema, getGrant: null });
   const engine = (
     await openEngine({
       peerId: device.peerId,
@@ -327,7 +327,7 @@ describe("the done-when", () => {
       peerId: author.peerId,
       clock: createHlcClock({ now: () => Temporal.Instant.fromEpochMilliseconds(ms++) }),
       store: createMemoryEventStore(),
-      validate: createValidator({ schema, grantFor: null }),
+      validate: createValidator({ schema, getGrant: null }),
     });
     /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- test fixtures; names are brands over these strings */
     for (let i = 0; i < 5000; i += 1) {
