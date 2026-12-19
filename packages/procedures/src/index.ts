@@ -92,6 +92,7 @@ export type {
 // `meshApi` is deliberately absent: it builds a client out of a mesh, which is `createClient`'s
 // job and `connectMesh`'s, not an app's. It lives at `@syncmesh/procedures/internal` for those two.
 export { isDef, mutation, procedure, query } from "./api.js";
+export { appError } from "./outcome.js";
 export type { Throwers } from "./errors.js";
 export {
   AuthorityUnreachable,
