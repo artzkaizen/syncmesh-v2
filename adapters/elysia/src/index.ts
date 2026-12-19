@@ -1,4 +1,4 @@
-import type { Caller, ProcedureCall, ProcedureRoute } from "@syncmesh/procedures";
+import type { Caller, ProcedureCall, ProcedureRoute, ServedAddress } from "@syncmesh/procedures";
 import type { RelayHost, SocketSession } from "@syncmesh/relay";
 
 import { REQUEST_ID_HEADER, httpAnswer } from "@syncmesh/procedures";
@@ -10,8 +10,10 @@ import { websocket } from "elysia/websocket";
 /**
  * syncmesh inside an Elysia app, on the app's own port.
  *
- * - Every procedure is a route of the app, at the method and path it declares, run as whoever
- *   {@link MountOptions.caller} says the request is.
+ * - Every `.http` route is a route of the app, under the server's base and versions, run as
+ *   whoever the server's sign-in says the request is from.
+ * - The `.server()` calls devices make, and the OpenAPI document, are answered at the addresses
+ *   the server names.
  * - The sync rooms are one socket route. A request the server's posture refuses never gets a
  *   socket.
  *
@@ -23,12 +25,19 @@ export interface MountedServer {
   readonly routes: readonly ProcedureRoute[];
   readonly call: ProcedureCall;
   readonly custody?: Pick<RelayHost, "gate" | "accept"> | undefined;
+  /** The server's own handler: who is calling is what the server was told at construction. */
+  readonly handler?: ((request: Request) => Promise<Response>) | undefined;
+  /** What `handler` answers beside the routes: the `.server()` calls and the OpenAPI documents. */
+  readonly "~mount"?: { readonly served: readonly ServedAddress[] } | undefined;
 }
 
 export interface MountOptions {
   /**
    * Who a request is: the app's own sign-in, read off the request. `undefined` is nobody, who
-   * reads no rows and writes nothing. Absent, every call is made as nobody.
+   * reads no rows and writes nothing.
+   *
+   * @deprecated Say it once, where the server is made (`authenticate`): absent here, every
+   * request is answered by the server's own handler, as whoever the server says it is from.
    */
   readonly caller?: (request: Request) => Promise<Caller | undefined> | Caller | undefined;
   /**
@@ -80,17 +89,14 @@ const roomSockets = (rooms: Pick<RelayHost, "gate" | "accept">) => {
 };
 
 /**
- * The plugin: `app.use(syncmesh(server, { caller, rooms: "/sync" }))`.
+ * The plugin: `app.use(syncmesh(server, { rooms: server.path }))`.
  *
  * Use it before the app's own hooks. A hook the app adds earlier would run for these routes
  * too, and for a socket route that is once per sync frame.
  *
  * @example
  * const app = new Elysia()
- *   .use(syncmesh(server, {
- *     caller: (request) => sync.caller(auth, request),
- *     rooms: "/sync",
- *   }))
+ *   .use(syncmesh(server, { rooms: server.path }))
  *   .get("/health", () => "ok");
  */
 export function syncmesh(server: MountedServer, options: MountOptions = {}): Elysia {
@@ -117,12 +123,18 @@ export function syncmesh(server: MountedServer, options: MountOptions = {}): Ely
     });
   }
 
+  const { handler } = server;
   for (const route of server.routes) {
     const method =
       METHODS.find((routed) => routed === route.method) ??
       panic(`${route.name} is declared ${route.method}, which Elysia does not route`);
     // syncmesh writes a path parameter as `{id}`, Elysia as `:id`
     const path = route.path.replaceAll(/\{(\w+)\}/g, ":$1");
+    if (options.caller === undefined && handler !== undefined) {
+      // the server reads the request itself: its body is left unparsed for it
+      app.route(method, path, { parse: "none" }, ({ request }) => handler(request));
+      continue;
+    }
     app.route(method, path, async ({ request, params, query, body, status }) => {
       // A GET carries its input in the query string, every other method in the body. A path
       // parameter wins over both: the id a route was guarded by is the id the procedure is given.
@@ -133,5 +145,8 @@ export function syncmesh(server: MountedServer, options: MountOptions = {}): Ely
       return status(answer.status, answer.body);
     });
   }
+  if (handler !== undefined)
+    for (const address of server["~mount"]?.served ?? [])
+      app.route(address.method, address.path, { parse: "none" }, ({ request }) => handler(request));
   return app;
 }
