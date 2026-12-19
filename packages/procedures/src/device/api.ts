@@ -58,6 +58,8 @@ export interface Read<T, E = never> extends PromiseLike<ResultType<ReadAnswer<T>
     readonly settled: () => Promise<void>;
     /** Calls `listener` when the active partition changes, which changes what a call with no id means. */
     readonly onActive: (listener: () => void) => () => void;
+    /** The same object for every call of one client: a call knows its client. */
+    readonly client: object;
   };
 }
 
@@ -168,6 +170,7 @@ export function deviceApi<R extends Router, PC extends PresenceMap = Record<stri
         live: call["~mesh"].live,
         settled: call["~mesh"].settled,
         onActive: deps.active.subscribe,
+        client: deps.active,
       },
       /* oxlint-disable-next-line unicorn/no-thenable -- a read is awaited to run it, and nothing runs when it is built */
       then: (onFulfilled, onRejected) => answer().then(onFulfilled, onRejected),

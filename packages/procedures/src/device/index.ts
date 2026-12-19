@@ -33,3 +33,5 @@ export {
 export type { ClientStatus } from "./status-reading.js";
 export type { DeviceId, WriteStatus } from "./status.js";
 export type { Change, Wait, Write } from "./write.js";
+export type { ActivePartitions, ActingUser } from "../acting.js";
+export type { Router } from "../procedures.js";

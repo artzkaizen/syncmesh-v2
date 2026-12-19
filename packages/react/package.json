@@ -13,11 +13,17 @@
       "@syncmesh/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./device": {
+      "@syncmesh/source": "./src/device/index.ts",
+      "types": "./dist/device/index.d.ts",
+      "default": "./dist/device/index.js"
     }
   },
   "dependencies": {
     "@syncmesh/client": "workspace:*",
     "@syncmesh/drizzle": "workspace:*",
+    "@syncmesh/procedures": "workspace:*",
     "@syncmesh/result": "workspace:*",
     "@syncmesh/transport": "workspace:*"
   },
@@ -27,7 +33,6 @@
     "@syncmesh/docs": "workspace:*",
     "@syncmesh/engine": "workspace:*",
     "@syncmesh/kernel": "workspace:*",
-    "@syncmesh/procedures": "workspace:*",
     "@syncmesh/schema": "workspace:*",
     "@syncmesh/sqlite-bun": "workspace:*",
     "@syncmesh/storage": "workspace:*",
