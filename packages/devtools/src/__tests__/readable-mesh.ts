@@ -45,7 +45,7 @@ export interface ReadableMesh {
   readonly routes: Pick<Mesh["routes"], "onChange" | "all">;
   readonly grants: Pick<
     Mesh["grants"],
-    "all" | "expiring" | "grantFor" | "onRegistered" | "onForgotten"
+    "all" | "expiring" | "get" | "onRegistered" | "onForgotten"
   >;
   readonly auth: Pick<Mesh["auth"], "subscribe" | "principal" | "status">;
   readonly status: Pick<Mesh["status"], "get">;
@@ -125,7 +125,7 @@ export const harness = () => {
     grants: {
       all: () => [],
       expiring: () => [],
-      grantFor: () => undefined,
+      get: () => undefined,
       onRegistered: registered.subscribe,
       onForgotten: forgotten.subscribe,
     },

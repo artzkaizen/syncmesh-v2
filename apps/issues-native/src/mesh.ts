@@ -1,6 +1,6 @@
 import type { MeshStatus, OperationsView } from "@syncmesh/client";
 import type { DevtoolsLinkEvent } from "@syncmesh/devtools";
-import type { Client } from "@syncmesh/orpc";
+import type { Client } from "@syncmesh/procedures";
 import type { Transport } from "@syncmesh/transport";
 
 import { deviceIdentity } from "@syncmesh/client";
@@ -16,7 +16,7 @@ import {
   type Actor,
   type IssuesPresence,
 } from "@syncmesh/issues";
-import { createClient, httpLink, sqlite } from "@syncmesh/orpc";
+import { createClient, httpLink, sqlite } from "@syncmesh/procedures";
 import { foreground } from "@syncmesh/react-native";
 import { devServerHost } from "@syncmesh/react-native/dev-server";
 import { createSecureStoreVault } from "@syncmesh/react-native/keystore";

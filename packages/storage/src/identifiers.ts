@@ -1,5 +1,6 @@
 import type { ColumnName, TableName } from "@syncmesh/kernel";
-import type { Table } from "@syncmesh/schema";
+
+import { postgresSource, type Table } from "@syncmesh/schema";
 
 /*
  * Every identifier below reaches the SQL as a parsed brand — TableName / ColumnName, grammar
@@ -36,3 +37,20 @@ export const guardedColumns = (table: Table) =>
   tableColumns(table).filter(
     ([, , column]) => column.def.doc !== undefined || column.def.derived !== undefined,
   );
+
+/** Quote schema and table independently. Never split a legacy replication ID on underscores. */
+export function pgRelation(table: Pick<Table, "name" | "relation">) {
+  if (!table.relation) return quote(table.name);
+  const { schema, name } = postgresSource(table);
+  return [schema, name].map((part) => '"' + part.replaceAll('"', '""') + '"').join(".");
+}
+
+/** Schemas must exist before table creation, including on an empty replica. */
+export function applicationSchemas(tables: readonly Table[]) {
+  const names = new Set(
+    tables.flatMap((table) => (table.relation ? [postgresSource(table).schema] : [])),
+  );
+  return [...names].map(
+    (name) => 'CREATE SCHEMA IF NOT EXISTS "' + String(name).replaceAll('"', '""') + '"',
+  );
+}

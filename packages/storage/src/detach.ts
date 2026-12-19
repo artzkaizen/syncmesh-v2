@@ -39,7 +39,7 @@ export async function detachScope(
   } = {},
 ): Promise<ResultType<void, DetachRefused | StoreFailure>> {
   return Result.gen(async function* () {
-    const stores = yield* Result.await(set.storeFor(scope));
+    const stores = yield* Result.await(set.open(scope));
     const ledger = yield* Result.await(operationStore(stores.driver));
     const sole = yield* Result.await(ledger.soleCustody());
     if (sole.length > 0) {

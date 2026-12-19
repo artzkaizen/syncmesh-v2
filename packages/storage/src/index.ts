@@ -66,10 +66,10 @@ export {
   ROW_SYNC_NOUN,
   ackedTableName,
   rowSyncTableName,
-  operationOfSql,
-  rowSyncDdlFor,
+  rowOperationIdSql,
+  rowSyncDdl,
   rowSyncTable,
-  syncOfSql,
+  rowSyncStateSql,
 } from "./row-sync.js";
 export type { BudgetReport, StorageBudget } from "./budget.js";
 export { sweepBudget } from "./budget.js";
@@ -94,7 +94,7 @@ export {
   BlobTimeout,
   BLOB_HASH_HEX,
   blobNamesIn,
-  hashOf,
+  blobHash,
   isBlobHash,
   memoryBlobStore,
   sqlBlobStore,
@@ -125,3 +125,10 @@ export type {
 export { createWriter } from "./writer.js";
 
 export { ATTACHED_LOG, LOG_TABLES, STATE_TABLES, logTable, stateTable } from "./dialect.js";
+export { sqlEpochStore } from "./epoch-store.js";
+
+export { sqlNoticeArchive } from "./notice-store.js";
+
+// the log seam is the engine's; a driver package that depends on storage alone reports through it
+export type { Log, LogEntry } from "@syncmesh/engine";
+export { consoleLog, consoleWarning } from "@syncmesh/engine";

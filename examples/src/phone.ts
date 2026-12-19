@@ -1,6 +1,6 @@
 import type { PeerId } from "@syncmesh/kernel";
 
-import { createClient, sqlite } from "@syncmesh/orpc";
+import { createClient, sqlite } from "@syncmesh/procedures";
 import { relayTransport, webSocketDial } from "@syncmesh/relay";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { type Temporal, durationMs } from "@syncmesh/temporal";

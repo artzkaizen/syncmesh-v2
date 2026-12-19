@@ -202,7 +202,7 @@ export interface StatusCount {
  * That fallback is the honest one and not a smaller version of the bug: `atLeast` renders with a
  * `+`, so a figure that may still grow says so before it does.
  */
-export function countsFor(
+export function statusCounts(
   statuses: readonly IssueStatus[],
   groups: readonly Group[],
   counts: readonly StatusCount[] | undefined,
@@ -239,7 +239,7 @@ export const moreIn = (count: Counted, shown: number): number =>
   count.kind === "exact" ? Math.max(0, count.value - shown) : 0;
 
 /** The one number the header strip shows: every rendered badge, added up. */
-export const totalOf = (counts: ReadonlyMap<IssueStatus, Counted>): Counted => {
+export const totalCount = (counts: ReadonlyMap<IssueStatus, Counted>): Counted => {
   let value = 0;
   let truncated = false;
   for (const count of counts.values()) {
@@ -304,7 +304,7 @@ export const byId = <T extends { readonly id: string }>(
  *
  * `issues.get` selects that one extra column and `issues.list` does not, which is the only
  * difference between the two shapes and the reason the panel can open on a list row while it
- * waits for its own read — see {@link panelFor}.
+ * waits for its own read — see {@link issuePanel}.
  */
 export type SyncReach = "local" | "delivered" | "remote";
 
@@ -393,7 +393,7 @@ export interface PanelRead {
  * `unreadable` is for: the reason is shown rather than swallowed, because a query this device
  * could not run is news.
  */
-export const panelFor = (
+export const issuePanel = (
   id: string,
   found: PanelRead,
   listed: readonly IssueRow[],

@@ -1,7 +1,7 @@
 import {
   getRecord,
   docLineage,
-  hlcOf,
+  createHlc,
   parseLineageCells,
   parseLineageId,
   parsePeerId,
@@ -84,7 +84,7 @@ describe("doc vectors — frozen (RFC-0023 §13)", () => {
             : {
                 lineage: parseLineageId(g.settles.lineage).unwrap(),
                 stamp: {
-                  hlc: hlcOf(g.settles.ms, g.settles.logical),
+                  hlc: createHlc(g.settles.ms, g.settles.logical),
                   peer: parsePeerId(g.settles.peer).unwrap(),
                 },
               },

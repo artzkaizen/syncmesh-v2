@@ -287,7 +287,7 @@ fn a_revert_brings_a_row_back_without_its_retired_column() {
 struct Borrowed(Grant);
 
 impl GrantSource for Borrowed {
-    fn grant_for(&self, _: &PeerId, _: i64) -> Option<Grant> {
+    fn latest(&self, _: &PeerId) -> Option<Grant> {
         Some(self.0.clone())
     }
 }
@@ -297,7 +297,7 @@ fn a_grant_naming_another_device_is_no_grant_for_this_one() {
     let registry = registry();
     let now = vectors()["nowMs"].as_i64().expect("now");
     let admins = registry
-        .grant_for(identity(ADMIN).peer_id(), now)
+        .get(identity(ADMIN).peer_id(), now)
         .expect("the admin's grant")
         .clone();
     let mut member = engine_as(MEMBER, Some(Box::new(Borrowed(admins))), 0);
@@ -765,4 +765,23 @@ fn a_regex_match_past_the_backtrack_limit_is_no_refusal() {
     let costly = format!("{}!", "a".repeat(20));
     assert!(check.accepts(&Value::String(costly)));
     assert!(!check.accepts(&serde_json::json!(3)));
+}
+
+#[test]
+fn postgres_relations_preserve_portable_table_ids() {
+    // The TypeScript manifest test verifies this fragment against both schema APIs.
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance/application-tables.json");
+    let mut doc = vectors()["schema"].clone();
+    doc["tables"] = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let qualified = Manifest::from_json(&doc).unwrap();
+    assert_eq!(qualified.tables.len(), 2);
+    for id in ["support__messages", "chat__messages"] {
+        assert!(qualified.tables.contains_key(id));
+        doc["tables"][id]
+            .as_object_mut()
+            .unwrap()
+            .remove("relation");
+    }
+    assert_eq!(qualified, Manifest::from_json(&doc).unwrap());
 }

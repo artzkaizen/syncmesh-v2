@@ -28,7 +28,7 @@ export type { ReadOnlyDb } from "./scoped.js";
 export type { DriverClient } from "./scoped.js";
 export { readOnly, revocable, scopeReads } from "./scoped.js";
 export type { SyncState } from "./sync-of.js";
-export { ROW_SYNC_TABLE, columns, operationOf, syncOf } from "./sync-of.js";
+export { ROW_SYNC_TABLE, columns, rowOperationId, rowSyncState } from "./sync-of.js";
 export { replaceEqualDeep } from "./equal.js";
 export type { CommitHub, Span } from "./face.js";
 export type { SqliteMeshDb } from "./sqlite.js";
@@ -51,6 +51,8 @@ export type { PostgresMeshDb } from "./postgres.js";
 export interface MeshDrizzleOptions<D extends SqlDialect = "sqlite"> {
   readonly engine: Engine;
   readonly validate: Validator;
+  readonly selective?: boolean | undefined;
+  readonly check?: (() => void) | undefined;
   /** The connection the tables live on, with capture installed (`openStores` does both). Its dialect picks the face. */
   readonly driver: SqlDriver & { readonly dialect?: D };
   /** The manifest: which tables sync, their rules, the role ladders. */
@@ -84,12 +86,14 @@ export function meshDrizzle<D extends SqlDialect = "sqlite">(
 ): MeshHandle<D> {
   const { engine, validate, driver, schema, partition, as: actor } = options;
   const tables = syncedTables(schema);
-  const writerDeps = { engine, validate, driver, tables, schema };
+  const writerDeps = { check: options.check, engine, validate, driver, tables, schema };
   if (actor !== undefined) Object.assign(writerDeps, { actor });
   if (options.operations !== undefined)
     Object.assign(writerDeps, { operations: options.operations });
   if (options.now !== undefined) Object.assign(writerDeps, { now: options.now });
   const deps: FaceDeps = {
+    selective: options.selective,
+    check: options.check,
     engine,
     schema,
     driver,
@@ -101,3 +105,5 @@ export function meshDrizzle<D extends SqlDialect = "sqlite">(
   // SAFETY: the driver's dialect is D; each face is the D-typed handle
   return (driver.dialect === "postgres" ? postgresFace(deps) : sqliteFace(deps)) as MeshHandle<D>;
 }
+export { sqliteReplica } from "./replica.js";
+export { syncedColumns } from "./pg-columns.js";

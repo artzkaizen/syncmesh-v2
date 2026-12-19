@@ -11,7 +11,7 @@ import type { RelayDial } from "../transport.js";
 import { MAX_ACKS_AHEAD, createDurability } from "../durability.js";
 import { decodeRelayFrame } from "../frame-decode.js";
 import { relayTransport } from "../transport.js";
-import { dialTo, entryOf, openRoom, peer, tick, until, write } from "./fixtures.js";
+import { dialTo, decodeTestEntry, openRoom, peer, tick, until, write } from "./fixtures.js";
 
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- test fixtures */
 const AUTHOR = "ab".repeat(32) as PeerId;
@@ -133,7 +133,7 @@ const durableOf = (t: Transport) => {
   return t.durable;
 };
 
-const eventId = (wire: Uint8Array) => entryOf(wire).event.id;
+const eventId = (wire: Uint8Array) => decodeTestEntry(wire).event.id;
 /* oxlint-disable-next-line anti-slop/require-safety-comment-for-type-assertion -- test fixture */
 const idFor = (p: ReturnType<typeof peer>, seq: number) => `${p.identity.peerId}-${seq}` as EventId;
 

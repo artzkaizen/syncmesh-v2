@@ -151,6 +151,8 @@ export function pgliteDriver(db: PgliteClient): PostgresDriver {
   };
 }
 
+export type { BunSqlClient, BunSqlQuerier } from "./bun-sql.js";
+export { bunSqlDriver } from "./bun-sql.js";
 export type { Lsn } from "./lsn.js";
 export { InvalidLsn, lsnText, lsnWatermark, parseLsn, parseLsnWatermark } from "./lsn.js";
 export type {

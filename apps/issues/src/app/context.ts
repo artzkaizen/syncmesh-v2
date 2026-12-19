@@ -62,7 +62,7 @@ const NONE: readonly IssueRow[] = [];
  *
  * A context and not a prop because the panel is the layout's `<Outlet />` rather than its child,
  * and the array is the list's own snapshot passed by reference — nothing is copied and nothing is
- * cached, so the two views cannot drift. What it is *for* is in `view.ts`'s `panelFor`: a panel
+ * cached, so the two views cannot drift. What it is *for* is in `view.ts`'s `issuePanel`: a panel
  * whose own read comes back empty about a row the list is still drawing has not learned that the
  * row is absent, and must not say so.
  */

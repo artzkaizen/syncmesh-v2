@@ -18,7 +18,7 @@ import { Result } from "@syncmesh/result";
  * would take down module evaluation on a launch path, several frames from anything that could
  * explain it. A URL this cannot read is one more source that has no answer.
  */
-export const hostOf = (url: string | undefined): string | undefined => {
+export const parseHost = (url: string | undefined): string | undefined => {
   if (url === undefined || url === "") return undefined;
   const host = url.includes("://")
     ? Result.try({ try: () => new URL(url).hostname, catch: (cause) => cause }).unwrapOr(undefined)

@@ -1,4 +1,4 @@
-import { createValidator, openEngine } from "@syncmesh/engine";
+import { createValidator, openEngine, type FoldBatch } from "@syncmesh/engine";
 import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
 import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
@@ -50,7 +50,7 @@ const ACME = parsePartitionKey("org:acme").unwrap();
  * the fold named and nothing else, and the only honest way to say "and nothing else" is to watch
  * the connection.
  */
-const open = async () => {
+const open = async (omitKeys = false) => {
   const raw = bunSqliteDriver(":memory:");
   const seen: string[] = [];
   const driver = {
@@ -67,17 +67,24 @@ const open = async () => {
       clock: createHlcClock({ now: () => T0 }),
       store: stores.events,
       stateStore: stores.state,
-      validate: createValidator({ schema, grantFor: null }),
+      validate: createValidator({ schema, getGrant: null }),
     })
   ).unwrap();
   const mesh = meshDrizzle({
-    engine,
-    validate: createValidator({ schema, grantFor: null }),
+    selective: omitKeys,
+    engine: omitKeys
+      ? {
+          ...engine,
+          onFoldBatch: (listener) =>
+            engine.onFoldBatch((batch) => listener({ ...batch, writeKeys: new Map() })),
+        }
+      : engine,
+    validate: createValidator({ schema, getGrant: null }),
     driver,
     schema,
     partition: ACME,
   });
-  return { ...mesh, reads: seen, clear: () => void (seen.length = 0) };
+  return { ...mesh, engine, driver, reads: seen, clear: () => void (seen.length = 0) };
 };
 
 /** One delivery, as a listener sees it. */
@@ -411,7 +418,7 @@ describe("what cannot be maintained re-runs instead", () => {
     expect(plan?.table).toBe("jobs");
     expect(plan?.limit).toBe(20);
     const job = (id: string, rank: number): Job => ({ id, rank, title: id, status: "open" });
-    expect(plan?.keyOf(job("j1", 0))).toBe("j1");
+    expect(plan?.rowKey(job("j1", 0))).toBe("j1");
     // `desc(rank)` first, `asc(id)` as the tiebreak — the order the list is drawn in
     expect(plan?.order(job("a", 2), job("a", 9))).toBeGreaterThan(0);
     expect(plan?.order(job("a", 2), job("b", 2))).toBeLessThan(0);
@@ -440,4 +447,67 @@ describe("text sorts the way SQLite sorts it", () => {
     expect(compareText("rank", "ranked")).toBeLessThan(0);
     expect(compareText("ranked", "ranked")).toBe(0);
   });
+});
+
+test("an incomplete key feed wakes every equality bucket and re-reads in full", async () => {
+  const { db, live, reads, clear } = await open(true);
+  const views = ["open", "closed"].map((status) =>
+    live(() => db.select().from(jobs).where(eq(jobs.status, status)).orderBy(jobs.id)),
+  );
+  await Promise.all(views.map((view) => view.ready));
+  clear();
+  await db.insert(jobs).values({ id: "j1", title: "work", status: "open", rank: 1 });
+  await settle();
+  const probes = reads.filter((sql) => /^select .*from "jobs"/i.test(sql));
+  expect(probes).toHaveLength(2);
+  expect(probes.every((sql) => !sql.includes(" in ("))).toBe(true);
+  expect(views.map((view) => view.data()?.length)).toEqual([1, 0]);
+  for (const view of views) view.release();
+});
+
+test("two handles use one column listener, route keyed derived updates and free it on last release", async () => {
+  const base = await open();
+  await base.db.insert(jobs).values({ id: "a", title: "A", status: "open", rank: 1 });
+  const listeners = new Set<(batch: FoldBatch) => void>();
+  const engine = {
+    ...base.engine,
+    onFoldBatch(listener: (batch: FoldBatch) => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  };
+  const watch = (status: string) => {
+    const handle = meshDrizzle({
+      driver: base.driver,
+      schema,
+      partition: ACME,
+      engine,
+      selective: true,
+      validate: createValidator({ schema, getGrant: null }),
+    });
+    return handle.live(() =>
+      handle.db.select().from(jobs).where(eq(jobs.status, status)).orderBy(jobs.id),
+    );
+  };
+  const first = watch("open"),
+    second = watch("closed");
+  await Promise.all([first.ready, second.ready]);
+  expect(listeners.size).toBe(1);
+  const table = schema.tables.jobs.name;
+  const keys = new Set(engine.state().get(table)?.keys());
+  expect(keys.size).toBe(1);
+  base.clear();
+  for (const send of listeners)
+    send({
+      source: "derive",
+      eventCount: 0,
+      writeTables: new Set([table]),
+      writeKeys: new Map([[table, keys]]),
+    });
+  await settle();
+  expect(base.reads.filter((statement) => statement.includes('from "jobs"'))).toHaveLength(1);
+  first.release();
+  expect(listeners.size).toBe(1);
+  second.release();
+  expect(listeners.size).toBe(0);
 });

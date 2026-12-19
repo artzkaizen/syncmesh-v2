@@ -1,5 +1,5 @@
 import { createPlaintextVault } from "@syncmesh/client";
-import { createServer, sqlite } from "@syncmesh/orpc";
+import { createServer, sqlite } from "@syncmesh/procedures";
 import { postgresFanout } from "@syncmesh/relay";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { mkdirSync } from "node:fs";

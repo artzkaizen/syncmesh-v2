@@ -3,7 +3,7 @@ import type {
   project as projectTable,
   team as teamTable,
 } from "@syncmesh/issues";
-import type { Write } from "@syncmesh/orpc";
+import type { Write } from "@syncmesh/procedures";
 
 import { WORKSPACE_ID } from "@syncmesh/issues";
 import { useCan } from "@syncmesh/react";

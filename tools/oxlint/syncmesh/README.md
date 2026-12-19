@@ -4,6 +4,19 @@ Repository-specific lint rules, written the same way as the vendored `anti-slop`
 (`defineRule` + `eslintCompatPlugin`) but kept in their own plugin so re-vendoring `anti-slop` from
 its skill cannot clobber them.
 
+## `syncmesh/no-of-for-suffix`
+
+The [naming guide](../../../.agents/skills/naming/SKILL.md) applies to all exported helpers,
+including fixtures, named re-exports and default functions. No names are exempt. The rule
+also checks callable members declared directly on exported interfaces and object type aliases,
+including nullable callbacks. It skips data fields such as `validFor` and `undoOf`.
+See the [API migration guide](../../../research/api-renames.md) for the replacement names.
+
+From `tools/oxlint/syncmesh/fixture`, run
+`../../../../node_modules/.bin/oxlint --config .oxlintrc.json naming.ts`.
+Expect nine diagnostics covering two helpers, three interface members, one object type method,
+a previously exempt name, an alias and a default function.
+
 ## `syncmesh/no-floating-result`
 
 Reports a `Result` whose value is thrown away — in an expression statement, in a non-final operand

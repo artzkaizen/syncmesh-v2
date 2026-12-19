@@ -42,9 +42,9 @@ const projected = (
  */
 const EXPIRING_WITHIN = Temporal.Duration.from({ hours: 24 });
 
-export const grantsOf = (mesh: Mesh, now: () => Temporal.Instant): DevtoolsGrants => {
+export const grantSnapshot = (mesh: Mesh, now: () => Temporal.Instant): DevtoolsGrants => {
   const at = now();
-  // `grantFor` reads an expired grant as absent, which is right for deciding and wrong for
+  // `get` reads an expired grant as absent, which is right for deciding and wrong for
   // showing: a device whose grant lapsed an hour ago is exactly the one a reader came here about
   const all = mesh.grants.all().map((grant) => projected(grant, at));
   return {

@@ -11,7 +11,7 @@ import type { ColumnName, Procedure, RowKey, TableName } from "@syncmesh/kernel"
 import type { GrantRegistry, Identity } from "@syncmesh/wire";
 
 import { createEngine, createMemoryEventStore, createValidator } from "@syncmesh/engine";
-import { createHlcClock, parsePartitionKey, readRow } from "@syncmesh/kernel";
+import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
 import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createGrantRegistry, createIdentity, issueGrant } from "@syncmesh/wire";
@@ -226,7 +226,7 @@ const buildPeer = (n: number, startMs: number): SuitePeer => {
     peerId: identity.peerId,
     clock: createHlcClock({ now: () => Temporal.Instant.fromEpochMilliseconds(ms++) }),
     store: createMemoryEventStore(),
-    validate: createValidator({ schema, grantFor: (p) => grants.grantFor(p) }),
+    validate: createValidator({ schema, getGrant: (p) => grants.get(p) }),
   });
   return { engine, identity, grants, now: () => T0 };
 };
@@ -245,8 +245,8 @@ export const write = (peer: SuitePeer, id: string, body: string) =>
       ),
     { partition: ACME },
   );
-export const bodyOf = (peer: SuitePeer, id: string): string | undefined => {
-  const value = readRow(peer.engine.state(), NOTES, rowKey(id))?.get(BODY);
+export const noteBody = (peer: SuitePeer, id: string): string | undefined => {
+  const value = peer.engine.row(NOTES, rowKey(id))?.get(BODY);
   // SAFETY: the suite is the only writer of this table, and it writes body as text
   return value as string | undefined;
 };

@@ -8,7 +8,7 @@ import {
   createValidator,
   interestKey,
 } from "@syncmesh/engine";
-import { createHlcClock, readRow } from "@syncmesh/kernel";
+import { createHlcClock } from "@syncmesh/kernel";
 import { Temporal, addToInstant } from "@syncmesh/temporal";
 import {
   checkpointHash,
@@ -29,7 +29,7 @@ import { divergenceAgainst, tableNames } from "../divergence.js";
 import { decodeFrame } from "../frame.js";
 import { loopbackPair } from "../link.js";
 import { createRejoins } from "../rejoin.js";
-import { ACME, ISSUER, NOTES, T0, key, mintFor, schema, seed, write } from "./fixtures.js";
+import { ACME, ISSUER, NOTES, T0, key, createPeerGrant, schema, seed, write } from "./fixtures.js";
 
 /**
  * Delete-resurrection, pinned (plan/api-gaps.md §3.5).
@@ -59,7 +59,7 @@ const DELETE = "notes.delete" as Procedure;
 const peerWithState = (n: number, account: string, startMs: number) => {
   const identity = createIdentity(seed(n)).unwrap();
   const grants = createGrantRegistry({ issuer: ISSUER.peerId, now: () => T0 });
-  grants.register(mintFor(identity, account)).unwrap();
+  grants.register(createPeerGrant(identity, account)).unwrap();
   let ms = startMs;
   const store = createMemoryEventStore();
   const options: EngineOptions = {
@@ -67,7 +67,7 @@ const peerWithState = (n: number, account: string, startMs: number) => {
     clock: createHlcClock({ now: () => Temporal.Instant.fromEpochMilliseconds(ms++) }),
     store,
     stateStore: createMemoryStateStore(),
-    validate: createValidator({ schema, grantFor: (p) => grants.grantFor(p) }),
+    validate: createValidator({ schema, getGrant: (p) => grants.get(p) }),
   };
   const engine = createEngine(options);
   const context: TransportContext = { engine, identity, grants, now: () => T0 };
@@ -129,7 +129,7 @@ const bridge = (
   return { bx, by, settle, asked, close: () => [bx.close(), by.close()] };
 };
 
-const visible = (p: Peer, k = N1) => readRow(p.engine.state(), NOTES, k) !== undefined;
+const visible = (p: Peer, k = N1) => p.engine.row(NOTES, k) !== undefined;
 const cursorFor = (p: Peer, author: Peer) =>
   Number(p.engine.coverage().synced.get(author.identity.peerId) ?? 0);
 const logHolds = async (p: Peer, author: Peer) =>

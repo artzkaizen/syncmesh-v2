@@ -1,4 +1,21 @@
-# Deployment shapes you can run
+# Syncmesh examples
+
+## Nine Yards
+
+Run `bun run --cwd examples nine-yards` to write the same primary key to two different
+message tables offline. The [script](src/nine-yards.ts) derives SQLite tables from
+PostgreSQL definitions. The [guide](../research/rfcs/0027-application-schemas.md) also
+shows native table groups, permission boundaries and upgrade checks.
+
+## Protected workspace
+
+Run `bun run --cwd examples workspace` from the repository root to watch Alice edit a dispatch
+job and lose access while the queue is open. The [complete script](src/workspace.ts) runs a
+simulated backend and a device in one process, each with its own in-memory SQLite database.
+The [walkthrough](../research/foundations/README.md#run-alices-dispatch-queue) traces the
+signed grant, membership check, live query and cleanup. No relay or credentials are required.
+
+## Deployment shapes you can run
 
 D09 says the room logic is one core against two ports, and the hosts are three. Two of them are
 yours to deploy; this directory is what running them actually looks like.
@@ -20,7 +37,7 @@ question for A against B: two phones behind two instances, digests compared acro
 Both shapes sync one table, [`src/notes.ts`](src/notes.ts) — defined once in Drizzle, synced
 through the mesh, and materialised back into that same table on the server.
 
-## Running them
+### Running them
 
 The scripts pass `--conditions=@syncmesh/source`, so the workspace's TypeScript runs directly and
 no `vp run -r build` is needed first.
@@ -37,7 +54,7 @@ same process becomes the fleet's issuer, since the containers in shape B hold no
 
 State lands under `examples/.syncmesh/` — delete it to start clean.
 
-## The demo keys are demo keys
+### Keys for the relay examples
 
 [`src/identity.ts`](src/identity.ts) derives every keypair from a name, so a restarted process is
 the same peer and its grants still name it. A real device generates a seed once and keeps it in

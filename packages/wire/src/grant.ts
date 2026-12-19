@@ -120,12 +120,12 @@ export function issueGrant(issuer: Identity, request: GrantRequest): Uint8Array 
   return encodeCbor([core, issuer.sign(core)]);
 }
 
-/** Decodes and verifies against the received core bytes; expiry is judged against the caller's `now`. Never throws. */
-export function verifyGrant(
-  wire: Uint8Array,
-  issuer: PeerId,
-  now: Temporal.Instant,
-): Result<Grant, GrantError> {
+/**
+ * Decodes a grant and verifies the issuer's signature over the received core bytes. It does not
+ * ask whether the grant is still good: a grant that has ended is still what a write made while it
+ * was good is judged by. Never throws.
+ */
+export function parseGrant(wire: Uint8Array, issuer: PeerId): Result<Grant, GrantError> {
   return Result.gen(function* () {
     const { core, sig } = yield* splitGrant(wire);
     if (!verify(core, sig, hexToBytes(issuer).unwrap())) {
@@ -135,7 +135,18 @@ export function verifyGrant(
         }),
       );
     }
-    const grant = yield* decodeCbor(core).andThen(decodeGrantValue);
+    return decodeCbor(core).andThen(decodeGrantValue);
+  });
+}
+
+/** {@link parseGrant}, and the grant has not ended: expiry is judged against the caller's `now`. Never throws. */
+export function verifyGrant(
+  wire: Uint8Array,
+  issuer: PeerId,
+  now: Temporal.Instant,
+): Result<Grant, GrantError> {
+  return Result.gen(function* () {
+    const grant = yield* parseGrant(wire, issuer);
     if (Temporal.Instant.compare(now, grant.expiresAt) > 0) {
       return Result.err(
         new GrantExpired({
@@ -297,3 +308,10 @@ function jsonFromCbor(value: CborValue): Result<JsonValue, MalformedGrant> {
   return Result.ok(object);
 }
 /* oxlint-enable anti-slop/no-runtime-typeof */
+
+/** Compares the canonical signed representation, independent of object insertion order. */
+export function equalClaims(left: Grant["claims"], right: Grant["claims"]) {
+  const a = encodeCbor(jsonToCbor(left));
+  const b = encodeCbor(jsonToCbor(right));
+  return a.length === b.length && a.every((byte, i) => byte === b[i]);
+}

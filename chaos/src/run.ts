@@ -1,4 +1,3 @@
-import { readRow } from "@syncmesh/kernel";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 
 import type { Ledger } from "./ledger.js";
@@ -196,7 +195,7 @@ const main = async () => {
         const rows = new Map<string, Record<string, string>>();
         for (let n = 0; n < devices * 2; n += 1) {
           const id = `n${n}`;
-          const row = readRow(device.mesh.engine.state(), NOTES, key(id));
+          const row = device.mesh.engine.row(NOTES, key(id));
           if (row === undefined) continue;
           rows.set(id, Object.fromEntries([...row].map(([name, value]) => [name, `${value}`])));
         }

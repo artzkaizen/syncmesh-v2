@@ -5,7 +5,8 @@ import { describe, expect, test } from "bun:test";
 
 import { joinFrame } from "../frames.js";
 import { DEFAULT_LIMITS } from "../limits.js";
-import { T0, entryOf, fakeSocket, scriptedRoom, peer, tick, write } from "./fixtures.js";
+import { sendOutstanding } from "../outstanding.js";
+import { T0, decodeTestEntry, fakeSocket, scriptedRoom, peer, tick, write } from "./fixtures.js";
 
 const SECOND = Temporal.Duration.from({ seconds: 1 });
 
@@ -37,9 +38,9 @@ describe("what a room says it holds", () => {
     const store = createMemoryEventStore();
     // SAFETY: the three writes above
     const [w1, w2, w3] = wires as [Uint8Array, Uint8Array, Uint8Array];
-    await store.append(entryOf(w1));
-    await store.append({ event: entryOf(w2).event });
-    await store.append(entryOf(w3));
+    await store.append(decodeTestEntry(w1));
+    await store.append({ event: decodeTestEntry(w2).event });
+    await store.append(decodeTestEntry(w3));
 
     const room = await scriptedRoom({ store });
     const s = await joiner(room, 200);
@@ -88,4 +89,22 @@ describe("what a room says it holds", () => {
     expect(s2.events()).toBe(0);
     room.close();
   });
+});
+
+test("a v4 forwarder cannot upload a peer's legacy clear history for a sealed partition", async () => {
+  const author = peer(40, "writer");
+  const carrier = peer(41, "carrier");
+  const entry = decodeTestEntry(await write(author, "n", "private"));
+  carrier.grants.register(author.grants.wire(author.identity.peerId)!).unwrap();
+  (await carrier.engine.receiveBatch([entry])).unwrap();
+  const frames: Uint8Array[] = [];
+  const send = (frame: Uint8Array) => {
+    frames.push(frame);
+  };
+  const ctx = { ...carrier.context, crypto: { requiresSeal: () => true } };
+  const sent = await sendOutstanding(ctx, new Map(), send);
+  expect(sent.size).toBe(0);
+  expect(frames).toHaveLength(0);
+  await sendOutstanding(carrier.context, new Map(), send);
+  expect(frames).toHaveLength(1);
 });

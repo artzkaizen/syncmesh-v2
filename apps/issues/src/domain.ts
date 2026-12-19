@@ -79,5 +79,5 @@ export const ReactionSubject = z.enum(REACTION_SUBJECT);
 export const Id = z.string().min(1);
 
 /** `ENG-42`, or `ENG-•` for an issue an authority has not numbered yet. */
-export const identifierOf = (teamKey: string, number: number | null): string =>
+export const issueIdentifier = (teamKey: string, number: number | null): string =>
   `${teamKey}-${number === null ? "•" : number}`;

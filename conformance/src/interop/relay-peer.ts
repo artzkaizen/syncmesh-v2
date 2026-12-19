@@ -25,12 +25,20 @@ import type {
 import type { TransportContext } from "@syncmesh/transport";
 
 import { createEngine, createMemoryEventStore } from "@syncmesh/engine";
-import { createHlcClock, readRow } from "@syncmesh/kernel";
+import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { relayTransport, startRelay, webSocketDial } from "@syncmesh/relay";
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
-import { createGrantRegistry, createIdentity } from "@syncmesh/wire";
+import {
+  createGrantRegistry,
+  createIdentity,
+  createKeyRing,
+  issueGrant,
+  bytesToHex,
+  wrapKey,
+  newContentKey,
+} from "@syncmesh/wire";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,7 +54,13 @@ type FoldedRow = readonly [TableName, RowKey, Readonly<Record<string, CellValue>
 
 /** Every line this process prints on stdout. */
 type Said =
-  | { readonly ready: true; readonly url: string; readonly peerId: PeerId; readonly tsPeer: PeerId }
+  | {
+      readonly ready: true;
+      readonly url: string;
+      readonly peerId: PeerId;
+      readonly tsPeer: PeerId;
+      readonly grant?: string;
+    }
   | { readonly folded: readonly FoldedRow[] }
   | { readonly wrote: EventId }
   | { readonly error: string };
@@ -56,7 +70,13 @@ const print = (line: Said): void => {
 };
 
 const dataDir = mkdtempSync(join(tmpdir(), "syncmesh-interop-"));
-const relay = await startRelay(0, { dataDir, keepaliveMs: 1000, pageSize: 2 });
+const sealed = Bun.argv.includes("--sealed");
+const relay = await startRelay(0, {
+  dataDir,
+  ...(sealed && { versions: [4] }),
+  keepaliveMs: 1000,
+  pageSize: 2,
+});
 const identity = createIdentity(seed(7)).unwrap();
 const now = () => Temporal.Now.instant();
 const engine = createEngine({
@@ -70,14 +90,34 @@ const transport = relayTransport({
   relayKey: relay.peerId,
   reconnectMs: 50,
 });
-const context: TransportContext = { engine, identity, grants, now };
+// Both test processes know the Rust fixture seed. Only the issuer creates a content key.
+const scope = parsePartitionKey("org:acme").unwrap();
+const ring = createKeyRing(identity);
+const key = newContentKey();
+const issue = (device: PeerId) =>
+  issueGrant(identity, {
+    device,
+    account: "interop",
+    partitions: [scope],
+    keys: [{ partition: scope, epoch: 1, wrapped: wrapKey(device, key) }],
+    now: now(),
+    validFor: Temporal.Duration.from({ minutes: 10 }),
+  });
+if (sealed) ring.learn(grants.register(issue(identity.peerId)).unwrap());
+const context: TransportContext = {
+  engine,
+  identity,
+  grants,
+  now,
+  ...(sealed && { requiresSealedEvents: true, crypto: ring.crypto() }),
+};
 
 engine.onFoldBatch((batch: FoldBatch) => {
   if (batch.source !== "remote") return;
   const rows: FoldedRow[] = [];
   for (const [table, keys] of batch.writeKeys) {
     for (const key of keys) {
-      const row = readRow(engine.state(), table, key);
+      const row = engine.row(table, key);
       rows.push([table, key, row === undefined ? null : Object.fromEntries(row)]);
     }
   }
@@ -85,7 +125,15 @@ engine.onFoldBatch((batch: FoldBatch) => {
 });
 
 await transport.start(context);
-print({ ready: true, url: relay.url, peerId: relay.peerId, tsPeer: identity.peerId });
+print({
+  ready: true,
+  url: relay.url,
+  peerId: relay.peerId,
+  tsPeer: identity.peerId,
+  ...(sealed && {
+    grant: bytesToHex(issue(createIdentity(new Uint8Array(32).fill(42)).unwrap().peerId)),
+  }),
+});
 
 interface Command {
   readonly write?: { readonly key: string; readonly body: string };
@@ -106,9 +154,12 @@ for await (const line of console) {
   const command = parsed.value;
   if (command.write !== undefined) {
     const { key, body } = command.write;
-    const written = await engine.mutate(CREATE, (tx) =>
-      // SAFETY: a row key is any string the writer names, and this one is the Rust test's
-      tx.insert(NOTES, key as RowKey, new Map([[BODY, body]])),
+    const written = await engine.mutate(
+      CREATE,
+      (tx) =>
+        // SAFETY: a row key is any string the writer names, and this one is the Rust test's
+        tx.insert(NOTES, key as RowKey, new Map([[BODY, body]])),
+      sealed ? { partition: scope } : {},
     );
     written.match({
       ok: (event) => print({ wrote: event.id }),

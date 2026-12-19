@@ -1,4 +1,7 @@
-import { panic } from "@syncmesh/result";
+import type { Log } from "@syncmesh/engine";
+
+import { consoleLog } from "@syncmesh/engine";
+import { Result, panic } from "@syncmesh/result";
 
 import type { RoomTrust } from "./trust.js";
 
@@ -16,8 +19,12 @@ import type { RoomTrust } from "./trust.js";
  */
 export interface RelayPosture {
   /**
-   * Origins allowed to upgrade. Absent admits every origin, which is today's default and the
-   * only honest one for a relay with non-browser clients.
+   * Origins allowed to upgrade. Absent admits every origin, which is the only honest default for
+   * a relay with non-browser clients, with one exception: beside {@link RelayPosture.verifyJoin}
+   * a stated origin must be the request's own host. `verifyJoin` usually reads a session cookie,
+   * and a browser sends that cookie with a WebSocket opened from any page, so without the check
+   * another site could open this socket as the signed-in person. List the origins of your own
+   * pages here when they are served from another host, or when a proxy in front rewrites `Host`.
    */
   readonly allowedOrigins?: readonly string[];
   /** Rooms this relay was told about, by the name their path carries; `/` names `main`. */
@@ -64,6 +71,7 @@ export const BEARER_SECRET = "a room name is a bearer secret";
 export function hostedPosture(
   posture: RelayPosture | undefined,
   own: readonly string[] = [],
+  log: Log = consoleLog,
 ): RelayPosture {
   if (posture?.trust === undefined && posture?.open !== true)
     panic(
@@ -71,29 +79,42 @@ export function hostedPosture(
     );
   // said once, at start, where an operator reads it: the one posture that gates nothing
   if (posture.trust === undefined)
-    console.warn(`syncmesh relay: posture is open — ${BEARER_SECRET}`);
+    log({
+      level: "warn",
+      event: "relay.posture.open",
+      message: `the relay's posture is open: ${BEARER_SECRET}`,
+      fields: {},
+    });
   return { announce: false, ...posture, rooms: [...(posture.rooms ?? []), ...own] };
 }
 
 /** The posture as the questions one upgrade has to pass, in the order they get cheaper to fail. */
 export interface RoomAccess {
   /**
-   * `origin` is what the client said about itself — `null` when it said nothing. A stated origin
-   * off the list is refused; a request with none is admitted, because `Origin` is a browser's own
+   * `origin` is what the client said about itself — `null` when it said nothing — and `host` the
+   * host the request was sent to. A stated origin off the list is refused, and with `verifyJoin`
+   * and no list, one that is not `host`; a request with none is admitted, because `Origin` is a browser's own
    * declaration and refusing its absence turns away every server-side client while stopping no
    * attacker, who would simply omit it.
    */
-  readonly admitsOrigin: (origin: string | null) => boolean;
+  readonly admitsOrigin: (origin: string | null, host?: string | null) => boolean;
   readonly announces: (room: string) => boolean;
   readonly admitsJoin: (request: Request, room: string) => Promise<boolean>;
 }
 
+/** Whether an `Origin` names the host the request was sent to; an origin that will not parse does not. */
+const sameHost = (origin: string, host: string | null): boolean =>
+  host !== null &&
+  Result.try({ try: () => new URL(origin).host === host, catch: () => false }).unwrapOr(false);
+
 export function createRoomAccess(posture: RelayPosture = {}): RoomAccess {
   return {
-    admitsOrigin: (origin) =>
-      posture.allowedOrigins === undefined ||
-      origin === null ||
-      posture.allowedOrigins.includes(origin),
+    admitsOrigin: (origin, host) => {
+      if (origin === null) return true;
+      if (posture.allowedOrigins !== undefined) return posture.allowedOrigins.includes(origin);
+      // a cookie-guarded socket and no list: the page that opens it must be this host's own
+      return posture.verifyJoin === undefined || sameHost(origin, host ?? null);
+    },
     announces: (room) => posture.announce !== false || posture.rooms?.includes(room) === true,
     admitsJoin: async (request, room) => (await posture.verifyJoin?.(request, room)) ?? true,
   };

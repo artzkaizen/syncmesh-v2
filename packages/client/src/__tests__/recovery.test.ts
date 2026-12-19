@@ -41,7 +41,7 @@ const deviceA = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 90 + i)
 const deviceB = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 140 + i)).unwrap();
 const T0 = Temporal.Instant.fromEpochMilliseconds(1_700_000_000_000);
 
-const grantFor = (device: typeof deviceA) =>
+const createTestGrant = (device: typeof deviceA) =>
   issueGrant(issuer, {
     account: "acct",
     device: device.peerId,
@@ -67,8 +67,8 @@ describe("recovery — stuck is a stable cause, not a spinner", () => {
   test("an ungranted author parks as missing-capability; the grant plus run folds it", async () => {
     const a = await open(deviceA, schema());
     const b = await open(deviceB, schema());
-    a.grants.register(grantFor(deviceA)).unwrap();
-    b.grants.register(grantFor(deviceB)).unwrap();
+    a.grants.register(createTestGrant(deviceA)).unwrap();
+    b.grants.register(createTestGrant(deviceB)).unwrap();
     // b deliberately never learns a's grant, so a's event cannot be admitted there
 
     const handle = a.on("org:acme").unwrap();
@@ -92,7 +92,7 @@ describe("recovery — stuck is a stable cause, not a spinner", () => {
       Uint8Array,
     );
 
-    b.grants.register(grantFor(deviceA)).unwrap();
+    b.grants.register(createTestGrant(deviceA)).unwrap();
     (await b.recovery.run()).unwrap();
     expect(b.recovery.list()).toHaveLength(0);
     // nothing is stuck any more, so there is nothing to explain or hand over
@@ -109,8 +109,8 @@ describe("recovery — stuck is a stable cause, not a spinner", () => {
     const a = await open(deviceA, schema());
     const b = await open(deviceB, contracted());
     for (const mesh of [a, b]) {
-      mesh.grants.register(grantFor(deviceA)).unwrap();
-      mesh.grants.register(grantFor(deviceB)).unwrap();
+      mesh.grants.register(createTestGrant(deviceA)).unwrap();
+      mesh.grants.register(createTestGrant(deviceB)).unwrap();
     }
     await a.on("org:acme").unwrap().db.insert(notes).values({ id: "n1", body: "old build" });
     const link = createLink(a.engine, b.engine, { now: () => T0 });

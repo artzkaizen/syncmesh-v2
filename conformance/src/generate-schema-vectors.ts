@@ -20,7 +20,7 @@ import type { ColumnName, PeerId, Procedure, RowKey, SyncEvent, TableName } from
 
 import {
   eventId,
-  hlcOf,
+  createHlc,
   parsePeerId,
   parseSchemaVersion,
   parseSeqNum,
@@ -59,7 +59,7 @@ function event(peerId: PeerId, schemaVersion: number | undefined): SyncEvent {
     id: eventId(peerId, seqNum),
     peerId,
     seqNum,
-    hlc: hlcOf(T0, 0),
+    hlc: createHlc(T0, 0),
     procedure: CREATE,
     changes: [{ kind: "insert", table: NOTES, key: N1, row: new Map([[TITLE, "hello"]]) }],
   };

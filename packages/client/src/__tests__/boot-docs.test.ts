@@ -53,7 +53,8 @@ describe("boot hands the schema's document columns to the validator (RFC-0023 §
         store: createMemoryEventStore(),
         dataDir: "",
         now: () => T0,
-        grantFor: () => undefined,
+        getGrant: () => undefined,
+        latestGrant: () => undefined,
       })
     ).unwrap();
     const verdict = (changes: readonly Change[]) => {

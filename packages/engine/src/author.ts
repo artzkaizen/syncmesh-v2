@@ -17,14 +17,14 @@ const AT_COLUMN = "at" as ColumnName;
 /* oxlint-enable anti-slop/require-safety-comment-for-type-assertion */
 
 /** What deciding an author needs from the validator's options; a `ValidatorOptions` is one. */
-export type AuthorOptions = Pick<ValidatorOptions, "grantFor" | "now" | "authority" | "accounts">;
+export type AuthorOptions = Pick<ValidatorOptions, "getGrant" | "now" | "authority" | "accounts">;
 
 /**
  * Who is writing, and whether they may still write at all: a grant held, naming this device, not
  * withdrawn since it was issued, and recent enough for the instance being written to. The first
  * four rungs of the ladder, together because they are one question.
  *
- * `grantFor: null` is ungranted mode, where none of those four is asked. It is the **only** arm
+ * `getGrant: null` is ungranted mode, where none of those four is asked. It is the **only** arm
  * that reads a link, and only where `accounts` is on: a mesh with an issuer already answers
  * `owner()` across a person's devices, because the issuer mints each of their grants with the
  * same `account`. Reading a link there would let a key nobody vetted contradict a configured
@@ -35,10 +35,10 @@ export function checkAuthor(
   state: StateLookup,
   options: AuthorOptions,
 ): Result<Author | undefined, ValidationError> {
-  const { grantFor, now, authority } = options;
-  if (grantFor === null)
+  const { getGrant, now, authority } = options;
+  if (getGrant === null)
     return Result.ok(options.accounts === true ? linkedAuthor(event, state) : undefined);
-  const grant = grantFor(event.peerId);
+  const grant = getGrant(event.peerId);
   if (grant === undefined)
     return Result.err(
       new NoGrant({ peer: event.peerId, message: "no grant held for this author" }),
@@ -59,14 +59,21 @@ export function checkAuthor(
   // out of the instance it governs — unable to revoke a stolen device, and unable to relax the
   // window that is stopping it. Revocation still binds it: that one is a fact about a device,
   // and an authority is not exempt from facts
-  if (event.peerId === authority) return Result.ok(grant);
-  const stale = checkStale(event, grant, state.row, now);
+  // an ended grant still binds it, as it binds everyone
+  const stale = checkStale(event, grant, state.row, now, event.peerId === authority);
   return stale.isErr() ? stale : Result.ok(grant);
 }
 
 /**
- * Whether the instance being written to still trusted a grant this old *when the event was
- * written* (RFC-0016). The window itself is `graceMillis`, which owns the reasoning for it.
+ * Whether the grant was still good *when the event was written*: not ended, and not inside the
+ * grace window the instance being written to set (RFC-0016). The window itself is `graceMillis`,
+ * which owns the reasoning for it.
+ *
+ * **A write this device is about to make is never refused because its grant has ended.** A probe
+ * carries no stamp, and with no grace window it is not judged here at all: a device that nobody
+ * can reach keeps working, and what it writes after the end is held by every other peer until a
+ * newer grant for it arrives. A grace window is an instance asking for more than that, by name,
+ * and it does bind a probe.
  *
  * **Against the event's own stamp**, for the reason `checkRevoked` gives below: read against the
  * receiving peer's clock instead, the verdict would depend on when a peer happened to validate,
@@ -76,7 +83,7 @@ export function checkAuthor(
  * the legitimate work it is supposed to bound. A stamp is the author's own word, which is the
  * same residual honesty the revocation rung already accepts.
  *
- * Without a clock there is no check at all — the same shape as `grantFor: null` meaning ungranted
+ * Without a clock no grace window applies — the same shape as `getGrant: null` meaning ungranted
  * mode. A validator that cannot say when now is must not start refusing what it admitted before.
  */
 function checkStale(
@@ -84,18 +91,25 @@ function checkStale(
   grant: Grant,
   row: RowLookup,
   now: ValidatorOptions["now"],
+  exempt: boolean,
 ): Result<void, ValidationError> {
-  if (now === undefined) return Result.ok(undefined);
-  const grace = graceMillis(event.partition, row);
-  if (grace === undefined) return Result.ok(undefined);
+  // a validator with no clock applies no grace window; the end of a grant needs none, because
+  // it is read against the stamp the event carries
+  const grace = now === undefined || exempt ? undefined : graceMillis(event.partition, row);
+  const stamp = event.hlc?.[0].epochMilliseconds;
+  if (stamp === undefined && (grace === undefined || now === undefined))
+    return Result.ok(undefined);
   // a probe has no stamp, so it is happening now, which is the latest this event can have been written
-  const at = event.hlc?.[0].epochMilliseconds ?? now().epochMilliseconds;
-  if (at + grace < grant.expiresAt.epochMilliseconds) return Result.ok(undefined);
+  const at = stamp ?? now?.().epochMilliseconds ?? 0;
+  if (at + (grace ?? 0) < grant.expiresAt.epochMilliseconds) return Result.ok(undefined);
   return Result.err(
     new GrantStale({
       peer: event.peerId,
       expiresAt: grant.expiresAt.toString(),
-      message: `this grant is too old for ${String(event.partition)}: renew it`,
+      message:
+        grace === undefined
+          ? "this grant had ended when the write was made: renew it"
+          : `this grant is too old for ${String(event.partition)}: renew it`,
     }),
   );
 }

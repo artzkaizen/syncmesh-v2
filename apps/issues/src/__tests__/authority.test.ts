@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { WORKSPACE_ID } from "../domain.js";
 import {
-  accountOf,
+  peerAccount,
   openAuthority,
   openDevice,
   openDeviceWithAuthority,
@@ -38,7 +38,7 @@ const file = async (
   (
     await device.issues.create({
       workspaceId: WORKSPACE_ID,
-      actorId: accountOf("bo"),
+      actorId: peerAccount("bo"),
       teamId,
       title,
     }).committed

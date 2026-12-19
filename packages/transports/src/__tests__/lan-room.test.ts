@@ -1,7 +1,6 @@
 import type { ColumnName, Procedure, RowKey, TableName } from "@syncmesh/kernel";
 import type { Peer } from "@syncmesh/transport/test-fixtures";
 
-import { readRow } from "@syncmesh/kernel";
 import { ACME, peer } from "@syncmesh/transport/test-fixtures";
 import { describe, expect, test } from "bun:test";
 
@@ -34,8 +33,8 @@ const write = (author: Peer, id: string, body: string) =>
     { partition: ACME },
   );
 
-const bodyOf = (device: Peer, id: string): string | undefined => {
-  const value = readRow(device.engine.state(), NOTES, rowKey(id))?.get(BODY);
+const lanNoteBody = (device: Peer, id: string): string | undefined => {
+  const value = device.engine.row(NOTES, rowKey(id))?.get(BODY);
   // SAFETY: this suite is the only writer of this table, and it writes body as text
   return value as string | undefined;
 };
@@ -69,7 +68,7 @@ const openRing = async (size: number) => {
     const hears = [left, right].filter((n): n is string => n !== undefined);
     return lan({
       id: ROOM,
-      network: air.networkFor(names[i] ?? String(i), hears),
+      network: air.createNetwork(names[i] ?? String(i), hears),
       name: `lan:${String(i)}`,
     });
   });
@@ -109,12 +108,13 @@ describe(`a room of ${String(SIZE)} devices, in a ring`, () => {
     }
     await room.settle(() =>
       room.peers.every((device) =>
-        writers.every((at) => bodyOf(device, `n${String(at)}`) !== undefined),
+        writers.every((at) => lanNoteBody(device, `n${String(at)}`) !== undefined),
       ),
     );
 
     for (const device of room.peers)
-      for (const at of writers) expect(bodyOf(device, `n${String(at)}`)).toBe(`from-${String(at)}`);
+      for (const at of writers)
+        expect(lanNoteBody(device, `n${String(at)}`)).toBe(`from-${String(at)}`);
     // and nothing was refused anywhere on the way round
     for (const device of room.peers) expect(device.engine.quarantine()).toHaveLength(0);
     expect(room.peers).toHaveLength(SIZE);
@@ -133,14 +133,14 @@ describe(`a room of ${String(SIZE)} devices, in a ring`, () => {
     const author = room.peers[0];
     if (author !== undefined) (await write(author, "after", "cut")).unwrap();
     await room.settle(() =>
-      room.peers.every((device, i) => i === 15 || bodyOf(device, "after") !== undefined),
+      room.peers.every((device, i) => i === 15 || lanNoteBody(device, "after") !== undefined),
     );
 
     // a ring cut in one place is a line, and a line still reaches both ends — it just takes
     // longer. Everyone but the device that left holds it
     for (const [i, device] of room.peers.entries()) {
       if (i === 15) continue;
-      expect(bodyOf(device, "after")).toBe("cut");
+      expect(lanNoteBody(device, "after")).toBe("cut");
     }
 
     await room.stop();

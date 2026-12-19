@@ -23,7 +23,7 @@ export const entitledScope = (
   context: TransportContext,
   interest: Interest | undefined,
 ): Interest | undefined => {
-  const own = context.grants.grantFor(context.identity.peerId);
+  const own = context.grants.get(context.identity.peerId);
   return own === undefined ? undefined : entitledInterest(interest, own.partitions);
 };
 

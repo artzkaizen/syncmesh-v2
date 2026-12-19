@@ -172,7 +172,7 @@ export async function startRelay(
 ): Promise<RunningRelay> {
   const dataDir = options.dataDir ?? ".syncmesh/relay";
   // a relay that faces a network states who reads it (D40): trust, or open on purpose
-  const posture = hostedPosture(options.posture);
+  const posture = hostedPosture(options.posture, [], options.log);
   const host = createRelayHost(
     hostTuning({ ...options, posture }, nodeRoomStore(dataDir, options.blobs !== false)),
   );

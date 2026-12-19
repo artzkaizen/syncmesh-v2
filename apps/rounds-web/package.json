@@ -13,7 +13,7 @@
   "dependencies": {
     "@syncmesh/examples": "workspace:*",
     "@syncmesh/kernel": "workspace:*",
-    "@syncmesh/orpc": "workspace:*",
+    "@syncmesh/procedures": "workspace:*",
     "@syncmesh/relay": "workspace:*",
     "@syncmesh/sqlite-node": "workspace:*",
     "@syncmesh/temporal": "workspace:*",

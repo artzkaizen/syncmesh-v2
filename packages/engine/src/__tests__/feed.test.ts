@@ -1,6 +1,6 @@
 import type { SyncEvent } from "@syncmesh/kernel";
 
-import { parsePartitionKey, readRow } from "@syncmesh/kernel";
+import { parsePartitionKey } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import {
   GENESIS,
@@ -55,7 +55,7 @@ describe("chunks at the engine", () => {
     const b = setup(impostor.peerId, 200);
     const report = (await b.engine.receiveChunk(chunk)).unwrap();
     expect(report.folded).toBe(200);
-    expect(readRow(b.engine.state(), NOTES, key("n7"))?.get(TITLE)).toBe("title 7");
+    expect(b.engine.row(NOTES, key("n7"))?.get(TITLE)).toBe("title 7");
   });
 
   test("the engine's chain is the author's, so a run built from it verifies", async () => {
@@ -85,7 +85,7 @@ describe("chunks at the engine", () => {
 
     const b = setup(impostor.peerId, 200);
     expect((await b.engine.receiveChunk(must(chunk))).unwrap().folded).toBe(1);
-    expect(readRow(b.engine.state(), NOTES, N1)?.get(TITLE)).toBe("one");
+    expect(b.engine.row(NOTES, N1)?.get(TITLE)).toBe("one");
   });
 
   test("a receiver continues from where its chain is, run after run", async () => {
@@ -198,6 +198,6 @@ describe("chunks at the engine", () => {
     expect(report.folded).toBe(1);
     expect(report.quarantined).toBe(1);
     expect(denied).toEqual(["PolicyDenied"]);
-    expect(readRow(b.engine.state(), NOTES, key("n2"))).toBeUndefined();
+    expect(b.engine.row(NOTES, key("n2"))).toBeUndefined();
   });
 });

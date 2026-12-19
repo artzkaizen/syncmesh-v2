@@ -7,7 +7,7 @@ import type { Temporal } from "@syncmesh/temporal";
 import type { KeyRing } from "@syncmesh/wire";
 
 import { meshDrizzle, type MeshHandle } from "@syncmesh/drizzle";
-import { kindOf, parsePartitionKey } from "@syncmesh/kernel";
+import { partitionKind, parsePartitionKey } from "@syncmesh/kernel";
 import { Result, panic } from "@syncmesh/result";
 
 import type { Booted } from "./boot.js";
@@ -18,6 +18,8 @@ import { PartitionSealed } from "./errors.js";
 export type Handle<D extends SqlDialect = "sqlite"> = MeshHandle<D>;
 
 export interface OnOptions {
+  /** Route supported text equalities by committed keys on a fully mirrored projection. */
+  readonly selective?: boolean | undefined;
   /**
    * Act as this principal: `read()` sources admit only rows their `read` rule admits, and a
    * write their rules deny rejects the transaction before COMMIT. The events stay this device's.
@@ -40,6 +42,7 @@ export type OpenHandle<D extends SqlDialect> = (
  * request per tenant from building a Drizzle instance per request.
  */
 export interface HandleExtras {
+  readonly check?: () => void;
   /** Threads into every handle's writer: the durable operation record per synced commit. */
   readonly operations?: OperationStore;
   readonly now?: () => Temporal.Instant;
@@ -64,9 +67,9 @@ export interface HandleExtras {
  * the clinic this device was admitted to.
  */
 export const readableWith =
-  (schema: { readonly sealedKinds: ReadonlySet<string> }, keys: Pick<KeyRing, "keyFor">) =>
+  (schema: { readonly sealedKinds: ReadonlySet<string> }, keys: Pick<KeyRing, "currentKey">) =>
   (partition: PartitionKey): boolean =>
-    !schema.sealedKinds.has(kindOf(partition)) || keys.keyFor(partition) !== undefined;
+    !schema.sealedKinds.has(partitionKind(partition)) || keys.currentKey(partition) !== undefined;
 
 export function openHandles<C extends ColumnsMap, D extends SqlDialect, PC extends PresenceMap>(
   schema: Schema<C, PC>,
@@ -94,17 +97,24 @@ export function openHandles<C extends ColumnsMap, D extends SqlDialect, PC exten
           }),
         );
       const acting = options.as ?? extras.sessionPrincipal?.();
-      const key = JSON.stringify([instance ?? null, acting ?? null]);
+      const key = JSON.stringify([instance ?? null, acting ?? null, options.selective === true]);
       const held = handles.get(key);
       if (held !== undefined) return Result.ok(held);
       // SAFETY: the booted driver is the one `options.driver` carried, whose dialect is D — or the SQLite default when none was given
       const typed = driver as SqlDriver & { readonly dialect?: D };
-      const drizzleOptions = { engine, validate, driver: typed, schema };
+      const drizzleOptions = {
+        selective: options.selective,
+        engine,
+        validate,
+        driver: typed,
+        schema,
+      };
       if (partition !== undefined) Object.assign(drizzleOptions, { partition });
       if (acting !== undefined) Object.assign(drizzleOptions, { as: acting });
       if (extras.operations !== undefined)
         Object.assign(drizzleOptions, { operations: extras.operations });
       if (extras.now !== undefined) Object.assign(drizzleOptions, { now: extras.now });
+      if (extras.check) Object.assign(drizzleOptions, { check: extras.check });
       const handle = meshDrizzle<D>(drizzleOptions);
       handles.set(key, handle);
       return Result.ok(handle);

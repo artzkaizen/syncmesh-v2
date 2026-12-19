@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { hashOf, memoryBlobStore, sqlBlobStore, verifyBlob } from "../blob.js";
+import { blobHash, memoryBlobStore, sqlBlobStore, verifyBlob } from "../blob.js";
 import { openPair } from "./pair.js";
 
 const photo = Uint8Array.from({ length: 4096 }, (_, i) => i % 251);
@@ -10,7 +10,7 @@ describe("the blob store", () => {
     {
       const store = memoryBlobStore();
       const hash = (await store.put(photo)).unwrap();
-      expect(String(hash)).toBe(String(hashOf(photo)));
+      expect(String(hash)).toBe(String(blobHash(photo)));
       expect((await store.put(photo)).unwrap()).toBe(hash); // storing twice is storing once
       expect(await store.has(hash)).toBe(true);
       expect((await store.get(hash)).unwrap()).toEqual(photo);
@@ -20,7 +20,7 @@ describe("the blob store", () => {
       expect(squatted.isErr() && squatted.error._tag).toBe("BlobCorrupt");
       expect((await store.get(hash)).unwrap()).toEqual(photo); // and the real bytes are untouched
 
-      const absent = await store.get(hashOf(junk));
+      const absent = await store.get(blobHash(junk));
       expect(absent.isErr() && absent.error._tag).toBe("BlobNotFound");
       await store.delete(hash);
       expect(await store.has(hash)).toBe(false);
@@ -50,7 +50,7 @@ describe("a blob's origin decides whether losing it costs anything", () => {
     const store = (await sqlBlobStore(driver)).unwrap();
 
     const mine = (await store.put(bytes(1))).unwrap();
-    const theirs = hashOf(bytes(9));
+    const theirs = blobHash(bytes(9));
     (await store.putAt(theirs, bytes(9))).unwrap();
 
     expect(await store.origin(mine)).toBe("mine");
@@ -74,7 +74,7 @@ describe("a blob's origin decides whether losing it costs anything", () => {
   test("the memory store keeps the same record: made here is mine, arrived is cached", async () => {
     const store = memoryBlobStore();
     const mine = (await store.put(bytes(1))).unwrap();
-    const theirs = hashOf(bytes(9));
+    const theirs = blobHash(bytes(9));
     (await store.putAt(theirs, bytes(9))).unwrap();
     (await store.putAt(mine, bytes(1))).unwrap();
 
@@ -89,6 +89,6 @@ describe("a blob's origin decides whether losing it costs anything", () => {
   test("a hash nobody stored has no origin, rather than a wrong one", async () => {
     const driver = await openPair();
     const store = (await sqlBlobStore(driver)).unwrap();
-    expect(await store.origin(hashOf(bytes(5)))).toBeUndefined();
+    expect(await store.origin(blobHash(bytes(5)))).toBeUndefined();
   });
 });

@@ -14,24 +14,23 @@ import { panic } from "@syncmesh/result";
 import type { AllowFn, FieldsFn } from "./bind.js";
 import type { DeriveBlock, DocColumnEntry } from "./documents.js";
 
-import { combinators } from "./bind.js";
-import { columnFromDef, columnStrategy } from "./column.js";
-import { checkDerivedRules, docColumnEntries } from "./documents.js";
-import { sourceName } from "./from-drizzle.js";
+import { docColumnEntries } from "./documents.js";
+import { schemaEntry, mergeRules, derivedColumns, declarePartition } from "./manifest-entry.js";
 import { parseTableName } from "./names.js";
-import {
-  RESERVED,
-  global,
-  isPartition,
-  type Partition,
-  type ReservedPartition,
-} from "./partition.js";
+import { RESERVED, type Partition, type ReservedPartition } from "./partition.js";
 import {
   presenceTopics,
   type PresenceBlock,
   type PresenceMap,
   type PresenceTopic,
 } from "./presence.js";
+import {
+  declarations,
+  databaseName,
+  type GroupedSchema,
+  type GroupManifest,
+  type Groups,
+} from "./relations.js";
 import { reservedTables } from "./reserved.js";
 import { table, type Columns, type PrimaryKey, type Table } from "./table.js";
 
@@ -65,7 +64,7 @@ export type TableEntry<C extends Columns = Columns> =
       readonly retired?: true;
     }
   | {
-      readonly columns: Columns;
+      readonly columns: C;
       /** One of the three every app has; what the kind is *is* its rule, so no `allow`. */
       readonly partition?: ReservedPartition;
       readonly allow?: undefined;
@@ -157,7 +156,7 @@ export interface Schema<C extends ColumnsMap, PC extends PresenceMap = Record<st
   /** The kinds whose content is sealed; empty for a manifest that declares none. */
   readonly sealedKinds: ReadonlySet<string>;
   /** The roles that apply in a kind and whether they are ordered; {@link NO_ROLES} for a reserved or unknown one. */
-  readonly rolesFor: (kind: string) => RoleSet;
+  readonly kindRoles: (kind: string) => RoleSet;
   /** What {@link Manifest.schemaVersion} declared; absent when it declared none. */
   readonly schemaVersion?: SchemaVersion;
   /** {@link Manifest.dropped}; empty for a manifest that dropped nothing. */
@@ -195,23 +194,45 @@ export const authorityTables = (schema: {
  * The names of the tables marked `sync: "window"`: kept by the server and read a page at a time,
  * never replicated (D43).
  */
-export const servedTables = (schema: {
-  readonly entries: readonly Pick<SchemaEntry, "table" | "sync">[];
-}): ReadonlySet<string> =>
+export const servedTables = (
+  schema: {
+    readonly entries: readonly Pick<SchemaEntry, "table" | "sync">[];
+  },
+  dialect: "sqlite" | "postgres" = "postgres",
+): ReadonlySet<string> =>
   new Set(
-    schema.entries.filter((entry) => entry.sync === "window").map((entry) => entry.table.name),
+    schema.entries
+      .filter((entry) => entry.sync === "window")
+      .map((entry) => databaseName(entry.table, dialect)),
   );
 
 /** One manifest for the data model (D06-A). Definition mistakes throw at module load. */
 export function syncSchema<
-  const C extends ColumnsMap,
+  const C extends ColumnsMap = {},
   const PC extends PresenceMap = Record<string, never>,
->(manifest: Manifest<C, PC>): Schema<C, PC> {
+  const S extends Groups = {},
+>(
+  manifest: Omit<Manifest<C, PC>, "tables"> &
+    (
+      | { readonly tables: Manifest<C, PC>["tables"]; readonly schemas?: GroupManifest<S> }
+      | { readonly schemas: GroupManifest<S>; readonly tables?: Manifest<C, PC>["tables"] }
+    ),
+): GroupedSchema<C, S, PC>;
+export function syncSchema<C extends ColumnsMap, PC extends PresenceMap>(
+  manifest: Omit<Manifest<C, PC>, "tables"> & {
+    readonly tables?: Manifest<C, PC>["tables"];
+    readonly schemas?: GroupManifest<Groups>;
+  },
+): Schema<C, PC> {
   const built: Record<string, Table> = {};
   const entries: SchemaEntry[] = [];
   const merge = new Map<TableName, Map<ColumnName, StrategyName>>();
   const docs = new Map<TableName, readonly DocColumnEntry[]>();
-  const tables: Readonly<Record<string, TableEntry>> = manifest.tables;
+  const declaredGroups = manifest.schemas ?? {};
+  const { tables, bindings } = declarations(manifest.tables ?? {}, declaredGroups);
+  const groups: Record<string, Record<string, Table>> = Object.fromEntries(
+    Object.keys(declaredGroups).map((key) => [key, {}]),
+  );
   /**
    * The kinds, collected from what references them (§2.1).
    *
@@ -231,9 +252,7 @@ export function syncSchema<
     return value.name;
   };
   for (const [name, entry] of Object.entries(tables)) {
-    const source = sourceName(entry.columns);
-    if (source !== undefined && source !== name)
-      panic(`${name}: imported columns come from the Drizzle table "${source}"`);
+    const binding = bindings.get(name) ?? panic("Missing table binding");
     const written = table(name, entry.columns);
     const documents = docColumnEntries(name, written, entry.derive ?? {});
     const tbl =
@@ -241,7 +260,10 @@ export function syncSchema<
         ? written
         : table(name, derivedColumns(entry.columns, entry.derive));
     const partition = declarePartition(name, entry, declare);
-    built[name] = tbl;
+    if (binding.relation) Object.assign(tbl, { relation: binding.relation });
+    if (Object.hasOwn(built, binding.key)) panic("Conflicting table key " + binding.key);
+    built[binding.key] = tbl;
+    if (binding.group) (groups[binding.group] ??= {})[binding.bare] = tbl;
     entries.push(schemaEntry(name, tbl, partition, entry));
     const rules = mergeRules(name, tbl);
     if (rules.size > 0) merge.set(tbl.name, rules);
@@ -251,6 +273,7 @@ export function syncSchema<
   const dropped = droppedTables(manifest.dropped ?? [], tables);
   const version = declaredVersion(manifest.schemaVersion);
   return {
+    ...groups,
     ...(version !== undefined && { schemaVersion: version }),
     dropped,
     // SAFETY: built has exactly the keys of T, each the table its entry describes
@@ -264,20 +287,8 @@ export function syncSchema<
     docs,
     kinds: [...declared.keys()],
     sealedKinds: new Set([...declared.values()].filter((p) => p.sealed).map((p) => p.name)),
-    rolesFor: (kind) => declared.get(kind)?.roles ?? NO_ROLES,
+    kindRoles: (kind) => declared.get(kind)?.roles ?? NO_ROLES,
   };
-}
-
-/** One table's entry as the schema hands it out: its rules as data, and each optional part it declares. */
-function schemaEntry(name: string, tbl: Table, partition: string, entry: TableEntry): SchemaEntry {
-  const base: SchemaEntry = { table: tbl, partition, visibility: entry.visibility ?? "partition" };
-  const allow = allowBlock(name, tbl, entry);
-  const ruled = allow === undefined ? base : { ...base, allow };
-  const fields = entry.allow === undefined ? undefined : fieldRules(name, tbl, entry.fields);
-  const fielded = fields === undefined ? ruled : { ...ruled, fields };
-  const derived = entry.derive === undefined ? fielded : { ...fielded, derive: entry.derive };
-  const served = entry.sync === undefined ? derived : { ...derived, sync: entry.sync };
-  return entry.retired === true ? { ...served, retired: true } : served;
 }
 
 /** The manifest's `schemaVersion`, checked: a definition mistake throws at module load. */
@@ -302,89 +313,4 @@ function droppedTables(
       panic(`dropped: "${name}" is declared too; a dropped table name is never reused`);
   }
   return new Set(names);
-}
-
-/**
- * A table's `allow` rules as data, refusing a write rule that reads a derived column.
- *
- * @throws {InvalidDerive}
- */
-function allowBlock(name: string, tbl: Table, entry: TableEntry): AllowBlock | undefined {
-  const allow = entry.allow?.(combinators());
-  if (allow !== undefined && entry.derive !== undefined)
-    checkDerivedRules(name, tbl, entry.derive, allow);
-  return allow;
-}
-
-/**
- * A table's field rules as data, checked the way the types cannot for a value: every rule names a
- * column the table has, and none names the primary key — a row whose identity reads as `null` is
- * not a row anything can address, update or delete.
- */
-function fieldRules(
-  name: string,
-  tbl: Table,
-  fields: FieldsFn<Columns, string> | undefined,
-): Readonly<Record<string, PolicyNode>> | undefined {
-  if (fields === undefined) return undefined;
-  const rules = Object.entries(fields(combinators())).filter(
-    (pair): pair is [string, PolicyNode] => pair[1] !== undefined,
-  );
-  if (rules.length === 0) return undefined;
-  for (const [column] of rules) {
-    if (!Object.hasOwn(tbl.columns, column))
-      panic(`${name}.fields: there is no column "${column}"`);
-    if (tbl.primaryKey === column)
-      panic(`${name}.fields: "${column}" is the primary key, which every reader must see`);
-  }
-  return Object.fromEntries(rules);
-}
-
-/** The kind a table's rows live in, with the two `allow` guards the types cannot express for a value. */
-function declarePartition(
-  name: string,
-  entry: TableEntry,
-  declare: (value: Partition) => string,
-): string {
-  if (entry.visibility === "authority") return "global";
-  const value = entry.partition ?? global;
-  // a manifest built where the types did not reach — generated, or spread from `any`
-  if (!isPartition(value)) panic(`${name}: unknown partition kind "${String(value)}"`);
-  // a reserved kind's rule *is* what it is (server-written, one account, one device), so an
-  // `allow` block on one would be a second rule with nothing to say
-  if (RESERVED.has(value.name) && entry.allow !== undefined)
-    panic(`${name}: a table in the reserved kind "${value.name}" takes no allow rule`);
-  if (!RESERVED.has(value.name) && entry.allow === undefined)
-    panic(`${name}: a table in a declared partition kind needs an allow rule`);
-  return declare(value);
-}
-
-/** The strategies the fold needs: `lww` is the default and is left out, so an empty map means no rules. */
-function mergeRules(name: string, tbl: Table): Map<ColumnName, StrategyName> {
-  const rules = new Map<ColumnName, StrategyName>();
-  for (const [key, column] of Object.entries(tbl.columns)) {
-    const strategy = columnStrategy(column.def);
-    if (strategy !== undefined && strategy !== "lww")
-      rules.set(tbl.columnNames[key] ?? panic(`${name}.${key}: unnamed column`), strategy);
-  }
-  return rules;
-}
-
-/**
- * The columns with every derive target marked by the document column it reads, so the projection,
- * capture and the validator tell a derived column apart from the table alone. Runs after
- * {@link docColumnEntries} has refused what a materialiser could not honour.
- */
-function derivedColumns(columns: Columns, derive: DeriveBlock<Columns>): Columns {
-  return Object.fromEntries(
-    Object.entries(columns).map(([key, column]) => {
-      const derivation = derive[key];
-      return [
-        key,
-        derivation === undefined
-          ? column
-          : columnFromDef({ ...column.def, derived: { from: derivation.from } }),
-      ];
-    }),
-  );
 }

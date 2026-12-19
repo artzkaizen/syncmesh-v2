@@ -226,13 +226,13 @@ export interface Dispute {
  */
 export function disputes(
   engine: Engine,
-  grantFor: (peer: PeerId) => Grant | undefined,
+  getGrant: (peer: PeerId) => Grant | undefined,
 ): readonly Dispute[] {
   const found: Dispute[] = [];
   for (const row of links(engine)) {
     if (!row.linked) continue;
     const device = parsePeerId(row.device).unwrapOr(undefined);
-    const grant = device === undefined ? undefined : grantFor(device);
+    const grant = device === undefined ? undefined : getGrant(device);
     if (grant === undefined || grant.account === row.account) continue;
     if (parseAccountId(grant.account).isErr()) continue;
     found.push({

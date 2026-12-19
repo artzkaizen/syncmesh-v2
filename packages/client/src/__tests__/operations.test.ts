@@ -128,7 +128,7 @@ describe("the write ledger", () => {
 
     expect((await ledger.unsettled()).unwrap()).toHaveLength(0);
     const op = pending[0];
-    const receipts = op === undefined ? [] : (await ledger.receiptsOf(op.peer, op.seq)).unwrap();
+    const receipts = op === undefined ? [] : (await ledger.receipts(op.peer, op.seq)).unwrap();
     expect(receipts.map((r) => r.holder)).toEqual([deviceB.peerId]);
     link.close();
     await a.stop();
@@ -202,7 +202,7 @@ describe("the write ledger", () => {
     expect((await ledger.soleCustody()).unwrap()).toHaveLength(0);
 
     const vouches =
-      record === undefined ? [] : (await ledger.vouchesOf(record.peer, record.seq)).unwrap();
+      record === undefined ? [] : (await ledger.vouches(record.peer, record.seq)).unwrap();
     expect(vouches.map((v) => v.holder)).toEqual([deviceB.peerId]);
     // the lineage is the store's own, minted on its first boot: present, and B's rather than ours
     expect(vouches[0]?.incarnation).toMatch(/^[0-9a-f]{64}$/);
@@ -219,10 +219,11 @@ describe("the write ledger", () => {
 
   test("a peer that parks the write signs a refusal, and its later custody retires it (D32)", async () => {
     const { a: sideA, b: sideB, control } = loopbackPair();
-    // B's clock is two hours on: A's one-hour grant is fresh where A checks it, and B's registry
-    // will not take it at all — so B's ladder finds no grant for A, and parks A's write
+    // A's one-hour grant ended an hour before A writes. A still writes: nothing stops a device
+    // working because its grant ended. B judges the write by its own stamp, finds the grant had
+    // ended by then, and parks it until a newer grant for A arrives
     const LATER = T0.add({ hours: 2 });
-    const grantFor = (device: typeof deviceA, account: string, now: Temporal.Instant) =>
+    const createTestGrant = (device: typeof deviceA, account: string, now: Temporal.Instant) =>
       issueGrant(issuer, {
         account,
         device: device.peerId,
@@ -250,9 +251,9 @@ describe("the write ledger", () => {
       ).unwrap();
     const a = await open(deviceA, "loopback:a", sideA, T0);
     const b = await open(deviceB, "loopback:b", sideB, LATER);
-    a.grants.register(grantFor(deviceA, "acct_a", T0)).unwrap();
-    a.grants.register(grantFor(deviceB, "acct_b", LATER)).unwrap();
-    b.grants.register(grantFor(deviceB, "acct_b", LATER)).unwrap();
+    a.grants.register(createTestGrant(deviceA, "acct_a", T0.subtract({ hours: 2 }))).unwrap();
+    a.grants.register(createTestGrant(deviceB, "acct_b", LATER)).unwrap();
+    b.grants.register(createTestGrant(deviceB, "acct_b", LATER)).unwrap();
     const settle = async () => {
       for (let round = 0; round < 12; round += 1) {
         await control.flush();
@@ -266,27 +267,31 @@ describe("the write ledger", () => {
     const ledger = a.operations ?? panicNoLedger();
     // SAFETY: this device's first write, so its event is sequence 1 — a branded integer
     const first = 1 as SeqNum;
-    expect(b.recovery.list().map((issue) => issue.verdict)).toEqual(["NoGrant"]);
+    expect(b.recovery.list().map((issue) => issue.verdict)).toEqual(["GrantStale"]);
     expect((await ledger.refusals(deviceA.peerId, first)).unwrap()).toEqual([
-      expect.objectContaining({ refuser: deviceB.peerId, reason: "refused", verdict: "NoGrant" }),
+      expect.objectContaining({
+        refuser: deviceB.peerId,
+        reason: "refused",
+        verdict: "GrantStale",
+      }),
     ]);
     const refused = (await ledger.byEvent(deviceA.peerId, first)).unwrap();
     expect(refused?.refusals).toEqual([
-      { by: deviceB.peerId, reason: "refused", verdict: "NoGrant" },
+      { by: deviceB.peerId, reason: "refused", verdict: "GrantStale" },
     ]);
     // an axis beside the journey, never a state: still applied, still nobody's but ours
     expect(refused?.status).toBe("applied");
     expect((await ledger.soleCustody()).unwrap().map((op) => op.id)).toEqual([refused?.id ?? "?"]);
 
     // the grant renewed where B can see it, the parked write folds, and B's next vouch covers it
-    b.grants.register(grantFor(deviceA, "acct_a", LATER)).unwrap();
+    b.grants.register(createTestGrant(deviceA, "acct_a", LATER)).unwrap();
     (await b.recovery.run()).unwrap();
     await a.on("org:acme").unwrap().db.insert(notes).values({ id: "n2", body: "again" });
     await settle();
 
     expect((await ledger.refusals(deviceA.peerId, first)).unwrap()).toEqual([]);
     expect((await ledger.byEvent(deviceA.peerId, first)).unwrap()?.refusals).toBeUndefined();
-    expect((await ledger.vouchesOf(deviceA.peerId, first)).unwrap().map((v) => v.holder)).toEqual([
+    expect((await ledger.vouches(deviceA.peerId, first)).unwrap().map((v) => v.holder)).toEqual([
       deviceB.peerId,
     ]);
     await a.stop();

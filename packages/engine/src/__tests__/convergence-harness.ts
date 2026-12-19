@@ -1,7 +1,7 @@
 import type { PeerId, RowKey, TableName } from "@syncmesh/kernel";
 import type { Stamp } from "@syncmesh/kernel";
 
-import { compareStamp, parsePeerId, readRow, eventStamp } from "@syncmesh/kernel";
+import { compareStamp, parsePeerId, eventStamp } from "@syncmesh/kernel";
 
 import type { Engine } from "../engine.js";
 import type { Link } from "../link.js";
@@ -121,7 +121,7 @@ export function mesh(topology: Topology, size = topology === "pair" ? 2 : 3) {
 export type Mesh = ReturnType<typeof mesh>;
 
 const cellOn = (device: Device, table: TableName, key: RowKey, name: string) =>
-  readRow(device.engine.state(), table, key)?.get(column(name));
+  device.engine.row(table, key)?.get(column(name));
 
 /** What every device must hold for one cell, and what it actually holds — as comparable text. */
 export interface CellCheck {

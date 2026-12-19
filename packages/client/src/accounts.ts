@@ -10,7 +10,7 @@ import {
   links,
   unlinkDevice,
 } from "@syncmesh/engine";
-import { getRecord, parsePartitionKey, readRow } from "@syncmesh/kernel";
+import { getRecord, parsePartitionKey } from "@syncmesh/kernel";
 import { Result, panic } from "@syncmesh/result";
 
 /**
@@ -50,7 +50,7 @@ export interface MeshAccounts {
 
 /**
  * The shipped half, read off `MeshOptions.trust` unchanged. `issuer` decides the arm, not a separate
- * flag: it is the same test `validatorSettings` makes when it passes `grantFor: null`, and two tests
+ * flag: it is the same test `validatorSettings` makes when it passes `getGrant: null`, and two tests
  * for one question is how `can` and `validate` drift apart.
  */
 export interface AccountsConfig {
@@ -63,14 +63,14 @@ export interface AccountsConfig {
 /** The booted parts one mesh lends its account layer. */
 export interface AccountsDeps {
   readonly engine: Engine;
-  /** `all` as well as `grantFor`: attribution outlives the authority a grant once carried. */
-  readonly grants: Pick<GrantRegistry, "all" | "grantFor">;
+  /** `all` as well as `get`: attribution outlives the authority a grant once carried. */
+  readonly grants: Pick<GrantRegistry, "all" | "get" | "latest">;
   readonly now: () => Temporal.Instant;
 }
 
 /** The state the validator reads, read the same way — nothing here sees a state it does not. */
 const engineLookup = (engine: Engine): StateLookup => ({
-  row: (table, key) => readRow(engine.state(), table, key),
+  row: engine.row,
   partition: (table, key) => getRecord(engine.state(), table, key)?.partition,
   records: (table) => engine.state().get(table),
 });
@@ -115,25 +115,26 @@ export function openAccounts(config: AccountsConfig, deps: AccountsDeps) {
    * The account a device belongs to, for attributing what it wrote (D21). No flag: this half is
    * right in every mesh, and reading it wrong is a wrong name on a screen rather than a verdict.
    *
-   * **Grants first, and `all` rather than `grantFor`** — a lapsed grant still names the account
+   * **Grants first, and `all` rather than `get`** — a lapsed grant still names the account
    * it was minted for, and old history is exactly what a lapsed grant is needed to attribute.
    * A device nothing has ever said anything about stays `undefined`: rendering its own hex would
    * put a device id in the same 64-hex namespace accounts live in, indistinguishable from a real
    * account to the first `allow` rule written against it.
    */
-  const accountOf = (peer: PeerId): string | undefined => {
+  const peerAccount = (peer: PeerId): string | undefined => {
     const held = grants.all().find((grant) => grant.device === peer);
     return held === undefined ? linkedAccount(peer) : held.account;
   };
 
   /**
-   * Who this device writes as, resolved exactly as `checkAuthor` resolves it: the grant where an
-   * issuer is configured, the instance's link where none is and accounts are on, nobody
-   * otherwise. Deriving it any other way is how `can` answers false for a write the validator
-   * would admit — the whole property `can` exists to have.
+   * Who this device writes as, resolved exactly as `checkAuthor` resolves it: the newest grant
+   * held where an issuer is configured, ended or not, since an ended grant does not stop this
+   * device writing; the instance's link where none is and accounts are on; nobody otherwise.
+   * Deriving it any other way is how `can` answers false for a write the validator would admit —
+   * the whole property `can` exists to have.
    */
   const author = (partition?: PartitionKey): Author | undefined => {
-    if (granted) return grants.grantFor(identity.peerId);
+    if (granted) return grants.latest(identity.peerId);
     if (!accounts) return undefined;
     if (partition !== undefined)
       return linkedAuthor({ peerId: identity.peerId, partition, changes: [] }, lookup);
@@ -162,8 +163,8 @@ export function openAccounts(config: AccountsConfig, deps: AccountsDeps) {
   const meshAccounts: MeshAccounts = {
     link: (instance) => write(instance, identity.peerId, "link"),
     unlink: (instance, device = identity.peerId) => write(instance, device, "unlink"),
-    disputes: () => disputesOf(engine, grants.grantFor),
+    disputes: () => disputesOf(engine, grants.get),
   };
 
-  return { accounts: meshAccounts, accountOf, author };
+  return { accounts: meshAccounts, peerAccount, author };
 }

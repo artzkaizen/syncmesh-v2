@@ -1,5 +1,7 @@
+import type { Log } from "@syncmesh/client";
 import type { Signer } from "@syncmesh/wire";
 
+import { consoleLog } from "@syncmesh/client";
 import { supplySigner } from "@syncmesh/wire";
 import { createPrivateKey, createPublicKey, sign, verify } from "react-native-quick-crypto";
 
@@ -103,14 +105,20 @@ const native: Signer = {
  * every other optional medium takes here — so a failure to reach OpenSSL is reported and swallowed
  * rather than thrown.
  */
-export function installNativeCrypto(): void {
+export function installNativeCrypto(log: Log = consoleLog): void {
   try {
     // proves the module answers before anything depends on it: a signer installed and then found
     // to be absent would fail inside the fold, where there is nothing useful to do about it
     native.verify(Uint8Array.of(1), new Uint8Array(64), new Uint8Array(32));
     supplySigner(native);
   } catch (cause) {
-    // eslint-disable-next-line no-console -- a silent fallback to 7ms/signature is worth a line
-    console.warn("[crypto] native Ed25519 unavailable, using the bundled implementation", cause);
+    // a silent fallback to 7ms/signature is worth a line
+    log({
+      level: "warn",
+      event: "mesh.notice",
+      message: "native Ed25519 is unavailable, using the bundled implementation",
+      fields: {},
+      cause,
+    });
   }
 }

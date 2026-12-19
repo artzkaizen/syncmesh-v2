@@ -3,7 +3,7 @@ import type { Neighbour, Transport } from "@syncmesh/transport";
 
 import type { AdmissionFacts } from "./admission.js";
 
-import { neighboursOf } from "./admission.js";
+import { neighbours } from "./admission.js";
 
 /**
  * Periodic random re-peering, so a saturated room cannot settle into islands (book ch. 17).
@@ -84,7 +84,7 @@ export function createChurn(
     const dropped: PeerId[] = [];
     for (const transport of transports()) {
       if (!saturated(transport)) continue;
-      const chosen = cheapest(neighboursOf(facts(), transport.reaches?.() ?? new Set()));
+      const chosen = cheapest(neighbours(facts(), transport.reaches?.() ?? new Set()));
       if (chosen === undefined) continue;
       transport.drop?.(chosen);
       options.onChurned?.(chosen, transport.name);

@@ -23,7 +23,7 @@ import { parseCoverage, parseSeqCell } from "./sql.js";
  * newer peer's event on the way back out would send bytes its signature does not cover.
  *
  * An event this device authored arrives here with no core — nothing has signed it yet — and is
- * encoded to fill the NOT NULL column. Those bytes are never forwarded: `envelopeOf` re-signs an
+ * encoded to fill the NOT NULL column. Those bytes are never forwarded: `encodeEnvelope` re-signs an
  * own event through `signEvent`, which encodes and signs in the same step.
  */
 const params = ({ event, core, sig }: StoredEvent): readonly SqlValue[] => [

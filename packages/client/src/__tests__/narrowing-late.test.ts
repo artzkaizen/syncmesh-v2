@@ -4,7 +4,7 @@ import {
   createMemoryStateStore,
   scopeFrom,
 } from "@syncmesh/engine";
-import { createHlcClock, parsePartitionKey, readRow } from "@syncmesh/kernel";
+import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
 import { column, key, row, seed, table } from "@syncmesh/kernel/test-fixtures";
 import { memoryBlobStore } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
@@ -99,7 +99,7 @@ describe("an event of a lost partition that arrives after the purge (D45)", () =
       ).unwrap();
       return (await author.store.all()).unwrap().filter((entry) => entry.event.id === event.id);
     };
-    const holds = (id: string) => readRow(device.engine.state(), NOTES, key(id))?.get(TITLE) === id;
+    const holds = (id: string) => device.engine.row(NOTES, key(id))?.get(TITLE) === id;
 
     grants.register(grantOf([ACME, PAYROLL], 0)).unwrap();
     (await device.engine.receiveBatch(await write("before"))).unwrap();
@@ -168,7 +168,7 @@ describe("an event of a lost partition that arrives after the purge (D45)", () =
     await installing;
     await watch.idle();
     expect(partitions()).toEqual([ACME]);
-    expect(readRow(device.engine.state(), NOTES, key("bonus"))).toBeUndefined();
+    expect(device.engine.row(NOTES, key("bonus"))).toBeUndefined();
     await watch.close();
   });
 

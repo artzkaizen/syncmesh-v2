@@ -44,7 +44,7 @@ export type { DocEditorApi } from "./doc-editor.js";
 export type { DocApi, DocEngineOptions, DocTail, LineageLog, TailUpdate } from "./doc-path.js";
 export { DEFAULT_LINEAGE_SETTLE_AFTER, MIN_LINEAGE_SETTLE_AFTER } from "./doc-path.js";
 export type { EventHeader, RecentEvents } from "./recent.js";
-export { DEFAULT_RECENT, headerOf, recentHeaders } from "./recent.js";
+export { DEFAULT_RECENT, eventHeader, recentHeaders } from "./recent.js";
 export type { Tx } from "./tx.js";
 export { record } from "./tx.js";
 export type { AtomicStores, EngineOptions } from "./options.js";
@@ -57,6 +57,7 @@ export type {
   ReceiveReport,
 } from "./engine.js";
 export { createEngine } from "./engine.js";
+export type { RowReadApi } from "./row-reads.js";
 export type { CaptureSettings, CapturedWrite } from "./writes.js";
 export type {
   Parked,
@@ -156,6 +157,8 @@ export type { Link } from "./link.js";
 export { LinkOffline, createLink } from "./link.js";
 export type { TelemetryEvent, TelemetryListener } from "./telemetry.js";
 export { timed } from "./telemetry.js";
+export type * from "./log.js";
+export * from "./log.js";
 export type {
   ProbeEvent,
   RowLookup,
@@ -203,6 +206,7 @@ export {
   RESERVED_AUTHOR_CLASS,
   RESERVED_TABLE_NAMES,
   correct,
+  correctionKey,
   corrections,
   revocationKey,
   revocations,
@@ -218,3 +222,17 @@ export { graceMillis } from "./rules.js";
 export type { Principal } from "./validate.js";
 export type { Durations, Inspector, InspectorOptions, TelemetryStats } from "./inspector.js";
 export { createInspector } from "./inspector.js";
+export { workspaceAccess, type AccessLease, type WorkspaceAuthority } from "./access.js";
+export { syncedRules } from "./rules.js";
+export {
+  NOTICE_LIFETIME,
+  NoticeRejected,
+  applyNotice,
+  noticeChallenge,
+  targetTime,
+  openNotice,
+  type NoticeArchive,
+  proveNotice,
+  revokeDevices,
+  type NoticeTarget,
+} from "./notices.js";

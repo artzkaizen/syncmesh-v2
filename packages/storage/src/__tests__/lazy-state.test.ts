@@ -2,7 +2,7 @@
 
 import type { ColumnName, RowKey, RowRecord, Stamp, State, TableName } from "@syncmesh/kernel";
 
-import { getRecord, hlcOf, mergeRecord, parsePeerId } from "@syncmesh/kernel";
+import { getRecord, createHlc, mergeRecord, parsePeerId } from "@syncmesh/kernel";
 import { encodeRecord } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
@@ -10,7 +10,7 @@ import { lazyTable } from "../lazy-state.js";
 
 const PEER = parsePeerId("aa".repeat(32)).unwrap();
 
-const stamp = (ms: number): Stamp => ({ hlc: hlcOf(ms, 0), peer: PEER });
+const stamp = (ms: number): Stamp => ({ hlc: createHlc(ms, 0), peer: PEER });
 
 const record = (body: string, ms: number): RowRecord => ({
   cells: new Map([["body" as ColumnName, { value: body, stamp: stamp(ms) }]]),
@@ -26,7 +26,7 @@ const stored = (n: number) =>
     ]),
   );
 
-const bodyOf = (found: RowRecord | undefined) => found?.cells.get("body" as ColumnName)?.value;
+const recordBody = (found: RowRecord | undefined) => found?.cells.get("body" as ColumnName)?.value;
 
 describe("lazyTable", () => {
   test("answers size, has and keys without decoding anything", () => {
@@ -57,7 +57,7 @@ describe("lazyTable", () => {
   test("decodes a row on first get and remembers it", () => {
     const table = lazyTable(stored(2));
     const first = table.get("k1" as RowKey);
-    expect(bodyOf(first)).toBe("body 1");
+    expect(recordBody(first)).toBe("body 1");
     // the same object back, rather than a second decode of the same bytes
     expect(table.get("k1" as RowKey)).toBe(first);
   });
@@ -69,15 +69,19 @@ describe("lazyTable", () => {
   test("copies into a plain Map with every row decoded — the path `withRecord` takes", () => {
     const copied = new Map(lazyTable(stored(4)));
     expect(copied.size).toBe(4);
-    expect(bodyOf(copied.get("k3" as RowKey))).toBe("body 3");
+    expect(recordBody(copied.get("k3" as RowKey))).toBe("body 3");
   });
 
   test("iterates entries, values and forEach over decoded records", () => {
     const table = lazyTable(stored(3));
-    expect([...table.entries()].map(([, r]) => bodyOf(r))).toEqual(["body 0", "body 1", "body 2"]);
-    expect([...table.values()].map(bodyOf)).toEqual(["body 0", "body 1", "body 2"]);
+    expect([...table.entries()].map(([, r]) => recordBody(r))).toEqual([
+      "body 0",
+      "body 1",
+      "body 2",
+    ]);
+    expect([...table.values()].map(recordBody)).toEqual(["body 0", "body 1", "body 2"]);
     const seen: string[] = [];
-    table.forEach((r, key) => seen.push(`${String(key)}=${String(bodyOf(r))}`));
+    table.forEach((r, key) => seen.push(`${String(key)}=${String(recordBody(r))}`));
     expect(seen).toEqual(["k0=body 0", "k1=body 1", "k2=body 2"]);
   });
 
@@ -99,10 +103,10 @@ describe("lazyTable", () => {
     // the shape `applyChange` hands to `mergeRecord` — one row, by key, as a fold does
     const next = mergeRecord(state, NOTES, "k1" as RowKey, record("edited", 9999));
 
-    expect(bodyOf(getRecord(next, NOTES, "k1" as RowKey))).toBe("edited");
-    expect(bodyOf(getRecord(next, NOTES, "k0" as RowKey))).toBe("body 0");
-    expect(bodyOf(getRecord(next, NOTES, "k2" as RowKey))).toBe("body 2");
+    expect(recordBody(getRecord(next, NOTES, "k1" as RowKey))).toBe("edited");
+    expect(recordBody(getRecord(next, NOTES, "k0" as RowKey))).toBe("body 0");
+    expect(recordBody(getRecord(next, NOTES, "k2" as RowKey))).toBe("body 2");
     // and the state it was folded over is unchanged, because a fold returns a new one
-    expect(bodyOf(getRecord(state, NOTES, "k1" as RowKey))).toBe("body 1");
+    expect(recordBody(getRecord(state, NOTES, "k1" as RowKey))).toBe("body 1");
   });
 });

@@ -9,7 +9,7 @@ import type { Reach } from "./reach.js";
 import { Avatar } from "./atoms.js";
 import { useActing, useCatalog, useTab } from "./context.js";
 import { AUTHORITY_URL } from "./identity.js";
-import { leaveWorkspace, scaleOf, wipeReplica } from "./install.js";
+import { leaveWorkspace, readScale, wipeReplica } from "./install.js";
 import { mesh } from "./mesh.js";
 import { watchReach } from "./reach.js";
 import { BUTTON, CAPTION, COLOR, HAIRLINE, SEVERITY_COLOR, SPACE, TEXT } from "./ui.js";
@@ -103,7 +103,7 @@ export function Settings() {
   const [scale, setScale] = useState<Scale>();
   useEffect(() => {
     let live = true;
-    void scaleOf(follower).then((held) => {
+    void readScale(follower).then((held) => {
       if (live) setScale(held);
     });
     return () => {

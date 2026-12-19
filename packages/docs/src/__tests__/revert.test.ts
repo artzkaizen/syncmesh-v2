@@ -42,7 +42,7 @@ const schema = syncSchema({
     },
   },
 });
-const validate = createValidator({ schema, grantFor: null, docs: DOCS });
+const validate = createValidator({ schema, getGrant: null, docs: DOCS });
 
 /** An engine that keeps its last writes revertable, with the document runtime over it. */
 function node(n: number) {

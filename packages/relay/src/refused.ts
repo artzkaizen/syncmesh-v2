@@ -35,7 +35,7 @@ const refusedIn = (
   asked: JoinedScope,
   sent: ReadonlySet<EventId>,
 ): readonly StoredEvent[] => {
-  const own = context.grants.grantFor(context.identity.peerId)?.partitions;
+  const own = context.grants.get(context.identity.peerId)?.partitions;
   return held.filter(
     ({ event }) =>
       event.peerId !== context.identity.peerId &&

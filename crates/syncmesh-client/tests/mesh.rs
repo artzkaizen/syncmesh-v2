@@ -710,7 +710,7 @@ async fn a_host_commands_a_peer_link_the_mesh_runs_through_its_handle() {
     );
     b_link.try_send(PeerCommand::Grants(vec![grant])).unwrap();
     timeout(STEP, async {
-        while a.grants().grant_for(&peer_id, now_ms).is_none() {
+        while a.grants().get(&peer_id, now_ms).is_none() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })

@@ -32,6 +32,9 @@ jobs:
       SYNCMESH_PG_REPLICATION_URL: postgres://postgres:postgres@localhost:5432/postgres
       # the store contract against a real server, on a client as postgres.js and Drizzle leave it
       SYNCMESH_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
+      # apps/notes makes a database of its own on that server, migrates it with drizzle-kit and
+      # drives the app end to end, the second time in Chromium
+      NOTES_TEST_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
       - name: Turn on logical replication
         run: |

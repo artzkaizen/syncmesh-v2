@@ -53,7 +53,7 @@ function resolveQuestion(
     const allowed = op === "read" || entry.partition === "user" || entry.partition === "local";
     return { early: { allowed, rung: "kind" } };
   }
-  const context = policyContext(principal, schema.rolesFor(entry.partition), row, patch);
+  const context = policyContext(principal, schema.kindRoles(entry.partition), row, patch);
   return { op, rules, context };
 }
 

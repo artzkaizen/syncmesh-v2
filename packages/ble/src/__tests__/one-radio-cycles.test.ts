@@ -1,12 +1,12 @@
 import type { Severable } from "@syncmesh/transport/transport-tests";
 
-import { parsePartitionKey, readRow } from "@syncmesh/kernel";
+import { parsePartitionKey } from "@syncmesh/kernel";
 import { severable, suitePeers } from "@syncmesh/transport/transport-tests";
 import { expect, test } from "bun:test";
 
 import type { BleRadio } from "../radio.js";
 
-import { hintOf } from "../advert.js";
+import { peerHint } from "../advert.js";
 import { virtualAir } from "../testing/virtual-air.js";
 import { bleTransport } from "../transport.js";
 
@@ -109,11 +109,11 @@ const adapterOf = (radio: BleRadio, medium: Severable) => {
 test("one phone's radio cycles and the pair converges again", async () => {
   const [alice, bob] = suitePeers();
   const air = virtualAir();
-  const names = [hintOf(alice.identity.peerId), hintOf(bob.identity.peerId)];
+  const names = [peerHint(alice.identity.peerId), peerHint(bob.identity.peerId)];
 
   // only Alice's adapter can be switched; Bob's is never touched, which is the point
-  const aliceRadio = adapterOf(air.radioFor(names[0] ?? "a", [names[1] ?? "b"]), severable());
-  const bobRadio = air.radioFor(names[1] ?? "b", [names[0] ?? "a"]);
+  const aliceRadio = adapterOf(air.createRadio(names[0] ?? "a", [names[1] ?? "b"]), severable());
+  const bobRadio = air.createRadio(names[1] ?? "b", [names[0] ?? "a"]);
 
   const transports = [
     bleTransport({
@@ -171,13 +171,13 @@ test("one phone's radio cycles and the pair converges again", async () => {
       )
     ).unwrap();
   // SAFETY: the same table and columns as `put` above, read back
-  const bodyOf = (who: typeof alice, id: string) =>
-    readRow(who.engine.state(), "notes" as never, id as never)?.get("body" as never);
+  const radioNoteBody = (who: typeof alice, id: string) =>
+    who.engine.row("notes" as never, id as never)?.get("body" as never);
 
   await settle();
   await put(alice, "before", "before");
   await settle();
-  expect(bodyOf(bob, "before")).toBe("before");
+  expect(radioNoteBody(bob, "before")).toBe("before");
 
   // Control Centre off, then on. Bob is told nothing by anyone.
   aliceRadio.off();
@@ -190,11 +190,11 @@ test("one phone's radio cycles and the pair converges again", async () => {
   await put(alice, "after", "after");
   await settle(300);
 
-  expect(bodyOf(bob, "after")).toBe("after");
+  expect(radioNoteBody(bob, "after")).toBe("after");
   // and the other direction, which is the half a stale session strands
   await put(bob, "back", "back");
   await settle(300);
-  expect(bodyOf(alice, "back")).toBe("back");
+  expect(radioNoteBody(alice, "back")).toBe("back");
 
   await Promise.all(transports.map((t) => t.stop()));
 }, 30_000);

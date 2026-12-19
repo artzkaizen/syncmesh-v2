@@ -32,7 +32,7 @@ import { TaggedError } from "@syncmesh/result";
  *
  * Three things are absent on purpose and must not be added back. `engine.state()` hands over the
  * device's entire folded state by reference; `$recovery.export` hands over somebody's signed
- * envelope; `$grants.wireFor` hands over a bearer credential. A grant rendered as fields is a
+ * envelope; `$grants.wire` hands over a bearer credential. A grant rendered as fields is a
  * diagnosis, and a grant rendered as bytes is a password on a screen.
  */
 

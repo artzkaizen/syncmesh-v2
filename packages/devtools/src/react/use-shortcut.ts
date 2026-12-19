@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 
-import { documentOf } from "../dom.js";
+import { browserDocument } from "../dom.js";
 
 /**
  * The one thing this package listens to while the panel is closed.
@@ -51,7 +51,7 @@ export function useShortcut(shortcut: Shortcut | undefined, fire: () => void): v
   const meta = shortcut?.meta ?? false;
   const shift = shortcut?.shift ?? false;
   useEffect(() => {
-    const doc = documentOf();
+    const doc = browserDocument();
     if (doc === undefined || key === undefined) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const hit =

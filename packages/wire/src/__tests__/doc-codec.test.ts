@@ -2,7 +2,7 @@ import {
   GENESIS_RULE,
   LINEAGE_RULE,
   SETTLED_RULE,
-  hlcOf,
+  createHlc,
   parseActionId,
   parseAdapterId,
   parseLineageId,
@@ -105,7 +105,7 @@ describe("a doc change on the wire (tag 6)", () => {
   });
 
   test("a genesis that settles the walk is rule 3 in key 5, with its anchor in key 7 (gaps U21, U39)", () => {
-    const settles = { lineage: LINEAGE, stamp: { hlc: hlcOf(7, 3), peer: IDENTITY_B.peerId } };
+    const settles = { lineage: LINEAGE, stamp: { hlc: createHlc(7, 3), peer: IDENTITY_B.peerId } };
     const change = doc({
       lineage: parseLineageId("2d".repeat(16)).unwrap(),
       genesis: true,

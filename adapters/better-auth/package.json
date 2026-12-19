@@ -1,0 +1,45 @@
+{
+  "name": "@syncmesh/better-auth",
+  "version": "0.0.0",
+  "description": "syncmesh for a server that signs people in with better-auth: a session is the caller, a member's device is enrolled by its membership, and a room is its organization",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "@syncmesh/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "@syncmesh/source": "./src/client.ts",
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    }
+  },
+  "dependencies": {
+    "@syncmesh/client": "workspace:*",
+    "@syncmesh/kernel": "workspace:*",
+    "@syncmesh/procedures": "workspace:*",
+    "@syncmesh/result": "workspace:*",
+    "@syncmesh/temporal": "workspace:*"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.5.7",
+    "@syncmesh/config": "workspace:*",
+    "@syncmesh/postgres": "workspace:*",
+    "@syncmesh/schema": "workspace:*",
+    "@syncmesh/wire": "workspace:*",
+    "@types/bun": "catalog:",
+    "better-auth": "^1.3.0",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:",
+    "zod": "catalog:"
+  },
+  "peerDependencies": {
+    "better-auth": ">=1.3.0"
+  }
+}

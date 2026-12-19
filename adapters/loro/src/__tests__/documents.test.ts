@@ -2,7 +2,7 @@ import type { BackgroundError } from "@syncmesh/docs";
 
 import { AdapterMissing, DocPending, HandleInvalidated, UpdateTooLarge } from "@syncmesh/docs";
 import { DocCoverStale, PolicyDenied, type Cursors, type Validator } from "@syncmesh/engine";
-import { eventId, hlcOf, parseAdapterId, parseLineageId, parseSeqNum } from "@syncmesh/kernel";
+import { eventId, createHlc, parseAdapterId, parseLineageId, parseSeqNum } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
@@ -220,7 +220,7 @@ describe("loro@1 history: materialise, compact, then a late joiner", () => {
     // the late joiner: the row from a snapshot, the document from a signed checkpoint
     const c = node(30);
     await c.engine.installSnapshot(a.engine.snapshot());
-    const made = (await a.documents.checkpoint(DOC, a.identity, hlcOf(Date.now(), 0))).unwrap();
+    const made = (await a.documents.checkpoint(DOC, a.identity, createHlc(Date.now(), 0))).unwrap();
     (await c.documents.install(made.signed.wire, a.identity.peerId, made.snapshot, DOC)).unwrap();
     const link = await linked(a, c);
     type(reread.value, 0, "> ");
@@ -366,7 +366,7 @@ describe("loro@1 history: materialise, compact, then a late joiner", () => {
     const da = (await a.documents.open<LoroDoc>(DOC)).unwrap();
     type(da.value, 0, "the real text");
     (await da.flush()).unwrap();
-    const made = (await a.documents.checkpoint(DOC, a.identity, hlcOf(Date.now(), 0))).unwrap();
+    const made = (await a.documents.checkpoint(DOC, a.identity, createHlc(Date.now(), 0))).unwrap();
     const c = node(31);
     await c.engine.installSnapshot(a.engine.snapshot());
 
@@ -420,7 +420,7 @@ describe("loro@1 checkpoints never move a snapshot back", () => {
     const da = (await a.documents.open<LoroDoc>(DOC)).unwrap();
     type(da.value, 0, "one ");
     (await da.flush()).unwrap();
-    const old = (await a.documents.checkpoint(DOC, a.identity, hlcOf(Date.now(), 0))).unwrap();
+    const old = (await a.documents.checkpoint(DOC, a.identity, createHlc(Date.now(), 0))).unwrap();
     type(da.value, 4, "two");
     (await da.flush()).unwrap();
     (await a.documents.materialise(DOC)).unwrap();
@@ -438,7 +438,7 @@ describe("loro@1 checkpoints never move a snapshot back", () => {
     const da = (await a.documents.open<LoroDoc>(DOC)).unwrap();
     type(da.value, 0, "one ");
     (await da.flush()).unwrap();
-    const made = (await a.documents.checkpoint(DOC, a.identity, hlcOf(Date.now(), 0))).unwrap();
+    const made = (await a.documents.checkpoint(DOC, a.identity, createHlc(Date.now(), 0))).unwrap();
     type(da.value, 4, "two");
     (await da.flush()).unwrap();
     const link = await linked(a, c);
@@ -462,7 +462,7 @@ describe("loro@1 checkpoints never move a snapshot back", () => {
     const da = (await a.documents.open<LoroDoc>(DOC)).unwrap();
     type(da.value, 0, "one ");
     (await da.flush()).unwrap();
-    const made = (await a.documents.checkpoint(DOC, a.identity, hlcOf(Date.now(), 0))).unwrap();
+    const made = (await a.documents.checkpoint(DOC, a.identity, createHlc(Date.now(), 0))).unwrap();
     type(da.value, 4, "two");
     (await da.flush()).unwrap();
     await unreadable(a);
@@ -494,7 +494,7 @@ describe("loro@1 checkpoints never move a snapshot back", () => {
     type(da.value, 0, "good");
     (await da.flush()).unwrap();
     await unreadable(a);
-    const made = (await a.documents.checkpoint(DOC, a.identity, hlcOf(Date.now(), 0))).unwrap();
+    const made = (await a.documents.checkpoint(DOC, a.identity, createHlc(Date.now(), 0))).unwrap();
     const link = await linked(a, c);
     (await c.documents.install(made.signed.wire, a.identity.peerId, made.snapshot, DOC)).unwrap();
     expect((await c.engine.docLog()).unwrap().map((e) => e.state)).toEqual(["covered", "failed"]);
@@ -509,7 +509,7 @@ describe("loro@1 checkpoints never move a snapshot back", () => {
     const da = (await a.documents.open<LoroDoc>(DOC)).unwrap();
     type(da.value, 0, "one ");
     (await da.flush()).unwrap();
-    const made = (await a.documents.checkpoint(DOC, a.identity, hlcOf(Date.now(), 0))).unwrap();
+    const made = (await a.documents.checkpoint(DOC, a.identity, createHlc(Date.now(), 0))).unwrap();
     type(da.value, 4, "two");
     (await da.flush()).unwrap();
     // a snapshot that lacks "two" and has trimmed the history "two" depends on

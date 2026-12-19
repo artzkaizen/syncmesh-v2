@@ -220,30 +220,37 @@ pub fn issue_grant(issuer: &Identity, request: &GrantRequest) -> Vec<u8> {
     sign_core(issuer, &core_value(&grant))
 }
 
-/// Verifies the signature over the received core bytes under `issuer`, then decodes, then judges
-/// expiry against the caller's `now_ms` (a grant is expired only once `now` is past
-/// `expires_at_ms`). Never panics.
-pub fn verify_grant(
-    wire: &[u8],
-    issuer: &PeerId,
-    now_ms: i64,
-) -> Result<Signed<Grant>, GrantError> {
+/// Verifies the signature over the received core bytes under `issuer`, then decodes. It does not
+/// ask whether the grant is still good: a grant that has ended is still what a write made while
+/// it was good is judged by. Never panics.
+pub fn parse_grant(wire: &[u8], issuer: &PeerId) -> Result<Signed<Grant>, GrantError> {
     let (core, sig) = split(wire)?;
     if !verify(&core, &sig, &issuer.key_bytes()) {
         return Err(GrantError::BadSignature);
     }
     let grant = decode_grant_core(&core)?;
-    if now_ms > grant.expires_at_ms {
-        return Err(GrantError::Expired {
-            expires_at_ms: grant.expires_at_ms,
-        });
-    }
     Ok(Signed {
         value: grant,
         wire: wire.to_vec(),
         core,
         sig,
     })
+}
+
+/// [`parse_grant`], and the grant has not ended: expiry is judged against the caller's `now_ms`
+/// (a grant is expired only once `now` is past `expires_at_ms`). Never panics.
+pub fn verify_grant(
+    wire: &[u8],
+    issuer: &PeerId,
+    now_ms: i64,
+) -> Result<Signed<Grant>, GrantError> {
+    let signed = parse_grant(wire, issuer)?;
+    if now_ms > signed.value.expires_at_ms {
+        return Err(GrantError::Expired {
+            expires_at_ms: signed.value.expires_at_ms,
+        });
+    }
+    Ok(signed)
 }
 
 /// Which device a grant is for and when it was minted — enough to order two of them.

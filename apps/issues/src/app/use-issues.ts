@@ -1,4 +1,4 @@
-import type { Api } from "@syncmesh/orpc";
+import type { Api } from "@syncmesh/procedures";
 import type { QueryResult } from "@syncmesh/react";
 
 import { useQuery } from "@syncmesh/react";
@@ -61,7 +61,7 @@ export const issuesCall = (api: Api<typeof procedures>, filters: Filters, perSta
  * That single result is the point of the file: `route.tsx` hands it to the list *and* to the
  * `ShownRows` provider the panel reads, so the two cannot disagree about which rows exist. A
  * panel whose own read comes back empty about a row the list is drawing has not learned that the
- * row is absent — `view.ts`'s `panelFor` has the measurement — and it can only make that
+ * row is absent — `view.ts`'s `issuePanel` has the measurement — and it can only make that
  * comparison because both views are looking at one array from one subscription.
  *
  * Beside `list.tsx` rather than inside it for the reason `context.ts` gives at length: a hook
@@ -87,7 +87,7 @@ export const PER_STATUS = 50;
  * **Disabled for the two views SQL cannot count.** A text search is `issues.search`, a different
  * procedure with a `LIKE` this `GROUP BY` does not carry; a label filter is tested against the
  * catalog on this device rather than joined (`list.tsx` says why). In both cases the hook returns
- * no rows, `countsFor` falls back to counting what is on screen, and the badge renders `+`
+ * no rows, `statusCounts` falls back to counting what is on screen, and the badge renders `+`
  * whenever that was a page. Saying "at least" is the honest answer there; a confident wrong
  * number is not.
  */

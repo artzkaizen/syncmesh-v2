@@ -193,7 +193,7 @@ export async function createWorld(options: WorldOptions) {
       if (wiring.ble)
         transports.push(
           bleTransport({
-            radio: air.radioFor(name),
+            radio: air.createRadio(name),
             serviceUuid: SERVICE_UUID,
             characteristicUuid: CHARACTERISTIC_UUID,
             name: "nearby",

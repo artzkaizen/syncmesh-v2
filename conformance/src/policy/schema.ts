@@ -32,6 +32,8 @@ export const STRANGER = createIdentity(seed(193)).unwrap();
 export const OUTSIDER = createIdentity(seed(225)).unwrap();
 export const REVOKED = createIdentity(seed(17)).unwrap();
 export const LEAD = createIdentity(seed(49)).unwrap();
+/** A device whose grant ended two hours before `NOW`. */
+export const ENDED = createIdentity(seed(145)).unwrap();
 export const ACCOUNT = createIdentity(seed(81)).unwrap();
 export const LINKED = createIdentity(seed(113)).unwrap();
 

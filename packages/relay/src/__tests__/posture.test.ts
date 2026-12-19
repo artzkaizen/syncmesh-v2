@@ -8,7 +8,7 @@ import { webSocketDial } from "../dial.js";
 import { createRoomAccess } from "../posture.js";
 import { startRelay } from "../serve.js";
 import { relayTransport } from "../transport.js";
-import { bodyOf, peer, tick, until, write } from "./fixtures.js";
+import { relayNoteBody, peer, tick, until, write } from "./fixtures.js";
 
 /** A relay on a memory log, so a posture test never touches the disk. */
 const serve = (posture?: RelayPosture) =>
@@ -47,6 +47,36 @@ describe("origins", () => {
       // a client that states no origin is still admitted: `Origin` is a browser's own declaration,
       // and refusing its absence turns away every server-side client while stopping nobody
       expect((await knock(relay.url)).status).toBe(426);
+    } finally {
+      await relay.stop();
+    }
+  });
+});
+
+describe("origins beside verifyJoin: a cookie-guarded socket is same-host unless a list says otherwise", () => {
+  test("another site's page is refused, this host's own page and a client with no origin are not", async () => {
+    const relay = await serve({ verifyJoin: () => true });
+    try {
+      const own = `http://${new URL(relay.url.replace("ws://", "http://")).host}`;
+      expect((await knock(relay.url, { origin: own })).status).toBe(426);
+      // what a cross-site WebSocket hijack looks like: the browser sends the cookie and this origin
+      const hijack = await knock(relay.url, { origin: "https://evil.example" });
+      expect(hijack.status).toBe(403);
+      expect(hijack.headers.get("x-syncmesh-refusal")).toBe("origin");
+      expect((await knock(relay.url)).status).toBe(426);
+    } finally {
+      await relay.stop();
+    }
+  });
+
+  test("a listed origin is admitted from another host", async () => {
+    const relay = await serve({
+      verifyJoin: () => true,
+      allowedOrigins: ["https://app.example"],
+    });
+    try {
+      expect((await knock(relay.url, { origin: "https://app.example" })).status).toBe(426);
+      expect((await knock(relay.url, { origin: "https://evil.example" })).status).toBe(403);
     } finally {
       await relay.stop();
     }
@@ -112,7 +142,7 @@ describe("access — verifyJoin", () => {
       const tb = relayTransport({ dial: webSocketDial(relay.url), reconnectMs: 20 });
       await ta.start(a.context);
       await tb.start(b.context);
-      expect(await until(() => bodyOf(b, "n1") === "one")).toBe(true);
+      expect(await until(() => relayNoteBody(b, "n1") === "one")).toBe(true);
       await ta.stop();
       await tb.stop();
       await tick();

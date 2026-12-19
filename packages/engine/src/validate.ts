@@ -13,8 +13,6 @@ import type { TableState } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
 import {
-  evaluate,
-  resolveAllow,
   type AllowBlock,
   type Operation,
   type PolicyContext,
@@ -26,7 +24,7 @@ import { type Table } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 
 import { checkAuthor } from "./author.js";
-import { RESERVED_TABLE_NAMES } from "./authority.js";
+import { RESERVED_TABLE_NAMES, correctedRow, correctedRows } from "./authority.js";
 import { checkCells, policyPatch } from "./doc-rules.js";
 import {
   ClockAhead,
@@ -36,7 +34,13 @@ import {
   WrongPartition,
   type ValidationError,
 } from "./errors.js";
-import { createPolicyDenied, explainRule, sourced, type SourcedRules } from "./policy-why.js";
+import {
+  createPolicyDenied,
+  explainRule,
+  refusedOperation,
+  sourced,
+  type SourcedRules,
+} from "./policy-why.js";
 import { checkReserved } from "./reserved.js";
 import { resolveEntry, retiredColumn } from "./retired.js";
 import { syncedRules } from "./rules.js";
@@ -57,7 +61,7 @@ export interface ValidatorSchema {
    */
   readonly dropped?: ReadonlySet<string>;
   /** The roles a kind's rules may name, and whether their order is seniority. */
-  rolesFor(kind: string): RoleSet;
+  kindRoles(kind: string): RoleSet;
   /** The manifest's own tables (`_policy`, `_corrections`); absent, they cannot be written at all. */
   readonly reserved?: readonly Table[];
 }
@@ -98,8 +102,12 @@ export interface ValidatorOptions {
   /**
    * `null` is ungranted mode: grant and policy steps are skipped; schema never is. So a `deny`
    * rule is not enforced here — there is nobody to deny, because no write names a grant.
+   *
+   * Otherwise the newest grant held for the peer, **ended or not** (`GrantRegistry.latest`):
+   * whether it was still good is read against the stamp each event carries, never against the
+   * moment this validator happens to run.
    */
-  readonly grantFor: ((peer: PeerId) => Grant | undefined) | null;
+  readonly getGrant: ((peer: PeerId) => Grant | undefined) | null;
   /** The one peer whose events may write `global` tables; named like the issuer is, checked against the event's author. Absent, global tables are read-only everywhere. */
   readonly authority?: PeerId;
   /** Reads the wall clock for the grace rung. Absent, a partition's grace window is not applied at all — a validator with no clock never starts refusing what it used to admit. */
@@ -156,6 +164,7 @@ export function createValidator(options: ValidatorOptions): Validator {
     const verdict = checkAuthor(event, before, options);
     if (verdict.isErr()) return verdict;
     const author = verdict.value;
+    const corrected = correctedRows(event, authority);
     for (const [index, change] of event.changes.entries()) {
       const table = String(change.table);
       if (RESERVED_TABLE_NAMES.has(table)) {
@@ -177,6 +186,8 @@ export function createValidator(options: ValidatorOptions): Validator {
       const cells = checkCells(entry.table, options.docs, change, event, index, before.row);
       if (cells.isErr()) return cells;
       if (cells.value === "settled") continue;
+      // the authority's overwrite of a row it is correcting is not a member's write
+      if (corrected.has(correctedRow(table, String(change.key)))) continue;
       const synced = syncedRules(entry.table.name, event.partition, before.row);
       const rules =
         synced === undefined ? sourced(entry.allow, "manifest") : sourced(synced, "policy-doc");
@@ -310,12 +321,13 @@ function checkPolicy(
     change.kind === "doc" ? (change.genesis === true ? "replace" : "update") : change.kind;
   const row = before(change.table, change.key);
   const patch = policyPatch(change);
-  const context = policyContext(author, schema.rolesFor(entry.partition), row, patch);
-  if (evaluate(resolveAllow(rules.block, op), context)) return Result.ok(undefined);
+  const context = policyContext(author, schema.kindRoles(entry.partition), row, patch);
+  const refused = refusedOperation(op, row, entry.table, rules.block, context);
+  if (refused === undefined) return Result.ok(undefined);
   // asked only now that the answer is no, so an admitted write pays for no explanation
-  const { rule, verdict } = explainRule(op, rules, context);
+  const { rule, verdict } = explainRule(refused, rules, context);
   const answer = { allowed: false, rung: "policy", rule, because: verdict.because } as const;
-  return Result.err(createPolicyDenied(entry.table.name, change.key, op, answer));
+  return Result.err(createPolicyDenied(entry.table.name, change.key, refused, answer));
 }
 
 /** Builds the evaluator's context with absent (not undefined) optionals. */

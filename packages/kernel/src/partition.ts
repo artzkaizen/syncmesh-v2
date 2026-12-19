@@ -27,5 +27,5 @@ export function parsePartitionKey(input: string): Result<PartitionKey, InvalidPa
  * instance is one of them. Splitting on the first colon is the whole of it, because the id half
  * is allowed everything but a colon and whitespace.
  */
-export const kindOf = (partition: PartitionKey): string =>
+export const partitionKind = (partition: PartitionKey): string =>
   partition.slice(0, partition.indexOf(":"));

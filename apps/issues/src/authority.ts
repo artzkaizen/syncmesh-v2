@@ -1,11 +1,11 @@
-import type { AuthorityHandlers } from "@syncmesh/orpc";
+import type { AuthorityHandlers } from "@syncmesh/procedures";
 
 import { Temporal } from "@syncmesh/temporal";
 import { eq, max } from "drizzle-orm";
 
 import type { Procedures } from "./procedures.js";
 
-import { identifierOf } from "./domain.js";
+import { issueIdentifier } from "./domain.js";
 import { record } from "./history.js";
 import { issue, team } from "./tables.js";
 
@@ -47,7 +47,7 @@ export const authorityHandlers = {
       const [owning] = await db.select().from(team).where(eq(team.id, row.teamId));
       if (owning === undefined) throw refuse("NO_SUCH_TEAM");
       if (row.number !== null)
-        return { number: row.number, identifier: identifierOf(owning.key, row.number) };
+        return { number: row.number, identifier: issueIdentifier(owning.key, row.number) };
 
       /**
        * `max` rather than `ORDER BY number DESC LIMIT 1`, because the two dialects disagree
@@ -74,7 +74,7 @@ export const authorityHandlers = {
         to: String(number),
         when: now,
       });
-      return { number, identifier: identifierOf(owning.key, number) };
+      return { number, identifier: issueIdentifier(owning.key, number) };
     },
   },
 } satisfies AuthorityHandlers<Procedures>;

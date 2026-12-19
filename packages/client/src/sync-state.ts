@@ -39,7 +39,7 @@ export interface SyncStates {
 }
 
 /**
- * Answers a row's sync state — what the `syncOf` column reads — without a sidecar table.
+ * Answers a row's sync state — what the `rowSyncState` column reads — without a sidecar table.
  *
  * A record carries the stamp of the write that won it — `{ hlc, peer }` — and the peer alone
  * settles `"remote"`. Telling `"local"` from `"delivered"` needs the event's **sequence number**,
@@ -70,7 +70,7 @@ export function createSyncStates(engine: Engine, self: PeerId, rowSync?: RowSync
   };
 
   /**
-   * The stamp of this device's own event at the acknowledged floor — the watermark `syncOf`
+   * The stamp of this device's own event at the acknowledged floor — the watermark `rowSyncState`
    * compares each row against (book ch. 10). One update per acknowledgement, however many rows
    * it settles, which is why the watermark lives beside the rows rather than in them.
    */

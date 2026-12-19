@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { BleRadio } from "../radio.js";
 
-import { hintOf } from "../advert.js";
+import { peerHint } from "../advert.js";
 import { virtualAir } from "../testing/virtual-air.js";
 import { bleTransport } from "../transport.js";
 
@@ -41,10 +41,10 @@ const counting = (radio: BleRadio) => {
 const open = async (ours: string, theirs: string) => {
   const air = virtualAir();
   const [a, b] = [peer(40, "acct_a"), peer(80, "acct_b")];
-  const names = [hintOf(a.identity.peerId), hintOf(b.identity.peerId)];
+  const names = [peerHint(a.identity.peerId), peerHint(b.identity.peerId)];
   const radios = [
-    counting(air.radioFor(names[0] ?? "a", [names[1] ?? "b"])),
-    counting(air.radioFor(names[1] ?? "b", [names[0] ?? "a"])),
+    counting(air.createRadio(names[0] ?? "a", [names[1] ?? "b"])),
+    counting(air.createRadio(names[1] ?? "b", [names[0] ?? "a"])),
   ];
   const source = bleTransport({
     radio: radios[0]!.radio,

@@ -12,7 +12,7 @@ import type {
   BleWriteRequested,
 } from "../radio.js";
 
-import { hintOf } from "../advert.js";
+import { peerHint } from "../advert.js";
 import { base64ToBytes } from "../base64.js";
 import { HEADER_BYTES } from "../fragment.js";
 import { bleTransport } from "../transport.js";
@@ -103,7 +103,7 @@ const fake = () => {
 /** Two granted devices with real engines — `attach` builds a real bridge, so a stub will not do. */
 const LOWER = peer(40, "acct_a");
 const HIGHER = peer(41, "acct_b");
-const lowerFirst = hintOf(LOWER.identity.peerId) < hintOf(HIGHER.identity.peerId);
+const lowerFirst = peerHint(LOWER.identity.peerId) < peerHint(HIGHER.identity.peerId);
 const [small, large] = lowerFirst ? [LOWER, HIGHER] : [HIGHER, LOWER];
 
 const start = async (radio: BleRadio, who: Peer) => {
@@ -119,20 +119,20 @@ describe("the BLE transport", () => {
     const radio = fake();
     await start(radio.radio, small);
     expect(radio.published()).toBe(1);
-    expect(radio.advertised).toEqual([hintOf(small.identity.peerId)]);
+    expect(radio.advertised).toEqual([peerHint(small.identity.peerId)]);
     expect(radio.scans).toEqual([SERVICE]);
   });
 
   test("exactly one end dials, and it is the smaller hint", async () => {
     const lower = fake();
     await start(lower.radio, small);
-    lower.saw({ peripheralId: "phone-b", localName: hintOf(large.identity.peerId) });
+    lower.saw({ peripheralId: "phone-b", localName: peerHint(large.identity.peerId) });
     await settle();
     expect(lower.connected).toEqual(["phone-b"]);
 
     const higher = fake();
     await start(higher.radio, large);
-    higher.saw({ peripheralId: "phone-a", localName: hintOf(small.identity.peerId) });
+    higher.saw({ peripheralId: "phone-a", localName: peerHint(small.identity.peerId) });
     await settle();
     // it waits to be written to instead; dialling as well is the deadlock the rule prevents
     expect(higher.connected).toEqual([]);
@@ -141,7 +141,7 @@ describe("the BLE transport", () => {
   test("its own advertisement coming back is not a peer", async () => {
     const radio = fake();
     await start(radio.radio, small);
-    radio.saw({ peripheralId: "myself", localName: hintOf(small.identity.peerId) });
+    radio.saw({ peripheralId: "myself", localName: peerHint(small.identity.peerId) });
     await settle();
     expect(radio.connected).toEqual([]);
   });
@@ -150,7 +150,7 @@ describe("the BLE transport", () => {
     const radio = fake();
     await start(radio.radio, small);
     for (let i = 0; i < 5; i += 1)
-      radio.saw({ peripheralId: "phone-b", localName: hintOf(large.identity.peerId) });
+      radio.saw({ peripheralId: "phone-b", localName: peerHint(large.identity.peerId) });
     await settle();
     expect(radio.connected).toEqual(["phone-b"]);
   });
@@ -158,7 +158,7 @@ describe("the BLE transport", () => {
   test("a dialled link writes; a dialled-into link notifies", async () => {
     const dialler = fake();
     await start(dialler.radio, small);
-    dialler.saw({ peripheralId: "phone-b", localName: hintOf(large.identity.peerId) });
+    dialler.saw({ peripheralId: "phone-b", localName: peerHint(large.identity.peerId) });
     await settle();
     // the bridge sends its grants and cursors the moment a link attaches
     expect(dialler.writes.length).toBeGreaterThan(0);
@@ -169,7 +169,7 @@ describe("the BLE transport", () => {
     dialled.wrote({
       characteristicUuid: CHAR,
       valueBase64: "AAAAAQAAAAE=",
-      centralId: hintOf(small.identity.peerId),
+      centralId: peerHint(small.identity.peerId),
     });
     await settle();
     expect(dialled.notifies.length).toBeGreaterThan(0);
@@ -179,14 +179,14 @@ describe("the BLE transport", () => {
   test("a dropped connection closes the link rather than leaving it half-open", async () => {
     const radio = fake();
     await start(radio.radio, small);
-    radio.saw({ peripheralId: "phone-b", localName: hintOf(large.identity.peerId) });
+    radio.saw({ peripheralId: "phone-b", localName: peerHint(large.identity.peerId) });
     await settle();
     const before = radio.writes.length;
 
     radio.dropped("conn-phone-b");
     await settle();
     // and the same peer advertising again is dialled afresh rather than written to on a dead link
-    radio.saw({ peripheralId: "phone-b", localName: hintOf(large.identity.peerId) });
+    radio.saw({ peripheralId: "phone-b", localName: peerHint(large.identity.peerId) });
     await settle();
     expect(radio.connected).toEqual(["phone-b", "phone-b"]);
     expect(radio.writes.length).toBeGreaterThan(before);
@@ -195,7 +195,7 @@ describe("the BLE transport", () => {
   test("what goes on the air is a hello and then ciphertext, never a readable frame", async () => {
     const radio = fake();
     await start(radio.radio, small);
-    radio.saw({ peripheralId: "phone-b", localName: hintOf(large.identity.peerId) });
+    radio.saw({ peripheralId: "phone-b", localName: peerHint(large.identity.peerId) });
     await settle();
 
     // the negotiated MTU leaves room for a whole handshake frame, so one packet is one frame
@@ -239,8 +239,8 @@ describe("a radio that is switched off and on", () => {
     expect(radio.published()).toBe(2);
     expect(radio.scans).toEqual([SERVICE, SERVICE]);
     expect(radio.advertised).toEqual([
-      hintOf(small.identity.peerId),
-      hintOf(small.identity.peerId),
+      peerHint(small.identity.peerId),
+      peerHint(small.identity.peerId),
     ]);
   });
 

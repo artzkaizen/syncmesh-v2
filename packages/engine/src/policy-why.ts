@@ -1,3 +1,4 @@
+import type { Row } from "@syncmesh/kernel";
 import type {
   AllowBlock,
   Operation,
@@ -5,8 +6,9 @@ import type {
   PolicyStep,
   PolicyVerdict,
 } from "@syncmesh/policy";
+import type { Table } from "@syncmesh/schema";
 
-import { allowEntry, explain, ruleText } from "@syncmesh/policy";
+import { allowEntry, evaluate, explain, resolveAllow, ruleText } from "@syncmesh/policy";
 
 import { PolicyDenied, type PolicyRule } from "./errors.js";
 
@@ -82,4 +84,26 @@ export function createPolicyDenied(
     because,
     message: `${op} on ${table} denied by the ${rule.entry} rule (${rule.source}): ${failed}`,
   });
+}
+
+/**
+ * The first rule a change fails, or `undefined` when it passes them all.
+ *
+ * An insert onto a row that already has its key is a second insert of a row somebody holds: it
+ * changes that row, so it must pass as the update it is as well as the insert it says it is.
+ * Otherwise a writer whom the update rule refuses reaches the same row by calling the write an
+ * insert. A row with no key yet is what an edit left when it arrived before its insert, and the
+ * insert that follows is still the row's first.
+ */
+export function refusedOperation(
+  op: Operation,
+  row: Row | undefined,
+  table: Table,
+  block: AllowBlock,
+  context: PolicyContext,
+): Operation | undefined {
+  const key = table.columnNames[table.primaryKey];
+  const again = op === "insert" && row !== undefined && key !== undefined && row.has(key);
+  const judged: readonly Operation[] = again ? ["insert", "update"] : [op];
+  return judged.find((as) => !evaluate(resolveAllow(block, as), context));
 }

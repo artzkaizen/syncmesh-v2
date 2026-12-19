@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { WORKSPACE, WORKSPACE_ID } from "../domain.js";
 import { seedWorkspace } from "../seed.js";
-import { T0, accountOf, openDevice, settle, type Device } from "./fixtures.js";
+import { T0, peerAccount, openDevice, settle, type Device } from "./fixtures.js";
 
 /**
  * The one column in this tracker that is not last-writer-wins, and what goes wrong without it.
@@ -70,7 +70,7 @@ describe("view counts across a partition (book ch. 2)", () => {
         subject: "issue",
         subjectId,
         emoji: "🚀",
-        actorId: accountOf("ada"),
+        actorId: peerAccount("ada"),
       }).committed
     ).unwrap();
     (
@@ -79,7 +79,7 @@ describe("view counts across a partition (book ch. 2)", () => {
         subject: "issue",
         subjectId,
         emoji: "🚀",
-        actorId: accountOf("bo"),
+        actorId: peerAccount("bo"),
       }).committed
     ).unwrap();
     await settle(ada, bo);
@@ -97,7 +97,7 @@ describe("view counts across a partition (book ch. 2)", () => {
       subject: "issue",
       subjectId,
       emoji: "🚀",
-      actorId: accountOf("bo"),
+      actorId: peerAccount("bo"),
     }).committed;
     expect(again.isErr()).toBe(true);
     expect(

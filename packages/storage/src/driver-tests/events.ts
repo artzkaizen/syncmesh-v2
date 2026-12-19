@@ -9,7 +9,18 @@ import type { SqlDriver } from "../driver.js";
 import type { OpenDriver } from "./index.js";
 
 import { sqlEventStore } from "../event-store.js";
-import { A, B, at, entry, event, grownEntry, hlc, ids2 as ids, seq, sqlOf } from "./fixtures.js";
+import {
+  A,
+  B,
+  at,
+  entry,
+  event,
+  grownEntry,
+  hlc,
+  ids2 as ids,
+  seq,
+  driverSql,
+} from "./fixtures.js";
 
 const ACME = parsePartitionKey("org:acme").unwrap();
 const cores = (entries: readonly StoredEvent[]) => entries.map((x) => encodeEventCore(x.event));
@@ -227,7 +238,7 @@ export const eventCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
       const driver = await openDriver("events-corrupt");
       const store = await open(driver);
       (await store.append(entry(A, 1, 1))).unwrap();
-      const names = sqlOf(driver);
+      const names = driverSql(driver);
       await driver.run(`UPDATE ${names.events} SET core = ${names.junk}`);
       const all = await store.all();
       equal(all.isErr() ? all.error._tag : "ok", "StoreFailure", "corrupt core");

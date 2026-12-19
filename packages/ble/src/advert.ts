@@ -24,7 +24,7 @@ import { base64ToBytes, bytesToBase64 } from "./base64.js";
 /** Four bytes of the peer id, as hex. Enough to separate the devices in a room, and it fits. */
 export const HINT_CHARS = 8;
 
-export const hintOf = (peer: PeerId): string => peer.slice(0, HINT_CHARS);
+export const peerHint = (peer: PeerId): string => peer.slice(0, HINT_CHARS);
 
 /**
  * The advertisement, in both places it can travel.
@@ -43,12 +43,12 @@ export const hintOf = (peer: PeerId): string => peer.slice(0, HINT_CHARS);
  */
 export const advertisement = (peer: PeerId, serviceUuid: string, group?: string) => ({
   serviceUuids: [serviceUuid],
-  localName: hintOf(peer),
+  localName: peerHint(peer),
   serviceDataBase64: {
     [serviceUuid]: bytesToBase64(
       group === undefined
-        ? hexToBytes(hintOf(peer)).unwrap()
-        : Uint8Array.from([...hexToBytes(hintOf(peer)).unwrap(), ...groupTag(group)]),
+        ? hexToBytes(peerHint(peer)).unwrap()
+        : Uint8Array.from([...hexToBytes(peerHint(peer)).unwrap(), ...groupTag(group)]),
     ),
   },
 });

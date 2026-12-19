@@ -1,4 +1,11 @@
-export type { StandardIssue, StandardResult, StandardSchemaV1, Output } from "./standard-schema.js";
+export type {
+  StandardIssue,
+  StandardJSONSchemaV1Props,
+  StandardResult,
+  StandardSchemaV1,
+  Output,
+} from "./standard-schema.js";
+export { speaksJsonSchema } from "./standard-schema.js";
 export type { AnyColumn, Column, ColumnDef, ColumnKind, MergeFor, Value } from "./column.js";
 export { columnFromDef, columnStrategy, t } from "./column.js";
 export type { Derivation, DeriveBlock, DocColumnEntry, DocumentAdapter } from "./documents.js";
@@ -59,6 +66,8 @@ export type { PortableColumn, PortableSchema, PortableTable, PortingSchema } fro
 export { portableSchema } from "./portable.js";
 export type { AllowFn, Combinators, FieldsFn } from "./bind.js";
 export { combinators } from "./bind.js";
+export type { GroupedSchema, Groups, GroupManifest } from "./relations.js";
+export { databaseName, postgresSource, relationId } from "./relations.js";
 export { authorityTables, servedTables, syncSchema, syncedTables } from "./manifest.js";
 export type { RoleSet } from "@syncmesh/policy";
 export type { Partition, ReservedPartition, RolesOf } from "./partition.js";
@@ -81,7 +90,8 @@ export type {
   DrizzleWarning,
   FromDrizzleOptions,
 } from "./from-drizzle.js";
-export { drizzleTable, fromDrizzle, sourceName } from "./from-drizzle.js";
+export { sourceName } from "./drizzle-source.js";
+export { PARTITION_COLUMN, drizzleTable, fromDrizzle } from "./from-drizzle.js";
 export type {
   DrizzleEntry,
   DrizzleTableInKind,

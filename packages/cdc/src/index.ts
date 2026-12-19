@@ -8,7 +8,7 @@ export type {
 } from "./source.js";
 export { InvalidWatermark, compareWatermark, parseWatermark } from "./source.js";
 export type { ChangeMapping, ChangeMappings } from "./mapping.js";
-export { meshCells, meshKey, partitionOf } from "./mapping.js";
+export { changeMappings, meshCells, meshKey, resolvePartition } from "./mapping.js";
 export type { CaptureError } from "./errors.js";
 export {
   EventRefused,

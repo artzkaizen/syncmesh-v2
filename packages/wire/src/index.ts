@@ -54,6 +54,7 @@ export {
   decodeAndVerify,
   isRelayable,
   relayEnvelope,
+  outgoingEvent,
   signEvent,
   splitEnvelope,
 } from "./envelope.js";
@@ -74,7 +75,7 @@ export {
   certifyFeed,
   chunkFrom,
   feedCertificateCore,
-  feedHeadOf,
+  parseFeedHead,
   verifyChunk,
 } from "./feed.js";
 export type { Grant, WrappedKey, GrantError, GrantOrigin, GrantRequest } from "./grant.js";
@@ -82,9 +83,11 @@ export {
   BadGrantSignature,
   GrantExpired,
   MalformedGrant,
+  equalClaims,
   encodeGrant,
   issueGrant,
   readGrantOrigin,
+  parseGrant,
   verifyGrant,
 } from "./grant.js";
 export type { AccountCore, LinkError } from "./account.js";
@@ -138,7 +141,7 @@ export {
   CONTENT_KEY_BYTES,
   FIRST_EPOCH,
   SealFailed,
-  epochOf,
+  payloadEpoch,
   newContentKey,
   openPayload,
   sealPayload,
@@ -173,3 +176,11 @@ export {
   sealChecked,
   sealedText,
 } from "./vault.js";
+export {
+  LocalProtectionError,
+  durablePartitionKeys,
+  provisionLocalKey,
+  openLocalProtection,
+  type EpochStore,
+  type LocalProtection,
+} from "./local-protection.js";

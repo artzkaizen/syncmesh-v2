@@ -25,7 +25,7 @@ import type {
 import type { Opened, SnapshotName } from "./inspect-wire.js";
 
 import { QueryFailed } from "../contract.js";
-import { channelsFor, plain, revive, uncarry } from "./inspect-wire.js";
+import { snapshotChannels, plain, revive, uncarry } from "./inspect-wire.js";
 
 /**
  * The inspector's readings in a window that holds no engine.
@@ -49,7 +49,7 @@ import { channelsFor, plain, revive, uncarry } from "./inspect-wire.js";
  * this tab's, and they are not in that tally. The leak check it exists for still works — it is
  * just a leak check for the tab holding the engine.
  *
- * What is deliberately **not** served is the Writes panel's two optional extras. `receiptsOf` and
+ * What is deliberately **not** served is the Writes panel's two optional extras. `receipts` and
  * `corrections` reach `mesh.internal`, which is the engine's own door and is not on this port; a
  * window renders the sentence it renders for any absent capability rather than an empty custody
  * list that would read as *nobody holds this write*.
@@ -95,7 +95,7 @@ export async function createRemoteSource(mesh: RemoteSourceMesh): Promise<Devtoo
    * that read a stale value is told to read it again. Exactly once: the second read is current.
    */
   const flush = (names: readonly SnapshotName[]): void => {
-    const moved = pending.size > 0 ? new Set(pending) : channelsFor(names);
+    const moved = pending.size > 0 ? new Set(pending) : snapshotChannels(names);
     pending.clear();
     if (moved.size === 0) return;
     for (const listener of listeners) listener(moved);

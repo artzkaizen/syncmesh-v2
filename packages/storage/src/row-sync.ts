@@ -29,11 +29,11 @@ export const ackedTableName = (dialect: SqlDialect = "sqlite"): string =>
 /**
  * The part of the name that is the same in both dialects, for the one caller that has to
  * recognise this table inside SQL text it did not build (`@syncmesh/drizzle`'s live queries ask
- * whether a query selected a `syncOf` column by looking for it).
+ * whether a query selected a `rowSyncState` column by looking for it).
  */
 export const ROW_SYNC_NOUN = "row_sync";
 
-export const rowSyncDdlFor = (dialect: SqlDialect = "sqlite"): readonly string[] => [
+export const rowSyncDdl = (dialect: SqlDialect = "sqlite"): readonly string[] => [
   ...namespaceDdl(dialect),
   `CREATE TABLE IF NOT EXISTS ${rowSyncTableName(dialect)} (
     tbl TEXT NOT NULL,
@@ -50,7 +50,7 @@ export const rowSyncDdlFor = (dialect: SqlDialect = "sqlite"): readonly string[]
    * row and leaves no event, so nothing in the log remembers it — and the map it is derived from,
    * `engine.acks()`, is in memory and does not survive a restart either.
    *
-   * Discarding it is nonetheless the decision, because the loss only runs one way: `syncOf` reads
+   * Discarding it is nonetheless the decision, because the loss only runs one way: `rowSyncState` reads
    * `delivered` from a watermark existing above the row's stamp, so with no watermark the
    * `EXISTS` is false and the row reads `local`. A confirmed write reports as unconfirmed — an
    * understatement, never a claim that an undelivered write arrived.
@@ -118,7 +118,7 @@ export function rowSyncTable(driver: SqlDriver): RowSync {
 }
 
 /**
- * The `CASE` a `syncOf(table)` select compiles to, as text: another peer wrote it, or this
+ * The `CASE` a `rowSyncState(table)` select compiles to, as text: another peer wrote it, or this
  * device did and the watermark has passed it, or it is still only here.
  *
  * Correlated on the row's own primary key, so it reads as one column of the row it belongs to
@@ -142,7 +142,7 @@ const quoted = (value: string): string => `'${value.replaceAll("'", "''")}'`;
  * the author of the displaced write and lives on their operation record; to a reader who never
  * wrote the old value, the corrected value is simply the value.
  */
-export const operationOfSql = (
+export const rowOperationIdSql = (
   table: string,
   keyColumn: string,
   operations: string,
@@ -153,7 +153,7 @@ export const operationOfSql = (
         ON o.peer = rs.peer AND o.hlc_ms = rs.hlc_ms AND o.hlc_logical = rs.hlc_logical
     WHERE rs.tbl = ${quoted(table)} AND rs.key = ${keyColumn})`;
 
-export const syncOfSql = (
+export const rowSyncStateSql = (
   self: PeerId,
   table: string,
   keyColumn: string,

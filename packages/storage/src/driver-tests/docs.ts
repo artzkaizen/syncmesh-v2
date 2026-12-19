@@ -3,7 +3,7 @@ import type { DocLogEntry, DocStore, SuiteCase } from "@syncmesh/engine";
 import { check, equal, liveStates, openEngine } from "@syncmesh/engine";
 import {
   createHlcClock,
-  hlcOf,
+  createHlc,
   parseActionId,
   parseAdapterId,
   parseLineageId,
@@ -33,7 +33,7 @@ const entry = (author: typeof A, n: number, extra: Partial<DocLogEntry> = {}): D
   author,
   seq: seq(n),
   index: 0,
-  hlc: hlcOf(n * 10, 0),
+  hlc: createHlc(n * 10, 0),
   size: n,
   state: "adapter-missing",
   ...extra,
@@ -65,7 +65,7 @@ const coverCase = (openDriver: OpenDriver): SuiteCase => ({
   run: async () => {
     const docs = await open(await openDriver("docs-cover"));
     (await docs.append([entry(A, 1), entry(A, 2), entry(B, 3)])).unwrap();
-    check((await docs.snapshotOf(DOC)).unwrap() === undefined, "no snapshot before a cover");
+    check((await docs.readSnapshot(DOC)).unwrap() === undefined, "no snapshot before a cover");
     const snapshot = Uint8Array.of(9, 8, 7);
     const cover = {
       adapter: LORO,
@@ -78,7 +78,7 @@ const coverCase = (openDriver: OpenDriver): SuiteCase => ({
       failed: [entry(A, 2)],
     } as const;
     (await docs.cover(DOC, cover)).unwrap();
-    const states = (await docs.entriesOf(DOC)).unwrap().map((e) => e.state);
+    const states = (await docs.readEntries(DOC)).unwrap().map((e) => e.state);
     equal(states, ["covered", "failed", "adapter-missing"], "entry states");
     const [head] = (await docs.heads()).unwrap();
     equal(
@@ -93,10 +93,10 @@ const coverCase = (openDriver: OpenDriver): SuiteCase => ({
       "head",
     );
     equal([...(head?.version ?? [])], [1, 2], "version");
-    equal([...((await docs.snapshotOf(DOC)).unwrap()?.bytes ?? [])], [9, 8, 7], "snapshot");
+    equal([...((await docs.readSnapshot(DOC)).unwrap()?.bytes ?? [])], [9, 8, 7], "snapshot");
     // a later cover of another lineage replaces the snapshot and names it
     (await docs.cover(DOC, { ...cover, lineage: L1, covered: [], failed: [] })).unwrap();
-    equal((await docs.snapshotOf(DOC)).unwrap()?.lineage ?? null, L1, "lineage");
+    equal((await docs.readSnapshot(DOC)).unwrap()?.lineage ?? null, L1, "lineage");
     equal((await docs.uncoveredFloor()).unwrap().get(A) ?? null, seq(1), "floor past covered");
   },
 });
@@ -140,7 +140,7 @@ export const docCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
         blob: "ab".repeat(32),
         size: 70_000,
         state: "bytes-missing",
-        hlc: hlcOf(123_456, 7),
+        hlc: createHlc(123_456, 7),
       });
       const bare = entry(A, 9);
       (await docs.append([full, bare, entry(A, 1)])).unwrap();

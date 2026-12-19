@@ -141,7 +141,7 @@ const openOnce = (): Promise<Result<Replica, ReplicaUnavailable>> =>
     // failure screen over a link nobody is watching any more
     link.onLost(() => void reopen());
     const durable = yield* await durabilityOf(client.$mesh);
-    // awaited once: a window builds `syncOf` SQL correlated on this origin's author id, and the
+    // awaited once: a window builds `rowSyncState` SQL correlated on this origin's author id, and the
     // port cannot answer that synchronously. `connectMesh` is already asking; this is the wait
     await client.$ready;
     return Result.ok({

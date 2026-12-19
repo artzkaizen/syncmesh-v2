@@ -11,7 +11,7 @@ import { COLOR, SEVERITY_COLOR, TEXT } from "./ui.js";
  * Two facts, from two places, and they answer different questions. `local`, `delivered` or
  * `remote` is the **row's** reach, which crosses the port as an answer the host gives and re-asks
  * itself whenever a fold, a write or an ack could have moved it. `applied` is the **write's**
- * durable record — the operation the row's `operationOf` column names — which says whether what
+ * durable record — the operation the row's `rowOperationId` column names — which says whether what
  * this device asked for is what the mesh kept, or whether an authority overruled it.
  *
  * Both are the origin's, read across the port: there is one log and one ledger for this device
@@ -27,7 +27,7 @@ export function SyncBadge({
   operation,
 }: {
   /**
-   * Where this row's own write got to, **selected with the row** (`syncOf`).
+   * Where this row's own write got to, **selected with the row** (`rowSyncState`).
    *
    * It used to be read through a second subscription keyed by table name and row id, which is why
    * it flickered: the row and its reach were two answers arriving at two times, so a badge could

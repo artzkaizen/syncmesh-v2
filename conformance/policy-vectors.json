@@ -11,7 +11,8 @@
     "8258a4a80001016b616363745f7669657765720258200b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d204103667669657765720483686f72673a61636d65686f72673a62657461696f72673a67616d6d61051b0000018bcfdc4040061b0000018bd0132ec007a36b7065726d697373696f6e73a1657461736b73816772656c6162656c6870726f6a6563747382627031627032647465616d6372656458402d74fc2887364f5433a3c135daadcf5a4adc62981396411ab51d8efbbf6bb2a656b606a31a92bf30be37653897f44cc9798ed873631a0638f3086ee4495ddb0e",
     "82585da80001016d616363745f6f757473696465720258206c8d14b047593d7117dc445957d8bdd6772c303d064297fdc8e329927d370bda036561646d696e0481686f72673a62657461051b0000018bcfdc4040061b0000018bd0132ec007a0584006742bab23b786bbc4fc2413d890620a083e2e58e53c74d4384facdddb133393f98c9437b8aad1df6cb75cef40191fcfc288cfbf7df9ce177600278c12576d01",
     "82585da80001016c616363745f7265766f6b6564025820ed54a59fb1ac3a51239351362941b868e85a60e3d7b2485d828821dc7a69c27903666d656d6265720481686f72673a61636d65051b0000018bcfdc4040061b0000018bd0132ec007a0584004fa9dbdd7a6cc78d2d83d6574db16fefb4996cd8218500bbeaa66089e2509ae83a1f6992e646a8320e566b11d07387fd80e40cc932fbe653c9e59b8b41dbe05",
-    "825857a800010169616363745f6c6561640258206c28fd058c18c88c6cce2af981d2d11c851b123ed5b69b7876773ed099ea3f8303646c6561640481677465616d3a7431051b0000018bcfdc4040061b0000018bd0132ec007a05840b9c7e2510ae447a3374c46f083d8eec8340d915aa852b29e3bf61b4c5d469138e8fa7a3f4c7ab2e7f1b80e3b4fdef18fcfdcdf93f27a7cf52c8163c655f5500e"
+    "825857a800010169616363745f6c6561640258206c28fd058c18c88c6cce2af981d2d11c851b123ed5b69b7876773ed099ea3f8303646c6561640481677465616d3a7431051b0000018bcfdc4040061b0000018bd0132ec007a05840b9c7e2510ae447a3374c46f083d8eec8340d915aa852b29e3bf61b4c5d469138e8fa7a3f4c7ab2e7f1b80e3b4fdef18fcfdcdf93f27a7cf52c8163c655f5500e",
+    "82585ba80001016a616363745f656e646564025820ba3c735cdbe4235e6cadf81c412b883a3472d1045faea189f584f8beca46e34303666d656d6265720481686f72673a61636d65051b0000018bcf409c80061b0000018bcf778b0007a058408940563064008875a7f81a8ad303ba57ce38066463b2a359fa3b3cfcd5147eae5c370704dee1ea501985a6c8c9d0f67e5b2d83e22f08eafbf69b2bdc725fb508"
   ],
   "schema": {
     "v": 1,
@@ -3174,10 +3175,1062 @@
               "verdict": "SchemaViolation"
             }
           ]
+        },
+        {
+          "description": "naming yourself in a write does not make you the owner of a row that has one",
+          "events": [
+            "825888a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020903821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001656e6f746573026674686569727303a362696466746865697273676f776e657249646a616363745f61646d696e657469746c6561785840d8a6e18997b78620b92fd2a36b1c0a8ae6e48b0dbd88ddbdb574647f1ee7472e9b7f77c3bcb0f8179e2979f7c71072f41f2c2e9d69e4192d7449c9b35b9b9706",
+            "825883a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186603821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000101656e6f746573026674686569727303a2676f776e657249646b616363745f6d656d626572657469746c65646d696e655840f32010031b25bb481fc726226b2f0718a2d377008bea5b42e7f5cd65f2de3166d7de85cf247cfdd6b09d5bdb510aa6d4abddd1f5dc85646e75315764979ad00a",
+            "82588da70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186703821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001656e6f746573026674686569727303a362696466746865697273676f776e657249646b616363745f6d656d626572657469746c65646d696e6558400817e2f62c949f4f252de4a4b83a836e64f494ef7188ccf62711f33afea4edc93684951bc249c79b093b4f3be4bf50d8160b624ced1a1ba7c2924438c51bd606",
+            "825886a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020a03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001656e6f7465730265676976656e03a362696465676976656e676f776e657249646a616363745f61646d696e657469746c65617858405b528c90833bfe2a99663ad6d40e0cf8c1bbe89bd5eec92fc5c8f4e6a9f7235f8f003a8bfbec8b78de20e89792972d07751b7e2c13658c119b52a59d027e4109",
+            "825876a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020b03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000101656e6f7465730265676976656e03a1676f776e657249646b616363745f6d656d626572584005c9424d7ef83eef0b656dde368a43fb537d51ea518379aa1562a1b24695a14493c91d779e2f97f3f586a0e2e413c538439de70da8a22bb934a030dadc62f701",
+            "825872a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186803821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000101656e6f7465730265676976656e03a1657469746c65686d696e65206e6f77584067c9b7375b52f3ef080fdc72849c2c35387f4122f22f270d2e255c41a618fa0fa23254351f96209e48b6e713ee207671a6ecbff2703eb80f45f4ec9512305500"
+          ],
+          "report": {
+            "folded": 4,
+            "skipped": 0,
+            "quarantined": 2
+          },
+          "parked": [
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-13",
+              "reason": "unknown-table",
+              "verdict": "UnknownTable"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-39",
+              "reason": "unknown-table",
+              "verdict": "UnknownTable"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-14",
+              "reason": "dropped-table",
+              "verdict": "TableDropped"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-16",
+              "reason": "unknown-kind",
+              "verdict": "UnknownChangeKind"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-1",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0-5",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-1",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "7529c456d938d2b8fe90fa6ccf916d346770a64bcbb7b5323b687acde20cd00c-1",
+              "reason": "refused",
+              "verdict": "NoGrant"
+            },
+            {
+              "id": "6c8d14b047593d7117dc445957d8bdd6772c303d064297fdc8e329927d370bda-1",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "ed54a59fb1ac3a51239351362941b868e85a60e3d7b2485d828821dc7a69c279-2",
+              "reason": "refused",
+              "verdict": "GrantRevoked"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-2",
+              "reason": "refused",
+              "verdict": "GrantStale"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-3",
+              "reason": "refused",
+              "verdict": "ClockAhead"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-5",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-6",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-7",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-8",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-10",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-11",
+              "reason": "refused",
+              "verdict": "LocalOnly"
+            },
+            {
+              "id": "6c28fd058c18c88c6cce2af981d2d11c851b123ed5b69b7876773ed099ea3f83-1",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-12",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-18",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-19",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-20",
+              "reason": "refused",
+              "verdict": "DocColumnWrite"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-23",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-24",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-25",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-26",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-29",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-30",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-31",
+              "reason": "refused",
+              "verdict": "DocChangeRefused",
+              "rung": "column"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-32",
+              "reason": "refused",
+              "verdict": "DocChangeRefused",
+              "rung": "adapter"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-33",
+              "reason": "refused",
+              "verdict": "DocChangeRefused",
+              "rung": "lineage"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-34",
+              "reason": "refused",
+              "verdict": "DocChangeRefused",
+              "rung": "lineage"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-35",
+              "reason": "refused",
+              "verdict": "DocChangeRefused",
+              "rung": "lineage"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-1",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-37",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "replace"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-38",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-2",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "replace"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-3",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-5",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-9",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-10",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-43",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-13",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-15",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-16",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-46",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-19",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-5",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-6",
+              "reason": "refused",
+              "verdict": "LinkRefused",
+              "rung": "author"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-8",
+              "reason": "refused",
+              "verdict": "LinkRefused",
+              "rung": "columns"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-92",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-93",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-94",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-95",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-96",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-97",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-100",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-102",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-103",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            }
+          ]
+        },
+        {
+          "description": "a grant that has ended is read against the write's own time, not the time it arrives",
+          "events": [
+            "825886a70001015820ba3c735cdbe4235e6cadf81c412b883a3472d1045faea189f584f8beca46e343020103821b0000018bcf5c13c000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001656e6f7465730262653103a3626964626531676f776e657249646a616363745f656e646564657469746c6567696e2074696d655840707cbc782028fcebbba40d4088849a018b7b889a56faf02858f68b06eea01bcab843d2b3e202672d610edbe588ef0def966a48047a72b4158f353b34d1c9550d",
+            "825884a70001015820ba3c735cdbe4235e6cadf81c412b883a3472d1045faea189f584f8beca46e343020203821b0000018bcf93024000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001656e6f7465730262653203a3626964626532676f776e657249646a616363745f656e646564657469746c6565616674657258406894b4a725910565c9c8619f86922f426fd97400bdbb4d1e40f0c5524027a412f5c4d211338e4bcfce697300222be4cec77ea91d2a40dd14ed2b5fbaad0a6a06"
+          ],
+          "report": {
+            "folded": 1,
+            "skipped": 0,
+            "quarantined": 1
+          },
+          "parked": [
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-13",
+              "reason": "unknown-table",
+              "verdict": "UnknownTable"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-39",
+              "reason": "unknown-table",
+              "verdict": "UnknownTable"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-14",
+              "reason": "dropped-table",
+              "verdict": "TableDropped"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-16",
+              "reason": "unknown-kind",
+              "verdict": "UnknownChangeKind"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-1",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0-5",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-1",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "7529c456d938d2b8fe90fa6ccf916d346770a64bcbb7b5323b687acde20cd00c-1",
+              "reason": "refused",
+              "verdict": "NoGrant"
+            },
+            {
+              "id": "6c8d14b047593d7117dc445957d8bdd6772c303d064297fdc8e329927d370bda-1",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "ed54a59fb1ac3a51239351362941b868e85a60e3d7b2485d828821dc7a69c279-2",
+              "reason": "refused",
+              "verdict": "GrantRevoked"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-2",
+              "reason": "refused",
+              "verdict": "GrantStale"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-3",
+              "reason": "refused",
+              "verdict": "ClockAhead"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-5",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-6",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-7",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-8",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-10",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-11",
+              "reason": "refused",
+              "verdict": "LocalOnly"
+            },
+            {
+              "id": "6c28fd058c18c88c6cce2af981d2d11c851b123ed5b69b7876773ed099ea3f83-1",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-12",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-18",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-19",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-20",
+              "reason": "refused",
+              "verdict": "DocColumnWrite"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-23",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-24",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-25",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-26",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-29",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-30",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-31",
+              "reason": "refused",
+              "verdict": "DocChangeRefused",
+              "rung": "column"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-32",
+              "reason": "refused",
+              "verdict": "DocChangeRefused",
+              "rung": "adapter"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-33",
+              "reason": "refused",
+              "verdict": "DocChangeRefused",
+              "rung": "lineage"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-34",
+              "reason": "refused",
+              "verdict": "DocChangeRefused",
+              "rung": "lineage"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-35",
+              "reason": "refused",
+              "verdict": "DocChangeRefused",
+              "rung": "lineage"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-1",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-37",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "replace"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-38",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-2",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "replace"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-3",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-5",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-9",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-10",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-43",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-13",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-15",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-16",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-46",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-19",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-5",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-6",
+              "reason": "refused",
+              "verdict": "LinkRefused",
+              "rung": "author"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-8",
+              "reason": "refused",
+              "verdict": "LinkRefused",
+              "rung": "columns"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-92",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-93",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-94",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-95",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-96",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-97",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-100",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-102",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-103",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "ba3c735cdbe4235e6cadf81c412b883a3472d1045faea189f584f8beca46e343-2",
+              "reason": "refused",
+              "verdict": "GrantStale"
+            }
+          ]
+        },
+        {
+          "description": "the authority's correction overwrites a row its own role could not write",
+          "events": [
+            "82587aa70001015820e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0020a03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a40000016572616e6b7302646669783103a362696464666978316573636f726501657469746c656361626358404dbb3a7ce53cdb8059014001c4bc24f08c893bad3d22a52e85110fb52ed7d1a1490674086b57db5398afe9452f87cb35bd5c06880620660574bac26a51b6a908",
+            "8258e6a70001015820e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0020b03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650782a40000016572616e6b7302646669783103a362696464666978316573636f726501657469746c6563616263a40000016c5f636f7272656374696f6e73026c653a72616e6b733a6669783103a66664657461696cf6676576656e74496461656269646c653a72616e6b733a66697831636b6579646669783166726561736f6e6c506f6c69637944656e696564657461626c656572616e6b7358405d23fe7387e1f21552a740dbb97ebd3139d209d0c27a86df2c690454f4355d0c09dbc8bb3607c139d1bfa526c2ae5c3c514515384920888f2aaf7824eb45ee07",
+            "8258e9a70001015820e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0020c03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650782a40000016572616e6b7302646669783203a362696464666978326573636f726501657469746c6563616263a40000016c5f636f7272656374696f6e73026d653a72616e6b733a6f7468657203a66664657461696cf6676576656e74496461656269646d653a72616e6b733a6f74686572636b6579656f7468657266726561736f6e6c506f6c69637944656e696564657461626c656572616e6b735840a6bcecbf304d1ad893c9c9b3ceb298e19a7b134d02adc325ee04b952fa2a438e2be02c27c8aa93edef67b288e249564f3239ea7e9c441ea81144b647caf7290d",
+            "8258e6a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020c03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650782a40000016572616e6b7302646669783303a362696464666978336573636f726501657469746c6563616263a40000016c5f636f7272656374696f6e73026c653a72616e6b733a6669783303a66664657461696cf6676576656e74496461656269646c653a72616e6b733a66697833636b6579646669783366726561736f6e6c506f6c69637944656e696564657461626c656572616e6b7358404c8555899d5787d6db86b5e00e3d42235cb9b88865a5b21cdd748b8260b7bde867b5b5db5fe36b807857122ec9f7f79e5061f738f83db9b662c8942f74021f08"
+          ],
+          "report": {
+            "folded": 1,
+            "skipped": 0,
+            "quarantined": 3
+          },
+          "parked": [
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-13",
+              "reason": "unknown-table",
+              "verdict": "UnknownTable"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-39",
+              "reason": "unknown-table",
+              "verdict": "UnknownTable"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-14",
+              "reason": "dropped-table",
+              "verdict": "TableDropped"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-16",
+              "reason": "unknown-kind",
+              "verdict": "UnknownChangeKind"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-1",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0-5",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-1",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "7529c456d938d2b8fe90fa6ccf916d346770a64bcbb7b5323b687acde20cd00c-1",
+              "reason": "refused",
+              "verdict": "NoGrant"
+            },
+            {
+              "id": "6c8d14b047593d7117dc445957d8bdd6772c303d064297fdc8e329927d370bda-1",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "ed54a59fb1ac3a51239351362941b868e85a60e3d7b2485d828821dc7a69c279-2",
+              "reason": "refused",
+              "verdict": "GrantRevoked"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-2",
+              "reason": "refused",
+              "verdict": "GrantStale"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-3",
+              "reason": "refused",
+              "verdict": "ClockAhead"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-5",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-6",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-7",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-8",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-10",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-11",
+              "reason": "refused",
+              "verdict": "LocalOnly"
+            },
+            {
+              "id": "6c28fd058c18c88c6cce2af981d2d11c851b123ed5b69b7876773ed099ea3f83-1",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-12",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-18",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-19",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-20",
+              "reason": "refused",
+              "verdict": "DocColumnWrite"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-23",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-24",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-25",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-26",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-29",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-30",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-31",
+              "reason": "refused",
+              "verdict": "DocChangeRefused",
+              "rung": "column"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-32",
+              "reason": "refused",
+              "verdict": "DocChangeRefused",
+              "rung": "adapter"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-33",
+              "reason": "refused",
+              "verdict": "DocChangeRefused",
+              "rung": "lineage"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-34",
+              "reason": "refused",
+              "verdict": "DocChangeRefused",
+              "rung": "lineage"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-35",
+              "reason": "refused",
+              "verdict": "DocChangeRefused",
+              "rung": "lineage"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-1",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-37",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "replace"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-38",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-2",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "replace"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-3",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-5",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-9",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-10",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-43",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-13",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-15",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-16",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-46",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-19",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-5",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-6",
+              "reason": "refused",
+              "verdict": "LinkRefused",
+              "rung": "author"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-8",
+              "reason": "refused",
+              "verdict": "LinkRefused",
+              "rung": "columns"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-92",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-93",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-94",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-95",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-96",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-97",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-100",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-102",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-103",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
+              "id": "ba3c735cdbe4235e6cadf81c412b883a3472d1045faea189f584f8beca46e343-2",
+              "reason": "refused",
+              "verdict": "GrantStale"
+            },
+            {
+              "id": "e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0-10",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0-12",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-12",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            }
+          ]
         }
       ],
       "rows": {
         "_cdc": ["pg"],
+        "_corrections": ["e:ranks:fix1"],
         "_links": [
           "org:acme:882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd:5603d1bde66ca3c7043afd504ba7b902a09c7703770c70616f695915252e04c4"
         ],
@@ -3189,9 +4242,9 @@
         "boards": ["b1"],
         "checked": ["c1", "c8", "c9"],
         "feed": ["f1"],
-        "notes": ["c2", "dv1", "g2", "late", "n1", "p1", "q1", "q2", "r1"],
+        "notes": ["c2", "dv1", "e1", "g2", "given", "late", "n1", "p1", "q1", "q2", "r1", "theirs"],
         "profiles": ["me"],
-        "ranks": ["k1", "k2", "k4", "nothing"],
+        "ranks": ["fix1", "k1", "k2", "k4", "nothing"],
         "settings": ["theme"],
         "shifts": [],
         "tasks": ["t1", "t6", "t7", "v1", "v3"]
@@ -3199,67 +4252,67 @@
       "probes": [
         {
           "description": "a retired table refuses this device's own write",
-          "event": "825870a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186603821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400000167617263686976650262613203a2626964626132657469746c6561785840247551b005f6cc87aae334dbe92bb5a8f6291ad332b5d729b7a46c1ff50627d7611623496ed453aa807cfe27ed97513184434a9d8cca9f67f872ebd9068d340f",
+          "event": "825870a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186903821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400000167617263686976650262613203a2626964626132657469746c656178584014f4b99e2937d8ea33e5879b6bfbb5cc5bec7f8cc15cb75006515abec0ecef40c837e4904af3ed83c6f1be3dbc30e117b879881e94fac307b30454782424890f",
           "verdict": "RetiredWrite"
         },
         {
           "description": "a retired column too, null included",
-          "event": "825868a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186703821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000101656e6f74657302626e3103a1666c6567616379f65840f9ab28d63f2241a953cb98f74f55074ff32676a8adccafd21cec8ca67f30878a8528d7d309e7e9881d394ae3d5f9a94ef87b83bca95e151563543ec58074c40a",
+          "event": "825868a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186a03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000101656e6f74657302626e3103a1666c6567616379f658409684374ee31b8d5aac09e6fa38b8fb4354f8e34142384eca0ae1f261f0ee0647b673ae8cdd9ad9ee6b9286776fa7f4e990024a20591aa79647edd1bc1aac4e0b",
           "verdict": "RetiredWrite"
         },
         {
           "description": "a derived column is never written",
-          "event": "82586aa70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186803821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000101656e6f74657302626e3103a16773756d6d617279617858406c56608ff2150e069ed1c781ab6652983fb570a7f65482b4892709f8d8327f8ae3c8ef9ae1e25d962fc7ded78ddcf41335cd01936f91a44a02225b2f00ce8805",
+          "event": "82586aa70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186b03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000101656e6f74657302626e3103a16773756d6d617279617858405fa1949f0352116f7bc4d07c482da3041a29764bfe3c5681c4242cab151b6b110561a83776d3f8be808242630db4a995ca1d90a071bd9ad24777d7e0c75be30f",
           "verdict": "DocColumnWrite"
         },
         {
           "description": "an owner's edit",
-          "event": "82586ba70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186903821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000101656e6f74657302626e3103a1657469746c656465646974584084534d5e620c0d04c1a3009753d9b247acf84d22e5177de2e6f7bc0cf8c30145c27a1bd384093a5783d50871628ec007111340c2a6eb0db51ef3994160e2b200",
+          "event": "82586ba70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186c03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000101656e6f74657302626e3103a1657469746c656465646974584058c57d2a04883c05c30bf80d099c41ab92c1fbdd514617a9aa09d2999be3c7da9e3026a7201ae4f78350fb01389b36fbe1a5888f245b3e9dda8a58b8cd99170d",
           "verdict": null
         },
         {
           "description": "a genesis on a probe names no lineage yet",
-          "event": "82588aa70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020903821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000601656e6f74657302626e3103a50067636f6e74656e7401666c6f726f403102502a29e314186307e4e2aaa34a392e4d2a03446c6f726f0503584005cd56c7bd6b487235a59d1312b6a4dc02fbb3bef64942d7641dfc05ecb0e0f4a8985162cfaee485baeae705bde26eb179dff3b0f1753c8b7139985949bca508",
+          "event": "82588aa70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020d03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000601656e6f74657302626e3103a50067636f6e74656e7401666c6f726f40310250ec77a493b09dca08896d34224928436703446c6f726f0503584005282a7cfa54d1b5fb3bb60d0ce98a89abedf422b34e662b1ba222ae424be5b6e4ff46b0b9762f7609e842ef29e9aefc93cfce9e72ac4eb14f4942718ab58b0a",
           "verdict": null
         },
         {
           "description": "an owner may edit and not replace",
-          "event": "82588ba70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186a03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000601656e6f74657302626e3103a50067636f6e74656e7401666c6f726f40310250ada37e95985880233ef75f765238f58b03446c6f726f050358404ca038d83eadc86fb04b90ccc97972e31a759aa0ed05c005af4404a9aa1544a27ad2c1376bc8bab714a37f159f79f55ea3cb2bebd5aa5b48cb5ead6f961cfc03",
+          "event": "82588ba70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186d03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000601656e6f74657302626e3103a50067636f6e74656e7401666c6f726f403102504b11ec8d4dafffdefe49d1131d0f5f0b03446c6f726f05035840ccc68ba1f98247295a848e1c6dadab38deff6df1480294e93e7712b3bf08a7db14c2b313919cb7ab6a7c886b75fb6d50522301a1e83545bef3023957d3f8e90b",
           "verdict": "PolicyDenied",
           "op": "replace"
         },
         {
           "description": "a local table's write is not local here",
-          "event": "825864a60001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186b03821b0000018bcfe47da000056d706f6c6963792e766563746f720781a4000001666472616674730262643203a264626f647961786269646264325840c5ba1713ff13fa40f2deac16e9e46003588f79f096349d94c823b6b69208ac90ef67dc879639fa93be8e3ab24af59df1056e5bc23a1b0e6a17ed061a4e978c0b",
+          "event": "825864a60001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186e03821b0000018bcfe47da000056d706f6c6963792e766563746f720781a4000001666472616674730262643203a264626f6479617862696462643258406ec26a10e48549053b1b4c068b2be72201839bfbf93d1c1304870b3b07b90c977517c6549b590daf804ae07267b18add04f9650042fcc8dcd7715855bc99e507",
           "verdict": "LocalOnly"
         },
         {
           "description": "a local table takes this device's own local-only write",
-          "event": "825864a60001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186c03821b0000018bcfe47da000056d706f6c6963792e766563746f720781a4000001666472616674730262643303a264626f6479617862696462643358402f339fe5cb46ab4bfb6f50ea4331d9d45ffcbf2c52cd03879843cae3847a7cf213cfd8485678fecdb2749fb87b1e6c59a3b1e1ae372b14199e2e34ddbea6b10c",
+          "event": "825864a60001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186f03821b0000018bcfe47da000056d706f6c6963792e766563746f720781a4000001666472616674730262643303a264626f6479617862696462643358400b4dd2f3518ace794034571efdc334a7e492913a94dee0fccf041d6d4b8a055e8883147f1cf6193f1019e8b6e51efe967ecc16a27c8e5b6213374240eb53660a",
           "local": true,
           "verdict": null
         },
         {
           "description": "a document never rides a local-only write",
-          "event": "825877a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186d03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000601656e6f74657302626e3103a30067636f6e74656e7401666c6f726f403103446c6f726f584075c805e86d944a0c245a6dbeecbdebc34d24b4608deb7283408ae3936ed97f9494524020e954b4849ff18f1c9de675516bb81ea279a73f8c10671e39342af901",
+          "event": "825877a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902187003821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000601656e6f74657302626e3103a30067636f6e74656e7401666c6f726f403103446c6f726f584056957dcd28d9e3877217e1ebc3dfb8dfccd51409d2a14fd65da403762e4f00228beea5e024f6110ad4f12aaa38c509eec8e2f563883d3549c6bd049fc3a9c401",
           "local": true,
           "verdict": "DocChangeRefused",
           "rung": "local"
         },
         {
           "description": "a local-only write to a synced table is judged as any other",
-          "event": "825867a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186e03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400010167636865636b65640262633103a16371747904584096e8d4f0084ba0b181112ee9eb058f4be0d35cf37bf45567d9d1a03373a2accf20014c6aa9ef2d4aca7a00492d804a909576108a24aab7698dd3ca54af6b960a",
+          "event": "825867a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902187103821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400010167636865636b65640262633103a163717479045840a1ad1298331ef0160145fec2ab098e458f869341f47d1d67be1f46c372227c44f9061afd18cf27681d719a93911451b8331549fe0ea000dbaabc3ea8f560b904",
           "local": true,
           "verdict": null
         },
         {
           "description": "a check refuses this device's own write too",
-          "event": "825877a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902186f03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400000167636865636b65640262633903a364636f6465644142434462696462633963717479015840ced8500f6c8e41cbdf0b718f0ecd453acfd06ecf66395706395c002d9b381a672d8059ce4b761dd7fa6e1f4ececcbb72f6388a33f570d9daf766b4f29d6cc603",
+          "event": "825877a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902187203821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400000167636865636b65640262633903a364636f6465644142434462696462633963717479015840dc6f0c2af4d3bd5c559a754e967bd4d260148d1935faa4698a891ce28e7994d8fb80bac6408978c29dd6ad634e668bd82fedf04fbc9d936dbe036306909e8805",
           "verdict": "SchemaViolation"
         },
         {
           "description": "a stale grant is judged against now",
-          "event": "825884a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902187003821b0000018bcfe47da000056d706f6c6963792e766563746f72066a6f72673a7374726963740781a4000001656e6f7465730262673303a3626964626733676f776e657249646b616363745f6d656d626572657469746c65617858408bca54d61a97f49e6ad03416d6db230643ff5e9495e1187e9f62defa10486b48c72805490b64a3e79ae8c1e82ed43b9a58d1b238726b0f1ab08444b83d3fa507",
+          "event": "825884a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902187303821b0000018bcfe47da000056d706f6c6963792e766563746f72066a6f72673a7374726963740781a4000001656e6f7465730262673303a3626964626733676f776e657249646b616363745f6d656d626572657469746c6561785840c3a06dc1d10d7df676cc28e22f872f95a93dc8bdbf9f510502ed5c537a7fbea0ecaea5665825ef0a25e9158eb13f0e716d56598557760cf997c481433920250a",
           "verdict": "GrantStale"
         }
       ],

@@ -1,4 +1,4 @@
-import { createHlcClock, parsePartitionKey, readRow } from "@syncmesh/kernel";
+import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
 import { omitUndefined } from "@syncmesh/result";
 import { syncSchema, t, user } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
@@ -37,7 +37,7 @@ const insertAt = (ms?: number): ProbeEvent => ({
 describe("the clock rung (D34)", () => {
   const validator = createValidator({
     schema,
-    grantFor: null,
+    getGrant: null,
     now: () => at(T0),
     maxDrift: DRIFT,
   });
@@ -57,9 +57,9 @@ describe("the clock rung (D34)", () => {
   });
 
   test("a validator given no bound, or no clock, judges nothing", () => {
-    const unbounded = createValidator({ schema, grantFor: null, now: () => at(T0) });
+    const unbounded = createValidator({ schema, getGrant: null, now: () => at(T0) });
     expect(tag(unbounded.validate(insertAt(T0 + 10 * MINUTE), NONE))).toBe("ok");
-    const clockless = createValidator({ schema, grantFor: null, maxDrift: DRIFT });
+    const clockless = createValidator({ schema, getGrant: null, maxDrift: DRIFT });
     expect(tag(clockless.validate(insertAt(T0 + 10 * MINUTE), NONE))).toBe("ok");
   });
 
@@ -78,7 +78,7 @@ describe("a peer whose clock runs an hour fast", () => {
     let wall = T0;
     const validate = createValidator({
       schema,
-      grantFor: null,
+      getGrant: null,
       now: () => at(wall),
       maxDrift: DRIFT,
     });
@@ -95,7 +95,7 @@ describe("a peer whose clock runs an hour fast", () => {
 
     const report = (await a.engine.receiveBatch([{ event }])).unwrap();
     expect(report).toEqual({ folded: 0, skipped: 0, quarantined: 1 });
-    expect(readRow(a.engine.state(), NOTES, N1)).toBeUndefined();
+    expect(a.engine.row(NOTES, N1)).toBeUndefined();
     expect(a.engine.quarantine()[0]?.verdict._tag).toBe("ClockAhead");
     // the stamp it refused to fold is one it also refused to adopt: the clamp and the rung agree
     expect(clock.last()[0].epochMilliseconds).toBeLessThanOrEqual(T0 + 5 * MINUTE);
@@ -104,7 +104,7 @@ describe("a peer whose clock runs an hour fast", () => {
     wall = T0 + 61 * MINUTE;
     const retried = (await a.engine.retryQuarantined()).unwrap();
     expect(retried.folded).toBe(1);
-    expect(readRow(a.engine.state(), NOTES, N1)?.get(column("body"))).toBe("late");
+    expect(a.engine.row(NOTES, N1)?.get(column("body"))).toBe("late");
     expect(a.engine.quarantine()).toHaveLength(0);
   });
 });

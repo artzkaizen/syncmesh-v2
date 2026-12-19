@@ -1,8 +1,8 @@
 import type { RowKey, TableName } from "@syncmesh/kernel";
 import type { SqlDriver } from "@syncmesh/storage";
 
-import { hlcOf } from "@syncmesh/kernel";
-import { hashOf, sqlBlobLedger, sqlEventStore } from "@syncmesh/storage";
+import { createHlc } from "@syncmesh/kernel";
+import { blobHash, sqlBlobLedger, sqlEventStore } from "@syncmesh/storage";
 import { CRASH_AUTHOR, entry } from "@syncmesh/storage/driver-tests";
 import { Temporal } from "@syncmesh/temporal";
 import { afterAll, describe, expect, test } from "bun:test";
@@ -152,9 +152,9 @@ describe.if(url !== "")("@syncmesh/postgres: two connections on one log", () => 
     const row = {
       table: "notes" as TableName,
       key: "n1" as RowKey,
-      hashes: [hashOf(Uint8Array.of(1))],
+      hashes: [blobHash(Uint8Array.of(1))],
     };
-    const stamp = (ms: number) => ({ hlc: hlcOf(ms, 0), peer: CRASH_AUTHOR });
+    const stamp = (ms: number) => ({ hlc: createHlc(ms, 0), peer: CRASH_AUTHOR });
     const state = (written: number, deleted: number | undefined) => ({
       rows: [
         {
@@ -192,7 +192,7 @@ describe.if(url !== "")("@syncmesh/postgres: two connections on one log", () => 
 
     const kept = (await l1.load()).unwrap().rows;
     expect(kept.map((r) => [r.written?.hlc, r.deleted?.hlc])).toEqual([
-      [hlcOf(1_700_000_000_900, 0), hlcOf(1_700_000_000_500, 0)],
+      [createHlc(1_700_000_000_900, 0), createHlc(1_700_000_000_500, 0)],
     ]);
   });
 });

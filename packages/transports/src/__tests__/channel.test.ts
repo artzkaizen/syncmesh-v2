@@ -70,7 +70,7 @@ const overBridgedPath: OpenChannel = async () => {
 
 const overLan: OpenChannel = async () => {
   const room = virtualLan();
-  const [a, b] = [room.networkFor("a"), room.networkFor("b")];
+  const [a, b] = [room.createNetwork("a"), room.createNetwork("b")];
   let accepted: Parameters<Parameters<typeof b.onConnection>[0]>[0] | undefined;
   b.onConnection((stream) => void (accepted = stream));
   const near = await a.dial(b.address());
@@ -86,7 +86,7 @@ const overLan: OpenChannel = async () => {
 
 const overFabric: OpenChannel = async () => {
   const air = virtualFabric();
-  const [a, b] = [air.fabricFor("a", "wifi-aware"), air.fabricFor("b", "wifi-aware")];
+  const [a, b] = [air.createFabric("a", "wifi-aware"), air.createFabric("b", "wifi-aware")];
   let accepted: Parameters<Parameters<typeof b.onPath>[0]>[0] | undefined;
   b.onPath((stream) => void (accepted = stream));
   await a.publish("svc", new Uint8Array(0));

@@ -239,7 +239,7 @@ export interface RunningTransports {
 const factsFrom = (context: TransportContext) => (): AdmissionFacts => ({
   acks: () => context.engine.acks(),
   held: () => context.engine.coverage().synced,
-  partitionsOf: (device: PeerId) => context.grants.grantFor(device)?.partitions.map(String),
+  grantedPartitions: (device: PeerId) => context.grants.get(device)?.partitions.map(String),
   self: context.identity.peerId,
 });
 

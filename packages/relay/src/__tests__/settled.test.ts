@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { relayTransport } from "../transport.js";
-import { bodyOf, dialTo, openRoom, peer, write } from "./fixtures.js";
+import { relayNoteBody, dialTo, openRoom, peer, write } from "./fixtures.js";
 
 /**
  * `caughtUp` is the answer an app draws an empty state on, and for a relay it used to be the
@@ -32,7 +32,7 @@ describe("relayTransport caughtUp", () => {
     await second.whenReady();
     await second.caughtUp?.();
     // the question the seed gate asks, asked at the only moment it is allowed to be wrong
-    expect(bodyOf(joiner, "n3")).toBe("three");
+    expect(relayNoteBody(joiner, "n3")).toBe("three");
 
     await first.stop();
     await second.stop();

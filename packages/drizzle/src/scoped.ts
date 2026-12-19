@@ -1,5 +1,6 @@
 import { is, Table } from "drizzle-orm";
 
+import { outer, projection } from "./outer.js";
 /**
  * The builder methods that take a source and can therefore introduce an unscoped table. `from`
  * is the first of them rather than a different kind of thing; the lateral joins take a subquery,
@@ -24,6 +25,8 @@ const READS = new Set(["select", "selectDistinct", "with", "$with", "$count", "$
 
 type Builder = Record<string | symbol, unknown>;
 
+const EXPRESSIONS = new Set(["where", "having", "orderBy", "groupBy"]);
+
 /**
  * What a builder carries that a handler must not reach: its `session` runs any statement on the
  * caller's connection (a `COMMIT`, a write) outside every fence here. Drizzle's own methods still
@@ -44,7 +47,11 @@ const HIDDEN = new Set<string | symbol>(["session"]);
  * return it, so a call that hands back the target hands back this proxy instead. Without that a
  * join chained after `where` reached the bare builder, and its table was read unscoped.
  */
-const wrap = <B>(builder: B, scope: (source: unknown) => unknown): B => {
+const wrap = <B extends object>(
+  builder: B,
+  scope: (source: unknown) => unknown,
+  owned?: WeakSet<object>,
+): B => {
   const proxy: B = new Proxy(builder as Builder, {
     has: (target, property) => !HIDDEN.has(property) && Reflect.has(target, property),
     ownKeys: (target) => Reflect.ownKeys(target).filter((key) => !HIDDEN.has(key)),
@@ -58,13 +65,16 @@ const wrap = <B>(builder: B, scope: (source: unknown) => unknown): B => {
       const sources = SOURCES.has(String(property));
       return (...args: readonly unknown[]) => {
         const [source, ...rest] = args;
-        const result = sources ? method(scope(source), ...rest) : method(...args);
+        const result = sources
+          ? method(scope(source), ...rest.map(outer))
+          : method(...(EXPRESSIONS.has(String(property)) ? args.map(outer) : args));
         if (result === target) return proxy;
         // `from` answers a new builder rather than itself: that one is chained on too
-        return sources ? wrap(result, scope) : result;
+        return sources ? wrap(result, scope, owned) : result;
       };
     },
   }) as B;
+  owned?.add(proxy);
   return proxy;
 };
 
@@ -89,7 +99,11 @@ const wrap = <B>(builder: B, scope: (source: unknown) => unknown): B => {
  * RLS compiles, so a Postgres reader filters twice and returns the same rows, which is what
  * every handler that called `read()` by hand was already doing on that dialect.
  */
-export const scopeReads = <Db extends object>(db: Db, read: (table: never) => unknown): Db => {
+export const scopeReads = <Db extends object>(
+  db: Db,
+  read: (table: never) => unknown,
+  owned?: WeakSet<object>,
+): Db => {
   const scope = (source: unknown): unknown => (is(source, Table) ? read(source as never) : source);
   return new Proxy(db as Builder, {
     get(target, property, receiver) {
@@ -99,7 +113,7 @@ export const scopeReads = <Db extends object>(db: Db, read: (table: never) => un
       // `$count(table)` names its source directly, with no `from` to intercept
       if (property === "$count")
         return (source: unknown, ...rest: readonly unknown[]) =>
-          wrap(method(scope(source), ...rest), scope);
+          wrap(method(scope(source), ...rest.map(outer)), scope, owned);
       // `$with(alias).as(qb => …)` hands the callback a fresh builder of Drizzle's own
       if (property === "$with")
         return (...args: readonly unknown[]) => {
@@ -107,14 +121,16 @@ export const scopeReads = <Db extends object>(db: Db, read: (table: never) => un
           return {
             as: (qb: unknown) =>
               cte.as(
-                typeof qb === "function" ? (fresh: Builder) => qb(scopeReads(fresh, read)) : qb,
+                typeof qb === "function"
+                  ? (fresh: Builder) => qb(scopeReads(fresh, read, owned))
+                  : qb,
               ),
           };
         };
       // `with(cte)` answers the read verbs again, which build from a source like `select` does
       if (property === "with")
-        return (...args: readonly unknown[]) => scopeReads(method(...args) as Builder, read);
-      return (...args: readonly unknown[]) => wrap(method(...args), scope);
+        return (...args: readonly unknown[]) => scopeReads(method(...args) as Builder, read, owned);
+      return (...args: readonly unknown[]) => wrap(method(...args.map(projection)), scope, owned);
     },
   }) as Db;
 };

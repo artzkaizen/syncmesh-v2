@@ -6,7 +6,7 @@ import type { PeerId, SeqNum } from "@syncmesh/kernel";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { OperationRow, ReceiptRow, RefusalRow, VouchRow } from "@syncmesh/storage";
 
-import { operationRefs } from "@syncmesh/client";
+import { consoleWarning, operationRefs } from "@syncmesh/client";
 import { Result } from "@syncmesh/result";
 
 import type { LedgerAnswer, LedgerPath } from "./protocol.js";
@@ -47,11 +47,11 @@ export interface RemoteOperations {
    * this device holds is a tab that asks the person to decide blind.
    */
   readonly soleCustody: () => Promise<ResultType<readonly OperationRow[], LedgerFailure>>;
-  readonly receiptsOf: (
+  readonly receipts: (
     peer: PeerId,
     seq: SeqNum,
   ) => Promise<ResultType<readonly ReceiptRow[], LedgerFailure>>;
-  readonly vouchesOf: (
+  readonly vouches: (
     peer: PeerId,
     seq: SeqNum,
   ) => Promise<ResultType<readonly VouchRow[], LedgerFailure>>;
@@ -95,10 +95,10 @@ export const answerLedger = async (
           : path === "byEvent"
             ? view.byEvent(...event())
             : path === "vouchesOf"
-              ? view.vouchesOf(...event())
+              ? view.vouches(...event())
               : path === "refusals"
                 ? view.refusals(...event())
-                : view.receiptsOf(...event());
+                : view.receipts(...event());
   const outcome = await read;
   if (outcome.isErr()) throw outcome.error;
   return outcome.value;
@@ -122,18 +122,24 @@ const askLedger = <T>(wire: MeshWire, path: LedgerPath, args: readonly unknown[]
 
 export const remoteLedger = (wire: MeshWire): RemoteOperations => {
   const get = (id: string) => askLedger<OperationRow | undefined>(wire, "get", [id]);
-  const vouchesOf = (peer: PeerId, seq: SeqNum) =>
+  const vouches = (peer: PeerId, seq: SeqNum) =>
     askLedger<readonly VouchRow[]>(wire, "vouchesOf", [peer, seq]);
   const onChange = (listener: () => void) => wire.listen("writes", () => listener());
   return {
     // the leader's own refs over the port's three reads: one live object per id, and the read
     // that `await`ing one performs is the same `get` a tab always asked
-    get: operationRefs<LedgerFailure>({ get, vouchesOf, onChange }),
+    get: operationRefs<LedgerFailure>({
+      get,
+      vouches,
+      onChange,
+      // a tab holds no engine to report through: the log's own default says a read that failed
+      unread: (message, cause) => consoleWarning("mesh.operation.unread", message, cause),
+    }),
     byEvent: (peer, seq) => askLedger<OperationRow | undefined>(wire, "byEvent", [peer, seq]),
     unsettled: () => askLedger<readonly OperationRow[]>(wire, "unsettled", []),
     soleCustody: () => askLedger<readonly OperationRow[]>(wire, "soleCustody", []),
-    receiptsOf: (peer, seq) => askLedger<readonly ReceiptRow[]>(wire, "receiptsOf", [peer, seq]),
-    vouchesOf,
+    receipts: (peer, seq) => askLedger<readonly ReceiptRow[]>(wire, "receiptsOf", [peer, seq]),
+    vouches,
     refusals: (peer, seq) => askLedger<readonly RefusalRow[]>(wire, "refusals", [peer, seq]),
     onChange,
   };

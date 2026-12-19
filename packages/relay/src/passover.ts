@@ -92,10 +92,11 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
     admitted(room.gate, entitlement, event).match({
       ok: (yes) => yes,
       err: (error) => {
-        // oxlint-disable-next-line no-console -- an app bug the room survives; the device's own error frame does not reach the operator
-        console.warn(
-          `admits threw on ${event.id}; refusing ${peer} until it joins again:`,
-          error.cause,
+        // an app bug the room survives; the device's own error frame does not reach the operator
+        room.said.log.warn(
+          "relay.notice",
+          "admits threw on an event; the socket is refused until it joins again",
+          { fields: room.said.named({ peer, event: event.id }), cause: error.cause },
         );
         viewing.refuse("admission", error.message, true);
         return false;

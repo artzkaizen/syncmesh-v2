@@ -126,7 +126,7 @@ export interface DocApi extends DocEditorApi {
   /** Every doc-log entry this engine holds (RFC-0023 §6.2). */
   readonly docLog: () => Promise<Result<readonly DocLogEntry[], StoreFailure>>;
   /** One document's doc-log entries, every lineage and state. */
-  readonly docLogOf: (doc: DocAddress) => Promise<Result<readonly DocLogEntry[], StoreFailure>>;
+  readonly docEntries: (doc: DocAddress) => Promise<Result<readonly DocLogEntry[], StoreFailure>>;
   /** Every document's head: its winning lineage and where its tail stands. */
   readonly docHeads: () => Promise<Result<readonly DocHead[], StoreFailure>>;
   /** One document's snapshot and tail, read back from the log its events are kept in. */
@@ -240,7 +240,7 @@ export function createDocPath(
     api: {
       hasDocColumns: () => docs !== undefined && docs.size > 0,
       docLog: docStore.entries,
-      docLogOf: docStore.entriesOf,
+      docEntries: docStore.readEntries,
       docHeads: docStore.heads,
       docTail: (doc) => readTail(options.store, docStore, bindings(), doc),
       docLineageLog: (doc, lineage) =>

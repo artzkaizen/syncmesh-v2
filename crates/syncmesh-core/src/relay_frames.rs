@@ -47,6 +47,14 @@ pub const RELAY_PROTOCOL_VERSIONS: [u64; 1] = [3];
 /// The version from which a relay socket is a sealed link (D36).
 pub const HANDSHAKE_VERSION: u64 = 3;
 
+/// Dedicated rooms with encrypted event content use the same handshake as v3.
+pub const SEALED_EVENT_VERSION: u64 = 4;
+
+/// Only these versions authenticate the socket before a join.
+pub fn speaks_handshake(versions: &[u64]) -> bool {
+    versions.contains(&HANDSHAKE_VERSION) || versions.contains(&SEALED_EVENT_VERSION)
+}
+
 /// What a challenge is: this many bytes, fresh per socket, and nothing else.
 pub const CHALLENGE_BYTES: usize = 32;
 

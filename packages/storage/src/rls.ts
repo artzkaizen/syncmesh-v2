@@ -9,7 +9,7 @@ import { resolveAllow, scalarKind } from "@syncmesh/policy";
 
 import type { SqlDriver, SqlValue } from "./driver.js";
 
-import { tableColumns, quote } from "./identifiers.js";
+import { pgRelation, tableColumns, quote } from "./identifiers.js";
 import { columnScalarKind } from "./read-filter.js";
 import { attempt } from "./sql.js";
 
@@ -247,7 +247,7 @@ export function rlsDdl(
   allow: AllowBlock | undefined,
   options: RlsOptions = {},
 ): readonly string[] {
-  const name = quote(table.name);
+  const name = pgRelation(table);
   const partitionColumn = options.partitionColumn ?? "_partition";
   const filters: string[] = [];
   // a table with no rules is readable by anyone who holds it — what can() says for "read"
@@ -281,7 +281,7 @@ export function installRls(
 ): Promise<Result<void, StoreFailure>> {
   return attempt("could not install row-level security", async () => {
     for (const entry of schema.entries) {
-      const roles = schema.rolesFor(entry.partition);
+      const roles = schema.kindRoles(entry.partition);
       for (const sql of rlsDdl(entry.table, roles, entry.allow, options)) await driver.run(sql);
     }
   });

@@ -301,3 +301,68 @@ describe("the room's key at rest (N26)", () => {
     expect(() => relayRivetActor({})).toThrow("pass `vault`");
   });
 });
+
+test("a Rivet room authorizes the authenticated peer and disconnects on withdrawal", async () => {
+  const calls: string[] = [];
+  let withdrawn = "";
+  const reasons: (string | undefined)[] = [];
+  let withdraw = () => {};
+  const actor = rivetActor(
+    new Database(":memory:"),
+    relayRivetActor({
+      vault,
+      authorize(room, peer) {
+        if (peer === withdrawn) return "denied";
+        calls.push(room + "/" + peer);
+        return {
+          current: () => true,
+          subscribe(deny) {
+            withdraw = deny;
+            return () => {};
+          },
+        };
+      },
+    }),
+    ["acme"],
+  );
+  const dial = () => {
+    const socket = actor.dial();
+    socket.onClose((reason) => reasons.push(reason));
+    return socket;
+  };
+  const a = await device(dial, 7);
+  try {
+    await a.ready();
+    expect(calls).toEqual(["acme/" + a.engine.peerId]);
+    withdrawn = a.engine.peerId;
+    withdraw();
+    expect(actor.closeCodes).toHaveLength(1);
+    expect(reasons).toEqual(["Workspace access ended"]);
+  } finally {
+    await a.stop();
+    actor.sleep();
+  }
+  const returning = await device(dial, 7);
+  const b = await device(() => actor.dial(), 160);
+  try {
+    await returning.on("org:acme").unwrap().db.insert(notes).values({ id: "n1", body: "denied" });
+    expect(await until(async () => reasons.length === 2)).toBe(true);
+    expect(reasons[1]).toBe("Workspace access ended");
+    await b.ready();
+    await b.on("org:acme").unwrap().db.insert(notes).values({ id: "n2", body: "allowed" });
+    const c = await device(() => actor.dial(), 42);
+    try {
+      await c.ready();
+      expect(await until(async () => (await count(c)) > 0)).toBe(true);
+      expect(await c.on("org:acme").unwrap().db.select().from(notes)).toEqual([
+        { id: "n2", body: "allowed" },
+      ]);
+    } finally {
+      await c.stop();
+    }
+  } finally {
+    await returning.stop();
+    await b.stop();
+    actor.sleep();
+  }
+});

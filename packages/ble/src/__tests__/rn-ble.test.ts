@@ -27,7 +27,7 @@ type RnEventPayload =
       readonly valueBase64: string;
     };
 
-import { hintOf } from "../advert.js";
+import { peerHint } from "../advert.js";
 import { bleRadioFrom } from "../rn-ble.js";
 
 /**
@@ -124,9 +124,9 @@ describe("rn-ble as a BleRadio", () => {
   test("a peer id's hint survives the round trip, which is what discovery compares", () => {
     const rn = fake();
     const radio = bleRadioFrom(rn.manager);
-    const hint = hintOf(
+    const hint = peerHint(
       // SAFETY: a 64-character lowercase hex string is what a peer id is
-      "c".repeat(64) as Parameters<typeof hintOf>[0],
+      "c".repeat(64) as Parameters<typeof peerHint>[0],
     );
     let saw: string | undefined;
     radio.onScanResult((advert) => void (saw = advert.localName));

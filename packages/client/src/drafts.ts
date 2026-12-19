@@ -5,6 +5,7 @@ import type { SqlDriver } from "@syncmesh/storage";
 import { StoreFailure } from "@syncmesh/engine";
 import { Result } from "@syncmesh/result";
 import { Temporal, durationMs } from "@syncmesh/temporal";
+import { bytesToHex, hexToBytes, type LocalProtection } from "@syncmesh/wire";
 
 /**
  * Local-only data with no replication promise (book ch. 8): the half-typed note a screen keeps
@@ -39,6 +40,7 @@ const TABLE = "syncmesh_drafts";
 export const draftsDdl = `CREATE TABLE IF NOT EXISTS ${TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at INTEGER)`;
 
 export interface DraftStoreOptions {
+  readonly protection?: LocalProtection | undefined;
   /** The clock expiry is measured against. Default the wall clock. */
   readonly now?: () => Temporal.Instant;
 }
@@ -87,7 +89,13 @@ export function createDrafts(driver: SqlDriver, options: DraftStoreOptions = {})
         await driver.run(
           `INSERT INTO ${TABLE} (key, value, expires_at) VALUES (${mark(1)}, ${mark(2)}, ${mark(3)})
            ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at`,
-          [key, value, expiresAt(saveOptions?.ttl)],
+          [
+            key,
+            options.protection
+              ? bytesToHex(options.protection.seal("draft/" + key, new TextEncoder().encode(value)))
+              : value,
+            expiresAt(saveOptions?.ttl),
+          ],
         );
         emit(key);
       }),
@@ -104,7 +112,11 @@ export function createDrafts(driver: SqlDriver, options: DraftStoreOptions = {})
           return undefined;
         }
         const value = held[0];
-        return value === null || value === undefined ? undefined : String(value);
+        if (value === null || value === undefined) return undefined;
+        if (!options.protection) return String(value);
+        return new TextDecoder().decode(
+          options.protection.open("draft/" + key, hexToBytes(String(value)).unwrap()),
+        );
       }),
     forget: (key) =>
       attempt("draft forget failed", async () => {

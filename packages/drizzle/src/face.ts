@@ -10,6 +10,8 @@ import type { ReadSchema } from "./read.js";
 export interface FaceDeps {
   readonly engine: Engine;
   readonly schema: ReadSchema;
+  readonly selective?: boolean | undefined;
+  readonly check?: (() => void) | undefined;
   readonly driver: SqlDriver;
   readonly writer: Write;
   readonly partition?: PartitionKey;

@@ -1,10 +1,10 @@
 import "./dom.js";
 import { sqlite } from "@syncmesh/client";
 import { createMesh } from "@syncmesh/client/internal";
-import { syncOf } from "@syncmesh/drizzle";
+import { rowSyncState } from "@syncmesh/drizzle";
 import { parsePeerId, type SeqNum } from "@syncmesh/kernel";
-import { mutation, query } from "@syncmesh/orpc";
-import { meshApi } from "@syncmesh/orpc/internal";
+import { mutation, query } from "@syncmesh/procedures";
+import { meshApi } from "@syncmesh/procedures/internal";
 import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
@@ -38,7 +38,9 @@ const books = {
     .handler(({ db }) => db.select().from(book).orderBy(asc(book.id))),
   reach: query
     .input(z.object({ orgId: z.string() }))
-    .handler(({ db, self }) => db.select({ id: book.id, sync: syncOf(self, book) }).from(book)),
+    .handler(({ db, self }) =>
+      db.select({ id: book.id, sync: rowSyncState(self, book) }).from(book),
+    ),
 
   create: mutation
     .input(z.object({ orgId: z.string(), id: z.string(), title: z.string().min(1) }))

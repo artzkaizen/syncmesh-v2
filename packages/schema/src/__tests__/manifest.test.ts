@@ -56,11 +56,11 @@ describe("syncSchema", () => {
 
   test("kinds are the referenced ones, in the order the tables first reference them", () => {
     expect(schema.kinds).toEqual(["shelf", "org"]);
-    expect(schema.rolesFor("shelf")).toEqual({
+    expect(schema.kindRoles("shelf")).toEqual({
       names: ["owner", "admin", "member"],
       ordered: true,
     });
-    expect(schema.rolesFor("user")).toEqual(NO_ROLES);
+    expect(schema.kindRoles("user")).toEqual(NO_ROLES);
   });
 
   test("merge spec is assembled from column rules; lww omitted", () => {
@@ -147,9 +147,9 @@ describe("partition() — kinds declared as values", () => {
   });
 
   test("a shared ladder is a value reference, which is what nesting was faking", () => {
-    expect(built.rolesFor("workspace")).toEqual(ladder("owner", "admin", "member"));
-    expect(built.rolesFor("embargo")).toBe(workspace.roles);
-    expect(built.rolesFor("global")).toEqual(NO_ROLES);
+    expect(built.kindRoles("workspace")).toEqual(ladder("owner", "admin", "member"));
+    expect(built.kindRoles("embargo")).toBe(workspace.roles);
+    expect(built.kindRoles("global")).toEqual(NO_ROLES);
   });
 
   test("ladder() is ordered and flat() is not; both keep the names as written", () => {
@@ -162,7 +162,7 @@ describe("partition() — kinds declared as values", () => {
     expect(() => flat("auditor", "auditor")).toThrow(/named twice/);
   });
 
-  test("rolesFor carries the ordering through, including a flat set shared by reference", () => {
+  test("kindRoles carries the ordering through, including a flat set shared by reference", () => {
     const org = partition("org", { roles: flat("auditor", "billing") });
     const ledger = partition("ledger", { sealed: true, roles: org.roles });
     const shop = partition("shop", { roles: ladder("owner", "editor") });
@@ -173,9 +173,9 @@ describe("partition() — kinds declared as values", () => {
         products: { columns: { id: id() }, partition: shop, allow: none },
       },
     });
-    expect(withFlat.rolesFor("org").ordered).toBe(false);
-    expect(withFlat.rolesFor("ledger")).toEqual({ names: ["auditor", "billing"], ordered: false });
-    expect(withFlat.rolesFor("shop")).toEqual({ names: ["owner", "editor"], ordered: true });
+    expect(withFlat.kindRoles("org").ordered).toBe(false);
+    expect(withFlat.kindRoles("ledger")).toEqual({ names: ["auditor", "billing"], ordered: false });
+    expect(withFlat.kindRoles("shop")).toEqual({ names: ["owner", "editor"], ordered: true });
   });
 
   test("a reserved name cannot be declared, and a kind name follows the table grammar", () => {

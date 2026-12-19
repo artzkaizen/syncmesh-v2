@@ -30,7 +30,7 @@ export function custodyCases(openDriver: OpenDriver): readonly SuiteCase[] {
         (await store.vouch(B, A, seq(2), "inc-1", 10)).unwrap();
         (await store.vouch(C, A, seq(1), "inc-9", 10)).unwrap();
         const holders = async (n: number) =>
-          (await store.vouchesOf(A, seq(n))).unwrap().map((v) => `${v.holder}/${v.incarnation}`);
+          (await store.vouches(A, seq(n))).unwrap().map((v) => `${v.holder}/${v.incarnation}`);
         equal((await store.soleCustody()).unwrap().length, 0, "both held before");
 
         // B rebuilt, holding the first only: its vouch for the second goes with the old lineage
@@ -65,9 +65,9 @@ export function custodyCases(openDriver: OpenDriver): readonly SuiteCase[] {
         // B's log came back holding A's first only: its vouches above it go, C's and B's for C stay
         (await store.retireLineages(B, "inc-1", A, seq(1))).unwrap();
         const ofB = async (n: number) =>
-          (await store.vouchesOf(A, seq(n))).unwrap().filter((v) => v.holder === B).length;
+          (await store.vouches(A, seq(n))).unwrap().filter((v) => v.holder === B).length;
         equal([await ofB(1), await ofB(2), await ofB(3)], [1, 0, 0], "B's vouches for A");
-        equal((await store.vouchesOf(A, seq(3))).unwrap().length, 1, "C's vouch stands");
+        equal((await store.vouches(A, seq(3))).unwrap().length, 1, "C's vouch stands");
 
         // holding none of A's writes, B vouches for none of them
         (await store.retireLineages(B, "inc-1", A, undefined)).unwrap();

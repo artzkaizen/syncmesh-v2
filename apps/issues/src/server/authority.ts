@@ -1,5 +1,5 @@
-import { createServer, postgres, sqlite } from "@syncmesh/orpc";
 import { postgresDriver } from "@syncmesh/postgres";
+import { createServer, postgres, sqlite } from "@syncmesh/procedures";
 import { relayTransport, webSocketDial } from "@syncmesh/relay";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";

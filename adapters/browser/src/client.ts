@@ -2,12 +2,12 @@ import type { Handle, Mesh, MeshSchema, OnOptions } from "@syncmesh/client";
 import type { LiveSource } from "@syncmesh/drizzle";
 import type { FoldBatch, Principal, ValidatorSchema } from "@syncmesh/engine";
 import type { InvalidPartitionKey, PeerId } from "@syncmesh/kernel";
-import type { Api, Router } from "@syncmesh/orpc";
+import type { Api, Router } from "@syncmesh/procedures";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { SqlRow, SqlValue } from "@syncmesh/storage";
 
 import { parsePartitionKey } from "@syncmesh/kernel";
-import { meshApi } from "@syncmesh/orpc/internal";
+import { meshApi } from "@syncmesh/procedures/internal";
 import { Result } from "@syncmesh/result";
 
 import type { RemoteDevice } from "./device.js";
@@ -41,7 +41,7 @@ import { openWire } from "./wire.js";
  * because a radio held from tab three is held for the device — which is a sentence a caller should
  * have to read.
  *
- * It satisfies `@syncmesh/orpc`'s `ApiMesh` structurally, so `meshApi(mesh, router)` builds the
+ * It satisfies `@syncmesh/procedures`'s `ApiMesh` structurally, so `meshApi(mesh, router)` builds the
  * same api here that it builds on the leader — one implementation of the app's surface, not two.
  * No scope is bound at construction, here or there: a call carries the replica it is about in its
  * own input (book ch. 3), which is what lets one api answer for every workspace a window opens.
@@ -81,7 +81,7 @@ export interface FollowerMesh extends Pick<
   readonly routes: RemoteDevice["routes"];
   /** The device's first reading has landed; what `$ready` waits on beside {@link selfId}. */
   readonly heard: () => Promise<void>;
-  /** This origin's peer id; the one fact a window must await before it can build a `syncOf`. */
+  /** This origin's peer id; the one fact a window must await before it can build a `rowSyncState`. */
   readonly selfId: () => Promise<PeerId>;
   /**
    * Whether the origin holds a tombstone for that row — what separates *deleted* from *never
@@ -223,7 +223,7 @@ function followerMesh(options: ConnectOptions<Router>): FollowerMesh {
     /**
      * This origin's peer id, awaited once.
      *
-     * A window needs it before it can build a query that selects `syncOf`, because the column is
+     * A window needs it before it can build a query that selects `rowSyncState`, because the column is
      * SQL correlated on *this device's* author id and the SQL is built here. Asynchronous because
      * a port is, and asked exactly once because a device's name does not change while it runs.
      */
@@ -294,7 +294,7 @@ export type FollowerClient<R extends Router> = Api<R> & {
   /** The device's own feeds, where the host was handed an inspector. */
   readonly $inspect: FollowerMesh["inspect"];
   readonly $flush: FollowerMesh["flush"];
-  /** Resolves when this window knows who the origin is — a query selecting `syncOf` needs it. */
+  /** Resolves when this window knows who the origin is — a query selecting `rowSyncState` needs it. */
   readonly $ready: Promise<void>;
   readonly $close: FollowerMesh["stop"];
 };

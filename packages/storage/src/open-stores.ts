@@ -1,9 +1,9 @@
-import type { DocStore, EventStore, StateStore } from "@syncmesh/engine";
+import type { DocStore, EventStore, Log, StateStore } from "@syncmesh/engine";
 import type { PartitionKey } from "@syncmesh/kernel";
 import type { Table } from "@syncmesh/schema";
 
 import { sha256 } from "@noble/hashes/sha2.js";
-import { StoreFailure } from "@syncmesh/engine";
+import { StoreFailure, createLogger } from "@syncmesh/engine";
 import { Result } from "@syncmesh/result";
 import { bytesToHex } from "@syncmesh/wire";
 
@@ -47,7 +47,7 @@ export interface Stores extends ScopedStores {
    * option takes.
    */
   readonly atomic: <T>(fn: (scoped: ScopedStores) => Promise<T>) => Promise<T>;
-  /** Where each row's own write got to, for `syncOf` (book ch. 10); absent with no tables. */
+  /** Where each row's own write got to, for `rowSyncState` (book ch. 10); absent with no tables. */
   readonly rowSync?: RowSync;
   /**
    * Records that this session over the log ended cleanly, without closing the connection: what a
@@ -73,6 +73,11 @@ export interface Stores extends ScopedStores {
 }
 
 export interface OpenStoresOptions extends ProjectionOptions {
+  /**
+   * Where opening and marking these stores report (D51): a write journal replayed after a crash,
+   * a session mark that did not land. Absent, `consoleLog`.
+   */
+  readonly log?: Log;
   /**
    * The synced tables to hold as real SQL tables in the same database (D20), written by every
    * fold, with change capture installed. Created on open where they do not exist; on Postgres
@@ -166,6 +171,7 @@ export function openStores(
   connection: SqlDriver,
   options: OpenStoresOptions = {},
 ): Promise<Result<Stores, StoreFailure>> {
+  const log = createLogger(options.log);
   return Result.gen(async function* () {
     // an inline driver was never going to attach anything — its runtime has no `ATTACH` — so the
     // guard would be refusing the one arrangement that is correct there (RFC-0022)
@@ -184,7 +190,13 @@ export function openStores(
     // and whose log entry did not is finished here, so no reader sees a cursor past the log
     // (RFC-0022)
     yield* Result.await(sqlEventStore(connection));
-    yield* Result.await(recoverJournal(connection));
+    const replayed = yield* Result.await(recoverJournal(connection));
+    if (replayed > 0)
+      log.warn(
+        "storage.notice",
+        `the last write committed its rows but not its log entry before the process stopped; replayed ${String(replayed)} statements into the log`,
+        { fields: { statements: replayed } },
+      );
     const driver = journalingDriver(connection, yield* Result.await(journalPosition(connection)));
     const events = yield* Result.await(sqlEventStore(driver));
     // once, and only after a session that never reached `close`: a torn page a read cannot see
@@ -224,7 +236,7 @@ export function openStores(
       const marked = await closeSession(driver);
       if (marked.isErr()) {
         clean = false;
-        console.warn(`[syncmesh] ${marked.error.message}`);
+        log.warn("storage.notice", marked.error.message, { cause: marked.error });
       }
     };
     // the unsafe direction: a session left marked clean skips the check after a crash, so a
@@ -234,7 +246,7 @@ export function openStores(
       const marked = await reopenSession(driver);
       if (marked.isErr()) {
         clean = true;
-        console.warn(`[syncmesh] ${marked.error.message}`);
+        log.warn("storage.notice", marked.error.message, { cause: marked.error });
       }
     };
     const openBeforeWrite = (): Promise<void> => {
@@ -322,13 +334,13 @@ export interface ScopedStoresOptions extends OpenStoresOptions {
    * Opens the connection one scope's data lives on, given the scope and the name it takes. Called
    * once per scope: the caller decides where a database is, because only it knows the platform.
    */
-  readonly driverFor: (scope: StoreScope, name: string) => SqlDriver | Promise<SqlDriver>;
+  readonly openDriver: (scope: StoreScope, name: string) => SqlDriver | Promise<SqlDriver>;
 }
 
 /** One engine's worth of storage per scope, opened on demand and closed one at a time. */
 export interface ScopedStoreSet {
   /** This scope's stores, opened once and shared; two callers racing get the same one. */
-  readonly storeFor: (scope: StoreScope) => Promise<Result<Stores, StoreFailure>>;
+  readonly open: (scope: StoreScope) => Promise<Result<Stores, StoreFailure>>;
   /** The scopes this set currently holds open, in the order they were opened. */
   readonly opened: () => readonly StoreScope[];
   /**
@@ -346,16 +358,16 @@ export interface ScopedStoreSet {
  * one log and could only *filter*, which meant a filter bug was a tenancy bug.
  */
 export function scopedStores(options: ScopedStoresOptions): ScopedStoreSet {
-  const { driverFor, ...storeOptions } = options;
+  const { openDriver, ...storeOptions } = options;
   const held = new Map<StoreScope, Promise<Result<Stores, StoreFailure>>>();
 
   const open = async (scope: StoreScope): Promise<Result<Stores, StoreFailure>> => {
-    const driver = await driverFor(scope, storeName(scope));
+    const driver = await openDriver(scope, storeName(scope));
     return openStores(driver, storeOptions);
   };
 
   return {
-    storeFor: (scope) => {
+    open: (scope) => {
       const current = held.get(scope);
       if (current !== undefined) return current;
       // a failed open is not remembered: the next call gets a fresh attempt rather than a

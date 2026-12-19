@@ -288,21 +288,22 @@ impl std::error::Error for ValidationError {}
 
 /// Who may write: the grants a device holds for other peers, looked up by author.
 pub trait GrantSource {
-    /// The author's live grant at `now_ms`, or `None` — expired reads as absent.
-    fn grant_for(&self, peer: &PeerId, now_ms: i64) -> Option<Grant>;
+    /// The newest grant held for the author, ended or not. Whether it was still good is read
+    /// against the stamp each event carries, never against the moment the validator runs.
+    fn latest(&self, peer: &PeerId) -> Option<Grant>;
 }
 
 impl GrantSource for GrantRegistry {
-    fn grant_for(&self, peer: &PeerId, now_ms: i64) -> Option<Grant> {
-        GrantRegistry::grant_for(self, peer, now_ms).cloned()
+    fn latest(&self, peer: &PeerId) -> Option<Grant> {
+        GrantRegistry::latest(self, peer).cloned()
     }
 }
 
 /// A registry the mesh shares with its link, which registers grants as they arrive.
 impl GrantSource for Arc<Mutex<GrantRegistry>> {
-    fn grant_for(&self, peer: &PeerId, now_ms: i64) -> Option<Grant> {
+    fn latest(&self, peer: &PeerId) -> Option<Grant> {
         let registry = self.lock().unwrap_or_else(PoisonError::into_inner);
-        GrantRegistry::grant_for(&registry, peer, now_ms).cloned()
+        GrantRegistry::latest(&registry, peer).cloned()
     }
 }
 
@@ -528,19 +529,20 @@ impl Validator {
             .is_some_and(|t| t.partition == "local")
     }
 
-    /// Who `peer` writes as in `partition`, as the ladder would resolve it: its live grant where
-    /// this validator reads grants, else the instance's `_links` row in an accounts mesh, else
-    /// nobody. What [`Validator::can`] is asked for on this device's behalf.
+    /// Who `peer` writes as in `partition`, as the ladder would resolve it: the newest grant held
+    /// where this validator reads grants, ended or not, since an ended grant does not stop a
+    /// device writing; else the instance's `_links` row in an accounts mesh; else nobody. What
+    /// [`Validator::can`] is asked for on this device's behalf. `_now_ms` is no longer read.
     pub fn principal(
         &self,
         peer: &PeerId,
         partition: Option<&PartitionKey>,
         before: &dyn StateLookup,
-        now_ms: i64,
+        _now_ms: i64,
     ) -> Option<Principal> {
         let author = match &self.grants {
             Some(grants) => grants
-                .grant_for(peer, now_ms)
+                .latest(peer)
                 .filter(|g| &g.device == peer)
                 .map(Author::from),
             None if self.accounts => {
@@ -606,6 +608,7 @@ impl Validator {
     ) -> Result<(), ValidationError> {
         check_clock(event, clock)?;
         let author = self.check_author(event, before, clock.map(|c| c.now_ms))?;
+        let corrected = self.corrected_rows(event);
         for (index, change) in event.changes.iter().enumerate() {
             let table = change.table();
             if let Some(columns) = self.reserved_table(table) {
@@ -625,11 +628,40 @@ impl Validator {
             if self.check_cells(table, entry, change, event, index, before)? == Cells::Settled {
                 continue;
             }
+            // the authority's overwrite of a row it is correcting is not a member's write
+            if corrected.contains(&(table, change.key())) {
+                continue;
+            }
             let synced = synced_rules(table, event.partition, before);
             let rules = synced.as_ref().or(entry.allow.as_ref());
             self.check_policy(table, entry, rules, change, author.as_ref(), before)?;
         }
         Ok(())
+    }
+
+    /// The rows an event overwrites as the authority's correction: one for each `_corrections`
+    /// row it carries, by the table and key that row names. Empty unless the authority wrote the
+    /// event. Such an overwrite is judged by who wrote it, never by the table's own rules, which
+    /// are about what a member may do.
+    fn corrected_rows<'e>(&self, event: &Probe<'e>) -> Vec<(&'e str, &'e str)> {
+        if self.authority.as_ref() != Some(event.peer_id) {
+            return Vec::new();
+        }
+        event
+            .changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::Insert { table, row, .. } if table.as_str() == CORRECTIONS => {
+                    match (row.get("table"), row.get("key")) {
+                        (Some(CellValue::Text(table)), Some(CellValue::Text(key))) => {
+                            Some((table.as_str(), key.as_str()))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// The reserved table's columns, when the change names one this mesh installs.
@@ -655,9 +687,7 @@ impl Validator {
             });
         };
         let peer = event.peer_id;
-        // a registry with no clock to judge expiry against is no registry: `i64::MIN` reads
-        // every grant as live, the TypeScript's grantFor with the clock left out
-        let Some(grant) = grants.grant_for(peer, now_ms.unwrap_or(i64::MIN)) else {
+        let Some(grant) = grants.latest(peer) else {
             return Err(ValidationError::NoGrant { peer: peer.clone() });
         };
         if &grant.device != peer {
@@ -667,11 +697,10 @@ impl Validator {
             });
         }
         check_revoked(event, &grant, before)?;
-        // the authority is exempt from the window it publishes, never from a revocation
-        if self.authority.as_ref() == Some(peer) {
-            return Ok(Some(grant.into()));
-        }
-        check_stale(event, &grant, before, now_ms)?;
+        // the authority is exempt from the window it publishes, never from a revocation, and
+        // an ended grant binds it as it binds everyone
+        let exempt = self.authority.as_ref() == Some(peer);
+        check_stale(event, &grant, before, now_ms, exempt)?;
         Ok(Some(grant.into()))
     }
 
@@ -907,14 +936,27 @@ impl Validator {
             row: row.as_ref(),
             patch: patch.as_ref(),
         };
-        if evaluate(rules.resolve(op), &ctx) {
-            Ok(())
+        // An insert onto a row that already has its key is a second insert of a row somebody
+        // holds: it must pass as the update it is as well as the insert it says it is. A row with
+        // no key yet is what an edit left when it arrived before its insert.
+        let inserted = row.as_ref().is_some_and(|held| {
+            entry
+                .columns
+                .iter()
+                .any(|(name, column)| column.primary_key && held.contains_key(name))
+        });
+        let judged: &[&str] = if op == "insert" && inserted {
+            &["insert", "update"]
         } else {
-            Err(ValidationError::PolicyDenied {
+            &[op]
+        };
+        match judged.iter().find(|as_op| !evaluate(rules.resolve(as_op), &ctx)) {
+            None => Ok(()),
+            Some(refused) => Err(ValidationError::PolicyDenied {
                 table: table.to_owned(),
                 key: change.key().to_owned(),
-                op: op.to_owned(),
-            })
+                op: (*refused).to_owned(),
+            }),
         }
     }
 }
@@ -1007,22 +1049,31 @@ fn check_revoked(
     })
 }
 
-/// Whether the instance still trusted a grant this old when the event was written: its `_policy`
-/// row's `grace`, against the event's own stamp. No clock, no check.
+/// Whether the grant was still good when the event was written: not ended, and not inside the
+/// grace window the instance's `_policy` row sets, both against the event's own stamp. With no
+/// clock no grace window applies. A probe carries no stamp: with no grace window it is not judged
+/// here at all, because a write this device is about to make is never refused for an ended grant.
 fn check_stale(
     event: &Probe<'_>,
     grant: &Grant,
     before: &dyn StateLookup,
     now_ms: Option<i64>,
+    exempt: bool,
 ) -> Result<(), ValidationError> {
-    let Some(now_ms) = now_ms else { return Ok(()) };
-    let grace = policy_row(event.partition, before).and_then(|row| match row.get("grace") {
-        None | Some(CellValue::Null) => None,
-        other => Some(moment(other)),
-    });
-    let Some(grace) = grace else { return Ok(()) };
-    let at = event.hlc.map_or(now_ms, |hlc| hlc.ms) as f64;
-    if at + grace < grant.expires_at_ms as f64 {
+    let grace = if now_ms.is_none() || exempt {
+        None
+    } else {
+        policy_row(event.partition, before).and_then(|row| match row.get("grace") {
+            None | Some(CellValue::Null) => None,
+            other => Some(moment(other)),
+        })
+    };
+    let at = match (event.hlc, grace, now_ms) {
+        (Some(hlc), _, _) => hlc.ms,
+        (None, Some(_), Some(now_ms)) => now_ms,
+        (None, _, _) => return Ok(()),
+    } as f64;
+    if at + grace.unwrap_or(0.0) < grant.expires_at_ms as f64 {
         return Ok(());
     }
     Err(ValidationError::GrantStale {

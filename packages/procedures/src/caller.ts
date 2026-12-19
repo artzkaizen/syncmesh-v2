@@ -1,0 +1,40 @@
+import type { Principal } from "@syncmesh/engine";
+import type { JsonValue } from "@syncmesh/kernel";
+
+/**
+ * Who is calling, as the host's own sign-in established it: what a grant would say about the
+ * session. A caller reaches the server with a session, never a device key, so the host vouches
+ * for the role the way an issuer vouches in a grant.
+ *
+ * @example
+ * await server.call("notes.list", { orgId }, {
+ *   caller: { account: session.userId, role: "member", partitions: [`org:${orgId}`] },
+ * });
+ */
+export interface Caller {
+  readonly account: string;
+  /** Holds only inside {@link Caller.partitions}; absent, the caller has no role anywhere. */
+  readonly role?: string;
+  /** Facts the host vouches for, read by `claimHas`-style rules. */
+  readonly claims?: Readonly<Record<string, JsonValue>>;
+  /** The instances the role holds in — `"org:acme"`. A call about any other is made with no role. */
+  readonly partitions?: readonly string[];
+}
+
+/** No account and no role: what a call is judged as when the host named no caller. */
+const NOBODY = { account: "", claims: {} } satisfies Principal;
+
+/**
+ * The principal the schema's rules are judged for when `caller` asks about `scope`: its role
+ * inside the partitions it was given, no role outside them, and nobody when there is no caller.
+ */
+export const callerPrincipal = (
+  caller: Caller | undefined,
+  scope: string | undefined,
+): Principal => {
+  if (caller === undefined) return NOBODY;
+  const known = { account: caller.account, claims: caller.claims ?? {} };
+  const holds =
+    caller.role !== undefined && scope !== undefined && caller.partitions?.includes(scope) === true;
+  return holds ? { ...known, role: caller.role } : known;
+};

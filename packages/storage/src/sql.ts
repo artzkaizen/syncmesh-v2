@@ -2,7 +2,7 @@ import type { Coverage, EventHeader } from "@syncmesh/engine";
 import type { Hlc, PartitionKey, PeerId, SeqNum } from "@syncmesh/kernel";
 
 import { StateCorrupt, StoreFailure } from "@syncmesh/engine";
-import { eventId, hlcOf, parsePartitionKey, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
+import { eventId, createHlc, parsePartitionKey, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
 import type { SqlRow, SqlValue, SqlDriver } from "./driver.js";
@@ -175,5 +175,5 @@ export const hlcRow = (row: SqlRow | undefined): Result<Hlc | undefined, StoreFa
   const b = Number(logical);
   if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a < 0 || b < 0)
     return Result.err(new StoreFailure({ message: "stored stamp is not a pair of integers" }));
-  return Result.ok(hlcOf(a, b));
+  return Result.ok(createHlc(a, b));
 };

@@ -1,5 +1,5 @@
 import { nodeLan } from "@syncmesh/lan-node";
-import { createClient, sqlite } from "@syncmesh/orpc";
+import { createClient, sqlite } from "@syncmesh/procedures";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { lan } from "@syncmesh/transports";
 import { createIdentity } from "@syncmesh/wire";

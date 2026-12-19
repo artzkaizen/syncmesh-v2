@@ -15,7 +15,7 @@ import { Devtools } from "../../app/devtools.js";
 import { inspectorControls } from "../../app/inspector.js";
 import { List } from "../../app/list.js";
 // `View` is the schema and the type it infers, the way `domain.ts` names its enums
-import { IMPLIED, View, filtersOf, viewOf } from "../../app/search.js";
+import { IMPLIED, View, viewFilters, filteredView } from "../../app/search.js";
 import { Sidebar } from "../../app/sidebar.js";
 import { COLOR, FONT, TEXT } from "../../app/ui.js";
 import { PER_STATUS, useIssues } from "../../app/use-issues.js";
@@ -72,11 +72,11 @@ function Shell() {
    */
   const { id } = useParams({ strict: false });
 
-  const filters = filtersOf(search);
+  const filters = viewFilters(search);
   /**
    * One read, two views of it. The list groups and sorts it; the panel in the outlet is judged
    * against it, so "that issue is not on this device" cannot be said about a row this screen is
-   * drawing one pane to the left — `app/view.ts`'s `panelFor` has the measurement.
+   * drawing one pane to the left — `app/view.ts`'s `issuePanel` has the measurement.
    */
   /**
    * How many rows of **each** status the board is holding, and the button that widens it.
@@ -96,7 +96,7 @@ function Shell() {
   const answer = useIssues(filters, perStatus);
   /** A filter change is a navigation. The sort travels with it, because it is not in the patch. */
   const show = (next: Filters) =>
-    void navigate({ search: (previous: View) => ({ ...previous, ...viewOf(next) }) });
+    void navigate({ search: (previous: View) => ({ ...previous, ...filteredView(next) }) });
   const sortBy = (sort: Sort) =>
     void navigate({ search: (previous: View) => ({ ...previous, sort }) });
   const openIssue = (id: string) => void navigate({ to: "/issues/$id", params: { id } });

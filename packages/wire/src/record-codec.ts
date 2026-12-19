@@ -1,6 +1,6 @@
 import type { Cell, ColumnName, PeerId, RowRecord, Stamp } from "@syncmesh/kernel";
 
-import { codePointOrder, hlcOf, parsePartitionKey, parsePeerId } from "@syncmesh/kernel";
+import { codePointOrder, createHlc, parsePartitionKey, parsePeerId } from "@syncmesh/kernel";
 import { Result, TaggedError } from "@syncmesh/result";
 
 import type { CborValue } from "./cbor.js";
@@ -142,5 +142,5 @@ function stampFromCbor(value: CborValue | undefined): Result<Stamp, MalformedRec
   if (!isSafeNonNegative(ms) || !isSafeNonNegative(logical))
     return malformed("stamp clock is not a pair of integers");
   if (!(peer instanceof Uint8Array)) return malformed("stamp peer is not bytes");
-  return internPeer(peer).map((peerId) => ({ hlc: hlcOf(ms, logical), peer: peerId }));
+  return internPeer(peer).map((peerId) => ({ hlc: createHlc(ms, logical), peer: peerId }));
 }

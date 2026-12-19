@@ -23,7 +23,7 @@ import {
   gatedRoom,
   openRoom,
   peer,
-  mintFor,
+  createRelayGrant,
   scriptedRoom,
   seed,
   tick,
@@ -116,7 +116,7 @@ describe("custody over a relay (D32, U17)", () => {
     expect(await until(() => heard.length > 0)).toBe(true);
     expect(kept).toHaveLength(0);
 
-    holder.grants.register(mintFor(author.identity, "acct_a")).unwrap();
+    holder.grants.register(createRelayGrant(author.identity, "acct_a")).unwrap();
     (await holder.engine.retryQuarantined()).unwrap();
     expect(await until(() => kept.length > 0)).toBe(true);
     expect(kept[0]?.holder).toBe(holder.identity.peerId);

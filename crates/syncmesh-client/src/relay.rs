@@ -14,10 +14,7 @@
 //! then names the key the hello proved (or signs the challenge), carries our contiguous cursors,
 //! and the room pages back what we lack.
 //!
-//! Where this deliberately differs from the TypeScript: nothing but our hello leaves before the
-//! room has spoken. The TypeScript would send a presence or a grant asked for before the room's
-//! first frame in the clear, and a v3 room refuses the socket for it; here that frame is reported
-//! `Dropped` and the join that follows the handshake re-sends every grant anyway.
+//! A sealed room requires a completed handshake before application frames travel.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -35,9 +32,10 @@ use syncmesh_core::identity::Identity;
 use syncmesh_core::join_proof::prove_join;
 use syncmesh_core::rejoin::below_relay_floor;
 use syncmesh_core::relay_frames::{
-    HANDSHAKE_VERSION, PageScope, RELAY_PROTOCOL_VERSIONS, RelayFrame, decode_relay_frame,
-    join_core, join_frame,
+    PageScope, RELAY_PROTOCOL_VERSIONS, RelayFrame, SEALED_EVENT_VERSION, decode_relay_frame,
+    join_core, join_frame, speaks_handshake,
 };
+use syncmesh_core::sealing::EventKeys;
 
 use crate::blobs::{PutRefusal, put_answer};
 use crate::engine::{Engine, FoldBatch};
@@ -283,6 +281,7 @@ struct Live {
 pub struct RelayLink {
     identity: Identity,
     options: RelayOptions,
+    event_keys: EventKeys,
     live: Option<Live>,
     stopped: bool,
     fatal: bool,
@@ -315,11 +314,16 @@ impl std::fmt::Debug for RelayLink {
 }
 
 impl RelayLink {
-    pub fn new(identity: Identity, options: RelayOptions) -> RelayLink {
+    pub fn new(identity: Identity, mut options: RelayOptions) -> RelayLink {
+        // A v4 offer must never fall back to a room that cannot preserve sealed content.
+        if options.versions.contains(&SEALED_EVENT_VERSION) {
+            options.versions = vec![SEALED_EVENT_VERSION];
+        }
         RelayLink {
             backoff_ms: options.reconnect_ms,
             identity,
             options,
+            event_keys: EventKeys::default(),
             live: None,
             stopped: false,
             fatal: false,
@@ -332,6 +336,29 @@ impl RelayLink {
             grant_wires: Vec::new(),
             grants: None,
         }
+    }
+
+    /// Use a dedicated v4 room. Load the recipient's verified epoch history before connecting.
+    pub fn with_event_keys(mut self, keys: EventKeys) -> Self {
+        self.options.versions = vec![SEALED_EVENT_VERSION];
+        self.event_keys = keys;
+        self
+    }
+
+    fn outgoing(&self, entry: &StoredEvent) -> Option<Vec<u8>> {
+        if entry.local {
+            return None;
+        }
+        if !self.options.versions.contains(&SEALED_EVENT_VERSION) {
+            return entry.envelope();
+        }
+        if entry.event.peer_id == *self.identity.peer_id() {
+            return self
+                .event_keys
+                .seal(&entry.event, &self.identity, &crate::random::nonce());
+        }
+        let wire = entry.envelope()?;
+        decode_and_verify(&wire).ok()?.event.sealed.then_some(wire)
     }
 
     /// Registers every grant that arrives into `registry` before the events beside it fold, as
@@ -477,6 +504,19 @@ impl RelayLink {
         Vec::new()
     }
 
+    /// A signed-in peer may receive a terminal room denial. Authority outages still redial.
+    pub fn on_closed_with_reason(&mut self, now_ms: i64, reason: &str) -> Vec<Action> {
+        if reason != "Workspace access ended" {
+            return self.on_closed(now_ms);
+        }
+        self.fatal = true;
+        let mut actions = self.on_closed(now_ms);
+        actions.push(Action::Refused {
+            reason: reason.to_owned(),
+        });
+        actions
+    }
+
     /// The socket closed, for whatever reason. Unless stopped, refused or holding off below a
     /// relay's floor, a redial follows on the current backoff, which doubles; a hello resets it.
     pub fn on_closed(&mut self, _now_ms: i64) -> Vec<Action> {
@@ -584,7 +624,7 @@ impl RelayLink {
         }
         let plain: Vec<u8> = match live.link.as_mut() {
             None if is_hello(raw) => {
-                if !self.options.versions.contains(&HANDSHAKE_VERSION) {
+                if !speaks_handshake(&self.options.versions) {
                     self.refused(REFUSED, &mut out);
                     return out;
                 }
@@ -611,6 +651,10 @@ impl RelayLink {
                 // our hello answers the room's, in the clear; it is the last thing that travels so
                 out.push(Action::Send(hello));
                 self.join(engine, &mut out);
+                return out;
+            }
+            None if self.options.versions.contains(&SEALED_EVENT_VERSION) => {
+                self.refused(REFUSED, &mut out);
                 return out;
             }
             None => raw.to_vec(),
@@ -705,6 +749,10 @@ impl RelayLink {
                 // an overflow re-joins and abandons the rest of this page's events; the last-page
                 // handling still runs, exactly as the TypeScript's synchronous half of it does
                 self.fold(engine, &events, repaging, out);
+                // Never acknowledge scoped coverage for a page we could not open.
+                if self.fatal {
+                    return;
+                }
                 if !more {
                     let passed_over = events.is_empty() && grants_empty;
                     if let Some(scoped) = scoped {
@@ -857,6 +905,20 @@ impl RelayLink {
                     continue;
                 }
             };
+            let mut verified = verified;
+            if self.options.versions.contains(&SEALED_EVENT_VERSION) {
+                if !verified.event.sealed {
+                    self.refused("clear event in a sealed room", out);
+                    return false;
+                }
+                match self.event_keys.open(&verified.event, &verified.core) {
+                    Ok(event) => verified.event = event,
+                    Err(e) => {
+                        self.refused(&e.to_string(), out);
+                        return false;
+                    }
+                }
+            }
             let entry = StoredEvent::from_verified(verified);
             if direct {
                 straight.push(entry);
@@ -1001,7 +1063,7 @@ impl RelayLink {
         };
         let mut sent = theirs;
         for entry in entries {
-            let Some(wire) = entry.envelope() else {
+            let Some(wire) = self.outgoing(&entry) else {
                 continue;
             };
             self.send_safe(event_frame(&wire), out);
@@ -1153,7 +1215,7 @@ impl RelayLink {
         if !self.caught_up() {
             return out;
         }
-        if let Some(wire) = entry.envelope() {
+        if let Some(wire) = self.outgoing(entry) {
             self.send_safe(event_frame(&wire), &mut out);
         }
         out

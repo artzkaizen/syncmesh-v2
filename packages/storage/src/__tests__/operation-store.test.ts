@@ -41,8 +41,8 @@ describe("operationStore", () => {
     (await store.acknowledge(B, A, seq(2), 10)).unwrap();
     (await store.acknowledge(B, A, seq(2), 99)).unwrap(); // replay: same receipts, same rows
 
-    expect((await store.receiptsOf(A, seq(1))).unwrap()).toEqual([{ holder: B, atMs: 10 }]);
-    expect((await store.receiptsOf(A, seq(2))).unwrap()).toEqual([{ holder: B, atMs: 10 }]);
+    expect((await store.receipts(A, seq(1))).unwrap()).toEqual([{ holder: B, atMs: 10 }]);
+    expect((await store.receipts(A, seq(2))).unwrap()).toEqual([{ holder: B, atMs: 10 }]);
     expect((await store.unsettled()).unwrap().map((op) => op.id)).toEqual(["op-3"]);
   });
 
@@ -65,7 +65,7 @@ describe("operationStore", () => {
 
     (await store.vouch(B, A, seq(1), "inc-1", 10)).unwrap();
 
-    expect((await store.vouchesOf(A, seq(1))).unwrap()).toEqual([
+    expect((await store.vouches(A, seq(1))).unwrap()).toEqual([
       { holder: B, incarnation: "inc-1", atMs: 10 },
     ]);
     // only through seq 1: the signature covers what it says it covers
@@ -83,11 +83,11 @@ describe("operationStore", () => {
     (await store.vouch(B, A, seq(1), "inc-2", 20)).unwrap();
 
     expect((await store.soleCustody()).unwrap().map((op) => op.id)).toEqual(["op-2"]);
-    expect((await store.vouchesOf(A, seq(1))).unwrap()).toEqual([
+    expect((await store.vouches(A, seq(1))).unwrap()).toEqual([
       { holder: B, incarnation: "inc-2", atMs: 20 },
     ]);
     // and the vouch it made with the store that is gone is gone with it
-    expect((await store.vouchesOf(A, seq(2))).unwrap()).toEqual([]);
+    expect((await store.vouches(A, seq(2))).unwrap()).toEqual([]);
   });
 
   test("a holder that proves a new lineage stops counting for the old one before it signs again", async () => {
@@ -98,13 +98,13 @@ describe("operationStore", () => {
 
     // B said hello from inc-2: what it signed out of inc-1 is gone, and nobody else's vouch is
     (await store.retireLineages(B, "inc-2", A, seq(1))).unwrap();
-    expect((await store.vouchesOf(A, seq(1))).unwrap()).toEqual([
+    expect((await store.vouches(A, seq(1))).unwrap()).toEqual([
       { holder: C, incarnation: "inc-9", atMs: 10 },
     ]);
     // the lineage it is in now keeps what it signed
     (await store.vouch(B, A, seq(1), "inc-2", 20)).unwrap();
     (await store.retireLineages(B, "inc-2", A, seq(1))).unwrap();
-    expect((await store.vouchesOf(A, seq(1))).unwrap().map((v) => v.holder)).toEqual([C, B]);
+    expect((await store.vouches(A, seq(1))).unwrap().map((v) => v.holder)).toEqual([C, B]);
   });
 
   test("a holder that proves a shorter run under the same lineage stops counting above it", async () => {
@@ -146,7 +146,7 @@ describe("operationStore", () => {
     // the receipt for 3 arrives again, over a second link or from another room instance
     (await store.vouch(B, A, seq(3), "inc-1", 10)).unwrap();
     expect((await store.soleCustody()).unwrap().map((op) => op.id)).toEqual(["op-2", "op-3"]);
-    expect((await store.vouchesOf(A, seq(1))).unwrap()).toEqual([
+    expect((await store.vouches(A, seq(1))).unwrap()).toEqual([
       { holder: B, incarnation: "inc-1", atMs: 20 },
     ]);
   });
@@ -159,7 +159,7 @@ describe("operationStore", () => {
 
     // B lost its store and rebuilt under inc-2 with a clock behind the old one's last receipt
     (await store.vouch(B, A, seq(1), "inc-2", 20)).unwrap();
-    expect((await store.vouchesOf(A, seq(3))).unwrap()).toEqual([]);
+    expect((await store.vouches(A, seq(3))).unwrap()).toEqual([]);
     expect((await store.soleCustody()).unwrap().map((op) => op.id)).toEqual([
       "op-1",
       "op-2",
@@ -180,7 +180,7 @@ describe("operationStore", () => {
     // a receipt B's lost store signed reaches us after the rebuilt one's: two clocks give no
     // order, so neither claim counts, and the late one is not written
     (await store.vouch(B, A, seq(3), "inc-1", 10)).unwrap();
-    expect((await store.vouchesOf(A, seq(3))).unwrap()).toEqual([]);
+    expect((await store.vouches(A, seq(3))).unwrap()).toEqual([]);
     expect((await store.soleCustody()).unwrap().map((op) => op.id)).toEqual([
       "op-1",
       "op-2",
@@ -188,7 +188,7 @@ describe("operationStore", () => {
     ]);
 
     (await store.vouch(B, A, seq(3), "inc-2", 30)).unwrap();
-    expect((await store.vouchesOf(A, seq(3))).unwrap()).toEqual([
+    expect((await store.vouches(A, seq(3))).unwrap()).toEqual([
       { holder: B, incarnation: "inc-2", atMs: 30 },
     ]);
   });
@@ -214,7 +214,7 @@ describe("operationStore", () => {
     expect((await store.vouch(B, A, seq(1), "inc-2", 20)).isErr()).toBe(true);
     failing = false;
     expect((await store.soleCustody()).unwrap()).toEqual([]);
-    expect((await store.vouchesOf(A, seq(3))).unwrap()).toEqual([
+    expect((await store.vouches(A, seq(3))).unwrap()).toEqual([
       { holder: B, incarnation: "inc-1", atMs: 10 },
     ]);
   });

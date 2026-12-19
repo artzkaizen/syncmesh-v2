@@ -119,6 +119,8 @@ export interface TransportContext {
    * what a relay does for a partition it holds no key for.
    */
   readonly crypto?: EventCrypto;
+  /** A schema with sealed partitions requires a relay that excludes legacy readers. */
+  readonly requiresSealedEvents?: boolean;
   /** What each peer may be sent (D40); absent, every link carries everything — an ungranted mesh. */
   readonly readGate?: ReadGate;
   /**

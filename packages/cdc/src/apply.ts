@@ -104,7 +104,7 @@ export async function writeWatermark(
 
 /** What the plan needs to read out of the engine: where a row lives, and which rows are live. */
 export const heldRows = (engine: Engine): HeldRows => ({
-  partitionOf: (table: TableName, key: RowKey): PartitionKey | undefined => {
+  partition: (table: TableName, key: RowKey): PartitionKey | undefined => {
     const record = getRecord(engine.state(), table, key);
     return record !== undefined && isVisible(record) ? record.partition : undefined;
   },

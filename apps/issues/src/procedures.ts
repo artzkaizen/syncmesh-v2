@@ -26,7 +26,7 @@ export const issues = {
   counts: reads.counts,
   assigned: reads.assigned,
   summary: reads.summary,
-  labelsOf: reads.labelsOf,
+  labels: reads.labels,
   labelTotals: reads.labelTotals,
 
   create: writes.create,

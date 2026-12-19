@@ -203,14 +203,14 @@ export const openPresence = (
   topics: PresenceDeps["topics"],
   store: {
     readonly now: PresenceDeps["now"];
-    readonly accountOf: (peer: PeerId) => string | undefined;
+    readonly peerAccount: (peer: PeerId) => string | undefined;
   },
   send: PresenceDeps["send"],
 ) =>
   createPresence({
     identity,
     topics,
-    store: createPresenceStore({ now: store.now, accountOf: store.accountOf }),
+    store: createPresenceStore({ now: store.now, peerAccount: store.peerAccount }),
     send,
     now: store.now,
   });

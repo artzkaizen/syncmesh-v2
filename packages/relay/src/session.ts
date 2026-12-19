@@ -6,7 +6,7 @@ import type { Grant } from "@syncmesh/wire";
 import { ownPositionWarning } from "@syncmesh/engine";
 import { Temporal } from "@syncmesh/temporal";
 import { createHoldback, cursorsFrame, eventFrame, grantFrame } from "@syncmesh/transport";
-import { decodeAndVerify, signEvent } from "@syncmesh/wire";
+import { decodeAndVerify, outgoingEvent } from "@syncmesh/wire";
 
 import type { RelayFrame } from "./frames.js";
 import type { SessionRefusals } from "./refused.js";
@@ -225,7 +225,7 @@ export function wireSession(
       const authors = new Set<PeerId>();
       const straight: StoredEvent[] = [];
       for (const wire of wires) {
-        const verified = decodeAndVerify(wire);
+        const verified = decodeAndVerify(wire, context.crypto);
         if (verified.isErr()) {
           // junk from a relay is dropped, never folded — and said, because a relay handing this
           // device unverifiable bytes is a fact about the room and not about this event. On a
@@ -363,7 +363,9 @@ export function wireSession(
 
   const offOutbound = engine.onOutbound((event) => {
     // pre-catch-up writes are already in the store; the push after the last page covers them
-    if (caughtUp) hooks.sendSafe(eventFrame(signEvent(event, identity).wire));
+    if (!caughtUp) return;
+    const wire = outgoingEvent(event, identity, context.crypto);
+    if (wire) hooks.sendSafe(eventFrame(wire));
   });
   const offRegistered = grants.onRegistered(passOn(hooks, identity.peerId));
   /**

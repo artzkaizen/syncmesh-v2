@@ -3,27 +3,31 @@ import type { SQL } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 
-import { ROW_SYNC_NOUN, operationOfSql, syncOfSql } from "@syncmesh/storage";
+import { relationId } from "@syncmesh/schema";
+import { ROW_SYNC_NOUN, rowOperationIdSql, rowSyncStateSql } from "@syncmesh/storage";
 import { getColumns, getTableName, sql } from "drizzle-orm";
+
+import { tableIdentity } from "./tree.js";
 
 /**
  * Where this row's own write got to, as a column the handler selects (book ch. 10).
  *
- * ```ts
- * db.select({ ...columns(products), sync: syncOf(products) }).from(products)
- * ```
- *
- * Not framework magic on the result — a column, exactly like `name`. A query whose handler never
- * selects it returns rows with no `.sync`, and the type says so; it also never re-runs when an
- * acknowledgement lands, which is the whole reason this is opt-in per query rather than a field
- * every row carries.
+ * In a query handler, `self` is the current device's peer ID, `db` is the scoped
+ * database and `products` is the application's Drizzle table. Selecting
+ * `sync: rowSyncState(self, products)` adds the delivery state to each result row.
  */
 export type SyncState = "local" | "delivered" | "remote";
 
-/** The table's own columns, for spreading beside a selected `syncOf`. */
+/** The table's own columns, for spreading beside a selected `rowSyncState`. */
 export const columns = <T extends PgTable | SQLiteTable>(table: T) => getColumns(table);
 
-export function syncOf(
+function replicated(table: PgTable | SQLiteTable) {
+  const name = tableIdentity(table);
+  const dot = name.indexOf(".");
+  return dot < 0 ? name : relationId(name.slice(0, dot), name.slice(dot + 1));
+}
+
+export function rowSyncState(
   self: PeerId,
   table: PgTable | SQLiteTable,
   dialect: "sqlite" | "postgres" = "sqlite",
@@ -31,16 +35,16 @@ export function syncOf(
   const name = getTableName(table);
   const primary = tablePrimaryKey(table);
   const correlated = sql.raw(
-    syncOfSql(self, name, `${quoteIdent(name)}.${quoteIdent(primary)}`, dialect),
+    rowSyncStateSql(self, replicated(table), `${quoteIdent(name)}.${quoteIdent(primary)}`, dialect),
   );
   // SAFETY: the CASE has three arms and every one of them is a SyncState; a row the table has no
   // sync entry for yields NULL, which is why the column is nullable rather than total
   return correlated as SQL<SyncState | null>;
 }
 
-/** The name the row-sync subquery correlates on; a query that selects `syncOf` names this table. */
+/** The name the row-sync subquery correlates on; a query that selects `rowSyncState` names this table. */
 /**
- * What a live query looks for to decide whether a query selected a `syncOf` column — the part of
+ * What a live query looks for to decide whether a query selected a `rowSyncState` column — the part of
  * the name both dialects share, because it is `syncmesh_row_sync` on a device and
  * `syncmesh.row_sync` on Postgres and this has to recognise either.
  */
@@ -50,16 +54,16 @@ export const ROW_SYNC_TABLE = ROW_SYNC_NOUN;
  * The row's pending operation id — the join key into `$operations` (book ch. 10), where the
  * receipts, the blockers and any correction's reason live.
  *
- * ```ts
- * db.select({ ...columns(products), op: operationOf(products, "sqlite") }).from(products)
- * ```
+ * Select `op: rowOperationId(products)` alongside the columns of the application's
+ * Drizzle table `products`. Pass a non-null `op` to the client's `$operations.get`
+ * to read the operation record.
  *
  * There is deliberately no `correctionOf` beside it. A correction's *why* matters to the author
  * of the displaced write and renders on their operation record; to a reader who never wrote the
  * old value, the corrected value is simply the value. Where the why must be public forever, it
  * is data — a column, or an audit row the correction also writes.
  */
-export function operationOf(
+export function rowOperationId(
   table: PgTable | SQLiteTable,
   dialect: "sqlite" | "postgres" = "sqlite",
 ): SQL<string | null> {
@@ -68,8 +72,8 @@ export function operationOf(
   // a schema on Postgres, an attached database on SQLite (RFC-0022)
   const ledger = "syncmesh.operations";
   const correlated = sql.raw(
-    operationOfSql(
-      name,
+    rowOperationIdSql(
+      replicated(table),
       `${quoteIdent(name)}.${quoteIdent(tablePrimaryKey(table))}`,
       ledger,
       dialect,

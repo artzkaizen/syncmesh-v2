@@ -8,7 +8,15 @@ import { Result } from "@syncmesh/result";
 import type { SqlDriver, SqlValue } from "./driver.js";
 
 import { driverDialect } from "./dialect.js";
-import { corrupt, count, decodeEntry, decodeHead, hexOr, idOf, params } from "./doc-rows.js";
+import {
+  corrupt,
+  count,
+  decodeEntry,
+  decodeHead,
+  hexOr,
+  parseOptionalId,
+  params,
+} from "./doc-rows.js";
 import { attempt, inTransaction } from "./sql.js";
 
 export interface SqlDocStoreOptions {
@@ -35,7 +43,7 @@ export function sqlDocStore(
     options.nested === true ? fn() : inTransaction(driver, fn);
   const query = (message: string, sql: string, values: readonly SqlValue[] = []) =>
     attempt(message, () => driver.all(sql, values));
-  const entriesOf = (doc: DocAddress) =>
+  const readEntries = (doc: DocAddress) =>
     query("doc entries failed", SQL.selectDocEntries, [doc.table, doc.key, doc.column]).then(
       (rows) => rows.andThen((r) => Result.all(r.map(decodeEntry))),
     );
@@ -53,7 +61,7 @@ export function sqlDocStore(
       ),
     relineage: (doc, winner, live) =>
       Result.gen(async function* () {
-        const held = yield* Result.await(entriesOf(doc));
+        const held = yield* Result.await(readEntries(doc));
         const moved = held.flatMap((e) => {
           const next = nextState(e, winner, live);
           return next === e.state ? [] : [[next, e.author, e.seq, e.index] as const];
@@ -69,14 +77,14 @@ export function sqlDocStore(
       }),
     refreshHead: (doc, adapter, lineage) =>
       Result.gen(async function* () {
-        const held = yield* Result.await(entriesOf(doc));
+        const held = yield* Result.await(readEntries(doc));
         const tail = held.filter((e) => e.lineage === lineage && inTail(e.state));
         const bytes = tail.reduce((n, e) => n + e.size, 0);
         const bind = [doc.table, doc.key, doc.column, adapter, hexOr(lineage), tail.length, bytes];
         yield* Result.await(attempt("doc head failed", () => driver.run(SQL.upsertHead, bind)));
         return Result.ok(undefined);
       }),
-    entriesOf,
+    readEntries,
     cover: (doc, cover) =>
       Result.gen(async function* () {
         const where = [doc.table, doc.key, doc.column] as const;
@@ -99,7 +107,7 @@ export function sqlDocStore(
             }),
           ),
         );
-        const held = yield* Result.await(entriesOf(doc));
+        const held = yield* Result.await(readEntries(doc));
         const tail = held.filter((e) => e.lineage === cover.lineage && inTail(e.state));
         const bytes = tail.reduce((n, e) => n + e.size, 0);
         yield* Result.await(
@@ -118,7 +126,7 @@ export function sqlDocStore(
                 await driver.run(sql, [table, key]);
         }),
       ),
-    snapshotOf: (doc) =>
+    readSnapshot: (doc) =>
       query("doc snapshot failed", SQL.selectSnapshot, [doc.table, doc.key, doc.column]).then(
         (rows) =>
           rows.andThen((r) => {
@@ -127,7 +135,7 @@ export function sqlDocStore(
             const [lineage, bytes] = row;
             if (!(bytes instanceof Uint8Array))
               return Result.err(corrupt("a snapshot is not bytes"));
-            const id = idOf(lineage, parseLineageId);
+            const id = parseOptionalId(lineage, parseLineageId);
             if (id.isErr()) return Result.err(id.error);
             return Result.ok<DocSnapshot>({
               bytes,

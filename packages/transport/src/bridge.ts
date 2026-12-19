@@ -195,7 +195,7 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
 
   const routing = createRouteExchange({ farSide: () => farSide, routes });
   const out = createOutbound(outboundDeps(link, options, scope, errors));
-  const { send, drain, envelopeOf, sendDigest, cursorsAfter } = out;
+  const { send, drain, encodeEnvelope, sendDigest, cursorsAfter } = out;
   const sendCursors = (): void => void (queue = cursorsAfter(queue, repage.asks));
 
   // every frame of the exchange travels under the one snapshot tag, so they stay in the order
@@ -244,7 +244,7 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
       // a peer parking one event it cannot read (D13) is sent the whole tail above the hole on
       // every exchange, and answers with the same cursor every time
       const owed = entries.value.filter((e) => !heldAhead(theirAhead, e));
-      sendOwed(owed, { gate: options.readGate, peer: reader(), withheld, envelopeOf, send });
+      sendOwed(owed, { gate: options.readGate, peer: reader(), withheld, encodeEnvelope, send });
       sendDigest();
       // still parked, said again: a peer told we hold it above our cursor never re-offers it,
       // so the cursor exchange is the only moment left to repeat the refusal to its author

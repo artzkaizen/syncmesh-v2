@@ -9,7 +9,7 @@ import type { OpenDriver } from "./index.js";
 
 import { sqlEventStore } from "../event-store.js";
 import { sqlStateStore } from "../state-store.js";
-import { A, B, BODY, N1, NOTES, record, seq, sqlOf } from "./fixtures.js";
+import { A, B, BODY, N1, NOTES, record, seq, driverSql } from "./fixtures.js";
 
 const coverage: Coverage = {
   synced: new Map([
@@ -19,7 +19,7 @@ const coverage: Coverage = {
   local: new Map([[A, seq(2)]]),
 };
 const open = async (driver: SqlDriver) => (await sqlStateStore(driver)).unwrap();
-const bodyOf = async (store: StateStore) => {
+const readStoredBody = async (store: StateStore) => {
   const value = (await store.loadAll()).unwrap().get(NOTES)?.get(N1)?.cells.get(BODY)?.value;
   return value instanceof Uint8Array ? undefined : JSON.stringify(value);
 };
@@ -102,7 +102,7 @@ export const stateCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
       const store = await open(await openDriver("state-replace"));
       (await write(store, "a", 1)).unwrap();
       (await write(store, "b", 2, { synced: new Map([[A, seq(4)]]), local: new Map() })).unwrap();
-      equal(await bodyOf(store), '"b"', "replaced body");
+      equal(await readStoredBody(store), '"b"', "replaced body");
       equal((await store.loadAll()).unwrap().get(NOTES)?.size, 1, "one row");
       equal(await cursorsOf(store), [seq(4), seq(1), seq(2)], "cursors raised, others kept");
     },
@@ -158,7 +158,11 @@ export const stateCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
       const first = await openDriver("state-durable");
       (await write(await open(first), "a", 1)).unwrap();
       await first.close?.();
-      equal(await bodyOf(await open(await openDriver("state-durable"))), '"a"', "after reopen");
+      equal(
+        await readStoredBody(await open(await openDriver("state-durable"))),
+        '"a"',
+        "after reopen",
+      );
     },
   },
   {
@@ -167,7 +171,7 @@ export const stateCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
       const driver = await openDriver("state-corrupt");
       const store = await open(driver);
       (await write(store, "a", 1)).unwrap();
-      const names = sqlOf(driver);
+      const names = driverSql(driver);
       await driver.run(`UPDATE ${names.rows} SET record = ${names.junk}`);
       const loaded = await store.loadAll();
       equal(loaded.isErr() ? loaded.error._tag : "ok", "StateCorrupt", "damaged row");

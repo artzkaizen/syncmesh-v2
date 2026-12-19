@@ -70,7 +70,7 @@ const SEED = [
 /** The authority's process over one connection: an engine on the rows, ungranted (schema only). */
 const authority = async <D extends SqlDriver>(driver: D) => {
   const stores = (await openStores(driver, { tables: [schema.tables.people] })).unwrap();
-  const validate = createValidator({ schema, grantFor: null });
+  const validate = createValidator({ schema, getGrant: null });
   const engine = (
     await openEngine({
       peerId: device.peerId,

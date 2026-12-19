@@ -477,6 +477,16 @@ fn relay_control_frames_are_reproduced_from_the_generator_inputs() {
         ),
         // the room's word that a joiner took its seat (U38)
         (33, relay_frames::seated_frame(&p)),
+        (
+            34,
+            relay_frames::join_frame(
+                &[relay_frames::SEALED_EVENT_VERSION],
+                &p,
+                &cursors,
+                None,
+                None,
+            ),
+        ),
     ];
     for (i, b) in expected {
         assert_eq!(to_hex(&b), to_hex(&wires[i]), "vector {i}");

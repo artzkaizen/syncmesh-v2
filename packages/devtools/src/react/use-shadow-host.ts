@@ -2,7 +2,7 @@ import { Result, TaggedError } from "@syncmesh/result";
 import { useEffect, useState } from "react";
 
 import { STYLESHEET } from "../css.js";
-import { documentOf } from "../dom.js";
+import { browserDocument } from "../dom.js";
 import { Z_LAYER } from "../tokens.js";
 
 /**
@@ -44,7 +44,7 @@ const adopt = (shadow: ShadowRoot, doc: Document) => {
 export function useShadowHost(): ShadowRoot | undefined {
   const [root, setRoot] = useState<ShadowRoot | undefined>(undefined);
   useEffect(() => {
-    const doc = documentOf();
+    const doc = browserDocument();
     if (doc === undefined) return;
     const host = doc.createElement("div");
     host.setAttribute("data-syncmesh-devtools", "");

@@ -1,10 +1,4 @@
-import {
-  parsePartitionKey,
-  readRow,
-  type Change,
-  type PartitionKey,
-  type PeerId,
-} from "@syncmesh/kernel";
+import { parsePartitionKey, type Change, type PartitionKey, type PeerId } from "@syncmesh/kernel";
 import { ladder, local, partition, syncSchema, t, user } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, verifyGrant, type Grant } from "@syncmesh/wire";
@@ -51,7 +45,7 @@ const USER = parsePartitionKey("user:acct_a").unwrap();
 const BOOKS = table("books");
 const B1 = key("b1");
 
-const grantFor = (role: string, dev = device.peerId): Grant =>
+const createTestGrant = (role: string, dev = device.peerId): Grant =>
   verifyGrant(
     issueGrant(issuer, {
       account: "acct_a",
@@ -65,8 +59,8 @@ const grantFor = (role: string, dev = device.peerId): Grant =>
     NOW,
   ).unwrap();
 
-const grants = new Map<PeerId, Grant>([[device.peerId, grantFor("member")]]);
-const validator = createValidator({ schema, grantFor: (peer) => grants.get(peer) });
+const grants = new Map<PeerId, Grant>([[device.peerId, createTestGrant("member")]]);
+const validator = createValidator({ schema, getGrant: (peer) => grants.get(peer) });
 const none = () => undefined;
 const NONE = { row: none, partition: none };
 const tag = (r: { isErr(): boolean; error?: { _tag: string } }) =>
@@ -83,7 +77,7 @@ describe("createValidator — the ladder", () => {
     expect(tag(insert({ id: "b1", title: "t", createdBy: "acct_a" }, ACME, other.peerId))).toBe(
       "NoGrant",
     );
-    grants.set(other.peerId, grantFor("member", device.peerId));
+    grants.set(other.peerId, createTestGrant("member", device.peerId));
     expect(tag(insert({ id: "b1", title: "t", createdBy: "acct_a" }, ACME, other.peerId))).toBe(
       "GrantDeviceMismatch",
     );
@@ -143,7 +137,7 @@ describe("createValidator — the ladder", () => {
     expect(tag(insert({ id: "b1", title: "t", pages: 1.5, createdBy: "acct_a" }))).toBe(
       "SchemaViolation",
     );
-    const ungranted = createValidator({ schema, grantFor: null });
+    const ungranted = createValidator({ schema, getGrant: null });
     const bad = ungranted.validate(
       {
         peerId: other.peerId,
@@ -194,9 +188,9 @@ describe("createValidator — the ladder", () => {
       { row: mine, partition: none },
     );
     expect(tag(del)).toBe("PolicyDenied");
-    grants.set(device.peerId, grantFor("admin"));
+    grants.set(device.peerId, createTestGrant("admin"));
     expect(tag(update(theirs))).toBe("ok");
-    grants.set(device.peerId, grantFor("member"));
+    grants.set(device.peerId, createTestGrant("member"));
   });
 });
 
@@ -252,7 +246,7 @@ describe("the engine with a validator", () => {
     });
     expect(seen).toEqual(["NoGrant"]);
     expect((await store.all()).unwrap()).toHaveLength(0);
-    expect(readRow(engine.state(), BOOKS, B1)).toBeUndefined();
+    expect(engine.row(BOOKS, B1)).toBeUndefined();
   });
 });
 
@@ -263,7 +257,7 @@ describe("can", () => {
     expect(can(schema, grant, "books.update", mine)).toBe(true);
     expect(can(schema, grant, "books.update", row({ createdBy: "acct_b" }))).toBe(false);
     expect(can(schema, grant, "books.delete", mine)).toBe(false);
-    expect(can(schema, grantFor("admin"), "books.delete", mine)).toBe(true);
+    expect(can(schema, createTestGrant("admin"), "books.delete", mine)).toBe(true);
     expect(can(schema, grant, "notes.insert")).toBe(true);
     expect(can(schema, undefined, "books.read")).toBe(false);
     expect(can(schema, grant, "nope.read")).toBe(false);
@@ -272,8 +266,8 @@ describe("can", () => {
 
 describe("a row keeps the partition it was born in", () => {
   test("a write to a row held in another instance is WrongPartition, whoever the author is", () => {
-    grants.set(device.peerId, grantFor("admin"));
-    const validator = createValidator({ schema, grantFor: (peer) => grants.get(peer) });
+    grants.set(device.peerId, createTestGrant("admin"));
+    const validator = createValidator({ schema, getGrant: (peer) => grants.get(peer) });
     const other = parsePartitionKey("org:globex").unwrap();
     const held = { row: none, partition: () => other };
     const verdict = validator.validate(
@@ -298,7 +292,7 @@ describe("global is authored by the authority, verified by authorship", () => {
   test("a device with the authority configured accepts its global events and nobody else's", () => {
     const validator = createValidator({
       schema,
-      grantFor: null,
+      getGrant: null,
       authority: relay.peerId,
     });
     expect(tag(validator.validate({ peerId: relay.peerId, changes: catalogChanges }, NONE))).toBe(
@@ -313,7 +307,7 @@ describe("global is authored by the authority, verified by authorship", () => {
     const patient = [
       { kind: "insert", table: table("patient"), key: B1, row: row({ id: "p1", name: "ada" }) },
     ] as const;
-    const validator = createValidator({ schema, grantFor: null, authority: relay.peerId });
+    const validator = createValidator({ schema, getGrant: null, authority: relay.peerId });
     expect(tag(validator.validate({ peerId: device.peerId, changes: patient }, NONE))).toBe(
       "ReadOnlyPartition",
     );
@@ -321,7 +315,7 @@ describe("global is authored by the authority, verified by authorship", () => {
 
     // and with no authority named, nobody may: read-only everywhere beats a tier one device
     // could write and the rest would refuse
-    const unnamed = createValidator({ schema, grantFor: null });
+    const unnamed = createValidator({ schema, getGrant: null });
     expect(tag(unnamed.validate({ peerId: relay.peerId, changes: patient }, NONE))).toBe(
       "ReadOnlyPartition",
     );
@@ -331,8 +325,8 @@ describe("global is authored by the authority, verified by authorship", () => {
     // a validator built by the authority's own process reaches the same verdict as every device's
     // about the same event. That is structural now rather than careful — `isAuthority` is gone,
     // and with it the one way this verdict could have depended on where it was computed
-    const here = createValidator({ schema, grantFor: null, authority: relay.peerId });
-    const there = createValidator({ schema, grantFor: null, authority: relay.peerId });
+    const here = createValidator({ schema, getGrant: null, authority: relay.peerId });
+    const there = createValidator({ schema, getGrant: null, authority: relay.peerId });
     for (const validator of [here, there]) {
       expect(
         tag(validator.validate({ peerId: device.peerId, changes: catalogChanges }, NONE)),
@@ -367,14 +361,14 @@ describe("ungranted mode (E06)", () => {
     );
 
   test("a deny rule is not enforced: with no grants there is nobody to deny", () => {
-    const granted = createValidator({ schema: locked, grantFor: (peer) => grants.get(peer) });
+    const granted = createValidator({ schema: locked, getGrant: (peer) => grants.get(peer) });
     expect(tag(write(granted))).toBe("PolicyDenied");
-    const ungranted = createValidator({ schema: locked, grantFor: null });
+    const ungranted = createValidator({ schema: locked, getGrant: null });
     expect(tag(write(ungranted))).toBe("ok");
   });
 
   test("and the schema still is: deny skipped is not validation skipped", () => {
-    const ungranted = createValidator({ schema: locked, grantFor: null });
+    const ungranted = createValidator({ schema: locked, getGrant: null });
     const bad = ungranted.validate(
       {
         peerId: device.peerId,

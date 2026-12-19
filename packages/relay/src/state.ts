@@ -9,6 +9,7 @@ import type { Gate } from "./admission.js";
 import type { BlobKeeper } from "./blob-keeper.js";
 import type { GrantCache } from "./grant-cache.js";
 import type { Budget, RelayLimits } from "./limits.js";
+import type { Concerning, RoomLog } from "./room-log.js";
 import type { RoomReceipts } from "./room-receipts.js";
 import type { RelaySocket, Sender } from "./sender.js";
 import type { RelayTelemetry } from "./telemetry.js";
@@ -116,8 +117,13 @@ export interface RoomState {
   readonly now: () => Temporal.Instant;
   /** The authority-visibility gate (D24); absent, the room withholds nothing it was not asked to. */
   readonly gate: Gate | undefined;
-  /** Emitted after the work it describes; a listener can never change what the room did (D17). */
-  readonly report: (event: RelayTelemetry) => void;
+  /**
+   * Emitted after the work it describes; a listener can never change what the room did (D17).
+   * `who` reaches the log only, and only where the host asked for names (D51).
+   */
+  readonly report: (event: RelayTelemetry, who?: Concerning) => void;
+  /** Where the room reports what is not a measurement: a socket's life, a fault (D51). */
+  readonly said: RoomLog;
 }
 
 /**
@@ -126,6 +132,7 @@ export interface RoomState {
  * ingest, blobs — needs all three and none of them needs anything else about the socket.
  */
 export interface Conversation {
+  readonly authorized?: () => boolean;
   readonly room: RoomState;
   readonly sender: Sender;
   readonly budget: Budget;
@@ -134,4 +141,6 @@ export interface Conversation {
    * `floor` rides a `retention` refusal: what the client's cursors were below (gaps U30).
    */
   readonly refuse: (code: string, message: string, fatal?: boolean, floor?: Cursors) => void;
+  /** This socket's label in the log; absent on a conversation nothing is logged for. */
+  readonly socket?: string;
 }

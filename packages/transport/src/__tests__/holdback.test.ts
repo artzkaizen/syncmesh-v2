@@ -5,12 +5,12 @@ import { tableDigests } from "@syncmesh/engine";
 import { describe, expect, test } from "bun:test";
 
 import { createHoldback } from "../holdback.js";
-import { BODY, ID, NOTES, key, mintFor, peer, write, type Peer } from "./fixtures.js";
+import { BODY, ID, NOTES, key, createPeerGrant, peer, write, type Peer } from "./fixtures.js";
 
 /** A device that already holds the author's grant, so validation refuses nothing but the forgery. */
 const deviceKnowing = (n: number, author: Peer): Peer => {
   const device = peer(n, "acct_b");
-  device.grants.register(mintFor(author.identity, "acct_a")).unwrap();
+  device.grants.register(createPeerGrant(author.identity, "acct_a")).unwrap();
   return device;
 };
 

@@ -109,7 +109,7 @@ export function createAdmissionGate(options: GateOptions) {
     // a different fleet is not a threat, merely not ours to spend a radio slot on
     if (options.group !== undefined && ask.group !== undefined && ask.group !== options.group)
       return "deny";
-    const held = grants.grantFor(ask.peer);
+    const held = grants.get(ask.peer);
     /**
      * **A peer this device holds no grant for is refused at both rungs, which means first contact
      * over a radio needs an introduction that did not come over that radio.**
@@ -133,7 +133,7 @@ export function createAdmissionGate(options: GateOptions) {
     admit: async (ask: AdmissionAsk): Promise<Admission> => {
       const derived = byGrant(ask);
       if (handler === undefined) return derived;
-      const vouched = grants.grantFor(ask.peer)?.claims ?? {};
+      const vouched = grants.get(ask.peer)?.claims ?? {};
       const deadline = new Promise<Admission>((resolve) =>
         setTimeout(() => resolve("deny"), timeoutMs),
       );

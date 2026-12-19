@@ -74,7 +74,7 @@ describe("grants carry the keys of the sealed partitions they admit (D40)", () =
     // a rotation is not a renewal: Alice's grant ends when it was going to
     expect(minted[0]?.expiresAt.epochMilliseconds).toBe(T0.add({ hours: 24 }).epochMilliseconds);
     for (const grant of minted) alice.learn(grant);
-    expect(alice.epochFor(HR)).toBe(2);
+    expect(alice.currentEpoch(HR)).toBe(2);
 
     const after = alice.crypto().seal?.(HR, text("after"), AAD);
     if (before === undefined || after === undefined) throw new Error("alice holds the hr key");

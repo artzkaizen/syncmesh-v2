@@ -9,7 +9,7 @@ import {
   createMemoryStateStore,
   createValidator,
 } from "@syncmesh/engine";
-import { createHlcClock, hlcOf, parseAdapterId } from "@syncmesh/kernel";
+import { createHlcClock, createHlc, parseAdapterId } from "@syncmesh/kernel";
 import { flat, local, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import {
@@ -101,7 +101,7 @@ export const SNAPSHOT_SCHEMA = syncSchema({
   },
 });
 
-export const engineFor = (
+export const createSnapshotEngine = (
   peerId: PeerId,
   options: {
     readonly docs?: DocColumns | undefined;
@@ -117,7 +117,7 @@ export const engineFor = (
     // the joiner keeps its rows in a state store, so an install records its floor in the log
     ...(options.store !== undefined && { stateStore: createMemoryStateStore() }),
     ...(options.local === true && {
-      validate: createValidator({ schema: SNAPSHOT_SCHEMA, grantFor: null }),
+      validate: createValidator({ schema: SNAPSHOT_SCHEMA, getGrant: null }),
     }),
   });
 
@@ -154,7 +154,7 @@ async function holderWith(
   events: readonly string[],
   drafts: boolean,
 ) {
-  const engine = engineFor(HOLDER.peerId, { local: drafts });
+  const engine = createSnapshotEngine(HOLDER.peerId, { local: drafts });
   const entries = events.map((hex) => decodeAndVerify(hexToBytes(hex).unwrap()).unwrap());
   const received = (await engine.receiveBatch(entries)).unwrap();
   if (received.folded !== entries.length) throw new Error("the holder folds every event");
@@ -192,9 +192,11 @@ export async function serve(
     ...(docs !== undefined && { docs }),
   });
   const ask = collector();
-  createJoinExchange({ engine: engineFor(JOINER.peerId), send: ask.send, idPrefix: "x" }).request(
-    interest,
-  );
+  createJoinExchange({
+    engine: createSnapshotEngine(JOINER.peerId),
+    send: ask.send,
+    idPrefix: "x",
+  }).request(interest);
   const request = ask.sent[0] ?? "";
   const frame = decodeFrame(hexToBytes(request).unwrap()).unwrap();
   if (frame.kind !== "snap-req") throw new Error("expected a request");
@@ -265,7 +267,7 @@ export const DOCUMENTED: SnapshotDocs = {
             version: Uint8Array.of(0x01),
             snapshot: { hash: snapshotHash(snapshot), size: snapshot.length },
             derived: new Map(),
-            at: hlcOf(NOW_MS, 0),
+            at: createHlc(NOW_MS, 0),
           },
           ISSUER,
         );

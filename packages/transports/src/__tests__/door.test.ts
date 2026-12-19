@@ -28,10 +28,10 @@ const openRoom = (peers: readonly SuitePeer[], admits: (ask: AdmissionAsk) => Pr
   const built = peers.map((_peer, i) => ({
     wifi: wifiAware({
       id: ROOM,
-      fabric: air.fabricFor(`d${String(i)}`, "wifi-aware"),
+      fabric: air.createFabric(`d${String(i)}`, "wifi-aware"),
       name: `wifi:${String(i)}`,
     }),
-    lan: lan({ id: ROOM, network: room.networkFor(`d${String(i)}`), name: `lan:${String(i)}` }),
+    lan: lan({ id: ROOM, network: room.createNetwork(`d${String(i)}`), name: `lan:${String(i)}` }),
   }));
 
   const start = async () => {
@@ -123,7 +123,7 @@ describe("the door is one seat per peer, not one per link", () => {
     const built = peers.map((_peer, i) =>
       wifiAware({
         id: ROOM,
-        fabric: air.fabricFor(`d${String(i)}`, "wifi-aware"),
+        fabric: air.createFabric(`d${String(i)}`, "wifi-aware"),
         name: `wifi:${String(i)}`,
       }),
     );

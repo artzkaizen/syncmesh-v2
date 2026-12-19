@@ -2,7 +2,7 @@
   "name": "@syncmesh/examples",
   "version": "0.0.0",
   "private": true,
-  "description": "The two hosting shapes you run yourself: a relay embedded in a backend process, and a fleet behind a load balancer",
+  "description": "Runnable Syncmesh examples for protected workspaces, offline editing, embedded relays and relay fleets",
   "type": "module",
   "exports": {
     "./rounds/practice": {
@@ -22,8 +22,10 @@
     "device": "bun --conditions=@syncmesh/source src/embedded/device.ts",
     "fleet": "docker compose -f src/fleet/compose.yaml up --build",
     "fleet:check": "bun --conditions=@syncmesh/source src/fleet/check.ts",
+    "nine-yards": "bun --conditions=@syncmesh/source src/nine-yards.ts",
     "rounds": "bun --conditions=@syncmesh/source src/rounds/device.ts",
-    "server": "bun --conditions=@syncmesh/source src/embedded/server.ts"
+    "server": "bun --conditions=@syncmesh/source src/embedded/server.ts",
+    "workspace": "bun --conditions=@syncmesh/source src/workspace.ts"
   },
   "devDependencies": {
     "@syncmesh/client": "workspace:*",
@@ -31,7 +33,7 @@
     "@syncmesh/drizzle": "workspace:*",
     "@syncmesh/engine": "workspace:*",
     "@syncmesh/kernel": "workspace:*",
-    "@syncmesh/orpc": "workspace:*",
+    "@syncmesh/procedures": "workspace:*",
     "@syncmesh/relay": "workspace:*",
     "@syncmesh/result": "workspace:*",
     "@syncmesh/schema": "workspace:*",

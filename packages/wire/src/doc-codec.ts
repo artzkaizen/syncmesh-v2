@@ -16,7 +16,7 @@ import {
   LINEAGE_RULE,
   LOGICAL_MAX,
   SETTLED_RULE,
-  hlcOf,
+  createHlc,
   parseActionId,
   parseAdapterId,
   parseLineageId,
@@ -166,7 +166,7 @@ function settlesFromCbor(value: CborValue): Result<SettledLineage, MalformedDoc>
   if (author.isErr()) return malformed("the settled stamp's peer is not a peer id");
   return Result.ok({
     lineage: parseLineageId(lineageId).unwrap(),
-    stamp: { hlc: hlcOf(ms, logical), peer: author.value },
+    stamp: { hlc: createHlc(ms, logical), peer: author.value },
   });
 }
 

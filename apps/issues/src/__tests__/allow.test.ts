@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm";
 import { WORKSPACE, WORKSPACE_ID } from "../domain.js";
 import { seedWorkspace } from "../seed.js";
 import { issue } from "../tables.js";
-import { T0, accountOf, openDevice, settle } from "./fixtures.js";
+import { T0, peerAccount, openDevice, settle } from "./fixtures.js";
 
 /**
  * The rules, refusing things.
@@ -49,7 +49,7 @@ describe("who may do what (RFC-0008)", () => {
       await bo.comments.post({
         workspaceId: WORKSPACE_ID,
         issueId,
-        authorId: accountOf("bo"),
+        authorId: peerAccount("bo"),
         body: "on it",
       }).committed
     ).unwrap();
@@ -96,7 +96,7 @@ describe("who may do what (RFC-0008)", () => {
         bo.comments.post({
           workspaceId: WORKSPACE_ID,
           issueId,
-          authorId: accountOf("ada"),
+          authorId: peerAccount("ada"),
           body: "signed, Ada",
         }).committed,
       ),
@@ -157,7 +157,7 @@ describe("who may do what (RFC-0008)", () => {
       await refusal(
         dalia.issues.create({
           workspaceId: WORKSPACE_ID,
-          actorId: accountOf("dalia"),
+          actorId: peerAccount("dalia"),
           teamId: seeded.teamIds.ENG ?? "",
           title: "a guest's idea",
         }).committed,

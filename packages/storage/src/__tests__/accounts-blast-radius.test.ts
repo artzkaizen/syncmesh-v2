@@ -18,6 +18,8 @@ import { createValidator } from "@syncmesh/engine";
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- test fixtures; naming rules belong to the schema */
 const NOTES = "notes" as TableName;
 const N1 = "n1" as RowKey;
+// SAFETY: test fixture key, a second row nobody holds yet
+const N2 = "n2" as RowKey;
 const PEER_A = parsePeerId("a".repeat(64)).unwrap();
 const PEER_B = parsePeerId("b".repeat(64)).unwrap();
 const row = (values: Readonly<Record<string, CellValue>>): Row =>
@@ -65,7 +67,7 @@ import { principalSettings, rlsDdl } from "../rls.js";
  * (D21). Wire links into the granted path and every `owner()` rule in every deployment becomes
  * answerable by a key nobody vetted, standing in front of the function that decides what a
  * device may do. So this file asserts the property from outside — against all three engines that
- * compile `owner()` independently — rather than against the `grantFor === null` arm that is
+ * compile `owner()` independently — rather than against the `getGrant === null` arm that is
  * supposed to hold it. If any of them ever consults a link while a grant is held, one of the
  * frozen tables below moves.
  *
@@ -106,7 +108,7 @@ const schema = syncSchema({
 
 const [notes] = schema.entries;
 if (notes === undefined) throw new Error("the fixture schema lost its only table");
-const LADDER = schema.rolesFor(notes.partition);
+const LADDER = schema.kindRoles(notes.partition);
 
 /** The issuer mints Alice's two devices with one `account`: `owner()` is already cross-device. */
 const issued = (device: PeerId, account: string): Grant =>
@@ -122,7 +124,7 @@ const GRANTS = new Map<PeerId, Grant>([
   [INTRUDER.peerId, issued(INTRUDER.peerId, MALLORY_ID)],
 ]);
 
-const grantFor = (peer: PeerId) => GRANTS.get(peer);
+const getGrant = (peer: PeerId) => GRANTS.get(peer);
 
 const grant = (peer: PeerId): Grant => {
   const held = GRANTS.get(peer);
@@ -131,8 +133,8 @@ const grant = (peer: PeerId): Grant => {
 };
 
 /** Accounts unset is what ships today; accounts on is the rung D21 adds. Neither reads a link here. */
-const AS_SHIPPED = createValidator({ schema, grantFor });
-const WITH_ACCOUNTS = createValidator({ schema, grantFor, accounts: true });
+const AS_SHIPPED = createValidator({ schema, getGrant });
+const WITH_ACCOUNTS = createValidator({ schema, getGrant, accounts: true });
 
 const NOTE = row({ id: "n1", title: "alice's note", ownerId: ALICE_ID });
 
@@ -154,12 +156,10 @@ const heldBy = (engine: Engine | undefined): StateLookup => {
   };
 };
 
-const write = (peerId: PeerId, ownerId: string): ProbeEvent => ({
+const write = (peerId: PeerId, ownerId: string, key = N1): ProbeEvent => ({
   peerId,
   partition: ACME,
-  changes: [
-    { kind: "insert", table: NOTES, key: N1, row: row({ id: "n1", title: "n1", ownerId }) },
-  ],
+  changes: [{ kind: "insert", table: NOTES, key, row: row({ id: key, title: key, ownerId }) }],
 });
 
 const tag = (r: { isErr(): boolean; error?: { readonly _tag: string } }) =>
@@ -170,8 +170,12 @@ const verdicts = (validator: Validator, before: StateLookup) => ({
   "phone writes alice's row": tag(validator.validate(write(PEER_A, ALICE_ID), before)),
   "laptop writes alice's row": tag(validator.validate(write(PEER_B, ALICE_ID), before)),
   "intruder writes alice's row": tag(validator.validate(write(INTRUDER.peerId, ALICE_ID), before)),
-  "intruder writes its own row": tag(
+  // over the row Alice already holds: naming itself in the write does not make it the owner
+  "intruder writes itself in as the owner of alice's row": tag(
     validator.validate(write(INTRUDER.peerId, MALLORY_ID), before),
+  ),
+  "intruder writes its own row": tag(
+    validator.validate(write(INTRUDER.peerId, MALLORY_ID, N2), before),
   ),
 });
 
@@ -179,6 +183,7 @@ const ADMITS = {
   "phone writes alice's row": "ok",
   "laptop writes alice's row": "ok",
   "intruder writes alice's row": "PolicyDenied",
+  "intruder writes itself in as the owner of alice's row": "PolicyDenied",
   "intruder writes its own row": "ok",
 } as const;
 
@@ -216,7 +221,7 @@ const attackerLink = async (): Promise<Engine> => {
     clock: fakeClock(NOW.epochMilliseconds),
     store: createMemoryEventStore(),
     merge: schema.merge,
-    validate: createValidator({ schema, grantFor: null, accounts: true }),
+    validate: createValidator({ schema, getGrant: null, accounts: true }),
   });
   (
     await linkDevice(engine, { account: ALICE, device: INTRUDER.peerId, partition: ACME, at: NOW })
@@ -311,7 +316,7 @@ describe("a valid link binding the intruder to that account moves nothing", () =
 
   test("and the disagreement is reported rather than resolved: disputes() names the device", async () => {
     const engine = await attackerLink();
-    expect(disputes(engine, grantFor)).toEqual([
+    expect(disputes(engine, getGrant)).toEqual([
       {
         device: String(INTRUDER.peerId),
         partition: "org:acme",

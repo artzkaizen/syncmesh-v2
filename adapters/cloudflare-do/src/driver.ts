@@ -49,7 +49,7 @@ const fromDurable = (value: DurableSqlValue): SqlValue =>
  * is only guaranteed before the next await, and a statement whose cursor is never stepped is a
  * statement that may not have run.
  */
-const rowsOf = (
+const queryRows = (
   sql: DurableSqlStorage,
   statement: string,
   params: readonly SqlValue[],
@@ -94,8 +94,8 @@ export function doSqliteDriver(sql: DurableSqlStorage): SqliteDriver {
     // async so a binding this driver refuses arrives as a rejection, which is the port's one
     // failure channel — a synchronous throw would escape the store's `attempt` wrapper
     run: async (statement, params = []) => {
-      rowsOf(sql, statement, params);
+      queryRows(sql, statement, params);
     },
-    all: async (query, params = []) => rowsOf(sql, query, params),
+    all: async (query, params = []) => queryRows(sql, query, params),
   };
 }

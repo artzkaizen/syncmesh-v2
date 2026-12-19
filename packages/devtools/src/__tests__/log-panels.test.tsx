@@ -3,7 +3,7 @@ import type { TableName } from "@syncmesh/kernel";
 import type { ReactNode } from "react";
 
 import { StoreFailure } from "@syncmesh/engine";
-import { eventId, hlcOf, parsePartitionKey, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
+import { eventId, createHlc, parsePartitionKey, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 import { describe, expect, setSystemTime, test } from "bun:test";
@@ -63,7 +63,7 @@ const header = (n: number, over: Partial<DevtoolsEvent> = {}): DevtoolsEvent => 
   id: eventId(ALICE, seq(n), false),
   peer: ALICE,
   seq: seq(n),
-  hlc: hlcOf(1_700_000_000_000 + n, 0),
+  hlc: createHlc(1_700_000_000_000 + n, 0),
   partition: undefined,
   local: false,
   bytes: 1200,
@@ -346,7 +346,7 @@ describe("Writes", () => {
     const receipts = [{ holder: BOB, at: at(Date.now() - 5000) }] satisfies DevtoolsReceipt[];
     const source = {
       ...ledger([WRITE]),
-      receiptsOf: (write) => {
+      receipts: (write) => {
         asked.push(write.id);
         return Promise.resolve(Result.ok(receipts));
       },
@@ -369,7 +369,7 @@ describe("Writes", () => {
     const old = { ...WRITE, id: "op-0", label: "issue.rename", at: at(Date.now() - 7_200_000) };
     const source = {
       ...ledger([old, WRITE]),
-      receiptsOf: () => Promise.resolve(Result.ok([{ holder: BOB, at: at(Date.now() - 1000) }])),
+      receipts: () => Promise.resolve(Result.ok([{ holder: BOB, at: at(Date.now() - 1000) }])),
     } satisfies WritesSource;
     const panel = await mount(<Writes openTab={() => undefined} source={source} />);
     expect(panel.meters()).toBe(2);

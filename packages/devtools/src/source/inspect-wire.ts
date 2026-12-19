@@ -168,7 +168,7 @@ export const uncarry = <T, E extends AnyTaggedError>(
 };
 
 /** Which channels a refreshed reader speaks for, as a set a listener can be handed. */
-export const channelsFor = (names: readonly SnapshotName[]): ReadonlySet<DevtoolsChannel> => {
+export const snapshotChannels = (names: readonly SnapshotName[]): ReadonlySet<DevtoolsChannel> => {
   const moved = new Set<DevtoolsChannel>();
   for (const name of names) for (const channel of SNAPSHOT_CHANNELS[name]) moved.add(channel);
   return moved;

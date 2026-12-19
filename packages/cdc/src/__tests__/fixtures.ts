@@ -61,7 +61,7 @@ export const phone = identityFrom(110);
 
 const NOW = Temporal.Instant.fromEpochMilliseconds(1_700_000_000_000);
 
-const grantFor = (device: PeerId, account: string, role: string): Grant =>
+const createTestGrant = (device: PeerId, account: string, role: string): Grant =>
   verifyGrant(
     issueGrant(issuer, {
       account,
@@ -77,11 +77,13 @@ const grantFor = (device: PeerId, account: string, role: string): Grant =>
 
 /** The authority writes as `system`; the phone is an ordinary reader, which is the whole point. */
 export const grants = new Map<PeerId, Grant>([
-  [authority.peerId, grantFor(authority.peerId, "acct_system", "system")],
-  [phone.peerId, grantFor(phone.peerId, "acct_alice", "viewer")],
+  [authority.peerId, createTestGrant(authority.peerId, "acct_system", "system")],
+  [phone.peerId, createTestGrant(phone.peerId, "acct_alice", "viewer")],
 ]);
 
-export const clock = () => createHlcClock({ now: () => Temporal.Now.instant() });
+// at the moment the grants were issued: a write is judged against its author's grant by its own
+// stamp, so a clock running years past a one-hour grant would write nothing a peer takes
+export const clock = () => createHlcClock({ now: () => NOW });
 
 /** An engine whose validator knows the manifest, its reserved tables, and who the authority is. */
 export const peerAt = (identity: Identity, extra: Partial<EngineOptions> = {}): Engine =>
@@ -92,7 +94,7 @@ export const peerAt = (identity: Identity, extra: Partial<EngineOptions> = {}): 
     merge: schema.merge,
     validate: createValidator({
       schema,
-      grantFor: (peer) => grants.get(peer),
+      getGrant: (peer) => grants.get(peer),
       authority: authority.peerId,
     }),
     ...extra,
@@ -136,7 +138,7 @@ export const failure = <T, E>(result: Result<T, E>): E => {
 };
 
 /** Every row of a collection as this engine holds it, keyed and plain, for comparing two peers. */
-export const rowsOf = (engine: Engine, partition: PartitionKey, table: TableName) =>
+export const partitionRows = (engine: Engine, partition: PartitionKey, table: TableName) =>
   [...engine.rowsIn(table, partition)]
     .map(
       ([key, row]) =>

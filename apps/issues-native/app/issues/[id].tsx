@@ -52,9 +52,7 @@ function Detail({ id }: { readonly id: string }) {
   const people = useLiveQuery(mesh.api.members.list({ workspaceId: WORKSPACE_ID }));
   const labels = useLiveQuery(mesh.api.labels.list({ workspaceId: WORKSPACE_ID }));
   const teams = useLiveQuery(mesh.api.teams.list({ workspaceId: WORKSPACE_ID }));
-  const attached = useLiveQuery(
-    mesh.api.issues.labelsOf({ workspaceId: WORKSPACE_ID, issueId: id }),
-  );
+  const attached = useLiveQuery(mesh.api.issues.labels({ workspaceId: WORKSPACE_ID, issueId: id }));
   const thread = useLiveQuery(
     mesh.api.comments.forIssue({ workspaceId: WORKSPACE_ID, issueId: id }),
   );
@@ -92,7 +90,7 @@ function Detail({ id }: { readonly id: string }) {
   /**
    * The labels on this issue, as labels.
    *
-   * `issues.labelsOf` returns the *join* rows — `issueId`, `labelId`, who attached it — and not the
+   * `issues.labels` returns the *join* rows — `issueId`, `labelId`, who attached it — and not the
    * label's name or colour, which live on the label table this screen already has loaded. Joining
    * here rather than adding a procedure keeps the read a plain index lookup on a catalog of ten.
    */

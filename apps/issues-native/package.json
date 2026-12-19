@@ -16,7 +16,7 @@
     "@syncmesh/client": "workspace:*",
     "@syncmesh/devtools": "workspace:*",
     "@syncmesh/issues": "workspace:*",
-    "@syncmesh/orpc": "workspace:*",
+    "@syncmesh/procedures": "workspace:*",
     "@syncmesh/react": "workspace:*",
     "@syncmesh/react-native": "workspace:*",
     "@syncmesh/relay": "workspace:*",

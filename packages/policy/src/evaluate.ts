@@ -48,10 +48,10 @@ const handlers: Handlers = {
   allow: () => true,
   deny: () => false,
   role: (node, ctx) => roleAtLeast(ctx.roles, ctx.grant.role, node.role),
-  owner: (node, ctx) => cell(ctx, node.column) === ctx.grant.account,
+  owner: (node, ctx) => storedCell(ctx, node.column) === ctx.grant.account,
   claimHas: (node, ctx) => {
     const list = claimAt(ctx.grant.claims, node.claim);
-    const value = cell(ctx, node.column);
+    const value = storedCell(ctx, node.column);
     return (
       Array.isArray(list) && value !== undefined && list.some((item) => sameScalar(item, value))
     );
@@ -61,16 +61,16 @@ const handlers: Handlers = {
     return Array.isArray(list) && list.some((item) => sameScalar(item, node.value));
   },
   claimEquals: (node, ctx) => {
-    const value = cell(ctx, node.column);
+    const value = storedCell(ctx, node.column);
     return value !== undefined && sameScalar(claimAt(ctx.grant.claims, node.claim), value);
   },
   rowIs: (node, ctx) =>
     Object.entries(node.where).every(([column, expected]) =>
-      sameScalar(cell(ctx, column), expected),
+      sameScalar(storedCell(ctx, column), expected),
     ),
-  compare: (node, ctx) => compareCells(cell(ctx, node.column), node.op, node.value),
+  compare: (node, ctx) => compareCells(writtenCell(ctx, node.column), node.op, node.value),
   isIn: (node, ctx) => {
-    const value = cell(ctx, node.column);
+    const value = writtenCell(ctx, node.column);
     return value !== undefined && node.values.some((item) => sameScalar(item, value));
   },
   patchOnly: (node, ctx) => {
@@ -143,12 +143,24 @@ function explainAt(node: PolicyNode, ctx: PolicyContext, path: readonly number[]
   return { allowed: held, because: [{ node, path, held }] };
 }
 
-/** The value a rule sees for a column: the incoming write first, then the stored row. */
-function cell(ctx: PolicyContext, column: string): CellValue | undefined {
-  for (const source of [ctx.patch, ctx.row]) {
-    for (const [name, value] of source ?? []) if (name === column) return value;
-  }
+function cellIn(source: Row | undefined, column: string): CellValue | undefined {
+  for (const [name, value] of source ?? []) if (name === column) return value;
   return undefined;
+}
+
+/**
+ * The value a rule sees for a column that says whose a row is or what state it is in: the stored
+ * row, and the incoming write only where no stored row has the column. A write cannot answer the
+ * question for a row that already has an answer, so a writer who puts their own account in the
+ * column an `owner` rule reads is still judged against the account that was there.
+ */
+function storedCell(ctx: PolicyContext, column: string): CellValue | undefined {
+  return cellIn(ctx.row, column) ?? cellIn(ctx.patch, column);
+}
+
+/** The value a rule sees for a column whose new value it checks: the incoming write first, then the stored row. */
+function writtenCell(ctx: PolicyContext, column: string): CellValue | undefined {
+  return cellIn(ctx.patch, column) ?? cellIn(ctx.row, column);
 }
 
 /**

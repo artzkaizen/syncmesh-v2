@@ -74,7 +74,7 @@ const openChain = async (peers: readonly SuitePeer[], room = ROOM) => {
     const neighbours = [names[i - 1], names[i + 1]].filter((n): n is string => n !== undefined);
     return lan({
       id: room,
-      network: interfaceOf(air.networkFor(names[i] ?? String(i), neighbours), medium),
+      network: interfaceOf(air.createNetwork(names[i] ?? String(i), neighbours), medium),
       name: `lan:${i}`,
       ...BEAT,
     });
@@ -159,8 +159,8 @@ describe("one access point is not one mesh", () => {
   test("two rooms on the same network never link, however loudly each announces", async () => {
     const peers = suitePeers();
     const air = virtualLan();
-    const clinic = lan({ id: "clinic", network: air.networkFor("a"), name: "lan:a" });
-    const cafe = lan({ id: "cafe", network: air.networkFor("b"), name: "lan:b" });
+    const clinic = lan({ id: "clinic", network: air.createNetwork("a"), name: "lan:a" });
+    const cafe = lan({ id: "cafe", network: air.createNetwork("b"), name: "lan:b" });
     await Promise.all([clinic.start(peers[0]), cafe.start(peers[1])]);
 
     for (let round = 0; round < 6; round += 1) {
@@ -181,8 +181,8 @@ describe("one access point is not one mesh", () => {
   test("the same room links, so the previous test is about the room and not the wiring", async () => {
     const peers = suitePeers();
     const air = virtualLan();
-    const a = lan({ id: "clinic", network: air.networkFor("a"), name: "lan:a" });
-    const b = lan({ id: "clinic", network: air.networkFor("b"), name: "lan:b" });
+    const a = lan({ id: "clinic", network: air.createNetwork("a"), name: "lan:a" });
+    const b = lan({ id: "clinic", network: air.createNetwork("b"), name: "lan:b" });
     await Promise.all([a.start(peers[0]), b.start(peers[1])]);
 
     for (let round = 0; round < 6; round += 1) {
@@ -204,11 +204,11 @@ describe("a device that arrives late", () => {
     const peers = suitePeers();
     const air = virtualLan();
     const beat = { announceEveryMs: 5 };
-    const early = lan({ id: ROOM, network: air.networkFor("a"), name: "lan:a", ...beat });
+    const early = lan({ id: ROOM, network: air.createNetwork("a"), name: "lan:a", ...beat });
     await early.start(peers[0]);
     await air.settle(); // the room hears an announcement nobody is there for yet
 
-    const late = lan({ id: ROOM, network: air.networkFor("b"), name: "lan:b", ...beat });
+    const late = lan({ id: ROOM, network: air.createNetwork("b"), name: "lan:b", ...beat });
     await late.start(peers[1]);
 
     // no second start to synchronise on: the link exists only because both kept saying so
@@ -230,7 +230,7 @@ describe("a device that arrives late", () => {
 
 describe("what the source says about itself (book ch. 16, 18)", () => {
   test("wide and direct, so a snapshot goes here rather than over a radio", () => {
-    const source = lan({ id: ROOM, network: virtualLan().networkFor("a") });
+    const source = lan({ id: ROOM, network: virtualLan().createNetwork("a") });
     expect(source.kind).toBe("lan");
     expect(source.route?.()).toEqual({ direct: true, bandwidthBps: 20_000_000 });
     // no maxLinks: an access point is not a controller, and a number invented here would be a
@@ -240,7 +240,7 @@ describe("what the source says about itself (book ch. 16, 18)", () => {
 
   test("a network that will not carry announcements says so, in words a person can act on", async () => {
     const air = virtualLan();
-    const network = air.networkFor("a");
+    const network = air.createNetwork("a");
     const broken = {
       ...network,
       announce: () => {

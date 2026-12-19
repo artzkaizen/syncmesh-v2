@@ -226,7 +226,8 @@ pub async fn run_link(
                     }
                     // pings are answered by the socket itself; text is noise on a binary protocol
                     Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Text(_) | Message::Frame(_))) => Vec::new(),
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break "the socket closed".to_owned(),
+                    Some(Ok(Message::Close(Some(frame))))=>break frame.reason.to_string(),
+                    Some(Ok(Message::Close(None))) | Some(Err(_)) | None => break "the socket closed".to_owned(),
                 },
                 command = commands.recv() => match command {
                     Some(LinkCommand::Stop) | None => {
@@ -253,11 +254,11 @@ pub async fn run_link(
                 break reason;
             }
         };
-        let _ = events.send(LinkEvent::Closed(closed_for)).await;
+        let _ = events.send(LinkEvent::Closed(closed_for.clone())).await;
         if stopping {
             return;
         }
-        let asked = report(link.on_closed(now_ms()), &events).await;
+        let asked = report(link.on_closed_with_reason(now_ms(), &closed_for), &events).await;
         match asked.redial {
             Some(after) => wait_ms = Some(after),
             None if link.is_holding() => wait_ms = None,

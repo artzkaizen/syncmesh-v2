@@ -34,7 +34,7 @@ export {
   REACTION_SUBJECT,
   WORKSPACE,
   WORKSPACE_ID,
-  identifierOf,
+  issueIdentifier,
   type ActivityKind,
   IssueStatus,
 } from "./domain.js";
@@ -54,7 +54,7 @@ export { procedures, type Procedures } from "./procedures.js";
 export { authorityHandlers } from "./authority.js";
 export { seedConversation, seedWorkspace, type SeedOptions, type SeededWorkspace } from "./seed.js";
 export { FIRST_RANK, between, sequence } from "./rank.js";
-export { at, atOrNull, instantOf, parseInstant } from "./time.js";
+export { at, atOrNull, dateInstant, parseInstant } from "./time.js";
 export { record, type Change } from "./history.js";
 export { healthWord, type HealthWord } from "./health-word.js";
 export {

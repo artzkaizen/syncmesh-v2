@@ -1,12 +1,12 @@
 import type { MeshHost, WirePort } from "@syncmesh/browser";
 import type { EngineError } from "@syncmesh/engine";
-import type { Client } from "@syncmesh/orpc";
+import type { Client } from "@syncmesh/procedures";
 import type { SqlDriver } from "@syncmesh/storage";
 
 import { MeshCallFailed, createTabPhases, serveMesh } from "@syncmesh/browser";
 import { deviceIdentity } from "@syncmesh/client";
 import { createInspectorHost } from "@syncmesh/devtools";
-import { createClient, httpLink, sqlite } from "@syncmesh/orpc";
+import { createClient, httpLink, sqlite } from "@syncmesh/procedures";
 import { Result, serializeTagged } from "@syncmesh/result";
 import { syncedTables } from "@syncmesh/schema";
 import { wasmSqliteDriver } from "@syncmesh/sqlite-wasm";

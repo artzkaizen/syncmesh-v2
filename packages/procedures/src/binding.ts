@@ -1,0 +1,119 @@
+import type { Handle } from "@syncmesh/client";
+import type { Principal } from "@syncmesh/engine";
+import type { PresenceMap } from "@syncmesh/schema";
+import type { TxReceipt } from "@syncmesh/storage";
+
+import { readOnly, scopeReads } from "@syncmesh/drizzle";
+import { Result } from "@syncmesh/result";
+
+import type { ApiMesh } from "./api.js";
+import type { LazyApiMesh } from "./deferred.js";
+import type { MutationDef } from "./procedures.js";
+
+import { createLazyApiMesh, notOpen } from "./deferred.js";
+import { NothingWritten, asError } from "./errors.js";
+import { callScope, scopeKinds } from "./scope.js";
+import { validate } from "./validate.js";
+
+/* oxlint-disable anti-slop/no-unknown-parameters -- every `input` below is the call's own argument on its way to `validate`, which is the parser: the surface above (`Api<R>`) is typed per procedure, and the server's `call` takes what a host parsed out of a request */
+
+/** Who a call runs as in the replica its input names; absent, the device's own session. */
+export type Acting = (scope: string | undefined) => Principal;
+
+/**
+ * One mesh as the procedures reach it: the replica a call names, the context a body is handed,
+ * and the one write path. Shared by {@link meshApi}, which builds the app's surface over it, and
+ * by the server's `call`, which runs one leaf through it as a named caller.
+ */
+export function bindMesh<PC extends PresenceMap = Record<string, never>>(
+  source: ApiMesh<PC> | LazyApiMesh<PC>,
+) {
+  const lazy = createLazyApiMesh(source);
+  /** The mesh, which a call inside a write or after `$ready` always has; a call before it does not. */
+  const mesh = (): ApiMesh<PC> => lazy.current() ?? notOpen();
+  const kinds = scopeKinds(lazy.schema);
+  /** The replica this call is about — opened per call, because the scope arrives per call. */
+  const handle = (input: unknown, acting?: Acting): Handle => {
+    const scope = callScope(kinds, input);
+    return mesh()
+      .on(scope, acting === undefined ? {} : { as: acting(scope) })
+      .unwrap();
+  };
+
+  /**
+   * What a body is handed: its input, the tables, and who is acting.
+   *
+   * `db` is taken from `writing` where there is one, so a handler inside a write or a rehearsal
+   * reads and writes through the span's own sink rather than the handle's — the difference
+   * between landing inside the open transaction and waiting for it. The handler never sees which.
+   */
+  const context = <I>(
+    input: I,
+    open: Handle,
+    writing?: { readonly db: Handle["db"] },
+    acting?: Acting,
+  ) => ({
+    input,
+    db: scopeReads(writing?.db ?? open.db, open.read),
+    // the caller a host named for this call, and otherwise the device's own session
+    principal: acting === undefined ? mesh().auth.principal() : acting(callScope(kinds, input)),
+    self: mesh().self,
+  });
+
+  /**
+   * The same context with the write verbs taken off, for a `query` body (§2.4).
+   *
+   * Subtraction rather than a second object, so the two cannot drift: a query handler reads
+   * through exactly the `db` a mutation handler reads through, and the only difference is what
+   * is missing from it.
+   */
+  const reading = <I>(input: I, open: Handle, acting?: Acting) => {
+    const writable = context(input, open, undefined, acting);
+    return { ...writable, db: readOnly(writable.db) };
+  };
+
+  const write = async (
+    path: string,
+    def: MutationDef<never, unknown>,
+    input: unknown,
+    operationId?: string,
+    acting?: Acting,
+  ) => {
+    const parsed = validate<never>(def.schema, input);
+    if (parsed.isErr()) return parsed;
+    const open = handle(input, acting);
+    let receipt: TxReceipt | undefined;
+    const off = open.onCommit((r) => {
+      receipt = r;
+    });
+    // one transaction, so a handler that writes twice is still one event — and one *scope*, so
+    // the read a live query fires while the handler is mid-transaction waits for it rather than
+    // joining it and answering out of rows nothing has committed
+    const run = () => {
+      const span = open.span();
+      return span.db.transaction(() =>
+        Promise.resolve(def.run(context(parsed.value, open, span, acting))),
+      );
+    };
+    const ran = await Result.tryPromise({
+      // recorded under the id the caller already holds, so an interrupted write is findable — and
+      // under this procedure's own path, because the capture below sees SQL and cannot know it.
+      // Without the name the ledger reads `issue.update` for what a person called `issues.move`.
+      try: () => open.under({ id: operationId, label: path }, run),
+      catch: asError,
+    });
+    off();
+    if (ran.isErr()) return ran;
+    if (receipt === undefined)
+      return Result.err(
+        new NothingWritten({
+          path,
+          message: `${path} staged no change, so there is no event to report`,
+        }),
+      );
+    return Result.ok({ eventId: receipt.eventId, data: ran.value });
+  };
+
+  return { lazy, mesh, handle, context, reading, write };
+}
+/* oxlint-enable anti-slop/no-unknown-parameters */

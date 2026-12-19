@@ -28,9 +28,9 @@ describe("detach — a partition leaves whole, or not at all", () => {
   test("intent only this device holds refuses; a cursor ack does not clear it, a signed receipt does; the file is gone after", async () => {
     const dir = mkdtempSync(join(tmpdir(), "syncmesh-detach-"));
     const pathOf = (name: string) => join(dir, `${name}.db`);
-    const set = scopedStores({ driverFor: (_scope, name) => fileDriver(pathOf(name)) });
+    const set = scopedStores({ openDriver: (_scope, name) => fileDriver(pathOf(name)) });
     try {
-      const stores = (await set.storeFor(ORG)).unwrap();
+      const stores = (await set.open(ORG)).unwrap();
       const ledger = (await operationStore(stores.driver)).unwrap();
       (await ledger.record({ id: "op-1", peer: A, seq: seq(1), label: "l", atMs: 1 })).unwrap();
 
@@ -66,11 +66,11 @@ describe("the storage budget — pressure sheds whole idle partitions", () => {
   test("lru-idle sheds the oldest idle scope, keeps the guarded one, and suggest touches nothing", async () => {
     const dir = mkdtempSync(join(tmpdir(), "syncmesh-budget-"));
     const pathOf = (name: string) => join(dir, `${name}.db`);
-    const set = scopedStores({ driverFor: (_scope, name) => fileDriver(pathOf(name)) });
+    const set = scopedStores({ openDriver: (_scope, name) => fileDriver(pathOf(name)) });
     const WARD = parsePartitionKey("org:ward").unwrap();
     try {
-      const acme = (await set.storeFor(ORG)).unwrap();
-      (await set.storeFor(WARD)).unwrap();
+      const acme = (await set.open(ORG)).unwrap();
+      (await set.open(WARD)).unwrap();
       // acme holds unsent intent, so the guard must keep it whatever the pressure
       const ledger = (await operationStore(acme.driver)).unwrap();
       (await ledger.record({ id: "op-1", peer: A, seq: seq(1), label: "l", atMs: 1 })).unwrap();

@@ -1,6 +1,7 @@
 import type {
   Cursors,
   EventStore,
+  Log,
   StoreFailure,
   TelemetryEvent,
   TelemetryListener,
@@ -31,8 +32,10 @@ import { hearFleet } from "./fan-in.js";
 import { HANDSHAKE_VERSION, RELAY_PROTOCOL_VERSIONS, kaFrame, speaksHandshake } from "./frames.js";
 import { createGrantCache } from "./grant-cache.js";
 import { DEFAULT_LIMITS, createBudget } from "./limits.js";
+import { protectedConnection, type RoomAuthorization } from "./protected.js";
 import { roomRetention } from "./retention.js";
 import { roomCoverage, servable } from "./room-coverage.js";
+import { createRoomLog, reportUnbounded, watchedConnection } from "./room-log.js";
 import { assertTruthfulCustody, createRoomReceipts } from "./room-receipts.js";
 
 export type { ConnectionOptions, RelayConnection } from "./connection.js";
@@ -134,6 +137,8 @@ export interface RelayRoomOptions {
   readonly trust?: RoomTrust;
   /** The room's clock, for rate limiting and presence expiry. Default the wall clock. */
   readonly now?: () => Temporal.Instant;
+  /** Require a live authority lease for the authenticated peer, including on resume. */
+  readonly authorize?: RoomAuthorization;
   /**
    * The authority-visibility gate (D24-A): which tables are gated and what each device is
    * entitled to read of them. Applied to catch-up and to every live fan-out, the one from another
@@ -146,6 +151,10 @@ export interface RelayRoomOptions {
    * socket has already been served (D17).
    */
   readonly onTelemetry?: TelemetryListener;
+  /** Where this room reports (D51); see `RelayHostOptions.log`. Absent, `consoleLog`. */
+  readonly log?: Log;
+  /** Name this room, its peers and their events in the log; see `RelayHostOptions.identify`. */
+  readonly identify?: boolean;
 }
 
 /**
@@ -203,6 +212,9 @@ export async function openRelayRoom(
   const maxBacklog = options.maxBacklog ?? 1000;
   const now = options.now ?? (() => Temporal.Now.instant());
   const versions = roomVersions(options.versions);
+  const { authorize } = options;
+  if (authorize && !speaksHandshake(versions))
+    throw new RangeError("Protected rooms require the signed handshake");
   const identity = roomIdentity(options.identity);
   assertTruthfulCustody(options.custody, options, `relay room ${name}`);
   const boot = await store.all();
@@ -229,13 +241,14 @@ export async function openRelayRoom(
   /** Room-serialized async work: offsets and acks stay ordered. */
   let queue: Promise<unknown> = Promise.resolve();
   const telemetry = roomTelemetry(options.onTelemetry);
+  const said = createRoomLog(name, { ...options, emit: telemetry.emit });
   const retained = await roomRetention({
     store,
     policy: options.retention,
     blobs: options.blobs,
     homes: options.blobHomes,
     ledger: options.blobLedger,
-    report: telemetry.emit,
+    report: said.report,
     ceiling: () => coverage.current().synced,
     booted: trimmed.value.synced,
     held: boot.value,
@@ -325,7 +338,8 @@ export async function openRelayRoom(
     },
     enqueue: (work) => void (queue = queue.then(work)),
     now,
-    report: telemetry.emit,
+    report: said.report,
+    said,
     gate: options.admission === undefined ? undefined : createGate(options.admission, name),
   };
   // subscribed after the state exists, because a fanned-in frame is ingested through it
@@ -333,17 +347,17 @@ export async function openRelayRoom(
 
   // said once, at open, and never again: which rooms grow forever is a thing an operator should
   // learn from a dashboard rather than from a disk alert (gap audit №8)
-  if (retention.unbounded)
-    telemetry.emit({
-      type: "relay.retention.unbounded",
-      sizes: { blobBytes: retention.blobCeiling },
-      duration: Temporal.Duration.from({ seconds: 0 }),
-    });
+  if (retention.unbounded) reportUnbounded(said.report, retention.blobCeiling);
 
   return Result.ok({
     epoch,
     peerId: identity.peerId,
-    connect: (socket, options) => createConnection(socket, state, options),
+    connect: (socket, settings = {}) =>
+      watchedConnection(said.watch(socket), settings, (raw, given) =>
+        authorize
+          ? protectedConnection(raw, state, given, authorize, name)
+          : createConnection(raw, state, given),
+      ),
     offset: () => offset,
     clients: () => clients.size,
     floor: retention.floor,
@@ -366,14 +380,14 @@ export async function openRelayRoom(
 
 /**
  * The versions a room offers, `RELAY_PROTOCOL_VERSIONS` when it names none. Throws on a list that
- * mixes {@link HANDSHAKE_VERSION} with an older version: a definition mistake, since a room speaks
- * a hello first or a challenge first and one socket cannot be told both.
+ * mixes a handshake version with a different wire contract. Versions 3 and 4 also differ
+ * in whether a recipient can process sealed events.
  */
 function roomVersions(listed: readonly number[] | undefined): readonly number[] {
   const versions = listed ?? RELAY_PROTOCOL_VERSIONS;
-  if (speaksHandshake(versions) && versions.some((v) => v !== HANDSHAKE_VERSION))
-    throw new Error(
-      `a relay room lists ${HANDSHAKE_VERSION} alone or leaves it out: the link handshake and the challenge cannot share one socket (got ${versions.join(", ")})`,
+  if (speaksHandshake(versions) && new Set(versions).size !== 1)
+    throw new RangeError(
+      `a relay room lists ${HANDSHAKE_VERSION} alone for ordinary events or 4 alone for sealed events (got ${versions.join(", ")})`,
     );
   return versions;
 }

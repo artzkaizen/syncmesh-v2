@@ -27,7 +27,7 @@ export type DocsEngine = Pick<
   | "mutate"
   | "onFoldBatch"
   | "docTail"
-  | "docLogOf"
+  | "docEntries"
   | "docLineageLog"
   | "coverDoc"
   | "docHeads"

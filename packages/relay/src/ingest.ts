@@ -4,7 +4,7 @@ import type { BlobHash } from "@syncmesh/storage";
 import type { WireError } from "@syncmesh/wire";
 
 import { timed } from "@syncmesh/engine";
-import { Result } from "@syncmesh/result";
+import { Result, omitUndefined } from "@syncmesh/result";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 import { decodeAndVerify } from "@syncmesh/wire";
 
@@ -151,6 +151,7 @@ export function ingestEvent(conversation: Conversation, wire: Uint8Array): void 
 
 /** {@link ingestEvent}'s work, run from inside the room's queue. */
 async function absorbAndAck(conversation: Conversation, wire: Uint8Array): Promise<void> {
+  if (conversation.authorized?.() === false) return;
   const { room, refuse } = conversation;
   const [outcome, duration] = await timed(() => absorbEvent(room, wire));
   if (outcome.isErr()) {
@@ -168,11 +169,10 @@ async function absorbAndAck(conversation: Conversation, wire: Uint8Array): Promi
     // and the room pays too, whoever sent it: a crowd of sockets each under its own budget is
     // still one room's sends
     room.budget.charge("fanout", frames);
-    room.report({
-      type: "relay.event",
-      sizes: { bytes: wire.byteLength, receivers },
-      duration,
-    });
+    room.report(
+      { type: "relay.event", sizes: { bytes: wire.byteLength, receivers }, duration },
+      omitUndefined({ socket: conversation.socket, event: id }),
+    );
   }
   conversation.sender.send(ackFrame(id, room.offset()));
 }
@@ -207,7 +207,9 @@ export function serveBlob(
 ): void {
   const { room, sender, refuse } = conversation;
   const partitions = seat.blobPartitions();
+  const current = () => conversation.authorized?.() !== false;
   room.enqueue(async () => {
+    if (!current()) return;
     // SAFETY: a hash off the wire is opaque here; the store verifies it against the bytes
     const hash = frame.hash as BlobHash;
     if (frame.kind === "blob-put") {

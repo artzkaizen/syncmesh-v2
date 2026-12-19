@@ -1,18 +1,21 @@
 import type { LinkEvent } from "@syncmesh/transport";
 
 import { seed } from "@syncmesh/kernel/test-fixtures";
-import { SEALED, readHello } from "@syncmesh/transport";
-import { createIdentity } from "@syncmesh/wire";
+import { memoryBlobStore } from "@syncmesh/storage";
+import { SEALED, readHello, presenceFrame } from "@syncmesh/transport";
+import { createIdentity, signPresence } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
+import assert from "node:assert/strict";
 
 import type { RelayDial } from "../transport.js";
 
 import { decodeRelayFrame } from "../frame-decode.js";
-import { joinFrame } from "../frames.js";
+import { blobGetFrame, joinFrame, clientVersions } from "../frames.js";
 import { isHello, secureLink } from "../secure.js";
 import { relayTransport } from "../transport.js";
 import {
-  bodyOf,
+  ACME,
+  relayNoteBody,
   dialTo,
   fakeSocket,
   openRoom,
@@ -169,8 +172,8 @@ describe("the relay socket is a sealed link (D36)", () => {
     await tick(30);
     await write(b, "n2", "two");
     await tick(30);
-    expect(bodyOf(b, "n1")).toBe("one");
-    expect(bodyOf(a, "n2")).toBe("two");
+    expect(relayNoteBody(b, "n1")).toBe("one");
+    expect(relayNoteBody(a, "n2")).toBe("two");
     expect(room.clients()).toBe(2);
     expect(sniffed.filter(isHello)).toHaveLength(4); // two per socket, one each way
     for (const bytes of sniffed.filter((b) => !isHello(b))) {
@@ -241,4 +244,148 @@ describe("the relay socket is a sealed link (D36)", () => {
     await pinned.stop();
     room.close();
   });
+});
+
+test("protected sockets cannot drain a queued hello, resume or ignore a lost authority", async () => {
+  let connected = true;
+  const a = peer(40, "a");
+  const room = await openRoom({
+    authorize: (name, device) => {
+      expect(name).toBe("main");
+      if (device !== a.identity.peerId || !connected) return;
+      return { current: () => connected, subscribe: () => () => undefined };
+    },
+  });
+  try {
+    const socket = fakeSocket();
+    const conn = room.connect(socket.socket);
+    const { link, identity } = shake(socket, conn, 40);
+    socket.setMode("dropped");
+    const join = link.seal(joinFrame([3], identity.peerId, new Map()))!;
+    conn.receive(join);
+    expect(room.clients()).toBe(1);
+    connected = false;
+    socket.setMode("sent");
+    conn.drain();
+    conn.receive(join);
+    conn.replay(joinFrame([3], identity.peerId, new Map()));
+    expect(socket.sent).toHaveLength(1);
+    expect(socket.closedWith).toHaveLength(1);
+    expect(room.clients()).toBe(0);
+    const resumed = fakeSocket();
+    const session = link.session()!;
+    const old = room.connect(resumed.socket, {
+      session: { peer: identity.peerId, keys: session.keys },
+    });
+    old.replay(joinFrame([3], identity.peerId, new Map()));
+    expect(resumed.closedWith).toHaveLength(1);
+    expect(resumed.sent).toHaveLength(0);
+  } finally {
+    room.close();
+  }
+});
+
+test("protected room refuses legacy handshakes and a throwing authority", async () => {
+  const authorize = () => {
+    throw new Error("unavailable");
+  };
+  await assert.rejects(openRoom({ authorize, versions: [1] }), /signed handshake/);
+  const room = await openRoom({ authorize });
+  try {
+    const socket = fakeSocket();
+    const conn = room.connect(socket.socket);
+    shake(socket, conn, 40);
+    expect(socket.closedWith).toHaveLength(1);
+    expect(room.clients()).toBe(0);
+  } finally {
+    room.close();
+  }
+});
+
+test("a pending blob response and held presence cannot cross a withdrawn socket", async () => {
+  const blobs = memoryBlobStore();
+  const hash = (await blobs.put(new Uint8Array([5, 4, 3]))).unwrap();
+  const fetching = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const reader = peer(40, "reader");
+  let authorized = true;
+  const room = await openRoom({
+    blobs: {
+      ...blobs,
+      get: async (key) => {
+        fetching.resolve();
+        await finish.promise;
+        return blobs.get(key);
+      },
+    },
+    authorize: (_, device) => ({
+      current: () => device !== reader.identity.peerId || authorized,
+      subscribe: () => () => undefined,
+    }),
+  });
+  const connect = (n: number) => {
+    const socket = fakeSocket();
+    const conn = room.connect(socket.socket);
+    const { link, identity } = shake(socket, conn, n);
+    const send = (bytes: Uint8Array) => conn.receive(link.seal(bytes)!);
+    send(joinFrame([3], identity.peerId, new Map()));
+    return { socket, conn, send, identity };
+  };
+  try {
+    const a = connect(40),
+      b = connect(41);
+    await tick();
+    const sent = a.socket.sent.length;
+    a.send(blobGetFrame(hash));
+    await fetching.promise;
+    a.socket.setMode("dropped");
+    const cursor = signPresence(
+      {
+        v: 1,
+        peerId: b.identity.peerId,
+        topic: "cursor",
+        partition: ACME,
+        session: "test",
+        count: 1,
+        value: new Map(),
+        expires: Date.now() + 60000,
+      },
+      b.identity,
+    );
+    b.send(presenceFrame(cursor.wire));
+    authorized = false;
+    a.socket.setMode("sent");
+    finish.resolve();
+    await tick();
+    a.conn.drain();
+    expect(a.socket.closedWith).toHaveLength(1);
+    expect(a.socket.sent).toHaveLength(sent);
+    expect(room.clients()).toBe(1);
+  } finally {
+    finish.resolve();
+    room.close();
+  }
+});
+
+test("version 4 sealed rooms and legacy rooms reject mismatched readers before catch-up", async () => {
+  for (const [roomVersion, clientVersion] of [
+    [4, 3],
+    [3, 4],
+  ] as const) {
+    const room = await openRoom({ versions: [roomVersion] });
+    try {
+      const s = fakeSocket();
+      const conn = room.connect(s.socket);
+      const { identity, link } = shake(s, conn, 40);
+      conn.receive(link.seal(joinFrame([clientVersion], identity.peerId, new Map()))!);
+      expect(said(s, link).map((f) => (f.kind === "error" ? f.code : f.kind))).toEqual(["version"]);
+      expect(room.clients()).toBe(0);
+    } finally {
+      room.close();
+    }
+  }
+  await assert.rejects(openRoom({ versions: [3, 4] }));
+  expect(clientVersions([4, 3]).isErr()).toBe(true);
+  expect(clientVersions([3], true).isErr()).toBe(true);
+  expect(clientVersions(undefined, true).unwrap()).toEqual([4]);
 });

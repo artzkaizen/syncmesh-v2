@@ -12,7 +12,7 @@ import type { Connect, SuiteNetwork, SuitePeer } from "./peers.js";
 import {
   NUDGED_ROUNDS,
   RECOVERY_ROUNDS,
-  bodyOf,
+  noteBody,
   settleUntil,
   severance,
   suitePeers,
@@ -43,8 +43,8 @@ const carries = (openNetwork: Open): readonly SuiteCase[] => [
         [b, "b"],
         [c, "c"],
       ] as const) {
-        equal(bodyOf(peer, "n1"), "from-a", `n1 at ${label}`);
-        equal(bodyOf(peer, "n2"), "from-c", `n2 at ${label}`);
+        equal(noteBody(peer, "n1"), "from-a", `n1 at ${label}`);
+        equal(noteBody(peer, "n2"), "from-c", `n2 at ${label}`);
       }
       await network.stop();
     },
@@ -68,7 +68,7 @@ const carries = (openNetwork: Open): readonly SuiteCase[] => [
         [c, "c"],
       ] as const)
         for (const id of ["from-a", "from-b", "from-c"])
-          equal(bodyOf(peer, id), id.slice(-1), `${id} at ${label}`);
+          equal(noteBody(peer, id), id.slice(-1), `${id} at ${label}`);
       await network.stop();
     },
   },
@@ -86,7 +86,7 @@ const carries = (openNetwork: Open): readonly SuiteCase[] => [
           [a, "a"],
           [c, "c"],
         ] as const)
-          equal(bodyOf(peer, `r${round}`), `round-${round}`, `r${round} at ${label}`);
+          equal(noteBody(peer, `r${round}`), `round-${round}`, `r${round} at ${label}`);
       }
       await network.stop();
     },
@@ -99,7 +99,7 @@ const carries = (openNetwork: Open): readonly SuiteCase[] => [
       await network.settle();
       (await write(a, "n3", "late")).unwrap();
       await network.settle();
-      equal(bodyOf(c, "n3"), "late", "late write at c");
+      equal(noteBody(c, "n3"), "late", "late write at c");
       await network.stop();
     },
   },
@@ -114,8 +114,8 @@ const carries = (openNetwork: Open): readonly SuiteCase[] => [
       const fromA = held.find((e) => e.event.peerId === a.identity.peerId);
       check(fromA !== undefined, "c holds a's event");
       check(fromA.sig !== undefined, "with a's original signature, relayed by b");
-      check(c.grants.grantFor(a.identity.peerId) !== undefined, "and a's grant");
-      equal(bodyOf(b, "n1"), "signed", "b folded it too");
+      check(c.grants.get(a.identity.peerId) !== undefined, "and a's grant");
+      equal(noteBody(b, "n1"), "signed", "b folded it too");
       await network.stop();
     },
   },
@@ -142,11 +142,11 @@ const survivesLoss = (openNetwork: Open): readonly SuiteCase[] => [
       (await write(a, "n2", "two")).unwrap();
       (await write(a, "n3", "three")).unwrap();
       await network.settle();
-      check(bodyOf(b, "n3") === undefined, "n3 held out behind the lost n2");
+      check(noteBody(b, "n3") === undefined, "n3 held out behind the lost n2");
       network.chaos.resyncAll();
       await network.settle();
-      equal(bodyOf(b, "n2"), "two", "n2 after resync");
-      equal(bodyOf(b, "n3"), "three", "n3 after resync");
+      equal(noteBody(b, "n2"), "two", "n2 after resync");
+      equal(noteBody(b, "n3"), "three", "n3 after resync");
       await network.stop();
     },
   },
@@ -170,19 +170,19 @@ const survivesLoss = (openNetwork: Open): readonly SuiteCase[] => [
       await network.settle();
       (await write(a, "before", "before")).unwrap();
       await network.settle();
-      equal(bodyOf(b, "before"), "before", "the link carried before the severance");
+      equal(noteBody(b, "before"), "before", "the link carried before the severance");
 
       chaos.sever();
       (await write(a, "during", "written into the dark")).unwrap();
       await network.settle();
-      check(bodyOf(b, "during") === undefined, "nothing crossed while the medium was gone");
+      check(noteBody(b, "during") === undefined, "nothing crossed while the medium was gone");
 
       chaos.restore();
       check(
-        await settleUntil(network, RECOVERY_ROUNDS, () => bodyOf(b, "during") !== undefined),
+        await settleUntil(network, RECOVERY_ROUNDS, () => noteBody(b, "during") !== undefined),
         "the write never arrived after the medium came back: this transport is still holding a link that died without saying so, and needs a nudge nothing is giving it",
       );
-      equal(bodyOf(b, "during"), "written into the dark", "the severed write at b");
+      equal(noteBody(b, "during"), "written into the dark", "the severed write at b");
       await network.stop();
     },
   },
@@ -207,10 +207,10 @@ const survivesLoss = (openNetwork: Open): readonly SuiteCase[] => [
       chaos.restore();
       network.wake();
       check(
-        await settleUntil(network, NUDGED_ROUNDS, () => bodyOf(b, "nudged") !== undefined),
+        await settleUntil(network, NUDGED_ROUNDS, () => noteBody(b, "nudged") !== undefined),
         "wake() did not converge the link promptly: whatever re-established it was a timeout, and the seconds before that timeout are the ones the user spends looking at a stale screen",
       );
-      equal(bodyOf(b, "nudged"), "waiting on a nudge", "the severed write after the nudge");
+      equal(noteBody(b, "nudged"), "waiting on a nudge", "the severed write after the nudge");
       await network.stop();
     },
   },
@@ -248,7 +248,7 @@ const survivesLoss = (openNetwork: Open): readonly SuiteCase[] => [
         await settleUntil(network, RECOVERY_ROUNDS, () =>
           peers.every(
             (peer) =>
-              bodyOf(peer, "split-a") !== undefined && bodyOf(peer, "split-c") !== undefined,
+              noteBody(peer, "split-a") !== undefined && noteBody(peer, "split-c") !== undefined,
           ),
         ),
         "a write made during the severance is still missing somewhere after the repair",
@@ -260,8 +260,8 @@ const survivesLoss = (openNetwork: Open): readonly SuiteCase[] => [
         [b, "b"],
         [c, "c"],
       ] as const) {
-        equal(bodyOf(peer, "split-a"), "a", `split-a at ${label}`);
-        equal(bodyOf(peer, "split-c"), "c", `split-c at ${label}`);
+        equal(noteBody(peer, "split-a"), "a", `split-a at ${label}`);
+        equal(noteBody(peer, "split-c"), "c", `split-c at ${label}`);
         const held = (await peer.engine.eventsSince(new Map())).unwrap();
         const ids = held.map((stored) => stored.event.id);
         equal(new Set(ids).size, ids.length, `${label} holds each event once`);

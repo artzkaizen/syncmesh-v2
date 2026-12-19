@@ -7,7 +7,7 @@ import type { BridgeError } from "../bridge.js";
 import { bridgeFramedLink } from "../bridge.js";
 import { eventFrame, grantFrame } from "../frame.js";
 import { loopbackPair } from "../link.js";
-import { T0, bodyOf, connect, mintFor, peer, write } from "./fixtures.js";
+import { T0, peerNoteBody, connect, createPeerGrant, peer, write } from "./fixtures.js";
 
 describe("an added field survives a relay hop (D13)", () => {
   test("A's newer event reaches C through B as A's own bytes, and verifies there", async () => {
@@ -41,18 +41,18 @@ describe("an added field survives a relay hop (D13)", () => {
       grants: bob.grants,
       now: () => T0,
     });
-    fromAlice.send(grantFrame(mintFor(alice.identity, "acct_a")));
+    fromAlice.send(grantFrame(createPeerGrant(alice.identity, "acct_a")));
     fromAlice.send(eventFrame(future.wire));
     await control.flush();
     await ab.flush();
     await bc.settle();
     await cd.settle();
 
-    expect(bodyOf(bob, "n1")).toBe("hello-carol");
-    expect(bodyOf(carol, "n1")).toBe("hello-carol"); // it verified at the far side, so it folded
+    expect(peerNoteBody(bob, "n1")).toBe("hello-carol");
+    expect(peerNoteBody(carol, "n1")).toBe("hello-carol"); // it verified at the far side, so it folded
     // D never met A and never met B: it verified A's signature over bytes C forwarded, which C
     // could only do because it kept them
-    expect(bodyOf(dave, "n1")).toBe("hello-carol");
+    expect(peerNoteBody(dave, "n1")).toBe("hello-carol");
     expect(refused).toEqual([]);
 
     // and it is A's bytes that landed there, not B's reading of them. Asserted without an escape

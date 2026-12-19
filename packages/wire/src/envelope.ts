@@ -73,6 +73,12 @@ export interface VerifiedEvent extends SignedEvent {
   readonly sig: Uint8Array;
 }
 
+/** A missing key on a sealed partition must never fall back to a clear payload. */
+export function outgoingEvent(event: SyncEvent, identity: Identity, crypto?: EventCrypto) {
+  if (event.sealed || (event.partition && crypto?.canSend?.(event.partition) === false)) return;
+  return signEvent(event, identity, crypto).wire;
+}
+
 export function signEvent(
   event: SyncEvent,
   identity: Identity,

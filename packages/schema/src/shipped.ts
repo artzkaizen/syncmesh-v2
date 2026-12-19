@@ -4,10 +4,12 @@
  */
 import type { JsonObject, JsonValue } from "@syncmesh/kernel";
 
-import { Result, TaggedError } from "@syncmesh/result";
+import { Result, TaggedError, omitUndefined } from "@syncmesh/result";
 
 import type { ColumnDef, ColumnKind } from "./column.js";
 import type { SchemaEntry } from "./manifest.js";
+
+import { matchesRelation } from "./relations.js";
 
 /**
  * One column as it shipped: the facts about it an older build judges a write by. A `check()`
@@ -28,6 +30,7 @@ export interface ShippedColumn {
 
 /** One table as it shipped. */
 export interface ShippedTable {
+  readonly relation?: string;
   readonly partition: string;
   readonly visibility: "partition" | "authority";
   readonly sync?: "window";
@@ -89,6 +92,7 @@ export function shippedSchema(schema: EvolvingSchema): ShippedSchema {
     schema.entries.map((entry): [string, ShippedTable] => [
       entry.table.name,
       {
+        ...(entry.table.relation && { relation: entry.table.relation }),
         partition: entry.partition,
         visibility: entry.visibility,
         ...(entry.sync !== undefined && { sync: entry.sync }),
@@ -189,9 +193,17 @@ function names(value: JsonValue | undefined): readonly string[] | undefined | fa
   return each.length === value.length ? each : false;
 }
 
+function validRelation(value: JsonValue | undefined): value is string | undefined {
+  return (
+    value === undefined ||
+    (typeof value === "string" && /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/.test(value))
+  );
+}
+
 function readTable(value: JsonValue): ShippedTable | undefined {
   if (!isObject(value)) return undefined;
-  const { partition, sync } = value;
+  const { partition, sync, relation } = value;
+  if (!validRelation(relation)) return undefined;
   const dropped = names(value["dropped"]);
   const visibility = VISIBILITIES.get(value["visibility"]);
   const retired = flag(value["retired"]);
@@ -205,6 +217,7 @@ function readTable(value: JsonValue): ShippedTable | undefined {
   return {
     partition,
     visibility,
+    ...omitUndefined({ relation }),
     ...(sync !== undefined && { sync }),
     ...(retired === true && { retired }),
     columns,
@@ -219,6 +232,12 @@ function readShipped(value: JsonValue): ShippedSchema | undefined {
   const dropped = names(value["dropped"]);
   if (typeof schemaVersion !== "number" || !Number.isSafeInteger(schemaVersion)) return undefined;
   if (schemaVersion < 1 || tables === undefined || dropped === undefined || dropped === false)
+    return undefined;
+  if (
+    Object.entries(tables).some(
+      ([id, table]) => table.relation && !matchesRelation(id, table.relation),
+    )
+  )
     return undefined;
   return { v: 1, schemaVersion, tables, dropped };
 }

@@ -76,7 +76,7 @@ const authority = async (driver: SqlDriver) => {
   });
   const write = createWriter({
     engine,
-    validate: createValidator({ schema, grantFor: null, authority: AUTHORITY }),
+    validate: createValidator({ schema, getGrant: null, authority: AUTHORITY }),
     driver: stores.driver,
     tables,
     schema,

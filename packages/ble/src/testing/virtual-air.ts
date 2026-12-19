@@ -48,7 +48,7 @@ interface Wire {
 
 export interface VirtualAir {
   /** A radio for one device; `reachable` limits who it can hear, for a chain rather than a room. */
-  readonly radioFor: (id: string, reachable?: readonly string[]) => BleRadio;
+  readonly createRadio: (id: string, reachable?: readonly string[]) => BleRadio;
   /** Everything queued has been delivered and every fold has settled. */
   readonly settle: () => Promise<void>;
   /** The next `count` packets vanish after a successful send — a radio, not a socket. */
@@ -158,7 +158,7 @@ export function virtualAir(mtu = 185, options: AirOptions = {}): VirtualAir {
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
     },
-    radioFor: (id, reachable) => {
+    createRadio: (id, reachable) => {
       reach.set(id, reachable);
       const self = endpoint(id);
       return {

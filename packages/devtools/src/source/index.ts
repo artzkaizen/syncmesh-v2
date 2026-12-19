@@ -24,7 +24,7 @@ export type { RemoteControlsMesh } from "./remote-controls.js";
 export { createRemoteControls } from "./remote-controls.js";
 export type { MeshSourceOptions } from "./mesh-source.js";
 export { createMeshSource } from "./mesh-source.js";
-export { refusalFor } from "./sql.js";
+export { sqlRefusal } from "./sql.js";
 export type { StoreDialect, StoreReader } from "./store.js";
 export { createStoreReader } from "./store.js";
 export type { WritesReader } from "./writes.js";

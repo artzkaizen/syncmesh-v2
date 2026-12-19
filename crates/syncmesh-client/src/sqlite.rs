@@ -174,6 +174,7 @@ fn add_local_column(conn: &Connection) -> Result<(), StoreError> {
 /// `None` without a signature, and nobody but the author can mint one.
 pub struct SqliteEventStore {
     conn: Connection,
+    event_keys: Option<syncmesh_core::sealing::EventKeys>,
 }
 
 impl std::fmt::Debug for SqliteEventStore {
@@ -194,7 +195,16 @@ impl SqliteEventStore {
     fn over(conn: Connection) -> Result<SqliteEventStore, StoreError> {
         conn.execute_batch(EVENTS_DDL).map_err(failed("migrate"))?;
         add_local_column(&conn)?;
-        Ok(SqliteEventStore { conn })
+        Ok(SqliteEventStore {
+            conn,
+            event_keys: None,
+        })
+    }
+
+    /// Restore the authorized epoch history before replaying a sealed device log.
+    pub fn with_event_keys(mut self, keys: syncmesh_core::sealing::EventKeys) -> Self {
+        self.event_keys = Some(keys);
+        self
     }
 
     /// How many events the log holds.
@@ -238,7 +248,7 @@ impl SqliteEventStore {
         })
         .map(|row| {
             row.map_err(failed("read"))
-                .and_then(|(c, s, local)| decode_stored(c, s, local))
+                .and_then(|(c, s, local)| decode_stored(c, s, local, self.event_keys.as_ref()))
         })
         .collect()
     }
@@ -278,9 +288,23 @@ fn decode_stored(
     core: Vec<u8>,
     sig: Option<Vec<u8>>,
     local: bool,
+    keys: Option<&syncmesh_core::sealing::EventKeys>,
 ) -> Result<StoredEvent, StoreError> {
     let event = decode_event_core(&core)
         .map_err(|e| StoreError::new(format!("stored event does not decode: {e}")))?;
+    let event = match keys {
+        Some(keys) if event.sealed => {
+            let signature = sig
+                .as_deref()
+                .ok_or_else(|| StoreError::new("unsigned sealed core"))?;
+            if !syncmesh_core::identity::verify(&core, signature, &event.peer_id.key_bytes()) {
+                return Err(StoreError::new("invalid sealed core signature"));
+            }
+            keys.open(&event, &core)
+                .map_err(|e| StoreError::new(e.to_string()))?
+        }
+        _ => event,
+    };
     // a local-only write was never signed, and its core is kept only so the log can read it back
     Ok(StoredEvent {
         event,

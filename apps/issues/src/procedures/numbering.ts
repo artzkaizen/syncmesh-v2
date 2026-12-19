@@ -1,4 +1,4 @@
-import { mutation } from "@syncmesh/orpc";
+import { mutation } from "@syncmesh/procedures";
 import * as z from "zod";
 
 import { Id, scoped } from "../domain.js";

@@ -8,7 +8,7 @@ import type { RowSync } from "./row-sync.js";
 
 import { driverDialect } from "./dialect.js";
 import { folding } from "./guard.js";
-import { tableColumns, quote, valueColumns } from "./identifiers.js";
+import { pgRelation, tableColumns, quote, valueColumns } from "./identifiers.js";
 
 /** A cell in the form the column's SQL type holds it on SQLite — what the fold writes and what a compiled rule compares against. */
 
@@ -36,9 +36,9 @@ export interface Projection {
 
 export interface ProjectionOptions {
   /**
-   * Keeps the row-sync table in step with every fold, so `syncOf(table)` is a column a query
+   * Keeps the row-sync table in step with every fold, so `rowSyncState(table)` is a column a query
    * joins rather than a lookup an app correlates by hand (book ch. 10). Absent, the table is
-   * left alone and a query that selects `syncOf` finds nothing.
+   * left alone and a query that selects `rowSyncState` finds nothing.
    */
   readonly rowSync?: RowSync;
   /**
@@ -64,6 +64,8 @@ export function tablesProjection(
   const dialect = driverDialect(driver);
   const partitionColumn = options.partitionColumn ?? "_partition";
   const byName = new Map(tables.map((t) => [String(t.name), t]));
+  const relation = (table: Table) =>
+    dialect.name === "postgres" ? pgRelation(table) : quote(table.name);
   const statements = new Map(
     tables.map((table) => {
       const columns = valueColumns(table);
@@ -76,8 +78,8 @@ export function tablesProjection(
       const marks = names
         .map((_, i) => dialect.placeholder(i + 1, columns[i]?.[2].def.kind))
         .join(", ");
-      const upsert = `INSERT INTO ${quote(table.name)} (${names.join(", ")}) VALUES (${marks}) ON CONFLICT(${key}) DO UPDATE SET ${updates}`;
-      const remove = `DELETE FROM ${quote(table.name)} WHERE ${key} = ${dialect.placeholder(1)}`;
+      const upsert = `INSERT INTO ${relation(table)} (${names.join(", ")}) VALUES (${marks}) ON CONFLICT(${key}) DO UPDATE SET ${updates}`;
+      const remove = `DELETE FROM ${relation(table)} WHERE ${key} = ${dialect.placeholder(1)}`;
       const derived = new Map(
         tableColumns(table)
           .filter(([, , column]) => column.def.derived !== undefined)
@@ -88,10 +90,13 @@ export function tablesProjection(
           .filter(([, , column]) => column.def.doc !== undefined)
           .map(([, name, column]) => [
             name,
-            `UPDATE ${quote(table.name)} SET ${quote(name)} = ${dialect.placeholder(1, column.def.kind)} WHERE ${key} = ${dialect.placeholder(2)}`,
+            `UPDATE ${relation(table)} SET ${quote(name)} = ${dialect.placeholder(1, column.def.kind)} WHERE ${key} = ${dialect.placeholder(2)}`,
           ]),
       );
-      return [String(table.name), { columns, upsert, remove, key, derived, documents }] as const;
+      return [
+        String(table.name),
+        { columns, upsert, remove, key, pk, derived, documents, target: relation(table) },
+      ] as const;
     }),
   );
   const rowSync = options.rowSync;
@@ -102,7 +107,10 @@ export function tablesProjection(
       for (const { table, key, record } of rows) {
         const plan = statements.get(String(table));
         if (plan === undefined) continue;
-        if (!isVisible(record)) {
+        // a record whose insert has not arrived holds no key column: an edit folded ahead of
+        // its row has nothing to be a row of yet, and lands with the insert, already merged
+        const inserted = plan.pk === undefined || record.cells.has(plan.pk);
+        if (!isVisible(record) || !inserted) {
           await driver.run(plan.remove, [String(key)]);
           continue;
         }
@@ -131,7 +139,7 @@ export function tablesProjection(
           )
           .join(", ");
         await driver.run(
-          `UPDATE ${quote(table)} SET ${assignments} WHERE ${plan.key} = ${dialect.placeholder(set.length + 1)}`,
+          `UPDATE ${plan.target} SET ${assignments} WHERE ${plan.key} = ${dialect.placeholder(set.length + 1)}`,
           [...set.map(([, column, value]) => dialect.cell(column.def.kind, value)), String(key)],
         );
       }
@@ -144,7 +152,7 @@ export function tablesProjection(
     },
     clear: async () => {
       await rowSync?.clear();
-      for (const table of byName.values()) await driver.run(`DELETE FROM ${quote(table.name)}`);
+      for (const table of byName.values()) await driver.run(`DELETE FROM ${relation(table)}`);
     },
     remove: async (keys) => {
       await rowSync?.remove(keys);
