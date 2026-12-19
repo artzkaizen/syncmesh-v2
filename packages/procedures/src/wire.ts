@@ -51,12 +51,16 @@ const NO_SUCH_PROCEDURE = "NoSuchProcedure";
 /** The status a refusal crosses under, by tag; a declared error, like any other refusal, is a 422. */
 const REFUSAL_STATUS = new Map([
   ["InputInvalid", 400],
+  ["NoActivePartition", 400],
+  ["SignedOut", 401],
   ["PolicyDenied", 403],
+  ["NotAllowed", 403],
 ]);
 
 /** The status a failure crosses under, by tag; anything else is a 500. */
 const FAILURE_STATUS = new Map([
   ["AuthorityUnreachable", 503],
+  ["ServerUnreachable", 503],
   ["NoBodyBound", 501],
 ]);
 
@@ -70,8 +74,9 @@ export const failureBody = (error: Error): FailureBody => {
 
 /**
  * One ending as the status and JSON body to send: 200 with the answer, 400 for an input the
- * schema refused, 403 where the schema's rules deny the caller, 422 for an error the procedure
- * declared, 404 for a name the router does not have, and 500 for a failure.
+ * schema refused or a call that names no partition, 401 where nobody is signed in, 403 where the
+ * schema's rules deny the caller, 422 for an error the procedure declared, 404 for a name the
+ * router does not have, and 500 for a failure.
  *
  * @example
  * const answer = httpAnswer(await server.call(route.name, body, { caller }));

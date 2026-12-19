@@ -78,6 +78,68 @@ export class NoBodyBound extends TaggedError("NoBodyBound")<{
   message: string;
 }> {}
 
+/**
+ * A rule of the schema refused. `rule` is the part that failed, in the words a table's `allow`
+ * block is written in: `user.role("admin")`, `eq(row.authorId, user.id)`.
+ */
+export class NotAllowed extends TaggedError("NotAllowed")<{
+  readonly rule: string;
+  message: string;
+}> {}
+
+/** Nobody is acting where somebody must be: no session, or access that says too little. */
+export class SignedOut extends TaggedError("SignedOut")<{
+  message: string;
+}> {}
+
+/**
+ * The call is about one partition of a kind, named none, and none is active. The remedy is in
+ * the sentence: choose one with the auth library, or pass its id.
+ */
+export class NoActivePartition extends TaggedError("NoActivePartition")<{
+  /** The partition's name: `organization`. */
+  readonly partition: string;
+  message: string;
+}> {}
+
+/**
+ * A `.server()` call with no connection to the server. It fails at once, like `fetch`; nothing
+ * is queued.
+ */
+export class ServerUnreachable extends TaggedError("ServerUnreachable")<{
+  /** `"rooms.reserve"`: the procedure that was called. */
+  readonly path: string;
+  message: string;
+}> {}
+
+/** The database under the call failed. */
+export class StoreFailed extends TaggedError("StoreFailed")<{
+  message: string;
+  // oxlint-disable-next-line anti-slop/no-unknown-type-aliases -- a cause is whatever the driver threw
+  cause?: unknown;
+}> {}
+
+/** The failures a procedure declares by name; each crosses the wire as its own tag. */
+type Declared = Readonly<Record<string, { readonly message?: string }>>;
+
+/** Makes one declared failure, with its own sentence or another. */
+type Thrower = (over?: { readonly message?: string }) => Error;
+
+/** One maker per declared failure: `throw errors.RoomTaken()`. */
+export type Throwers<E extends Declared = Declared> = { readonly [K in keyof E]: Thrower };
+
+/** One thrower per declared error name; a thrown one is the procedure's own refusal. */
+export const createThrowers = (declared: Declared = {}): Throwers =>
+  Object.fromEntries(
+    Object.entries(declared).map(([tag, spec]) => [
+      tag,
+      ((over) =>
+        new (TaggedError(tag))({
+          message: over?.message ?? spec.message ?? tag,
+        })) satisfies Thrower,
+    ]),
+  );
+
 /** A thrower's failure as the `Error` a `Result` carries; a bare value is wrapped, never lost. */
 export const asError = (cause: unknown): Error =>
   cause instanceof Error ? cause : new Error(String(cause));

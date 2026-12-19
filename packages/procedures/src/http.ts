@@ -1,22 +1,16 @@
-import type { RevivableTagged } from "@syncmesh/result";
-
-import { parseTraceparent } from "@syncmesh/engine";
-import { Result, createTaggedCatalog } from "@syncmesh/result";
+import { Result } from "@syncmesh/result";
 
 import type { ProcedureCall } from "./call.js";
 import type { Caller } from "./caller.js";
-import type { AuthorityLink, CallRoute } from "./procedures.js";
 import type { ProcedureRoute } from "./routes.js";
 
-import { AuthorityUnreachable, InputInvalid } from "./errors.js";
+import { InputInvalid } from "./errors.js";
 import { REQUEST_ID_HEADER } from "./idempotency.js";
-import { pathParams } from "./routes.js";
-import { httpAnswer, parseAnswer } from "./wire.js";
+import { httpAnswer, type CallOutcome } from "./wire.js";
 
 /**
- * The procedures over HTTP, for both ends: a `fetch` handler for a host with no router of its
- * own, and the link a device calls through. Both speak the routes a host with a router serves
- * (D50), so there is one API whoever serves it.
+ * The procedures over HTTP, on the server's end: a handler for a host with no router of its own.
+ * It speaks the routes a host with a router serves (D50), so there is one API whoever serves it.
  *
  * - A procedure is served at its `.route()`, or at `POST /<group>/<leaf>` when it declared none.
  * - A `GET` carries its input in the query string; every other method in a JSON body. A `{name}`
@@ -27,7 +21,7 @@ import { httpAnswer, parseAnswer } from "./wire.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- this file *is* the wire boundary: an input arrives as a query string or untyped JSON, and the procedure's own schema is the parse that `call` runs */
 
-const TRACEPARENT_HEADER = "traceparent";
+export const TRACEPARENT_HEADER = "traceparent";
 
 export interface HandlerOptions {
   /** `server.routes`: what this handler matches a request against. */
@@ -41,7 +35,30 @@ export interface HandlerOptions {
   readonly authenticate?: (
     request: Request,
   ) => Caller | Response | undefined | Promise<Caller | Response | undefined>;
+  /**
+   * The `.server()` procedures a device reaches over syncmesh's own endpoint, with no route
+   * declared: `POST <path>/call/<name>`, the input as the JSON body. Absent, there is none.
+   */
+  readonly server?: ServerCalls;
+  /** JSON documents answered on a `GET` of their path: the OpenAPI document, once per version. */
+  // oxlint-disable-next-line anti-slop/no-unknown-returns -- a document is whatever JSON its maker builds
+  readonly documents?: ReadonlyMap<string, () => unknown>;
 }
+
+/** Where `.server()` calls are answered, and which procedures answer there. */
+export interface ServerCalls {
+  /** The sync path: `"/sync"`. */
+  readonly path: string;
+  /** The dotted names of the procedures whose body lives on the server. */
+  readonly names: ReadonlySet<string>;
+}
+
+/** What follows the sync path in the address of a `.server()` call. */
+const CALLS = "/call/";
+
+/** The address of one `.server()` call under a sync path. */
+export const serverCallPath = (path: string, name: string): string =>
+  `${path.replace(/\/+$/, "")}${CALLS}${name === "*" ? name : encodeURIComponent(name)}`;
 
 const escaped = (literal: string): string => literal.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -102,157 +119,67 @@ export function createHandler(options: HandlerOptions): (request: Request) => Pr
     });
   };
 
-  return async (request) => {
-    const url = new URL(request.url);
-    const matched = matchers.flatMap(({ route, pattern }) => {
-      const found = route.method === request.method ? pattern.exec(url.pathname) : null;
-      return found === null ? [] : [{ route, values: found.slice(1) }];
-    })[0];
-    if (matched === undefined) {
-      const answer = httpAnswer({
-        outcome: "unknown",
-        name: `at ${request.method} ${url.pathname}`,
-      });
-      return Response.json(answer.body, { status: answer.status });
-    }
+  /** Who is asking and what rides beside the call, or the response the host sends instead. */
+  const beside = async (request: Request) => {
     const who = await options.authenticate?.(request);
     if (who instanceof Response) return who;
-
-    const sent = await requestInput(request, url);
-    if (sent.isErr()) {
-      const answer = httpAnswer({ outcome: "refused", error: sent.error });
-      return Response.json(answer.body, { status: answer.status });
-    }
-    const input = routedInput(matched.route.params, matched.values, sent.value);
-
     const given = {};
     if (who !== undefined) Object.assign(given, { caller: who });
     const requestId = request.headers.get(REQUEST_ID_HEADER);
     if (requestId !== null) Object.assign(given, { requestId });
     const traceparent = request.headers.get(TRACEPARENT_HEADER);
     if (traceparent !== null) Object.assign(given, { traceparent });
-
-    const answer = httpAnswer(await options.call(matched.route.name, input, given));
-    return Response.json(answer.body, { status: answer.status });
+    return given;
   };
-}
 
-export interface HttpLinkOptions {
-  /**
-   * The tagged error classes this caller declares: a failure whose code is one of their tags
-   * revives into the class, so `matchError` after a network hop reads like `matchError`
-   * in-process. Codes outside the catalog arrive as `ForeignTagged`.
-   */
-  readonly errors?: readonly RevivableTagged[];
-  /**
-   * Headers on every call — a bearer token. A function is read per call, so a refreshed token
-   * is sent without rebuilding the client.
-   */
-  readonly headers?: Readonly<Record<string, string>> | (() => Readonly<Record<string, string>>);
-  /** The `fetch` to send with; the platform's when absent. */
-  readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
-  /**
-   * The W3C `traceparent` of the work in progress, sent with each call so the server's side
-   * joins the caller's trace. `activeTraceparent` from `@syncmesh/otel` reads OpenTelemetry's.
-   */
-  readonly traceparent?: () => string | undefined;
-}
+  const answer = (ended: CallOutcome): Response => {
+    const sent = httpAnswer(ended);
+    return Response.json(sent.body, { status: sent.status });
+  };
 
-const isFlat = (value: unknown): value is string | number | boolean | bigint =>
-  typeof value === "string" ||
-  typeof value === "number" ||
-  typeof value === "boolean" ||
-  typeof value === "bigint";
+  /** One call, once the request has said which procedure and where its path's fields are. */
+  const called = async (
+    request: Request,
+    url: URL,
+    name: string,
+    fill: (sent: unknown) => unknown,
+  ) => {
+    const given = await beside(request);
+    if (given instanceof Response) return given;
+    const sent = await requestInput(request, url);
+    if (sent.isErr()) return answer({ outcome: "refused", error: sent.error });
+    return answer(await options.call(name, fill(sent.value), given));
+  };
 
-/** An input as a query string, or the reason it cannot be one. */
-const queryString = (path: string, fields: Record<string, unknown>): Result<string, Error> => {
-  const query = new URLSearchParams();
-  for (const [name, value] of Object.entries(fields)) {
-    if (value === undefined || value === null) continue;
-    const values = Array.isArray(value) ? value : [value];
-    if (!values.every(isFlat))
-      return Result.err(
-        new InputInvalid({
-          message: `${path} is served over GET, whose input travels in the query string: ${name} is not a string, number or boolean`,
-        }),
-      );
-    for (const item of values) query.append(name, String(item));
-  }
-  const text = query.toString();
-  return Result.ok(text === "" ? "" : `?${text}`);
-};
+  /** The name of the `.server()` procedure a request calls on syncmesh's own endpoint, if it is one. */
+  const serverCall = (request: Request, url: URL): string | undefined => {
+    const prefix =
+      options.server === undefined ? undefined : serverCallPath(options.server.path, "");
+    if (prefix === undefined || request.method !== "POST" || !url.pathname.startsWith(prefix))
+      return undefined;
+    return decodeURIComponent(url.pathname.slice(prefix.length));
+  };
 
-/** One call as the request that carries it: where it goes, and its body when it has one. */
-const callRequest = (
-  name: string,
-  route: CallRoute,
-  input: unknown,
-): Result<{ readonly target: string; readonly body: string | undefined }, Error> => {
-  const fields: Record<string, unknown> =
-    typeof input === "object" && input !== null && !Array.isArray(input) ? { ...input } : {};
-  let path = route.path;
-  for (const param of pathParams(route.path)) {
-    const value = fields[param];
-    if (!isFlat(value))
-      return Result.err(
-        new InputInvalid({
-          message: `${name} is served at ${route.path}, and the input has no ${param}`,
-        }),
-      );
-    path = path.replace(`{${param}}`, encodeURIComponent(String(value)));
-    delete fields[param];
-  }
-  if (route.method === "GET")
-    return queryString(name, fields).map((query) => ({
-      target: `${path}${query}`,
-      body: undefined,
-    }));
-  // the fields a path carried are left out of the body: the path is where the server reads them
-  const rest = path === route.path ? input : fields;
-  return Result.ok({ target: path, body: rest === undefined ? undefined : JSON.stringify(rest) });
-};
-
-/**
- * Sends a call to the route its procedure is served at. What a device hands `createClient`'s
- * `link`, and what makes an `authority` procedure reach the server that implements it.
- *
- * A request that never arrived is `AuthorityUnreachable`. A 401 or 403 the host sent before
- * syncmesh ran is `NeedsAuth`: the person has to sign in, which no retry fixes.
- *
- * @example
- * createClient({ schema, procedures, link: httpLink("https://app.example", { headers: () => ({ authorization: `Bearer ${token()}` }) }) });
- */
-export const httpLink = (url: string, options: HttpLinkOptions = {}): AuthorityLink => {
-  const catalog = createTaggedCatalog(options.errors ?? []);
-  const origin = url.replace(/\/$/, "");
-  const send = options.fetch ?? ((target: string, init: RequestInit) => fetch(target, init));
-  return async (name, input, call = {}) => {
-    const route = call.route ?? { method: "POST", path: `/${name.replaceAll(".", "/")}` };
-    const request = callRequest(name, route, input);
-    if (request.isErr()) return request;
-    const headers = new Headers(
-      typeof options.headers === "function" ? options.headers() : options.headers,
+  return async (request) => {
+    const url = new URL(request.url);
+    const name = serverCall(request, url);
+    if (name !== undefined) {
+      // only a body that lives on the server is reached here: a device runs every other one itself
+      if (options.server?.names.has(name) !== true) return answer({ outcome: "unknown", name });
+      return called(request, url, name, (sent) => sent);
+    }
+    const document = request.method === "GET" ? options.documents?.get(url.pathname) : undefined;
+    if (document !== undefined) return Response.json(document());
+    const matched = matchers.flatMap(({ route, pattern }) => {
+      const found = route.method === request.method ? pattern.exec(url.pathname) : null;
+      return found === null ? [] : [{ route, values: found.slice(1) }];
+    })[0];
+    if (matched === undefined)
+      return answer({ outcome: "unknown", name: `at ${request.method} ${url.pathname}` });
+    return called(request, url, matched.route.name, (sent) =>
+      routedInput(matched.route.params, matched.values, sent),
     );
-    if (request.value.body !== undefined) headers.set("content-type", "application/json");
-    if (call.requestId !== undefined) headers.set(REQUEST_ID_HEADER, call.requestId);
-    const trace = options.traceparent?.();
-    // only a well-formed one is sent: the header is read by whatever stands in front of the server
-    if (parseTraceparent(trace) !== undefined && trace !== undefined)
-      headers.set(TRACEPARENT_HEADER, trace);
-    const init = { method: route.method, headers };
-    if (request.value.body !== undefined) Object.assign(init, { body: request.value.body });
-    const response = await Result.tryPromise({
-      try: async () => {
-        const answered = await send(`${origin}${request.value.target}`, init);
-        return { status: answered.status, text: await answered.text() };
-      },
-      catch: (cause) =>
-        new AuthorityUnreachable({
-          path: name,
-          message: `${name} could not reach the server: ${cause instanceof Error ? cause.message : String(cause)}`,
-        }),
-    });
-    return response.andThen(({ status, text }) => parseAnswer(status, text, catalog));
   };
-};
+}
+
 /* oxlint-enable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion */

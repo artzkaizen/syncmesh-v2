@@ -6,16 +6,25 @@ import type { Result as ResultType } from "@syncmesh/result";
 import type { PresenceMap } from "@syncmesh/schema";
 import type { WindowClient } from "@syncmesh/window";
 
-import { Result } from "@syncmesh/result";
+import { ForeignTagged, Result } from "@syncmesh/result";
 import { servedTables } from "@syncmesh/schema";
 
 import type { LazyApiMesh } from "./deferred.js";
-import type { AuthorityDef, AuthorityLink, MutationDef, QueryDef, Router } from "./procedures.js";
+import type {
+  AuthorityDef,
+  AuthorityLink,
+  DeclaredErrors,
+  MutationDef,
+  ProcedureDef,
+  QueryDef,
+  Router,
+} from "./procedures.js";
 import type { Write, WriteDeps, WriteLedger } from "./write.js";
 
+import { parseCall, type ActivePartitions } from "./acting.js";
 import { bindMesh } from "./binding.js";
 import { deferredSubscribe } from "./deferred.js";
-import { AuthorityUnreachable } from "./errors.js";
+import { AuthorityUnreachable, ServerUnreachable, createThrowers } from "./errors.js";
 import { isDef } from "./procedures.js";
 import { createQueryCall } from "./read.js";
 import { callRoute } from "./routes.js";
@@ -31,27 +40,32 @@ export type {
   AuthorityLink,
   CallRoute,
   DeclaredErrors,
-  HandlerRun,
-  InputChain,
+  HttpRoute,
   MutationContext,
   MutationDef,
-  MutationRun,
-  OutputChain,
-  ProcDef,
-  ProcedureBuilder,
   ProcedureDef,
   QueryContext,
   QueryDef,
   QueryMethod,
   QueryRoute,
-  QueryRun,
-  RoutedChain,
   RouteMeta,
   Router,
+  ServerHandlers,
   WriteMethod,
   WriteRoute,
 } from "./procedures.js";
-export { isDef, mutation, procedure, query } from "./procedures.js";
+export type {
+  HandlerRun,
+  InputChain,
+  MutationRun,
+  OutputChain,
+  ProcDef,
+  ProcedureBuilder,
+  QueryRun,
+  RoutedChain,
+} from "./legacy.js";
+export { isDef } from "./procedures.js";
+export { mutation, procedure, query } from "./legacy.js";
 export { validate } from "./validate.js";
 
 /**
@@ -135,6 +149,28 @@ export interface QueryCall<T> extends PromiseLike<ResultType<ReadAnswer<T>, Call
   };
 }
 
+/** A procedure whose body lives on the server, whatever it takes and answers. */
+type ServerDef = Extract<ProcedureDef, { readonly kind: "authority" }>;
+
+/** The failure of a server call that has no way to the server, under the name its grammar uses. */
+const unreachable = (path: string, def: ServerDef): Error =>
+  def.legacy === true
+    ? new AuthorityUnreachable({
+        path,
+        message: `${path} runs on the authority, and no link was configured`,
+      })
+    : new ServerUnreachable({
+        path,
+        message: `${path} runs on the server, and this device has no connection to it`,
+      });
+
+/** A failure the procedure declared, back under its own tag: the link knows no procedure's errors. */
+const declaredError = (def: ServerDef, error: Error): Error => {
+  if (!(error instanceof ForeignTagged) || def.legacy === true) return error;
+  const raise = createThrowers(def.errors)[error.tag];
+  return raise === undefined ? error : raise({ message: error.message });
+};
+
 /* oxlint-disable anti-slop/no-unknown-parameters -- every `input` below is the call's own argument on its way to `validate`, which is the parser. The surface above them (`Api<R>`) is typed per procedure, so a caller cannot reach these with anything else; taking a named type here would mean parsing before the procedure that owns the schema has been chosen. */
 
 /**
@@ -178,7 +214,7 @@ export type Api<R extends Router> = {
           /** The same write, rehearsed against the replica and rolled back (ch. 15). */
           readonly can: (input: I) => CanCall;
         }
-      : R[K] extends AuthorityDef<infer I, infer T>
+      : R[K] extends AuthorityDef<infer I, infer T, DeclaredErrors, never>
         ? (input: I) => Promise<ResultType<T, CallError>>
         : R[K] extends Router
           ? Api<R[K]>
@@ -251,16 +287,25 @@ export function meshApi<R extends Router, PC extends PresenceMap = Record<string
      * (D43). Absent, such a read fails naming itself rather than showing an empty table.
      */
     readonly windows?: WindowClient;
+    /**
+     * Which partition of each kind this device's person is working in, read at each call that
+     * passes no id. Absent, such a call is refused with `NoActivePartition`.
+     */
+    readonly active?: () => ActivePartitions | undefined;
   } = {},
 ): Api<R> {
   const { lazy, mesh, handle, context, reading, write } = bindMesh(source);
+  /** A call's input with the partition it is about settled, through its procedure's schema. */
+  const parse = <I>(path: string, def: ProcedureDef, input: unknown) =>
+    parseCall<I>(path, def, input, options.active?.());
 
   const reads = {
     lazy,
     handle,
-    /** The handler's own query, built against the replica the raw input names; `parsed` is what it reads. */
-    running: (def: QueryDef<never, unknown>, parsed: never, input: unknown) =>
-      def.run(reading(parsed, handle(input))),
+    parse,
+    /** The handler's own query, built against the replica the input names; `parsed` is what it reads. */
+    running: (def: QueryDef<never, unknown>, parsed: never, sent: unknown) =>
+      def.run(reading(def, parsed, handle(def, sent))),
     settled: () => mesh().settled(),
     // Routes are built against either the device replica or the original PostgreSQL table.
     // The server separately requires an exact declared PostgreSQL source.
@@ -276,14 +321,14 @@ export function meshApi<R extends Router, PC extends PresenceMap = Record<string
     path,
     key: JSON.stringify([path, input ?? null]),
     run: async () => {
-      const parsed = validate<never>(def.schema, input);
-      if (parsed.isErr()) return parsed;
+      const call = parse<never>(path, def, input);
+      if (call.isErr()) return Result.err(call.error);
       await lazy.ready;
-      const open = handle(input);
+      const open = handle(def, call.value.sent);
       return open.rehearse(async (span) => {
         // the handler's return value is nothing to a rehearsal: only what it staged is judged —
         // and it writes through the span, because the rehearsal's transaction is the span's alone
-        await def.run(context(parsed.value, open, span));
+        await def.run(context(def, call.value.parsed, open, span));
       });
     },
     subscribe: (listener) =>
@@ -303,7 +348,7 @@ export function meshApi<R extends Router, PC extends PresenceMap = Record<string
     // the commit waits for the mesh; the ledger is read when the record is, which is after it
     const deps: WriteDeps = {
       id,
-      committed: lazy.ready.then(() => write(path, def, input, id)),
+      committed: lazy.ready.then(() => write(path, def, input, id, undefined, options.active?.())),
       get ledger() {
         return lazy.current()?.operations;
       },
@@ -311,23 +356,18 @@ export function meshApi<R extends Router, PC extends PresenceMap = Record<string
     return createWrite(deps);
   };
 
-  const remote = async (path: string, def: AuthorityDef<never, unknown>, input: unknown) => {
-    const parsed = validate<never>(def.schema, input);
-    if (parsed.isErr()) return parsed;
-    if (options.link === undefined)
-      return Result.err(
-        new AuthorityUnreachable({
-          path,
-          message: `${path} runs on the authority, and no link was configured`,
-        }),
-      );
+  const remote = async (path: string, def: ServerDef, input: unknown) => {
+    const call = parse<never>(path, def, input);
+    if (call.isErr()) return Result.err(call.error);
+    if (options.link === undefined) return Result.err(unreachable(path, def));
     // one id per call, minted here so a link that retries — or a queue that sends later —
     // asks the same question under the same name and is answered from what the server kept
-    const answered = await options.link(path, parsed.value, {
-      requestId: crypto.randomUUID(),
-      route: callRoute(path, def),
-    });
-    if (answered.isErr() || def.output === undefined) return answered;
+    const carried = { requestId: crypto.randomUUID() };
+    // a `.server()` call goes to syncmesh's own endpoint, so it names no route
+    if (def.legacy === true) Object.assign(carried, { route: callRoute(path, def) });
+    const answered = await options.link(path, call.value.parsed, carried);
+    if (answered.isErr()) return Result.err(declaredError(def, answered.error));
+    if (def.output === undefined) return answered;
     // the trust boundary: the one payload a client consumes straight off the wire (book ch. 7)
     return validate<unknown>(def.output, answered.value);
   };

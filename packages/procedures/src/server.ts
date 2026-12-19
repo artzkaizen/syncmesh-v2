@@ -2,9 +2,10 @@ import type { Mesh } from "@syncmesh/client";
 import type { BunWebSocketHandlers, RelayHost } from "@syncmesh/relay";
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
 
+import { createLogger } from "@syncmesh/engine";
 import { omitUndefined } from "@syncmesh/result";
 
-import type { Api, AuthorityHandlers, Router } from "./api.js";
+import type { Api, Router, ServerHandlers } from "./api.js";
 import type { CallerOptions, ProcedureCall } from "./call.js";
 import type { Client } from "./client.js";
 import type { ContractJsonOptions, OpenApiDocument, OpenApiInfo } from "./contract.js";
@@ -12,15 +13,16 @@ import type { Custody, Serving, Upgrading } from "./custody.js";
 import type { HandlerOptions } from "./http.js";
 import type { IdempotencyStore } from "./idempotency.js";
 import type { ClientOptions } from "./options.js";
-import type { ProcedureRoute } from "./routes.js";
+import type { HttpFace, ProcedureRoute } from "./routes.js";
 
 import { createCaller, rememberAnswers } from "./call.js";
 import { createClient } from "./client.js";
 import { contractJson, openApi } from "./contract.js";
 import { openCustody } from "./custody.js";
-import { createHandler } from "./http.js";
+import { createHandler, serverCallPath } from "./http.js";
 import { memoryIdempotency } from "./idempotency.js";
-import { procedureRoutes } from "./routes.js";
+import { leaves, resolveRoutes } from "./routes.js";
+import { serveDocuments } from "./served-face.js";
 
 /**
  * A server is a node with extra duties, not a different world (book ch. 19): it folds events and
@@ -37,8 +39,19 @@ export interface ServerOptions<
   C extends ColumnsMap,
   PC extends PresenceMap,
 > extends Omit<ClientOptions<R, C, PC>, "link"> {
-  /** The router's `.authority()` leaves, mirrored — completeness checked by the type. */
-  readonly handlers?: AuthorityHandlers<R>;
+  /** Bodies for the router's `.server()` procedures, in the router's own shape. */
+  readonly handlers?: ServerHandlers<R>;
+  /**
+   * Where the `.http` routes are mounted, which versions are served, and the title of the
+   * OpenAPI document: `{ base: "/api", versions: [1, 2], info: { title: "Notes" } }`. Absent, the
+   * routes are served at their own paths, in no version.
+   */
+  readonly http?: HttpFace;
+  /**
+   * Where devices connect, and under which a `.server()` call reaches this server with no route
+   * declared. Default `"/sync"`.
+   */
+  readonly path?: string;
   /**
    * Serve custody: accept peers over WebSocket and keep what they send ({@link Custody}).
    *
@@ -110,8 +123,21 @@ export type Server<R extends Router, PC extends PresenceMap = Record<string, nev
   readonly custody?: RelayHost;
   /** Bun's socket callbacks for inline custody — the `websocket` half of the single-port recipe. */
   readonly websocket?: BunWebSocketHandlers;
-  /** OpenAPI 3.1 of every route, with the real input and output schemas. */
-  readonly openapi: (info: OpenApiInfo, options?: ContractJsonOptions) => OpenApiDocument;
+  /**
+   * A Web `Request` in, a `Response` out: every `.http` route, the `.server()` calls devices
+   * make under {@link ServerOptions.path}, and the OpenAPI document where `http.info` asks for it.
+   */
+  readonly handler: (request: Request) => Promise<Response>;
+  /** The sync path: where devices connect, and under which `.server()` calls are answered. */
+  readonly path: string;
+  /**
+   * Adapter surface. What {@link Server.handler} answers beside {@link Server.routes}, as
+   * addresses a mount registers in the host's own router: the `.server()` calls, and each
+   * OpenAPI document. A `*` stands for the rest of the path.
+   */
+  readonly "~mount": { readonly served: readonly ServedAddress[] };
+  /** The OpenAPI 3.1 document for the `.http` routes, as data. */
+  readonly openapi: ServerOpenApi;
   /**
    * Joins this node to one of its own rooms, if it has not joined it: for a workspace that came
    * to exist after the server started. Present with custody on the server's own port.
@@ -119,9 +145,28 @@ export type Server<R extends Router, PC extends PresenceMap = Record<string, nev
   readonly hold?: (room: string) => Promise<void>;
   /** Where peers dial this node, when it serves custody on a port of its own. */
   readonly serving?: Serving;
-  /** Stops the watchdogs, the rooms it serves, then the mesh. */
+  /** Stops cleanly: the watchers, the rooms it serves, then the mesh. */
+  readonly close: () => Promise<void>;
+  /** @deprecated Use {@link Server.close}. */
   readonly stop: () => Promise<void>;
 };
+
+/** One address a server answers that is not a procedure's route. */
+export interface ServedAddress {
+  readonly method: "GET" | "POST";
+  readonly path: string;
+}
+
+/** `server.openapi`, as it is asked for now and as the earlier surface asked. */
+export interface ServerOpenApi {
+  /**
+   * The document for one version of the HTTP face. On a server that serves versions and is asked
+   * for none, the latest.
+   */
+  (asked?: { readonly version?: number }): OpenApiDocument;
+  /** @deprecated Say the title once, in `http.info`, and ask for a version. */
+  (info: OpenApiInfo, options?: ContractJsonOptions): OpenApiDocument;
+}
 
 /** What `call` is built from: the server's own mesh, with the bodies, log and trace hook it was given. */
 const callerOptions = <R extends Router, C extends ColumnsMap, PC extends PresenceMap>(
@@ -148,20 +193,53 @@ export async function createServer<
     custody,
     authenticate,
     idempotency,
+    http,
+    path = "/sync",
     ...clientOptions
   } = options;
+  // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
+  const procedures = options.procedures ?? ({} as R);
+  // refused before anything opens: a face that cannot be served is a mistake in the code
+  const resolved = resolveRoutes(procedures, http);
+  if (resolved.isErr()) throw resolved.error;
+  const { routes, unserved } = resolved.value;
+
   // the same construction a device makes: a server is a node with extra duties (ch. 19)
   const client = createClient(clientOptions);
   await client.$ready;
+  const log = createLogger(options.log);
+  for (const name of unserved)
+    log.warn(
+      "procedure.unserved",
+      `${name} is in no version this server serves, and can be deleted`,
+      {
+        fields: { name },
+      },
+    );
 
-  // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
-  const procedures = options.procedures ?? ({} as R);
-  const routes = procedureRoutes(procedures);
   const call = rememberAnswers(
     createCaller(callerOptions(options, procedures, client.$mesh)),
     idempotency ?? memoryIdempotency(),
   );
-  const answer = createHandler(omitUndefined({ routes, call, authenticate }));
+  const names = leaves(procedures).flatMap(([name, def]) =>
+    def.kind === "authority" && def.legacy !== true ? [name] : [],
+  );
+  const documents = serveDocuments(routes, http);
+  const handler = createHandler(
+    omitUndefined({
+      routes,
+      call,
+      authenticate,
+      server: { path, names: new Set(names) },
+      documents: documents.served,
+    }),
+  );
+
+  // annotated, because the member it fills is a readonly list and an inferred one is not
+  const served: readonly ServedAddress[] = [
+    { method: "POST", path: serverCallPath(path, "*") },
+    ...[...documents.served.keys()].map((address) => ({ method: "GET" as const, path: address })),
+  ];
 
   const stops = (watchdogs ?? []).map((start) => start(client));
   const { serving, inline, hold } = await openCustody(custody, options.log, client.$transports);
@@ -171,31 +249,42 @@ export async function createServer<
   // SAFETY: the two overloads differ only in whether Bun's server is passed, and `take` answers
   // `undefined` only on the path that took an upgrade, which needs it
   const fetch = ((request: Request, upgrading?: Upgrading) =>
-    inline?.take(request, upgrading) ?? answer(request)) as ServerFetch;
+    inline?.take(request, upgrading) ?? handler(request)) as ServerFetch;
 
-  // from the same routes a host serves, so the document and the API cannot disagree
-  const openapi = (info: OpenApiInfo, described: ContractJsonOptions = {}) =>
-    openApi(contractJson(procedures, described), info);
+  // SAFETY: the two signatures differ in their first argument, told apart by the title only the
+  // earlier one carries
+  const openapi = ((
+    asked: OpenApiInfo | { readonly version?: number } = {},
+    described: ContractJsonOptions = {},
+  ) =>
+    "title" in asked
+      ? openApi(contractJson(procedures, described), asked)
+      : documents.document(asked.version)) as ServerOpenApi;
 
+  const close = async () => {
+    for (const stop of stops) stop();
+    await serving?.stop();
+    await client.$close();
+    await inline?.stop();
+  };
   // assigned onto the client rather than spread: the client is a walked tree of callables, and
   // spreading one would copy the leaves off their own group objects
-  const served = Object.assign(client, {
+  const built = Object.assign(client, {
     api: client,
     mesh: client.$mesh,
     routes,
     call,
     fetch,
+    handler,
+    path,
+    "~mount": { served },
     openapi,
-    stop: async () => {
-      for (const stop of stops) stop();
-      await serving?.stop();
-      await client.$close();
-      await inline?.stop();
-    },
+    close,
+    stop: close,
   });
-  if (serving !== undefined) Object.assign(served, { serving });
+  if (serving !== undefined) Object.assign(built, { serving });
   if (inline !== undefined)
-    Object.assign(served, { custody: inline.host, websocket: inline.websocket, hold });
+    Object.assign(built, { custody: inline.host, websocket: inline.websocket, hold });
   // SAFETY: every member `Server` names beyond `Client` is assigned right here
-  return served as Server<R, PC>;
+  return built as Server<R, PC>;
 }

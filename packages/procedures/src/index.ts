@@ -1,12 +1,30 @@
-export type { HandlerOptions, HttpLinkOptions } from "./http.js";
-export { createHandler, httpLink } from "./http.js";
+export type { HandlerOptions, ServerCalls } from "./http.js";
+export { createHandler, serverCallPath } from "./http.js";
+export type { HttpLinkOptions } from "./link.js";
+export { httpLink, serverLink } from "./link.js";
+// the shared file's words, in one place: what `syncmesh` will export
+export { syncSchema } from "./schema.js";
+export { deviceOnly, everyone, partition, personal, ranked, unranked } from "@syncmesh/schema";
+export type {
+  BodyInput,
+  CallInput,
+  HandlerFields,
+  HttpLine,
+  Lines,
+  ProcedureHeads,
+  ProcedureLines,
+  ServerFields,
+  User,
+} from "./lines.js";
+export type { ActivePartitions, ActingFacts, ActingUser } from "./acting.js";
+export { partitionField, resolvePartition, resolveUser } from "./acting.js";
 export type { Caller } from "./caller.js";
 export type { CallOptions, CallerOptions, ProcedureCall } from "./call.js";
 export { createCaller, rememberAnswers } from "./call.js";
 export type { CallOutcome, FailureBody, HttpAnswer } from "./wire.js";
 export { NeedsAuth, failureBody, httpAnswer } from "./wire.js";
-export type { ProcedureRoute } from "./routes.js";
-export { findProcedure, leaves, procedureRoutes } from "./routes.js";
+export type { HttpFace, ProcedureRoute, ServedRoutes } from "./routes.js";
+export { RoutesRefused, findProcedure, leaves, procedureRoutes, resolveRoutes } from "./routes.js";
 export type {
   ContractJson,
   ContractJsonOptions,
@@ -49,6 +67,7 @@ export type {
   CanCall,
   DeclaredErrors,
   HandlerRun,
+  HttpRoute,
   InputChain,
   MutationDef,
   MutationRun,
@@ -65,6 +84,7 @@ export type {
   RoutedChain,
   RouteMeta,
   Router,
+  ServerHandlers,
   WriteMethod,
   WriteResult,
   WriteRoute,
@@ -72,17 +92,23 @@ export type {
 // `meshApi` is deliberately absent: it builds a client out of a mesh, which is `createClient`'s
 // job and `connectMesh`'s, not an app's. It lives at `@syncmesh/procedures/internal` for those two.
 export { isDef, mutation, procedure, query } from "./api.js";
+export type { Throwers } from "./errors.js";
 export {
   AuthorityUnreachable,
   InputInvalid,
+  NoActivePartition,
   NoBodyBound,
+  NotAllowed,
   NothingWritten,
   SchemaNotSynchronous,
+  ServerUnreachable,
+  SignedOut,
+  StoreFailed,
 } from "./errors.js";
 export { watch } from "./watch.js";
 export type { Write, WriteLedger } from "./write.js";
 export { createWrite } from "./write.js";
-export type { Server, ServerFetch, ServerOptions } from "./server.js";
+export type { ServedAddress, Server, ServerFetch, ServerOpenApi, ServerOptions } from "./server.js";
 export { createServer } from "./server.js";
 export type { Custody, InlineCustody, Serving, Upgrading } from "./custody.js";
 

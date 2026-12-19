@@ -2,6 +2,10 @@
 
 import type { MeshSchema } from "@syncmesh/client";
 
+import type { ProcedureDef } from "./procedures.js";
+
+import { partitionField } from "./acting.js";
+
 /**
  * Which replica a call is about, read out of the call's own input.
  *
@@ -20,9 +24,6 @@ import type { MeshSchema } from "@syncmesh/client";
  * peer that folds the resulting event checks the claim against the author's grants and the
  * schema's rules. That is exactly why scope may travel in an input at all.
  */
-
-/** `shop` → `shopId`: the field a caller puts a scope in, spelled the way the column is. */
-const fieldFor = (kind: string): string => `${kind}Id`;
 
 /**
  * Every partition kind the app's own tables actually live in.
@@ -47,14 +48,32 @@ export const callScope = (kinds: readonly string[], input: unknown): string | un
   // SAFETY: narrowed to a non-null object above; every read below is guarded by its own
   // string check, so a field of any other shape simply does not name a scope
   const fields = input as Record<string, unknown>;
-  const named = kinds.filter((kind) => typeof fields[fieldFor(kind)] === "string");
+  const named = kinds.filter((kind) => typeof fields[partitionField(kind)] === "string");
   const [only, second] = named;
   if (second !== undefined)
     throw new Error(
-      `this call names two scopes (${named.map(fieldFor).join(", ")}): one call is about one replica`,
+      `this call names two scopes (${named.map(partitionField).join(", ")}): one call is about one replica`,
     );
   if (only === undefined) return undefined;
-  return `${only}:${String(fields[fieldFor(only)])}`;
+  return `${only}:${String(fields[partitionField(only)])}`;
+};
+
+/**
+ * The partition key one call of a procedure is about. A procedure says which kind with
+ * `.partition(…)`, and its input carries that one's id by the time it runs; one that names no
+ * partition is about none, whatever its input holds. A `legacy` procedure is read the earlier
+ * way: any partition id its input carries ({@link callScope}).
+ */
+export const procedureScope = (
+  kinds: readonly string[],
+  def: Pick<ProcedureDef, "partition" | "legacy">,
+  input: unknown,
+): string | undefined => {
+  if (def.legacy === true) return callScope(kinds, input);
+  if (def.partition === undefined || typeof input !== "object" || input === null) return undefined;
+  // SAFETY: narrowed to a non-null object above, and the read below is guarded by a string check
+  const id = (input as Record<string, unknown>)[partitionField(def.partition)];
+  return typeof id === "string" ? `${def.partition}:${id}` : undefined;
 };
 
 /**

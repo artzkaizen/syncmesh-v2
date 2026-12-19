@@ -8,6 +8,7 @@ import {
   partition,
   personal,
   ranked,
+  ruleWords,
   syncSchema,
   unranked,
 } from "../index.js";
@@ -98,6 +99,23 @@ describe("a schema declared with { table, partition, allow }", () => {
       delete: { kind: "deny" },
     });
     expect(entry("notes")?.fields).toEqual({ authorName: { kind: "role", role: "admin" } });
+  });
+
+  test("a rule reads back in the words it was written in", () => {
+    const rules = entry("notes")?.allow;
+    expect(rules?.insert === undefined ? "" : ruleWords(rules.insert)).toBe(
+      'and(user.role("member"), eq(row.authorId, user.id), eq(row.authorName, user.name))',
+    );
+    expect(rules?.update === undefined ? "" : ruleWords(rules.update)).toBe(
+      'or(and(eq(row.authorId, user.id), changesOnly(row.body, row.stars)), and(inArray(row.teamId, user.teams), gt(row.stars, 3), not(eq(row.body, "locked"))))',
+    );
+    expect(ruleWords({ kind: "isIn", column: "status", values: ["open", "done"] })).toBe(
+      'inArray(row.status, ["open", "done"])',
+    );
+    expect([ruleWords({ kind: "allow" }), ruleWords({ kind: "deny" })]).toEqual([
+      "always",
+      "never",
+    ]);
   });
 
   test("`write` covers insert, update and delete, and nothing unnamed is allowed", () => {

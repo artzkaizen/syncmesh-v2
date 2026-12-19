@@ -1,4 +1,7 @@
+import type { Result as ResultType } from "@syncmesh/result";
 import type { StandardSchemaV1 } from "@syncmesh/schema";
+
+import { Result, TaggedError } from "@syncmesh/result";
 
 import type { CallRoute, DeclaredErrors, ProcedureDef, Router } from "./procedures.js";
 
@@ -33,17 +36,35 @@ export const findProcedure = (router: Router, name: string): ProcedureDef | unde
 export interface ProcedureRoute extends CallRoute {
   /** The dotted name `call` takes: `rooms.reserveName`. */
   readonly name: string;
+  /** A read or a write; `authority` for a gate of the `procedure().route()` grammar. */
   readonly kind: ProcedureDef["kind"];
   /** The `{name}` segments of the path, in order. Each is a field of the input. */
   readonly params: readonly string[];
+  /** The version of the HTTP face this route is in; absent on a server that serves none. */
+  readonly version?: number;
   readonly tags?: readonly string[];
   /** The input's schema. A `GET` carries the input in its query string, so it must accept strings. */
   readonly input?: StandardSchemaV1;
-  /** Declared by an `.authority()` procedure only: the answer's shape. */
+  /** What the procedure declared with `.output(…)`. */
   readonly output?: StandardSchemaV1;
-  /** Declared by an `.authority()` procedure only: the failures it names, each a 422. */
+  /** The failures it declared by name, each a 422. */
   readonly errors?: DeclaredErrors;
 }
+
+/** Where the `.http` routes are mounted, which versions are served, and the document's title. */
+export interface HttpFace {
+  /** What every route's path follows: `"/api"`. Absent, nothing. */
+  readonly base?: string;
+  /** The versions served, as whole numbers: `[1, 2]` serves `<base>/v1/…` and `<base>/v2/…`. */
+  readonly versions?: readonly number[];
+  /** With it, the OpenAPI document is served at `<base>/openapi.json`, or once per version. */
+  readonly info?: { readonly title: string };
+}
+
+/** The server was told to serve an HTTP face it cannot: the sentence names what and where. */
+export class RoutesRefused extends TaggedError("RoutesRefused")<{
+  message: string;
+}> {}
 
 const PATH_PARAM = /\{([^{}/]+)\}/g;
 
@@ -51,21 +72,132 @@ const PATH_PARAM = /\{([^{}/]+)\}/g;
 export const pathParams = (path: string): readonly string[] =>
   [...path.matchAll(PATH_PARAM)].flatMap((match) => (match[1] === undefined ? [] : [match[1]]));
 
-/** Where a procedure is served: its `.route()`, or `POST /<group>/<leaf>` when it declared none. */
-export const callRoute = (name: string, def: ProcedureDef): CallRoute => ({
+/**
+ * Where a procedure of the earlier grammar is served: its `.route()`, or `POST /<group>/<leaf>`
+ * when it declared none.
+ */
+export const legacyRoute = (name: string, def: ProcedureDef): CallRoute => ({
   method: def.route?.method ?? "POST",
   path: def.route?.path ?? `/${name.replaceAll(".", "/")}`,
 });
 
-/** Every procedure of the router as a route, in declaration order. */
-export const procedureRoutes = (router: Router): readonly ProcedureRoute[] =>
-  leaves(router).map(([name, def]) => {
-    const served = callRoute(name, def);
-    const route = { name, kind: def.kind, ...served, params: pathParams(served.path) };
-    if (def.route?.tags !== undefined) Object.assign(route, { tags: def.route.tags });
-    if (def.schema !== undefined) Object.assign(route, { input: def.schema });
-    if (def.kind !== "authority") return route;
-    if (def.output !== undefined) Object.assign(route, { output: def.output });
-    if (def.errors !== undefined) Object.assign(route, { errors: def.errors });
-    return route;
+/** Where a procedure is served over plain HTTP, after the base; `undefined` for one that is not. */
+export const callRoute = (name: string, def: ProcedureDef): CallRoute | undefined => {
+  if (def.legacy === true) return legacyRoute(name, def);
+  return def.http === undefined ? undefined : { method: def.http.method, path: def.http.path };
+};
+
+/** `notes.add` → `notes`: the group a procedure is listed under in the OpenAPI document. */
+const group = (name: string): readonly string[] | undefined =>
+  name.includes(".") ? [name.slice(0, name.lastIndexOf("."))] : undefined;
+
+/** One procedure as a route at `path`, with everything it declared. */
+const described = (name: string, def: ProcedureDef, served: CallRoute, path: string) => {
+  const kind = def.kind === "authority" && def.legacy !== true ? def.via : def.kind;
+  const route = { name, kind, method: served.method, path, params: pathParams(path) };
+  const tags = def.legacy === true ? def.route?.tags : group(name);
+  if (tags !== undefined) Object.assign(route, { tags });
+  if (def.schema !== undefined) Object.assign(route, { input: def.schema });
+  if (def.output !== undefined) Object.assign(route, { output: def.output });
+  if (def.errors !== undefined) Object.assign(route, { errors: def.errors });
+  return route satisfies ProcedureRoute;
+};
+
+const refused = (message: string) => Result.err(new RoutesRefused({ message }));
+
+/** The base as every path follows it: no trailing slash, and nothing at all when there is none. */
+const parseBase = (base = ""): ResultType<string, RoutesRefused> => {
+  const trimmed = base.replace(/\/+$/, "");
+  return trimmed === "" || trimmed.startsWith("/")
+    ? Result.ok(trimmed)
+    : refused(`http.base is "${base}": a base starts with a slash, as in "/api"`);
+};
+
+const parseVersions = (
+  versions: readonly number[] | undefined,
+): ResultType<readonly number[] | undefined, RoutesRefused> => {
+  if (versions === undefined) return Result.ok(undefined);
+  const whole = versions.every((version) => Number.isInteger(version) && version > 0);
+  if (!whole || versions.length === 0 || new Set(versions).size !== versions.length)
+    return refused(
+      `http.versions is [${versions.join(", ")}]: versions are whole numbers from 1, each listed once`,
+    );
+  return Result.ok(versions);
+};
+
+/** The versions one route is in, or why its `since` and `until` cannot be served. */
+const routeVersions = (
+  name: string,
+  def: ProcedureDef,
+  versions: readonly number[] | undefined,
+): ResultType<readonly (number | undefined)[], RoutesRefused> => {
+  const { since, until } = def.http ?? {};
+  if (versions === undefined)
+    return since === undefined && until === undefined
+      ? Result.ok([undefined])
+      : refused(
+          `${name} says ${since === undefined ? "until" : "since"}, and this server serves no versions: list them in http.versions`,
+        );
+  if (since !== undefined && until !== undefined && since > until)
+    return refused(`${name} is since ${since} and until ${until}: it would be in no version`);
+  return Result.ok(
+    versions.filter((version) => version >= (since ?? version) && version <= (until ?? version)),
+  );
+};
+
+/** What a server serves over plain HTTP, and the procedures whose versions are all switched off. */
+export interface ServedRoutes {
+  readonly routes: readonly ProcedureRoute[];
+  /** Procedures with an `.http` line that is in none of the versions served: they can be deleted. */
+  readonly unserved: readonly string[];
+}
+
+/**
+ * Every route a router is served at under one HTTP face, or the reason it cannot be served: a
+ * route that says `since` or `until` on a server with no versions, or two routes with one method
+ * and path in the same version.
+ */
+export function resolveRoutes(
+  router: Router,
+  face: HttpFace = {},
+): ResultType<ServedRoutes, RoutesRefused> {
+  return Result.gen(function* () {
+    const base = yield* parseBase(face.base);
+    const versions = yield* parseVersions(face.versions);
+    const routes: ProcedureRoute[] = [];
+    const unserved: string[] = [];
+    const taken = new Map<string, string>();
+    for (const [name, def] of leaves(router)) {
+      const served = callRoute(name, def);
+      if (served === undefined) continue;
+      if (!served.path.startsWith("/"))
+        return refused(`${name} is served at "${served.path}": a path starts with a slash`);
+      const within = yield* routeVersions(name, def, versions);
+      if (within.length === 0) unserved.push(name);
+      for (const version of within) {
+        const prefix = version === undefined ? base : `${base}/v${version}`;
+        const route = described(name, def, served, `${prefix}${served.path}`);
+        const key = `${route.method} ${route.path.replaceAll(PATH_PARAM, "{}")}`;
+        const holder = taken.get(key);
+        if (holder !== undefined)
+          return refused(
+            `${holder} and ${name} are both served at ${route.method} ${route.path}: one route answers one procedure`,
+          );
+        taken.set(key, name);
+        routes.push(version === undefined ? route : { ...route, version });
+      }
+    }
+    return Result.ok({ routes, unserved });
   });
+}
+
+/**
+ * Every procedure of the router as a route, in declaration order.
+ *
+ * @throws {RoutesRefused} Where {@link resolveRoutes} refuses.
+ */
+export const procedureRoutes = (router: Router, face?: HttpFace): readonly ProcedureRoute[] => {
+  const served = resolveRoutes(router, face);
+  if (served.isErr()) throw served.error;
+  return served.value.routes;
+};

@@ -29,6 +29,7 @@ export type LogEventName =
   | "relay.notice"
   // a server's procedures
   | "procedure.call"
+  | "procedure.unserved"
   | "watch.failed"
   // a node's own mesh
   | "mesh.event.written"

@@ -1,0 +1,133 @@
+import type { Principal } from "@syncmesh/engine";
+import type { PeerId } from "@syncmesh/kernel";
+import type { Partition, StandardSchemaV1 } from "@syncmesh/schema";
+
+import { panic } from "@syncmesh/result";
+import { isReserved } from "@syncmesh/schema";
+
+import type { ProcedureHeads } from "./lines.js";
+import type { DeclaredErrors, HttpRoute } from "./procedures.js";
+
+import { resolveUser, type ActingFacts } from "./acting.js";
+import { createThrowers } from "./errors.js";
+import { partitionInput } from "./input.js";
+import { validate } from "./validate.js";
+
+/** What the lines written so far have said. */
+interface Draft {
+  readonly kind: "query" | "mutation";
+  /** `schema.user`: what is known about a user beside id and role. */
+  readonly user?: StandardSchemaV1 | undefined;
+  readonly partition?: Partition;
+  readonly input?: StandardSchemaV1;
+  readonly output?: StandardSchemaV1;
+  readonly errors?: DeclaredErrors;
+  readonly http?: HttpRoute;
+  readonly public?: true;
+}
+
+/** What a procedure's `run` is handed by the mesh it is bound to, whichever body it wraps. */
+interface Running {
+  readonly input: never;
+  readonly db: object;
+  readonly principal: Principal | undefined;
+  readonly self: PeerId;
+}
+
+/** Everything a draft declares beside its body, as the procedure carries it. */
+const declared = (draft: Draft) => {
+  const said = {};
+  const schema =
+    draft.partition === undefined ? draft.input : partitionInput(draft.partition.name, draft.input);
+  if (schema !== undefined) Object.assign(said, { schema });
+  if (draft.partition !== undefined) Object.assign(said, { partition: draft.partition.name });
+  if (draft.output !== undefined) Object.assign(said, { output: draft.output });
+  if (draft.errors !== undefined) Object.assign(said, { errors: draft.errors });
+  if (draft.http !== undefined) Object.assign(said, { http: draft.http });
+  return said;
+};
+
+/** Who a body's `user` is settled from: its partition's roles and what the schema knows of a user. */
+const acting = (draft: Draft): ActingFacts => ({ roles: draft.partition?.roles, user: draft.user });
+
+/**
+ * The fields a body is handed. `user` is settled when the body reads it: a body that takes no
+ * `user` runs for anybody and reads what the rules let them read, and one that takes it in a
+ * partition with roles fails with `SignedOut` or `NotAllowed` where there is none to hand it.
+ */
+const fields = (draft: Draft, running: Running) => {
+  const user = resolveUser(acting(draft), running.principal);
+  return {
+    input: running.input,
+    db: running.db,
+    device: running.self,
+    errors: createThrowers(draft.errors),
+    get user() {
+      // thrown inside the body's own run, which every caller of it turns back into a value
+      if (user.isErr()) throw user.error;
+      return user.value;
+    },
+  };
+};
+
+/* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns -- a body's parameter and answer are typed by `ProcedureLines`, per procedure; here they are whatever that chain accepted */
+type Body = (handed: ReturnType<typeof fields>) => unknown;
+
+/** A write's answer through its declared output, so what comes back is what was declared. */
+const answered = async (draft: Draft, body: Body, running: Running): Promise<unknown> => {
+  const returned = await body(fields(draft, running));
+  if (draft.output === undefined) return returned;
+  const parsed = validate<unknown>(draft.output, returned);
+  if (parsed.isErr())
+    throw new Error(`the body returned what its output does not accept: ${parsed.error.message}`, {
+      cause: parsed.error,
+    });
+  return parsed.value;
+};
+
+const handled = (draft: Draft, body: Body) =>
+  draft.kind === "query"
+    ? { kind: "query", ...declared(draft), run: (running: Running) => body(fields(draft, running)) }
+    : {
+        kind: "mutation",
+        ...declared(draft),
+        run: (running: Running) => answered(draft, body, running),
+      };
+/* oxlint-enable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns */
+
+const served = (draft: Draft) => {
+  const def = { kind: "authority", via: draft.kind, ...declared(draft), acting: acting(draft) };
+  return draft.public === true ? { ...def, public: true } : def;
+};
+
+const lines = (draft: Draft) => ({
+  partition: (partition: Partition) => {
+    if (isReserved(partition))
+      panic(
+        `.partition(${partition.name}): only a declared partition has an id for a call to be about`,
+      );
+    return lines({ ...draft, partition });
+  },
+  input: (input: StandardSchemaV1) => lines({ ...draft, input }),
+  output: (output: StandardSchemaV1) => lines({ ...draft, output }),
+  errors: (errors: DeclaredErrors) => lines({ ...draft, errors }),
+  http: (http: HttpRoute) => lines({ ...draft, http }),
+  public: () => lines({ ...draft, public: true }),
+  handler: (body: Body) => handled(draft, body),
+  server: () => served(draft),
+});
+
+/**
+ * `query` and `mutation` for one schema: `const { query, mutation } = schema`.
+ *
+ * @param user `schema.user`, which types a handler's `user` and parses it out of the access.
+ */
+export function procedureHeads<U>(user: StandardSchemaV1 | undefined): ProcedureHeads<U> {
+  // SAFETY: `lines` accepts each line `ProcedureLines` names and builds the procedure its ending
+  // promises; the chain's type parameters are what tie a body to its input, user and output
+  // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- the runtime chain is one untyped builder for every procedure, and the typestate it stands behind has no runtime shape to narrow to
+  return {
+    query: lines({ kind: "query", user }),
+    mutation: lines({ kind: "mutation", user }),
+  } as unknown as ProcedureHeads<U>;
+}

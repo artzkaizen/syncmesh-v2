@@ -1,6 +1,8 @@
 import type { Principal } from "@syncmesh/engine";
 import type { JsonValue } from "@syncmesh/kernel";
 
+import type { ActivePartitions } from "./acting.js";
+
 /**
  * Who is calling, as the host's own sign-in established it: what a grant would say about the
  * session. A caller reaches the server with a session, never a device key, so the host vouches
@@ -19,6 +21,11 @@ export interface Caller {
   readonly claims?: Readonly<Record<string, JsonValue>>;
   /** The instances the role holds in — `"org:acme"`. A call about any other is made with no role. */
   readonly partitions?: readonly string[];
+  /**
+   * Which partition of each kind the session is working in: `{ organizationId: "acme" }`. A call
+   * that passes no id for its partition is about the one named here.
+   */
+  readonly active?: ActivePartitions;
 }
 
 /** No account and no role: what a call is judged as when the host named no caller. */

@@ -185,3 +185,51 @@ export const allowBlock = (rules: Rules): AllowBlock => {
   if (rules.write !== undefined) return { ...block, write: rules.write };
   return { ...block, insert: rules.insert, update: rules.update, delete: rules.delete };
 };
+
+/** A constant as a rule writes it: text quoted, numbers, booleans and null bare. */
+const constant = (value: CellValue): string =>
+  value instanceof Uint8Array ? `<${value.byteLength} bytes>` : JSON.stringify(value);
+
+const row = (column: string): string => `row.${column}`;
+
+/**
+ * A rule in the words a table's `allow` block is written in, for a refusal that says which part
+ * failed. Total: every kind of rule data has a spelling.
+ *
+ * @example
+ * ruleWords({ kind: "owner", column: "authorId" }); // "eq(row.authorId, user.id)"
+ */
+export function ruleWords(rule: Rule): string {
+  switch (rule.kind) {
+    case "allow":
+      return "always";
+    case "deny":
+      return "never";
+    case "role":
+      return `user.role(${JSON.stringify(rule.role)})`;
+    case "owner":
+      return `eq(${row(rule.column)}, user.id)`;
+    case "claimEquals":
+      return `eq(${row(rule.column)}, user.${rule.claim})`;
+    case "claimHas":
+      return `inArray(${row(rule.column)}, user.${rule.claim})`;
+    case "claimIncludes":
+      return `user.${rule.claim} includes ${JSON.stringify(rule.value)}`;
+    case "rowIs":
+      return Object.entries(rule.where)
+        .map(([column, value]) => `eq(${row(column)}, ${constant(value)})`)
+        .join(" and ");
+    case "compare":
+      return `${rule.op}(${row(rule.column)}, ${constant(rule.value)})`;
+    case "isIn":
+      return `inArray(${row(rule.column)}, [${rule.values.map(constant).join(", ")}])`;
+    case "patchOnly":
+      return `changesOnly(${rule.columns.map(row).join(", ")})`;
+    case "any":
+      return `or(${rule.of.map(ruleWords).join(", ")})`;
+    case "all":
+      return `and(${rule.of.map(ruleWords).join(", ")})`;
+    case "not":
+      return `not(${ruleWords(rule.of)})`;
+  }
+}

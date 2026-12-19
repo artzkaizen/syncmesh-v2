@@ -1,11 +1,13 @@
 import type { Handle } from "@syncmesh/client";
 import type { Runnable } from "@syncmesh/drizzle";
+import type { Result as ResultType } from "@syncmesh/result";
 import type { PresenceMap } from "@syncmesh/schema";
 
 import { LOCAL_ONLY } from "@syncmesh/client";
 import { queryTables } from "@syncmesh/drizzle";
 import { Result } from "@syncmesh/result";
 
+import type { ParsedCall } from "./acting.js";
 import type { QueryCall, ReadAnswer } from "./api.js";
 import type { LazyApiMesh } from "./deferred.js";
 import type { QueryDef } from "./procedures.js";
@@ -14,15 +16,20 @@ import type { servedLives } from "./served-live.js";
 import { deferredLive, deferredRunnable, deferredSubscribe } from "./deferred.js";
 import { AuthorityUnreachable, asError } from "./errors.js";
 import { failedLive } from "./served-live.js";
-import { validate } from "./validate.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters -- `input` here is the call's own argument on its way to `validate`, which is the parser: the surface above (`Api<R>`) is typed per procedure, and parsing before the procedure that owns the schema has been chosen would be parsing twice */
 
 /** What a read is built over: the mesh as it may not be there yet, and this api's way of running a query body. */
 interface ReadDeps<PC extends PresenceMap> {
   readonly lazy: LazyApiMesh<PC>;
-  /** The replica the raw input names, opened per call. */
-  readonly handle: (input: unknown) => Handle;
+  /** The replica a call's settled input names, opened per call. */
+  readonly handle: (def: QueryDef<never, unknown>, sent: unknown) => Handle;
+  /** The input with the partition it is about settled, through the procedure's schema. */
+  readonly parse: (
+    path: string,
+    def: QueryDef<never, unknown>,
+    input: unknown,
+  ) => ResultType<ParsedCall<never>, Error>;
   readonly running: (
     def: QueryDef<never, unknown>,
     parsed: never,
@@ -37,13 +44,19 @@ interface ReadDeps<PC extends PresenceMap> {
 
 /** One read descriptor: `then` in front, the adapter surface under `~mesh` ({@link QueryCall}). */
 export function createQueryCall<PC extends PresenceMap>(
-  { lazy, handle, running, settled, served, windows }: ReadDeps<PC>,
+  { lazy, handle, parse, running, settled, served, windows }: ReadDeps<PC>,
   path: string,
   def: QueryDef<never, unknown>,
   input: unknown,
 ): QueryCall<unknown> {
   /* thrown, not returned: a live query has no error channel of its own, and the hook has an `error` */
-  const runnable = () => running(def, validate<never>(def.schema, input).unwrap(), input);
+  const asked = () => {
+    const call = parse(path, def, input);
+    if (call.isErr()) throw call.error;
+    return call.value;
+  };
+  const built = (call: ParsedCall<never>) => running(def, call.parsed, call.sent);
+  const runnable = () => built(asked());
   // the real builder the moment there is one: `windowPlan` reads a Drizzle query's own config to
   // decide whether the query can be maintained, and a stand-in has none to read. Only a call
   // made before the mesh exists gets the wrapper, and that one has nothing to maintain from
@@ -67,12 +80,12 @@ export function createQueryCall<PC extends PresenceMap>(
   // parsed before anything waits, so a refused input is this Result's Err rather than a throw
   // inside a runner; the coverage is read after the rows land, so it is what they are good to
   const answer = async () => {
-    const parsed = validate<never>(def.schema, input);
-    if (parsed.isErr()) return parsed;
+    const call = parse(path, def, input);
+    if (call.isErr()) return Result.err(call.error);
     return Result.tryPromise({
       try: async (): Promise<ReadAnswer<unknown>> => {
         await lazy.ready;
-        const query = running(def, parsed.value, input);
+        const query = running(def, call.value.parsed, call.value.sent);
         if (!isServed(query)) return { data: await query, coverage: coverage() };
         if (windows === undefined)
           return { data: await servedLive(query).ready, coverage: coverage() };
@@ -91,8 +104,9 @@ export function createQueryCall<PC extends PresenceMap>(
       // Restore the factory (`runnable`) once the assignee stall is attributed.
       live: () =>
         deferredLive(lazy, () => {
-          const query = runnable();
-          return isServed(query) ? servedLive(query) : handle(input).live(query);
+          const call = asked();
+          const query = built(call);
+          return isServed(query) ? servedLive(query) : handle(def, call.sent).live(query);
         }),
       settled: () => lazy.ready.then(settled),
       coverage,

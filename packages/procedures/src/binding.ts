@@ -6,14 +6,15 @@ import type { TxReceipt } from "@syncmesh/storage";
 import { readOnly, scopeReads } from "@syncmesh/drizzle";
 import { Result } from "@syncmesh/result";
 
+import type { ActivePartitions } from "./acting.js";
 import type { ApiMesh } from "./api.js";
 import type { LazyApiMesh } from "./deferred.js";
-import type { MutationDef } from "./procedures.js";
+import type { MutationDef, ProcedureDef } from "./procedures.js";
 
+import { parseCall } from "./acting.js";
 import { createLazyApiMesh, notOpen } from "./deferred.js";
 import { NothingWritten, asError } from "./errors.js";
-import { callScope, scopeKinds } from "./scope.js";
-import { validate } from "./validate.js";
+import { procedureScope, scopeKinds } from "./scope.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters -- every `input` below is the call's own argument on its way to `validate`, which is the parser: the surface above (`Api<R>`) is typed per procedure, and the server's `call` takes what a host parsed out of a request */
 
@@ -33,8 +34,8 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
   const mesh = (): ApiMesh<PC> => lazy.current() ?? notOpen();
   const kinds = scopeKinds(lazy.schema);
   /** The replica this call is about — opened per call, because the scope arrives per call. */
-  const handle = (input: unknown, acting?: Acting): Handle => {
-    const scope = callScope(kinds, input);
+  const handle = (def: ProcedureDef, input: unknown, acting?: Acting): Handle => {
+    const scope = procedureScope(kinds, def, input);
     return mesh()
       .on(scope, acting === undefined ? {} : { as: acting(scope) })
       .unwrap();
@@ -48,6 +49,7 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
    * between landing inside the open transaction and waiting for it. The handler never sees which.
    */
   const context = <I>(
+    def: ProcedureDef,
     input: I,
     open: Handle,
     writing?: { readonly db: Handle["db"] },
@@ -56,7 +58,8 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
     input,
     db: scopeReads(writing?.db ?? open.db, open.read),
     // the caller a host named for this call, and otherwise the device's own session
-    principal: acting === undefined ? mesh().auth.principal() : acting(callScope(kinds, input)),
+    principal:
+      acting === undefined ? mesh().auth.principal() : acting(procedureScope(kinds, def, input)),
     self: mesh().self,
   });
 
@@ -67,8 +70,8 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
    * through exactly the `db` a mutation handler reads through, and the only difference is what
    * is missing from it.
    */
-  const reading = <I>(input: I, open: Handle, acting?: Acting) => {
-    const writable = context(input, open, undefined, acting);
+  const reading = <I>(def: ProcedureDef, input: I, open: Handle, acting?: Acting) => {
+    const writable = context(def, input, open, undefined, acting);
     return { ...writable, db: readOnly(writable.db) };
   };
 
@@ -78,10 +81,12 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
     input: unknown,
     operationId?: string,
     acting?: Acting,
+    active?: ActivePartitions,
   ) => {
-    const parsed = validate<never>(def.schema, input);
-    if (parsed.isErr()) return parsed;
-    const open = handle(input, acting);
+    const call = parseCall<never>(path, def, input, active);
+    if (call.isErr()) return Result.err(call.error);
+    const { sent, parsed } = call.value;
+    const open = handle(def, sent, acting);
     let receipt: TxReceipt | undefined;
     const off = open.onCommit((r) => {
       receipt = r;
@@ -92,7 +97,7 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
     const run = () => {
       const span = open.span();
       return span.db.transaction(() =>
-        Promise.resolve(def.run(context(parsed.value, open, span, acting))),
+        Promise.resolve(def.run(context(def, parsed, open, span, acting))),
       );
     };
     const ran = await Result.tryPromise({
@@ -103,7 +108,7 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
       catch: asError,
     });
     off();
-    if (ran.isErr()) return ran;
+    if (ran.isErr()) return Result.err(ran.error);
     if (receipt === undefined)
       return Result.err(
         new NothingWritten({
@@ -114,6 +119,9 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
     return Result.ok({ eventId: receipt.eventId, data: ran.value });
   };
 
-  return { lazy, mesh, handle, context, reading, write };
+  /** The partition key one call of a procedure is about. */
+  const scope = (def: ProcedureDef, input: unknown) => procedureScope(kinds, def, input);
+
+  return { lazy, mesh, scope, handle, context, reading, write };
 }
 /* oxlint-enable anti-slop/no-unknown-parameters */

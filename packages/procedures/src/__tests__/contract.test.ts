@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 
 import { contractJson, openApi } from "../contract.js";
-import { mutation, procedure, query } from "../procedures.js";
+import { mutation, procedure, query } from "../legacy.js";
 
 const router = {
   products: {
@@ -30,7 +30,7 @@ describe("contractJson and openApi — what a build writes down", () => {
     const contract = contractJson(router);
     expect(contract.version).toBe(2);
     expect(
-      contract.procedures.map((leaf) => [leaf.path, leaf.route.method, leaf.route.path]),
+      contract.procedures.map((leaf) => [leaf.path, leaf.route?.method, leaf.route?.path]),
     ).toEqual([
       ["products.list", "GET", "/products"],
       ["products.count", "POST", "/products/count"],

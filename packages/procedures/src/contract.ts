@@ -7,7 +7,7 @@ import { speaksJsonSchema } from "@syncmesh/schema";
 
 import type { CallRoute, ProcedureDef, Router } from "./procedures.js";
 
-import { callRoute, leaves, pathParams } from "./routes.js";
+import { callRoute, leaves, pathParams, type ProcedureRoute } from "./routes.js";
 
 /**
  * The router as plain data, for everything downstream of the procedures: a `contract.json` a
@@ -21,8 +21,11 @@ export interface ContractLeaf {
   readonly kind: ProcedureDef["kind"];
   /** Which grammar declared it: for a gate, whether it is read-shaped or the write gate. */
   readonly via: "query" | "mutation";
-  /** Where it is served; `path` segments in braces are fields of the input. */
-  readonly route: CallRoute & { readonly tags?: readonly string[] };
+  /**
+   * Where it is served; `path` segments in braces are fields of the input. Absent for a
+   * procedure that is not reachable over plain HTTP.
+   */
+  readonly route?: CallRoute & { readonly tags?: readonly string[] };
   readonly errors?: Readonly<Record<string, { readonly message?: string }>>;
   /** The input's JSON Schema; `true` where there is a schema that could not be described. */
   readonly input?: JsonValue | true;
@@ -72,18 +75,42 @@ export function contractJson(router: Router, options: ContractJsonOptions = {}):
     version: 2,
     procedures: leaves(router).map(([name, def]): ContractLeaf => {
       const gate = def.kind === "authority" ? def : undefined;
+      const served = callRoute(name, def);
       return omitUndefined({
         path: name,
         kind: def.kind,
         via: gate?.via ?? (def.kind === "mutation" ? "mutation" : "query"),
-        route: omitUndefined({ ...callRoute(name, def), tags: def.route?.tags }),
-        errors: gate?.errors,
+        route:
+          served === undefined ? undefined : omitUndefined({ ...served, tags: def.route?.tags }),
+        errors: def.legacy === true ? gate?.errors : def.errors,
         input: described(def.schema, "input", options),
-        output: described(gate?.output, "output", options),
+        output: described(def.legacy === true ? gate?.output : def.output, "output", options),
       });
     }),
   };
 }
+
+/**
+ * The routes a server serves as the contract's leaves, so the document is made from exactly what
+ * is served: each route's full path, and the schemas it carries.
+ */
+export const routeContract = (
+  routes: readonly ProcedureRoute[],
+  options: ContractJsonOptions = {},
+): ContractJson => ({
+  version: 2,
+  procedures: routes.map((route) =>
+    omitUndefined({
+      path: route.name,
+      kind: route.kind,
+      via: route.kind === "mutation" ? ("mutation" as const) : ("query" as const),
+      route: omitUndefined({ method: route.method, path: route.path, tags: route.tags }),
+      errors: route.errors,
+      input: described(route.input, "input", options),
+      output: described(route.output, "output", options),
+    }),
+  ),
+});
 
 /** One parameter of an operation: a `{name}` of the path, or a field of a `GET`'s query string. */
 interface OpenApiParameter {
@@ -154,6 +181,8 @@ const objectFields = (schema: JsonValue | undefined) => {
 export function openApi(contract: ContractJson, info: OpenApiInfo): OpenApiDocument {
   const paths: Record<string, Record<string, OpenApiOperation>> = {};
   for (const leaf of contract.procedures) {
+    // a procedure with no route is not part of the HTTP face
+    if (leaf.route === undefined) continue;
     const method = leaf.route.method.toLowerCase();
     const operation: OpenApiOperation = { operationId: leaf.path, responses: {} };
     if (leaf.route.tags !== undefined) operation.tags = leaf.route.tags;

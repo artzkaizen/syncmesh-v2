@@ -1,0 +1,85 @@
+import { PolicyDenied } from "@syncmesh/engine";
+import { isTaggedError, type Result } from "@syncmesh/result";
+import { ruleWords } from "@syncmesh/schema";
+
+import type { ProcedureDef } from "./procedures.js";
+import type { CallOutcome } from "./wire.js";
+
+import { NotAllowed, StoreFailed } from "./errors.js";
+
+/**
+ * A refusal the caller's own rules made, found under Drizzle's wrapper: the capture throws
+ * `PolicyDenied` as itself, and Drizzle re-throws it as the `cause` of its own error. One step
+ * and one known shape, so somebody else's failure never reads as this caller's refusal.
+ */
+const policyRefusal = (error: Error): PolicyDenied | undefined => {
+  if (error instanceof PolicyDenied) return error;
+  return error.cause instanceof PolicyDenied ? error.cause : undefined;
+};
+
+/** The same, for a tagged error a body threw inside a transaction and Drizzle wrapped. */
+const tagged = (error: Error): Error =>
+  !isTaggedError(error) && error.cause instanceof Error && isTaggedError(error.cause)
+    ? error.cause
+    : error;
+
+/** The engine's refusal as the one an app reads: the rule that failed, in the schema's own words. */
+const notAllowed = (denied: PolicyDenied): NotAllowed => {
+  const failed = denied.because?.map((step) => ruleWords(step.node)).join(", ");
+  if (failed === undefined || denied.rule === undefined)
+    return new NotAllowed({
+      rule: `${denied.op} on ${denied.table}`,
+      message: `${denied.op} on ${denied.table} is not allowed: ${denied.message}`,
+    });
+  return new NotAllowed({
+    rule: failed,
+    message: `${denied.op} on ${denied.table} is not allowed: its ${denied.rule.entry} rule asks for ${failed}`,
+  });
+};
+
+/**
+ * A failure under the tag an app is told about (section 5.7 of `plan/api-redesign.md`): a rule's
+ * refusal is `NotAllowed` and a failed database `StoreFailed`. Anything else is already itself.
+ */
+export const appError = (error: Error): Error => {
+  const denied = policyRefusal(error);
+  if (denied !== undefined) return notAllowed(denied);
+  const own = tagged(error);
+  if (isTaggedError(own) && own._tag === "StoreFailure")
+    return new StoreFailed({ message: own.message, cause: own });
+  return own;
+};
+
+/** The tags that are a "no" from any kind of procedure, beside the errors one declares. */
+const REFUSALS = new Set([
+  "InputInvalid",
+  "NothingWritten",
+  "InvalidPartitionKey",
+  "NotAllowed",
+  "SignedOut",
+  "NoActivePartition",
+]);
+
+/** Whether a failure is the procedure saying no, and as which error. */
+const refusal = (error: Error, def: ProcedureDef): Error | undefined => {
+  if (def.legacy === true) {
+    const denied = policyRefusal(error);
+    if (denied !== undefined) return denied;
+  }
+  if (!isTaggedError(error)) return undefined;
+  const tag = String(error._tag);
+  // the earlier grammar let only a gate declare failures
+  const declared = def.legacy === true && def.kind !== "authority" ? undefined : def.errors;
+  return REFUSALS.has(tag) || (declared !== undefined && tag in declared) ? error : undefined;
+};
+
+/** How one call ended: answered, refused by the procedure, or failed. */
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- an answer is whatever the procedure returned
+export const ended = (answered: Result<unknown, Error>, def: ProcedureDef): CallOutcome => {
+  if (answered.isOk()) return { outcome: "answered", data: answered.value };
+  const error = def.legacy === true ? answered.error : appError(answered.error);
+  const refused = refusal(error, def);
+  return refused === undefined
+    ? { outcome: "failed", error }
+    : { outcome: "refused", error: refused };
+};

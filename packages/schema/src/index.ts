@@ -77,6 +77,7 @@ export {
   flat,
   global,
   isPartition,
+  isReserved,
   ladder,
   local,
   partition,
@@ -96,6 +97,7 @@ export type {
   UserHandle,
   UserRef,
 } from "./rules.js";
+export { ruleWords } from "./rules.js";
 export type {
   DeclaredSchema,
   DeclaredTable,
