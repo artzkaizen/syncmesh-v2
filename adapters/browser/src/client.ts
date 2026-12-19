@@ -138,7 +138,9 @@ export interface ConnectOptions<R extends Router> {
 }
 
 /** The port half of {@link connectMesh}: everything a window can honestly answer, and no api. */
-function followerMesh(options: ConnectOptions<Router>): FollowerMesh {
+export function followerMesh(
+  options: Pick<ConnectOptions<Router>, "link" | "schema">,
+): FollowerMesh {
   const { link, schema } = options;
   const wire = openWire(link);
 

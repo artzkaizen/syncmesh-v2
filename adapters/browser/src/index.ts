@@ -46,6 +46,8 @@ export type { MeshWire } from "./wire.js";
 export { openWire } from "./wire.js";
 export type { ConnectOptions, FollowerClient, FollowerMesh } from "./client.js";
 export { connectMesh } from "./client.js";
+export type { ConnectClientOptions } from "./connect-client.js";
+export { connectClient } from "./connect-client.js";
 export type { HostCensus, HostMesh, MeshHost, ServeOptions } from "./host.js";
 export { serveMesh } from "./host.js";
 export type { TabPhases } from "./phases.js";
