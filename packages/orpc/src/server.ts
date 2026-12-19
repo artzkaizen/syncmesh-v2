@@ -1,15 +1,15 @@
 import type { BunWebSocketHandlers, RelayHost } from "@syncmesh/relay";
-import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
+import type { ColumnsMap, PresenceMap, StandardSchemaV1 } from "@syncmesh/schema";
 
-import type { Api, AuthorityHandlers, Router } from "./api.js";
+import type { Api, AuthorityHandlers, DeclaredErrors, RouteMeta, Router } from "./api.js";
 import type { Client } from "./client.js";
 import type { Custody, InlineCustody, Serving, Upgrading } from "./custody.js";
 import type { ClientOptions } from "./options.js";
 
 import { createClient } from "./client.js";
-import { contractJson, openApi } from "./contract.js";
+import { contractJson, leaves, openApi } from "./contract.js";
 import { inlineCustody, serveCustody } from "./custody.js";
-import { createHandler } from "./http.js";
+import { createHandler, type ProcedureHandler } from "./http.js";
 import { replicaFor } from "./scope.js";
 
 /**
@@ -69,6 +69,13 @@ export type Server<R extends Router, PC extends PresenceMap = Record<string, nev
   readonly custody?: RelayHost;
   /** Bun's socket callbacks for inline custody — the `websocket` half of the single-port recipe. */
   readonly websocket?: BunWebSocketHandlers;
+  /**
+   * Runs one procedure by its dotted name, with no HTTP: for a host with a router of its own, which
+   * serves each of {@link Server.routes} as its own route and calls this from the handler.
+   */
+  readonly call: ProcedureHandler["call"];
+  /** Every procedure that declared a `.route()` path, with what a host needs to serve it. */
+  readonly routes: readonly ProcedureRoute[];
   /** From `.route()` metadata: authority calls are plain request/response, so the spec is too. */
   readonly openapi: (info: { readonly title: string; readonly version: string }) => object;
   /** Where peers dial this node, when it serves custody; absent when it only answers HTTP. */
@@ -76,6 +83,33 @@ export type Server<R extends Router, PC extends PresenceMap = Record<string, nev
   /** Stops the watchdogs, the rooms it serves, then the mesh. */
   readonly stop: () => Promise<void>;
 };
+
+/** One procedure that declared a `.route()` path: what a host needs to serve it as its own route. */
+export interface ProcedureRoute {
+  /** The dotted name {@link Server.call} takes: `rooms.reserveName`. */
+  readonly name: string;
+  readonly method: NonNullable<RouteMeta["method"]>;
+  readonly path: string;
+  readonly tags?: readonly string[];
+  readonly input?: StandardSchemaV1;
+  /** Declared by a gate only: the answer's shape. */
+  readonly output?: StandardSchemaV1;
+  /** Declared by a gate only: the failures it names. */
+  readonly errors?: DeclaredErrors;
+}
+
+/** The procedures a host can serve by path. One without a `.route()` path is reached by name only. */
+const procedureRoutes = (procedures: Router): readonly ProcedureRoute[] =>
+  leaves(procedures).flatMap(([name, def]) => {
+    if (def.route?.path === undefined) return [];
+    const route = { name, method: def.route.method ?? "POST", path: def.route.path };
+    if (def.route.tags !== undefined) Object.assign(route, { tags: def.route.tags });
+    if (def.schema !== undefined) Object.assign(route, { input: def.schema });
+    if (def.kind !== "authority") return [route];
+    if (def.output !== undefined) Object.assign(route, { output: def.output });
+    if (def.errors !== undefined) Object.assign(route, { errors: def.errors });
+    return [route];
+  });
 
 export async function createServer<
   // no procedures and no handlers is the relay: custody alone (book ch. 19)
@@ -89,8 +123,8 @@ export async function createServer<
   await client.$ready;
 
   // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
-  const routes = options.procedures ?? ({} as R);
-  const handlerOptions = { procedures: routes, api: client };
+  const router = options.procedures ?? ({} as R);
+  const handlerOptions = { procedures: router, api: client };
   if (handlers !== undefined)
     Object.assign(handlerOptions, {
       // the replica comes from the call's own input, because scope is input (ch. 3) — a server
@@ -118,13 +152,15 @@ export async function createServer<
 
   // from the contract, so the spec and a contract.json a build writes cannot disagree
   const openapi = (info: { readonly title: string; readonly version: string }) =>
-    openApi(contractJson(routes), info);
+    openApi(contractJson(router), info);
 
   // assigned onto the client rather than spread: the client is a walked tree of callables, and
   // spreading one would copy the leaves off their own group objects
   const served = Object.assign(client, {
     api: client,
     mesh: client.$mesh,
+    call: procedures.call,
+    routes: procedureRoutes(router),
     fetch,
     openapi,
     stop: async () => {

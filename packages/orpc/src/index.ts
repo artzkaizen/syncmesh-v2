@@ -67,7 +67,7 @@ export {
 export { watch } from "./watch.js";
 export type { Write, WriteLedger } from "./write.js";
 export { createWrite } from "./write.js";
-export type { Server, ServerFetch, ServerOptions } from "./server.js";
+export type { ProcedureRoute, Server, ServerFetch, ServerOptions } from "./server.js";
 export { createServer } from "./server.js";
 export type { Custody, InlineCustody, Serving, Upgrading } from "./custody.js";
 

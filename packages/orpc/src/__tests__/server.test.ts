@@ -31,6 +31,12 @@ const schema = syncSchema({
 const procedures = {
   rooms: {
     list: query.handler(({ db }) => db.select().from(rooms)),
+    add: mutation
+      .input(z.object({ id: z.string(), name: z.string() }))
+      .handler(async ({ input, db }) => {
+        await db.insert(rooms).values(input);
+        return { added: input.id };
+      }),
     reserveName: mutation
       .route({ method: "POST", path: "/room-names", tags: ["Rooms"] })
       .input(z.object({ name: z.string().min(1) }))
@@ -120,6 +126,53 @@ describe("createServer — a node with extra duties", () => {
       });
     } finally {
       await served.stop(true);
+      await server.stop();
+    }
+  });
+
+  test("a host with its own router serves the routes and calls by name, with no handler mounted", async () => {
+    const server = await createServer({
+      schema,
+      procedures,
+      handlers,
+      identity,
+      storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
+    });
+    try {
+      // only the procedure that declared a path is a route; `rooms.list` is reached by name
+      expect(server.routes).toHaveLength(1);
+      const [route] = server.routes;
+      expect(route).toMatchObject({
+        name: "rooms.reserveName",
+        method: "POST",
+        path: "/room-names",
+        tags: ["Rooms"],
+        errors: { NAME_TAKEN: { message: "That name is already reserved" } },
+      });
+      // the schemas travel with the route, so the host validates and documents with the procedure's own
+      expect(route?.input?.["~standard"].validate({ name: "" })).toHaveProperty("issues");
+      expect(route?.output?.["~standard"].validate({ roomId: "r" })).toEqual({
+        value: { roomId: "r" },
+      });
+
+      const first = await server.call("rooms.reserveName", { name: "annex" });
+      expect(first.unwrap()).toEqual({ roomId: "room-annex" });
+      const again = await server.call("rooms.reserveName", { name: "annex" });
+      expect(again.isErr() && again.error).toMatchObject({ _tag: "NAME_TAKEN" });
+      expect((await server.call("rooms.list", undefined)).unwrap()).toEqual([
+        { id: "room-annex", name: "annex" },
+      ]);
+      // a write answers once it has committed, with what the handler returned
+      expect((await server.call("rooms.add", { id: "r2", name: "attic" })).unwrap()).toMatchObject({
+        data: { added: "r2" },
+      });
+      expect((await server.call("rooms.list", undefined)).unwrap()).toMatchObject([
+        { id: "room-annex" },
+        { id: "r2" },
+      ]);
+      const missing = await server.call("rooms.missing", undefined);
+      expect(missing.isErr() && missing.error.message).toBe("no procedure rooms.missing");
+    } finally {
       await server.stop();
     }
   });

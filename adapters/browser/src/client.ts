@@ -2,13 +2,13 @@ import type { Handle, Mesh, MeshSchema, OnOptions } from "@syncmesh/client";
 import type { LiveSource } from "@syncmesh/drizzle";
 import type { FoldBatch, Principal, ValidatorSchema } from "@syncmesh/engine";
 import type { InvalidPartitionKey, PeerId } from "@syncmesh/kernel";
-import type { Api, Router } from "@syncmesh/orpc";
+import type { Api, AuthorityLink, Router } from "@syncmesh/orpc";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { SqlRow, SqlValue } from "@syncmesh/storage";
 
 import { parsePartitionKey } from "@syncmesh/kernel";
 import { meshApi } from "@syncmesh/orpc/internal";
-import { Result } from "@syncmesh/result";
+import { Result, omitUndefined } from "@syncmesh/result";
 
 import type { RemoteDevice } from "./device.js";
 import type { RemoteInspect } from "./inspect.js";
@@ -112,6 +112,12 @@ export interface FollowerMesh extends Pick<
 
 export interface ConnectOptions<R extends Router> {
   readonly link: MeshLink;
+  /**
+   * Where this tab's `authority` calls go — `httpLink(url)`, the same link the host was given.
+   * Absent, an authority procedure called from this tab fails as `AuthorityUnreachable`: the
+   * tab's api is built here, so its calls never cross the port to the host's link.
+   */
+  readonly authority?: AuthorityLink;
   /**
    * The app's procedures, so this returns the surface a component calls rather than the plumbing
    * under it: `client.issues.list(…)`, the same names the leader's `createClient` hands back.
@@ -341,6 +347,7 @@ export function connectMesh<R extends Router>(options: ConnectOptions<R>): Follo
       schema: options.schema,
     },
     options.procedures,
+    omitUndefined({ link: options.authority }),
   );
   return {
     ...api,

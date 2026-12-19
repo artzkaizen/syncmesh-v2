@@ -1,9 +1,10 @@
 import type { Knock } from "@syncmesh/client";
-import type { Router } from "@syncmesh/orpc";
+import type { AuthorityLink, Router } from "@syncmesh/orpc";
 import type { Transport } from "@syncmesh/transport";
 
 import { sqlite } from "@syncmesh/client";
 import { createMesh } from "@syncmesh/client/internal";
+import { omitUndefined } from "@syncmesh/result";
 import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
@@ -61,7 +62,11 @@ export interface Tab<R extends Router> {
 export interface MeshOrigin {
   readonly mesh: Awaited<ReturnType<typeof openMesh>>;
   readonly host: ReturnType<typeof serveMesh>;
-  readonly tab: <R extends Router>(role?: "leader" | "follower", procedures?: R) => Tab<R>;
+  readonly tab: <R extends Router>(
+    role?: "leader" | "follower",
+    procedures?: R,
+    authority?: AuthorityLink,
+  ) => Tab<R>;
   readonly stop: () => Promise<void>;
 }
 
@@ -112,11 +117,15 @@ export async function meshOrigin(
     // want the port itself
     // SAFETY: the default stands in for a caller that named no procedures, so `R` is inferred as
     // the empty router and the empty object is exactly a value of it — there is nothing to call
-    tab: <R extends Router>(role: "leader" | "follower" = "follower", procedures = {} as R) => {
+    tab: <R extends Router>(
+      role: "leader" | "follower" = "follower",
+      procedures = {} as R,
+      authority?: AuthorityLink,
+    ) => {
       const channel = new MessageChannel();
       host.accept(channel.port2);
       const link = linkOver(channel.port1, role);
-      const client = connectMesh({ link, schema, procedures });
+      const client = connectMesh({ link, schema, procedures, ...omitUndefined({ authority }) });
       return { client, mesh: client.$mesh, link, close: () => void client.$close() };
     },
     stop: async () => {
