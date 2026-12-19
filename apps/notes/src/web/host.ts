@@ -50,7 +50,7 @@ export async function openHost(): Promise<(port: WirePort) => void> {
     const { room } = enrolled.value;
     dialled.add(room);
     await client.$transports.add(
-      relayTransport({ dial: webSocketDial(`${SYNC}/${room}`), name: `org:${room}` }),
+      relayTransport({ dial: webSocketDial(`${SYNC}/${room}`), name: `organization:${room}` }),
     );
   };
   // a tab says when the session or the organization changes; a reload finds out by asking

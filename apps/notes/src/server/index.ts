@@ -1,10 +1,11 @@
 /**
  * The server, whole: one Elysia app on one port.
  *
- *   better-auth        /api/auth/*          sign-in, organizations, device enrolment
- *   the procedures     /api/orgs/...        each one a route, run as the signed-in member
- *   the sync rooms     /sync/<organization> one room per organization, members only
- *   the web app        everything else      the built client
+ *   better-auth        /api/auth/*               sign-in, organizations, device enrolment
+ *   the `.http` routes /api/organizations/...    run as the signed-in member
+ *   the document       /api/openapi.json         those routes, described
+ *   the sync rooms     /sync/<organization>      one room per organization, members only
+ *   the web app        everything else           the built client
  *
  * syncmesh opens nothing of its own. Its copy of the data is this app's Postgres.
  *
@@ -47,6 +48,10 @@ const server = await createServer({
     dataDir: Bun.env.SYNC_DATA_DIR ?? ".data/rooms",
     posture: { verifyJoin: sync.verifyJoin(auth) },
   },
+  // Who is calling a route: the signed-in member, with their role in the organization.
+  authenticate: (request) => sync.caller(auth, request),
+  // Every `.http` route is under /api, and the document that describes them at /api/openapi.json.
+  http: { base: "/api", info: { title: "Notes" } },
   // Everything syncmesh reports, one JSON line each. A production server hands these to its logger.
   log: (entry) => {
     if (entry.level !== "debug") console.log(JSON.stringify({ ...entry.fields, ...entry }));
@@ -56,12 +61,12 @@ const server = await createServer({
 await sync.attach(server, auth);
 
 const app = new Elysia()
-  // Every procedure as a route, run as the signed-in member; one room per organization at
-  // /sync/<organization>, members only. First, so the app's own hooks do not run per sync frame.
-  .use(syncmesh(server, { caller: (request) => sync.caller(auth, request), rooms: "/sync" }))
+  // The `.http` routes, the document, and one room per organization at /sync/<organization>,
+  // members only. First, so the app's own hooks do not run per sync frame.
+  .use(syncmesh(server, { rooms: server.path }))
+  // Not `.all`: Elysia prefers the `GET /*` below to a route for every method.
   .get("/api/auth/*", ({ request }) => auth.handler(request))
   .post("/api/auth/*", ({ request }) => auth.handler(request))
-  .get("/api/openapi.json", () => server.openapi({ title: "Notes", version: "1" }))
   // The built web app, and its index for any path the client routes itself.
   .get("/*", async ({ path, status }) => {
     if (path.startsWith("/api/")) return status(404, { code: "NotFound" });
@@ -74,7 +79,7 @@ console.log(JSON.stringify({ event: "server.listening", port: PORT, issuer: sign
 
 const stop = async () => {
   await app.stop();
-  await server.stop();
+  await server.close();
   await sql.close();
   process.exit(0);
 };

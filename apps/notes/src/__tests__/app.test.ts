@@ -68,7 +68,7 @@ describe.if(root !== "")("the notes app in a browser", () => {
     expect((await rows())[0]).toEqual({
       body: "written on the laptop",
       authorName: "Ada",
-      _partition: `org:${String(organization?.id)}`,
+      _partition: `organization:${String(organization?.id)}`,
     });
 
     // a second device of the same person: signs in, chooses the organization, receives the note

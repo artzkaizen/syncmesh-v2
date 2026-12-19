@@ -8,11 +8,12 @@ import { db } from "./db.js";
 
 /**
  * Who is signed in, and which organization they are working in. syncmesh reads both from here:
- * an organization is a workspace, and a member's role in it is the role the schema judges.
+ * a better-auth organization is the schema's `organization`, and a member's role in it is the
+ * role the schema judges.
  */
 export const sync = syncmeshAuth({
-  kind: "org",
-  // what a member's grant says about them beside their role: the name their notes are signed with
+  kind: "organization",
+  // what the schema's `user` says is known about a member: the name their notes are signed with
   claims: (member) => ({ name: member.name }),
   serverRole: "server",
 });

@@ -87,10 +87,10 @@ describe.if(root !== "")("the notes server, end to end", () => {
     expect(enrolled).toMatchObject({
       organizationId,
       role: "owner",
-      partition: `org:${organizationId}`,
+      partition: `organization:${organizationId}`,
     });
 
-    const note = { orgId: organizationId, id: "n1", body: "from the phone" };
+    const note = { organizationId, id: "n1", body: "from the phone" };
     (await phone.notes.add(note).committed).unwrap();
 
     // the server's copy is the app's own table, migrated by drizzle-kit
@@ -102,33 +102,40 @@ describe.if(root !== "")("the notes server, end to end", () => {
     expect((await rows())[0]).toMatchObject({
       id: "n1",
       authorName: "Ada",
-      _partition: `org:${organizationId}`,
+      _partition: `organization:${organizationId}`,
     });
 
     // a browser with no replica calls the same procedure as a route, as the signed-in member
-    const listed = await ada.call("GET", `/api/orgs/${organizationId}/notes`);
+    const routes = `/api/organizations/${organizationId}/notes`;
+    const listed = await ada.call("GET", routes);
     expect(listed.body).toMatchObject([{ id: "n1", body: "from the phone" }]);
-    const posted = await ada.call("POST", `/api/orgs/${organizationId}/notes`, {
-      id: "n2",
-      body: "from the web",
-    });
-    expect(posted.status).toBe(200);
+    const posted = await ada.call("POST", routes, { id: "n2", body: "from the web" });
+    // a caller without the client is answered what the procedure's output declares
+    expect(posted).toEqual({ status: 200, body: { id: "n2" } });
     // the same member, by the session this time
     expect(await until(async () => (await rows()).length === 2)).toBe(true);
     const [fromPhone, fromWeb] = await rows();
     expect(fromWeb).toMatchObject({ id: "n2", authorName: "Ada", authorId: fromPhone?.authorId });
     // and what it wrote on the server reaches the device
-    const onPhone = async () => (await phone.notes.list({ orgId: organizationId })).unwrap().data;
+    const onPhone = async () => (await phone.notes.list({ organizationId })).unwrap().data;
     expect(await until(async () => (await onPhone()).length === 2)).toBe(true);
 
     // Bob signed up, and is in no organization
     const bob = await person("Bob");
-    expect((await bob.call("GET", `/api/orgs/${organizationId}/notes`)).body).toEqual([]);
-    const refused = await bob.call("POST", `/api/orgs/${organizationId}/notes`, {
-      ...note,
-      id: "b1",
+    expect((await bob.call("GET", routes)).body).toEqual([]);
+    // a session with no active organization is nobody to `syncmeshAuth`, so the refusal reads
+    // `SignedOut`; it is `NotAllowed` once sign-in says who is calling apart from where
+    const refused = await bob.call("POST", routes, { id: "b1", body: "from outside" });
+    expect(refused).toMatchObject({ status: 401, body: { code: "SignedOut" } });
+    // the routes are described where the server's base says, from the procedures themselves
+    const described = await ada.call("GET", "/api/openapi.json");
+    expect(described.body).toMatchObject({
+      info: { title: "Notes" },
+      paths: {
+        "/api/organizations/{organizationId}/notes": { get: {}, post: {} },
+        "/api/organizations/{organizationId}/notes/{id}": { delete: {} },
+      },
     });
-    expect(refused.status).toBe(403);
     const laptop = await device(bob, organizationId);
     const notEnrolled = await enrolDevice(laptop, {
       basePath: `${BASE}/api/auth`,
@@ -138,10 +145,10 @@ describe.if(root !== "")("the notes server, end to end", () => {
     expect(notEnrolled.isErr() && notEnrolled.error instanceof NeedsAuth).toBe(true);
     // his device was never let onto the room either: it holds nothing
     await Bun.sleep(300);
-    expect((await laptop.notes.list({ orgId: organizationId })).unwrap().data).toEqual([]);
+    expect((await laptop.notes.list({ organizationId })).unwrap().data).toEqual([]);
 
     // nobody writes in another member's name: the schema refuses it on the device itself
-    const forged = phone.$mesh.on(`org:${organizationId}`).unwrap();
+    const forged = phone.$mesh.on(`organization:${organizationId}`).unwrap();
     const refusal = await forged.db
       .insert(notesTable)
       .values({ id: "f1", body: "not mine", authorId: "someone-else", authorName: "Ada" })
