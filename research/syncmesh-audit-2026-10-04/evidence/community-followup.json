@@ -1,0 +1,54 @@
+[
+  {
+    "url": "https://api.github.com/repos/livestorejs/livestore/issues/1532/comments",
+    "comments": [
+      {
+        "url": "https://github.com/livestorejs/livestore/issues/1532#issuecomment-5146865897",
+        "author_association": "NONE",
+        "body": "Follow-up with device-verified data, since two things in the original report were inferences and are now tested.\n\n**1. The SQL shortcut does reproduce it.** I offered this as \"equivalent to racing a real pull\" without having confirmed it:\n\n```sql\nUPDATE __livestore_sync_status SET head = (SELECT MAX(seqNumGlobal) FROM eventlog) + 2;\n```\n\nApplied to a real 31-event store on an iOS simulator, the next launch failed with exactly the production error:\n\n```\nDuring boot the backend head (33) should never be greater than the local head (31)\n```\n\nand kept failing on every subsequent launch. So you can skip the race entirely when testing a fix.\n\n**2. The corruption is isolated to the recorded head \u2014 nothing else is damaged.** This is the part that may be useful for the fix design.\n\nRolling `__livestore_sync_status.head` back down to `MAX(seqNumGlobal)` from the eventlog is a *complete* recovery, not a partial one. On the store above:\n\n```\nbefore repair:  backendHead=33  localHead=31  events=31   (boot fails)\nafter  repair:  backendHead=31  localHead=31  events=31   (boots clean)\n```\n\nAll 31 events survived, the store booted normally and re-pulled only the events it had actually missed. We've been shipping this as our workaround.\n\nTwo implications:\n\n- A transaction spanning the head update and the event insert looks **sufficient** \u2014 there's no second inconsistency hiding behind this one that a transaction wouldn't also cover.\n- Installs already carrying the corruption need only a head rollback on boot. No migration, no eventlog wipe, no re-download. If it's useful, that could be a few lines in the same boot check that currently calls `shouldNeverHappen` \u2014 `backendHead > localHead` is provably zero un-pushed local work, so clamping is lossless by construction.\n\nHappy to test a patch against either reproduction.\n"
+      },
+      {
+        "url": "https://github.com/livestorejs/livestore/issues/1532#issuecomment-5852436380",
+        "author_association": "NONE",
+        "body": "We've been carrying a patch for this against 0.4.0, and it's still needed on current main (f203c98). The head is written before materialization in [`LeaderSyncProcessor.ts#L529`](https://github.com/livestorejs/livestore/blob/f203c9850a4067b754879b6cabd437ea151ef8df/packages/@livestore/common/src/leader-thread/LeaderSyncProcessor.ts#L529), and boot still calls `shouldNeverHappen` in [`make-leader-thread-layer.ts#L304`](https://github.com/livestorejs/livestore/blob/f203c9850a4067b754879b6cabd437ea151ef8df/packages/@livestore/common/src/leader-thread/make-leader-thread-layer.ts#L304).\n\nA caution on the suggested fix: wrapping the head update and the event insert in one transaction isn't enough on every adapter. The Cloudflare DO adapter drops `BEGIN`/`COMMIT` on the eventlog ([`isTransactionControlStatement`](https://github.com/livestorejs/livestore/blob/f203c9850a4067b754879b6cabd437ea151ef8df/packages/@livestore/adapter-cloudflare/src/make-sqlite-db.ts#L281)), so each eventlog statement autocommits on its own. What works everywhere is ordering. Our patch has two parts:\n\n1. **Write the head last.** In the pull-chunk handler, move `Eventlog.updateBackendHead(dbEventlog, newBackendHead)` from right after the merge to right after `materializeEventsBatch(...)`, before `SubscriptionRef.set(syncStateSref, ...)`. An interruption then leaves the head at or behind what's stored, so the next boot re-pulls. `trimChangesetRows` already receives `newBackendHead` as a parameter on main, so it doesn't need the stored value earlier.\n2. **Clamp at boot.** In `getInitialSyncState`, replace the `shouldNeverHappen` with `min(backendHead, localHead.global)`. As noted above, a head ahead of the eventlog means there's no unpushed local work, so this is lossless. It also recovers installs that already carry the bad head, without the reset-persistence workaround.\n\nPart 2 alone would stop the permanent crash, so it could land first if part 1 needs more discussion. Happy to open a PR with both, plus a test built on the one-line SQL repro above.\n"
+      }
+    ]
+  },
+  {
+    "url": "https://api.github.com/repos/livestorejs/livestore/issues/1652/comments",
+    "comments": []
+  },
+  {
+    "url": "https://api.github.com/repos/garden-co/jazz/issues/3930/comments",
+    "comments": []
+  },
+  {
+    "url": "https://api.github.com/repos/electric-sql/electric/issues/4058/comments",
+    "comments": [
+      {
+        "url": "https://github.com/electric-sql/electric/issues/4058#issuecomment-4126825601",
+        "author_association": "MEMBER",
+        "body": "I have managed to unblock one customer in prod by just sending its consumer process the correct `:flushed` message to trigger the cleanup of `txn_offset_mapping` and dispatch a flush notification to SLC. After that, its flush tracker and replication client state got caught up immediately."
+      },
+      {
+        "url": "https://github.com/electric-sql/electric/issues/4058#issuecomment-4126915332",
+        "author_association": "MEMBER",
+        "body": "## Second incident: 32 shapes stuck on same transaction\n\nObserved the same bug on a different stack, but at much larger scale: **32 shape consumers** all stuck on the same transaction (`tx_offset: 8458315976`, 1066 ops), each with a different `last_flushed` op offset but all with `last_sent` at op 1066.\n\n### Key observations\n\n- All 32 consumers showed the identical stuck pattern: idle process, empty mailbox, `txn_offset_mapping` with one unconsumed entry, `open_files: {nil, nil}`, data fully persisted in WriteLoop.\n- `times_flushed` values were 58 and 61 on the two spot-checked consumers \u2014 these shapes had been flushing successfully for a long time before this particular transaction's notification was lost.\n- The ShapeLogCollector was idle (`status: :waiting`, `message_queue_len: 0`) \u2014 not blocked mid-dispatch.\n- **2.63 GiB** of WAL backlog accumulated before manual intervention.\n\n### What this tells us about root cause\n\nAll 32 shapes received the same transaction, each processed their portion (different `last_flushed` offsets reflect different amounts of matching data), and then **all 32 lost their `:flushed` message**. This is very unlikely to be 32 independent random failures.\n\nThe most plausible explanation: after processing the transaction, all 32 consumers went idle for 30 seconds (`hibernate_after: 30000`), then all hit the hibernate timeout in quick succession. The `flush_and_close_all` path flushed each consumer's buffer and called `send(self(), {Storage, :flushed, offset})`, but the message was lost during the `:hibernate` transition in every case.\n\nThis strengthens **Hypothesis 1** (message lost during OTP hibernate transition) and makes it look less like a rare one-off and more like a systematic issue: any consumer whose only pending flush happens during the hibernation path will lose the notification.\n\n### Resolution\n\nSame batch fix as the first incident \u2014 verified storage persistence via ETS, then sent the missing `:flushed` message to each consumer. All 32 recovered immediately, `flushed_wal` caught up to `received_wal`, and `flush_up_to_date?` flipped to `true`."
+      },
+      {
+        "url": "https://github.com/electric-sql/electric/issues/4058#issuecomment-4130326314",
+        "author_association": "MEMBER",
+        "body": "Shared observation from multiple customers expericing stuck FlushTracker today: consumer state shows `pending_txn: nil` but its `txn_offset_mapping` has two entries, e.g. `{LogOffset.new(54926778248, 0), LogOffset.new(54926778248, 47520)}`.\n\nThis looks to be incorrect handling of multi-fragment txns in consumer or a timing issue between the flush messages emitted by `PureFileStorage` and the processing of the commit fragment."
+      },
+      {
+        "url": "https://github.com/electric-sql/electric/issues/4058#issuecomment-4133881343",
+        "author_association": "MEMBER",
+        "body": "Closing in favor of #4063 which documents the precise root cause found during investigation. The `:flushed` message is not lost \u2014 it arrives and is processed, but at the wrong time relative to the commit fragment. When storage flushes before `txn_offset_mapping` is populated (because the commit hasn't been processed yet), `align_offset_to_txn_boundary` returns a raw, unaligned offset. FlushTracker then gets a notification that can never match `last_sent`, permanently blocking the shape.\n\nA deterministic regression test is on branch `alco/flush-tracker-notification-timing`."
+      }
+    ]
+  },
+  {
+    "url": "https://api.github.com/repos/powersync-ja/powersync-js/issues/1077/comments",
+    "comments": []
+  }
+]

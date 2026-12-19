@@ -1,0 +1,496 @@
+# Cleanup queue: no *Of/*For names, no helper chains (2026-10-30)
+
+Rule (Jace): every function, const, member and option key named `*Of` / `*For` goes — exported,
+local, interface member, option key and test helper alike. The grandfather list in
+`tools/oxlint/syncmesh/naming-allowlist.ts` is deleted, and `syncmesh/no-of-for-suffix` covers
+locals, members and option keys, not just exports. Names follow `.agents/skills/naming`.
+
+A call site never composes helpers to say one thing. `wasmSqliteDriver({ name, schema })` takes
+the schema itself; `schemaNameFor(syncedTables(issuesSchema()))` does not exist anywhere.
+
+## Queue, in order
+
+1. [x] Drivers take the schema: `wasmSqliteDriver`, `bunSqliteDriver`, `nodeSqliteDriver`,
+       `expoSqliteDriver` accept `schema` (the `syncSchema` value) and derive the folded file name
+       inside storage. `schemaNameFor`, `statePathFor`, `lockPathFor`, `storeFilesFor`,
+       `storeNameFor` stop being public API.
+2. [x] Schemas are module consts: `export const issuesSchema = syncSchema({…})`, never `() =>`
+       (issues, issues-native, rounds-web, examples, chaos, fixtures).
+3. [x] No wrapper helpers around library calls in app code: `named()` / `columnsOf()` in
+       `apps/issues/src/schema.ts` and their kind go; call `drizzleTable` directly.
+4. [x] Rename every declared `*Of`/`*For` (list A) and update every importer.
+5. [x] Rename every `*Of`/`*For` member and option key (list B), public API included
+       (`validFor`, `grantFor`, `keyFor`, `presenceOf`, `rolesFor`, `documentsOf`, `accountOf`, …).
+6. [x] Delete `naming-allowlist.ts`; widen the lint rule to locals, members, option keys and tests.
+   Done 2026-10-30, items 1–6. Left on purpose: the browser ledger's page↔worker path strings
+   `"receiptsOf"`/`"vouchesOf"` (an encoded key, kept; the members are `eventReceipts`/
+   `eventVouches`), `"waitFor" in write` in orpc's write test (asserts the removed API stays
+   gone), and `tools/oxlint/syncmesh/fixture/naming.ts`, whose "should report" cases must keep
+   the suffix.
+7. [x] Mutations return plain data: `await api.x.y(input)` → `Result<Output, CallError>` at local
+       commit; `Write<T>` off the common path (D27 superseded); `.id` from a call is gone.
+8. [x] Authority work is reactive: issue numbering becomes an authority watchdog; `claimNumber`
+       leaves the client API; no procedure call inside an effect; no `void api.…`.
+9. [x] Lint bans: procedure calls inside `useEffect`/`useLayoutEffect`, `void api.…`, reading
+       `.id` off a mutation call.
+   Done 2026-10-30, items 7–9. `Write<T>` and `write.ts` are gone; a mutation resolves to
+   `Result<Output, CallError>` (D27 superseded). Numbering is `apps/issues/src/server/numbering.ts`,
+   a `watch` on the authority's own router; `views`, its counter merge and `issues.view` are gone.
+   Rules: `syncmesh/no-api-call-in-effect`, `no-void-api-call`, `no-member-on-mutation-call`.
+   Left: `app/host.ts` (another agent's file) still hands `httpLink(AUTHORITY_URL)` to the client;
+   with no `.authority()` leaf the link is idle.
+10. [x] Storage never silently goes to memory: `"auto"` excludes `memory`; no durable VFS →
+        `OpfsUnavailable`; an ephemeral session is an explicit `storage: "memory"` the UI announces.
+
+## List A — declared names (     252)
+
+- [x] `"main");` — packages/relay/src/host.ts:200:
+- [x] `=>` — adapters/browser/src/ledger.ts:118:
+- [x] `=>` — apps/issues-native/src/filter-bar.tsx:79:
+- [x] `=>` — packages/ble/src/__tests__/one-radio-cycles.test.ts:172:
+- [x] `=>` — packages/drizzle/src/__tests__/postgres.test.ts:247:
+- [x] `=>` — packages/engine/src/link.ts:67:
+- [x] `=>` — packages/loro/src/__tests__/mesh.test.ts:359:
+- [x] `=>` — packages/loro/src/__tests__/mesh.test.ts:513:
+- [x] `=>` — packages/react/src/__tests__/hooks.test.ts:1066:
+- [x] `=>` — packages/relay/src/__tests__/room.test.ts:298:
+- [x] `=>` — packages/relay/src/limits.ts:139:
+- [x] `=>` — packages/transport/src/__tests__/fixtures.ts:44:
+- [x] `=>` — packages/transport/src/__tests__/join.test.ts:231:
+- [x] `=>` — packages/transports/src/lan/transport.ts:138:
+- [x] `N1)?.get(VIEWS);` — packages/engine/src/__tests__/counter-convergence.test.ts:99:
+- [x] ``${name}.db`);` — packages/storage/src/__tests__/detach.test.ts:260:
+- [x] ``${name}.db`);` — packages/storage/src/__tests__/detach.test.ts:34:
+- [x] `accountFor` — packages/client/src/__tests__/presence.test.ts:119
+- [x] `accountOf` (exported) — apps/issues/src/__tests__/fixtures.ts:46
+- [x] `accountOf` — packages/engine/src/__tests__/policy-convergence.test.ts:79
+- [x] `acksOf` — packages/devtools/src/source/sync.ts:41
+- [x] `adapterOf` — packages/ble/src/__tests__/one-radio-cycles.test.ts:33
+- [x] `adapterOf` — packages/ble/src/__tests__/transport-suite.test.ts:38
+- [x] `aheadOf` — packages/engine/src/__tests__/evolution.test.ts:61
+- [x] `authorsOf` — packages/devtools/src/source/sync.ts:22
+- [x] `bandOf` — packages/devtools/src/panels/events.tsx:67
+- [x] `bandOf` — packages/devtools/src/panels/storage.tsx:106
+- [x] `bandOf` — packages/devtools/src/panels/writes.tsx:211
+- [x] `bindingFor` (exported) — adapters/sqlite-wasm/src/binding.ts:14
+- [x] `binsOf` — packages/devtools/src/panels/link-kit.tsx:285
+- [x] `blameOf` — packages/devtools/src/react/frames.tsx:50
+- [x] `blank();` — packages/devtools/src/frames.ts:136:
+- [x] `bodyOf` (exported) — packages/relay/src/__tests__/fixtures.ts:127
+- [x] `bodyOf` (exported) — packages/transport/src/__tests__/fixtures.ts:39
+- [x] `bodyOf` (exported) — packages/transport/src/transport-tests/peers.ts:248
+- [x] `bodyOf` — packages/storage/src/__tests__/lazy-state.test.ts:29
+- [x] `bodyOf` — packages/storage/src/driver-tests/state.ts:22
+- [x] `bodyOf` — packages/transport/src/__tests__/sealed.test.ts:66
+- [x] `bodyOf` — packages/transports/src/__tests__/lan-room.test.ts:37
+- [x] `busFor` — adapters/browser/src/tabs.ts:111
+- [x] `byId;` — packages/tanstack-db/src/index.ts:83:
+- [x] `bytesOf` — adapters/relay-node/src/index.ts:87
+- [x] `candidateFor` — packages/transport/src/peer-session.ts:70
+- [x] `cellOf` — packages/drizzle/src/window.ts:205
+- [x] `cellOf` — packages/engine/src/__tests__/atomic-cells.test.ts:36
+- [x] `cellOf` — packages/engine/src/__tests__/field-clinic.test.ts:63
+- [x] `cellsOf` — packages/storage/src/driver-tests/capture.ts:22
+- [x] `challengeOf` (exported) — packages/relay/src/__tests__/fixtures.ts:272
+- [x] `changesOf` — packages/drizzle/src/patch.ts:118
+- [x] `channelFor` — packages/relay/src/postgres-fanout.ts:80
+- [x] `channelsFor` (exported) — packages/devtools/src/source/inspect-wire.ts:171
+- [x] `classOf` (exported) — packages/transport/src/frame-parts.ts:51
+- [x] `classOf` — packages/drizzle/src/order.ts:35
+- [x] `columnsOf` (exported) — packages/storage/src/identifiers.ts:14
+- [x] `columnsOf` — apps/issues/src/schema.ts:32
+- [x] `conditionOf` — packages/client/src/status.ts:57
+- [x] `configOf` — packages/drizzle/src/window.ts:78
+- [x] `contributionsOf` — packages/kernel/src/strategy.ts:113
+- [x] `coreOf` — packages/engine/src/accounts.ts:361
+- [x] `correctionsOf` — packages/devtools/src/panels/writes.tsx:180
+- [x] `countOf` — packages/devtools/src/__tests__/link-panels.test.tsx:49
+- [x] `countsFor` (exported) — apps/issues/src/app/view.ts:205
+- [x] `cryptoFor` — packages/transport/src/__tests__/sealed.test.ts:45
+- [x] `cursorFor` — packages/transport/src/__tests__/resurrection.test.ts:105
+- [x] `cursorOf` — packages/engine/src/__tests__/evolution.test.ts:58
+- [x] `cursorOf` — packages/storage/src/event-store.ts:83
+- [x] `custodyFor` (exported) — packages/transport/src/custody.ts:94
+- [x] `defFor` — packages/schema/src/from-drizzle.ts:138
+- [x] `deltaOf` — packages/kernel/src/strategy.ts:103
+- [x] `dialectOf` (exported) — packages/storage/src/dialect.ts:182
+- [x] `diffOf` (exported) — packages/drizzle/src/patch.ts:59
+- [x] `digestOf` — packages/engine/src/__tests__/evolution.test.ts:56
+- [x] `documentOf` (exported) — packages/devtools/src/dom.ts:28
+- [x] `durabilityOf` — apps/issues/src/app/replica.ts:121
+- [x] `e]));` — packages/client/src/history-view.ts:42:
+- [x] `energyOf` — packages/transport/src/route-scorer.ts:157
+- [x] `engagementOf` — packages/devtools/src/panels/medium-controls.tsx:130
+- [x] `entriesOf` — packages/engine/src/__tests__/evolution.test.ts:54
+- [x] `entryOf` (exported) — packages/relay/src/__tests__/fixtures.ts:131
+- [x] `epochOf` (exported) — packages/wire/src/sealing.ts:89
+- [x] `eventOf` — packages/devtools/src/panels/writes.tsx:86
+- [x] `eventOf` — packages/engine/src/__tests__/interest.test.ts:23
+- [x] `eventsOf` — packages/engine/src/__tests__/feed.test.ts:34
+- [x] `feedFor` — adapters/browser/src/host.ts:124
+- [x] `feedHeadOf` (exported) — packages/wire/src/feed.ts:150
+- [x] `fieldFor` — packages/orpc/src/scope.ts:25
+- [x] `filtersOf` (exported) — apps/issues/src/app/search.ts:87
+- [x] `frameOf` — packages/devtools/src/react/shell.tsx:50
+- [x] `frameOf` — packages/transport/src/__tests__/peer-session.test.ts:36
+- [x] `framesOf` (exported) — packages/devtools/src/dom.ts:61
+- [x] `grantFor` — packages/cdc/src/__tests__/fixtures.ts:68
+- [x] `grantFor` — packages/client/src/__tests__/recovery.test.ts:29
+- [x] `grantFor` — packages/engine/src/__tests__/authority.test.ts:34
+- [x] `grantFor` — packages/engine/src/__tests__/can.test.ts:37
+- [x] `grantFor` — packages/engine/src/__tests__/grace.test.ts:50
+- [x] `grantFor` — packages/engine/src/__tests__/policy-convergence.test.ts:83
+- [x] `grantFor` — packages/engine/src/__tests__/revocation.test.ts:42
+- [x] `grantFor` — packages/engine/src/__tests__/validate.test.ts:54
+- [x] `grantFor` — packages/storage/src/__tests__/accounts-blast-radius.test.ts:126
+- [x] `grantsOf` (exported) — packages/devtools/src/source/grants.ts:45
+- [x] `gripOf` — packages/devtools/src/react/shell.tsx:55
+- [x] `grumbleOf` (exported) — tools/oxlint/syncmesh/fixture/naming.ts:9
+- [x] `hashOf` (exported) — packages/storage/src/blob.ts:47
+- [x] `headerOf` (exported) — packages/engine/src/recent.ts:100
+- [x] `hintOf` (exported) — packages/ble/src/advert.ts:27
+- [x] `hlcOf` (exported) — packages/kernel/src/hlc.ts:79
+- [x] `holdingOf` — packages/engine/src/__tests__/evolution.test.ts:64
+- [x] `hostFor` — adapters/sqlite-wasm/src/driver.ts:112
+- [x] `hostOf` (exported) — adapters/react-native/src/host.ts:21
+- [x] `identifierOf` (exported) — apps/issues/src/domain.ts:82
+- [x] `identityOf` (exported) — packages/devtools/src/source/health.ts:22
+- [x] `identityOf` (exported) — packages/drizzle/src/tree.ts:41
+- [x] `identityOf` — apps/issues/src/__tests__/fixtures.ts:50
+- [x] `initialsOf` — apps/issues-native/src/people.tsx:28
+- [x] `instantOf` (exported) — apps/issues/src/time.ts:21
+- [x] `interfaceOf` — packages/transports/src/__tests__/lan-transport.test.ts:44
+- [x] `iterationsFor` — bench/src/scale/harness.ts:145
+- [x] `joinFor` — packages/transport/src/bridge.ts:126
+- [x] `keyFieldOf` — packages/drizzle/src/window.ts:140
+- [x] `keyOfRows(first);` — packages/drizzle/src/live.ts:179:
+- [x] `keyOf` — packages/wire/src/record-codec.ts:107
+- [x] `kindFor` — packages/schema/src/from-drizzle.ts:112
+- [x] `kindOf` (exported) — packages/kernel/src/partition.ts:30
+- [x] `labelId)?.total;` — apps/issues/src/app/sidebar.tsx:93:
+- [x] `labelsOf` (exported) — apps/issues/src/procedures/reads.ts:295
+- [x] `lengthOf` — packages/result/src/__tests__/result.test.ts:36
+- [x] `limitOf` — packages/drizzle/src/window.ts:229
+- [x] `linkOf` — adapters/browser/src/device.ts:165
+- [x] `linkOf` — packages/engine/src/accounts.ts:326
+- [x] `linksOf` (exported) — packages/devtools/src/source/topology.ts:21
+- [x] `liveOf` — packages/tanstack-db/src/__tests__/collection.test.ts:16
+- [x] `localStorageOf` (exported) — packages/devtools/src/dom.ts:41
+- [x] `lockFor` — adapters/browser/src/tabs.ts:29
+- [x] `lockPathFor` (exported) — packages/storage/src/open-stores.ts:143
+- [x] `lookupOf` — packages/client/src/accounts.ts:72
+- [x] `lookupOf` — packages/engine/src/__tests__/accounts.test.ts:108
+- [x] `marksOf` (exported) — packages/loro/src/definition.ts:112
+- [x] `mediumOf` — adapters/browser/src/device.ts:136
+- [x] `mediumOf` — packages/devtools/src/source/mediums.ts:31
+- [x] `messageOf` — packages/devtools/src/react/boundary.tsx:44
+- [x] `metaOf` — packages/kernel/src/__tests__/merge.test.ts:38
+- [x] `mintFor` (exported) — packages/relay/src/__tests__/fixtures.ts:68
+- [x] `mintFor` (exported) — packages/transport/src/test-fixtures/index.ts:36
+- [x] `mintFor` — adapters/cloudflare-do/src/__tests__/eviction.test.ts:28
+- [x] `mintFor` — packages/client/src/__tests__/onboarding.test.ts:32
+- [x] `nameOf` — tooling/hermes-profile/read.ts:33
+- [x] `nameOf` — tools/oxlint/syncmesh/rules/no-length-against-limit.ts:46
+- [x] `namingOf` — adapters/browser/src/host.ts:181
+- [x] `neighboursOf` (exported) — packages/client/src/admission.ts:74
+- [x] `numberOf` — packages/drizzle/src/order.ts:43
+- [x] `operationOf` (exported) — packages/drizzle/src/sync-of.ts:62
+- [x] `oracleOf` — chaos/src/analyze.ts:70
+- [x] `orgOf` — packages/cdc/src/__tests__/fixtures.ts:115
+- [x] `outboundFor` — packages/transport/src/bridge.ts:159
+- [x] `outboundOf` — packages/cdc/src/__tests__/capture.test.ts:31
+- [x] `overviewOf` (exported) — packages/devtools/src/source/health.ts:51
+- [x] `ownerOf` — chaos/src/schedule.ts:61
+- [x] `pairsFor` — packages/engine/src/__tests__/convergence-harness.ts:54
+- [x] `panelFor` (exported) — apps/issues/src/app/view.ts:396
+- [x] `parentOf` — packages/engine/src/suite.ts:40
+- [x] `parentsOf` — tooling/hermes-profile/read.ts:52
+- [x] `parkedOf` — packages/devtools/src/source/sync.ts:57
+- [x] `pathFor` — packages/storage/src/__tests__/storage-isolation.test.ts:24
+- [x] `peerOf` — packages/engine/src/__tests__/convergence-harness.ts:50
+- [x] `peerOf` — packages/engine/src/__tests__/policy-convergence.test.ts:80
+- [x] `placementOf` (exported) — packages/storage/src/namespace.ts:65
+- [x] `policy?.keepEventsFor;` — packages/relay/src/retention.ts:236:
+- [x] `primaryKeyOf` — packages/drizzle/src/sync-of.ts:85
+- [x] `radioOf` — packages/transports/src/__tests__/p2p-transport.test.ts:44
+- [x] `reachOf` — examples/src/rounds/device.ts:113
+- [x] `reachingOf` — apps/issues/src/app/relay.ts:57
+- [x] `reasonOf` — apps/issues/src/app/host.ts:65
+- [x] `reclaim(owner));` — adapters/browser/src/host-handle.ts:357:
+- [x] `refusalFor` (exported) — packages/devtools/src/source/sql.ts:32
+- [x] `refusalFor` — packages/devtools/src/source/remote-controls.ts:41
+- [x] `rlsFor` — packages/storage/src/__tests__/accounts-blast-radius.test.ts:210
+- [x] `roleOf` — apps/issues/src/actor.ts:73
+- [x] `rowKeyFor` — packages/engine/src/__tests__/accounts.test.ts:92
+- [x] `rowSyncDdlFor` (exported) — packages/storage/src/row-sync.ts:36
+- [x] `rowsFor` (exported) — packages/engine/src/state-store.ts:52
+- [x] `rowsOf` (exported) — packages/cdc/src/__tests__/fixtures.ts:145
+- [x] `rowsOf` (exported) — packages/devtools/src/panels/peer-view.tsx:50
+- [x] `rowsOf` — adapters/cloudflare-do/src/driver.ts:52
+- [x] `rowsOf` — adapters/sqlite-expo/src/driver.ts:119
+- [x] `runsOf` — packages/engine/src/stranded.ts:95
+- [x] `scaleOf` (exported) — apps/issues/src/app/install.ts:281
+- [x] `schemaFor` — adapters/postgres/src/__tests__/rls.test.ts:46
+- [x] `schemaNameFor` (exported) — packages/storage/src/open-stores.ts:65
+- [x] `schemaOf` (exported) — packages/devtools/src/source/topology.ts:53
+- [x] `seedOf` — apps/issues/src/server/lan.ts:60
+- [x] `sentenceOf` — apps/issues/src/app/replica.ts:105
+- [x] `settleFor` (exported) — packages/ble/src/__tests__/fixtures.ts:54
+- [x] `signatureOf` — packages/engine/src/accounts.ts:349
+- [x] `signedFor` — packages/engine/src/__tests__/accounts.test.ts:104
+- [x] `singleTableOf` — packages/drizzle/src/window.ts:95
+- [x] `size;` — packages/engine/src/__tests__/policy-convergence.test.ts:169:
+- [x] `sourceOf` — packages/devtools/src/__tests__/link-panels.test.tsx:64
+- [x] `sqlOf` (exported) — packages/storage/src/driver-tests/fixtures.ts:148
+- [x] `stackOf` — packages/devtools/src/react/boundary.tsx:49
+- [x] `stampOf` (exported) — packages/kernel/src/event.ts:88
+- [x] `standInFor` (exported) — packages/client/src/forced.ts:62
+- [x] `standingOf` — packages/client/src/grants.ts:170
+- [x] `stateOf` (exported) — packages/drizzle/src/patch.ts:48
+- [x] `statePathFor` (exported) — packages/storage/src/open-stores.ts:139
+- [x] `statementsOf` — packages/storage/src/__tests__/inline-log.test.ts:27
+- [x] `stockOf` — packages/kernel/src/__tests__/counter.test.ts:31
+- [x] `storeFilesFor` (exported) — packages/storage/src/open-stores.ts:153
+- [x] `storeNameFor` (exported) — packages/storage/src/open-stores.ts:247
+- [x] `storeOf` — packages/devtools/src/source/store.ts:65
+- [x] `storesFor` — packages/storage/src/__tests__/storage-isolation.test.ts:26
+- [x] `strandedOf` — packages/client/src/__tests__/stranded.test.ts:74
+- [x] `streamOf` — adapters/lan-node/src/index.ts:80
+- [x] `syncOf` (exported) — packages/devtools/src/source/sync.ts:76
+- [x] `syncOf` (exported) — packages/drizzle/src/sync-of.ts:26
+- [x] `tablesOf` (exported) — packages/drizzle/src/tree.ts:22
+- [x] `tablesOf` — packages/engine/src/recent.ts:90
+- [x] `tagOf` — apps/issues/src/__tests__/fixtures.ts:148
+- [x] `tagOf` — packages/client/src/__tests__/accounts-durable.test.ts:32
+- [x] `tagOf` — packages/client/src/__tests__/mesh.test.ts:14
+- [x] `tagOf` — packages/client/src/__tests__/new-key.test.ts:18
+- [x] `tallyOf` — packages/devtools/src/panels/peer-view.tsx:136
+- [x] `targetOf` — packages/client/src/delivered.ts:23
+- [x] `teamFor` — bench/src/join.ts:69
+- [x] `teamOf` — apps/issues/src/server/lan.ts:218
+- [x] `titleOf` — packages/client/src/__tests__/onboarding.test.ts:54
+- [x] `totalOf` (exported) — apps/issues/src/app/view.ts:242
+- [x] `trafficOf` — packages/devtools/src/panels/events.tsx:56
+- [x] `turnoverOf` — adapters/browser/src/tabs.ts:162
+- [x] `unpinnedOf` — packages/engine/src/__tests__/interest.test.ts:38
+- [x] `validatorFor` — packages/engine/src/__tests__/evolution.test.ts:39
+- [x] `valueOf` — tooling/create-package/bin/index.ts:11
+- [x] `valuesOf` — packages/engine/src/__tests__/overlay.test.ts:30
+- [x] `verdictOf` — packages/devtools/src/panels/peer-view.tsx:99
+- [x] `viewOf` (exported) — apps/issues/src/app/search.ts:104
+- [x] `viewsOf` — apps/issues/src/__tests__/counter.test.ts:11
+- [x] `windowOf` (exported) — packages/devtools/src/dom.ts:33
+- [x] `windowOf` (exported) — packages/drizzle/src/window.ts:264
+- [x] `wobbleFor` (exported) — tools/oxlint/syncmesh/fixture/naming.ts:13
+- [x] `worstOf` — packages/devtools/src/panels/peers.tsx:186
+- [x] `writeKeysOf` (exported) — packages/engine/src/state-store.ts:39
+- [x] `{` — adapters/browser/src/__tests__/origin.ts:42:
+- [x] `{` — apps/issues/src/procedures/writes.ts:139:
+- [x] `{` — packages/client/src/accounts.ts:124:
+- [x] `{` — packages/client/src/document-store.ts:106:
+- [x] `{` — packages/client/src/sweep.ts:83:
+- [x] `{` — packages/devtools/src/source/inspector-host.ts:92:
+- [x] `{` — packages/engine/src/inspector.ts:79:
+- [x] `{` — packages/engine/src/quarantine.ts:146:
+- [x] `{` — packages/transport/src/outbound.ts:66:
+- [x] `{` — packages/transports/src/native-paths.ts:56:
+- [x] `});` — chaos/src/grants-lifecycle.ts:124:
+- [x] `});` — packages/client/src/operations.ts:357:
+
+## List B — members and option keys (     195)
+
+- [x] `accountOf` — packages/client/src/history-view.ts:36
+- [x] `accountOf` — packages/client/src/history-view.ts:54
+- [x] `accountOf` — packages/client/src/history.ts:38
+- [x] `accountOf` — packages/client/src/presence.ts:253
+- [x] `accountOf` — packages/transport/src/presence.ts:72
+- [x] `bodyOf` — packages/transport/src/transport-tests/index.ts:251
+- [x] `challengeOf` — packages/relay/src/__tests__/join-proof.test.ts:112
+- [x] `columnsOf` — packages/storage/src/rls-predicate.ts:92
+- [x] `documentsOf` — packages/schema/src/manifest.ts:187
+- [x] `documentsOf` — packages/schema/src/manifest.ts:318
+- [x] `driverFor` — packages/client/src/__tests__/scoped-stores.test.ts:33
+- [x] `driverFor` — packages/client/src/__tests__/sweep.test.ts:47
+- [x] `driverFor` — packages/storage/src/open-stores.ts:258
+- [x] `epochFor` — packages/wire/src/keyring.ts:31
+- [x] `epochFor` — packages/wire/src/keyring.ts:78
+- [x] `eventOf` — packages/engine/src/__tests__/interest.test.ts:35
+- [x] `fabricFor` — packages/transports/src/p2p/virtual-fabric.ts:137
+- [x] `fabricFor` — packages/transports/src/p2p/virtual-fabric.ts:19
+- [x] `feedFor` — adapters/browser/src/host.ts:222
+- [x] `fileFor` — packages/client/src/__tests__/sweep.test.ts:84
+- [x] `grantFor` — packages/cdc/src/__tests__/fixtures.ts:99
+- [x] `grantFor` — packages/client/src/__tests__/write.test.ts:63
+- [x] `grantFor` — packages/client/src/boot.ts:138
+- [x] `grantFor` — packages/client/src/boot.ts:82
+- [x] `grantFor` — packages/client/src/mesh.ts:80
+- [x] `grantFor` — packages/devtools/src/__tests__/readable-mesh.ts:133
+- [x] `grantFor` — packages/engine/src/__tests__/authority-admission.test.ts:47
+- [x] `grantFor` — packages/engine/src/__tests__/authority.test.ts:57
+- [x] `grantFor` — packages/engine/src/__tests__/can.test.ts:59
+- [x] `grantFor` — packages/engine/src/__tests__/clock-drift.test.ts:40
+- [x] `grantFor` — packages/engine/src/__tests__/clock-drift.test.ts:81
+- [x] `grantFor` — packages/engine/src/__tests__/policy-convergence.test.ts:298
+- [x] `grantFor` — packages/engine/src/__tests__/validate.test.ts:301
+- [x] `grantFor` — packages/engine/src/accounts.ts:229
+- [x] `grantFor` — packages/engine/src/validate.ts:102
+- [x] `grantFor` — packages/storage/src/__tests__/cascade.test.ts:114
+- [x] `grantFor` — packages/wire/src/grant-registry.ts:137
+- [x] `grantFor` — packages/wire/src/grant-registry.ts:44
+- [x] `hashOf` — packages/storage/src/blob.ts:57
+- [x] `hintOf` — packages/ble/src/__tests__/radio-cut-mid-run.test.ts:24
+- [x] `hintOf` — packages/ble/src/__tests__/transport.test.ts:242
+- [x] `hintOf` — packages/ble/src/__tests__/transport.test.ts:243
+- [x] `hintOf` — packages/ble/src/__tests__/two-centrals.test.ts:20
+- [x] `hostOf` — adapters/react-native/src/dev-server.ts:34
+- [x] `keepEventsFor` — packages/relay/src/retention.ts:42
+- [x] `keepEventsFor` — packages/relay/src/retention.ts:82
+- [x] `keyFor` — packages/wire/src/keyring.ts:27
+- [x] `keyFor` — packages/wire/src/keyring.ts:73
+- [x] `keyOf` — packages/drizzle/src/live.ts:146
+- [x] `keyOf` — packages/drizzle/src/pages.ts:41
+- [x] `keyOf` — packages/drizzle/src/patch.ts:50
+- [x] `keyOf` — packages/drizzle/src/window.ts:310
+- [x] `keyOf` — packages/drizzle/src/window.ts:40
+- [x] `kindOf` — packages/client/src/can.ts:19
+- [x] `kindOf` — packages/client/src/mesh.ts:210
+- [x] `labelsOf` — apps/issues/src/procedures.ts:29
+- [x] `marksOf` — packages/loro/src/definition.ts:151
+- [x] `mediumOf` — packages/devtools/src/source/mediums.ts:84
+- [x] `neighboursOf` — packages/client/src/admission.ts:122
+- [x] `networkFor` — packages/transports/src/lan/virtual-lan.ts:125
+- [x] `networkFor` — packages/transports/src/lan/virtual-lan.ts:19
+- [x] `partitionOf` — packages/cdc/src/apply.ts:155
+- [x] `partitionOf` — packages/cdc/src/plan.ts:21
+- [x] `partitionsOf` — packages/client/src/__tests__/admission.test.ts:29
+- [x] `partitionsOf` — packages/client/src/__tests__/churn.test.ts:47
+- [x] `partitionsOf` — packages/client/src/admission.ts:28
+- [x] `partitionsOf` — packages/client/src/transports.ts:226
+- [x] `peripheralFor` — packages/ble/src/dial.ts:29
+- [x] `pickerFor` — packages/devtools/src/__tests__/controls.test.tsx:33
+- [x] `placementOf` — packages/storage/src/open-stores.ts:193
+- [x] `presenceOf` — packages/schema/src/manifest.ts:180
+- [x] `presenceOf` — packages/schema/src/manifest.ts:314
+- [x] `quietFor` — adapters/browser/src/host-handle.ts:134
+- [x] `radioFor` — packages/ble/src/testing/virtual-air.ts:165
+- [x] `radioFor` — packages/ble/src/testing/virtual-air.ts:51
+- [x] `receiptsOf` — adapters/browser/src/ledger.ts:128
+- [x] `receiptsOf` — adapters/browser/src/ledger.ts:50
+- [x] `receiptsOf` — packages/client/src/operations.ts:367
+- [x] `receiptsOf` — packages/client/src/operations.ts:77
+- [x] `receiptsOf` — packages/devtools/src/__tests__/log-panels.test.tsx:341
+- [x] `receiptsOf` — packages/devtools/src/__tests__/log-panels.test.tsx:364
+- [x] `receiptsOf` — packages/devtools/src/panels/custody.tsx:34
+- [x] `receiptsOf` — packages/devtools/src/panels/writes.tsx:76
+- [x] `receiptsOf` — packages/storage/src/operation-store.ts:265
+- [x] `receiptsOf` — packages/storage/src/operation-store.ts:88
+- [x] `rolesFor` — adapters/postgres/src/__tests__/rls.test.ts:233
+- [x] `rolesFor` — adapters/postgres/src/__tests__/rls.test.ts:300
+- [x] `rolesFor` — adapters/postgres/src/__tests__/rls.test.ts:51
+- [x] `rolesFor` — packages/engine/src/validate.ts:52
+- [x] `rolesFor` — packages/schema/src/manifest.ts:196
+- [x] `rolesFor` — packages/schema/src/manifest.ts:324
+- [x] `rolesFor` — packages/storage/src/__tests__/rls.test.ts:152
+- [x] `roomFor` — packages/relay/src/host.ts:85
+- [x] `rowKeyFor` — packages/engine/src/__tests__/accounts.test.ts:208
+- [x] `rowKeyFor` — packages/engine/src/__tests__/accounts.test.ts:242
+- [x] `rowKeyFor` — packages/engine/src/__tests__/accounts.test.ts:282
+- [x] `rowKeyFor` — packages/engine/src/__tests__/accounts.test.ts:325
+- [x] `rowsFor` — packages/engine/src/fold.ts:154
+- [x] `rowsOf` — adapters/cloudflare-do/src/driver.ts:97
+- [x] `severityOf` — packages/devtools/src/react/primitives/charts.tsx:34
+- [x] `sizeOf` — packages/storage/src/__tests__/detach.test.ts:271
+- [x] `sizeOf` — packages/storage/src/budget.ts:42
+- [x] `statePathFor` — packages/storage/src/open-stores.ts:155
+- [x] `storeFor` — packages/storage/src/open-stores.ts:264
+- [x] `storeFor` — packages/storage/src/open-stores.ts:291
+- [x] `turnoverOf` — adapters/browser/src/tabs.ts:287
+- [x] `validFor` — adapters/browser/src/__tests__/origin-mesh.ts:84
+- [x] `validFor` — adapters/cloudflare-do/src/__tests__/eviction.test.ts:34
+- [x] `validFor` — apps/issues/src/__tests__/fixtures.ts:71
+- [x] `validFor` — apps/issues/src/actor.ts:100
+- [x] `validFor` — apps/issues/src/server/authority.ts:127
+- [x] `validFor` — apps/rounds-web/src/server/mesh.ts:61
+- [x] `validFor` — bench/src/browser-mesh.ts:83
+- [x] `validFor` — chaos/src/world.ts:292
+- [x] `validFor` — chaos/src/world.ts:76
+- [x] `validFor` — conformance/src/generate-grant-vectors.ts:31
+- [x] `validFor` — conformance/src/generate-grant-vectors.ts:48
+- [x] `validFor` — conformance/src/generate-grant-vectors.ts:57
+- [x] `validFor` — examples/src/embedded/server.ts:70
+- [x] `validFor` — examples/src/rounds/device.ts:48
+- [x] `validFor` — packages/cdc/src/__tests__/fixtures.ts:75
+- [x] `validFor` — packages/client/src/__tests__/accounts-durable.test.ts:267
+- [x] `validFor` — packages/client/src/__tests__/counter.test.ts:49
+- [x] `validFor` — packages/client/src/__tests__/delivered.test.ts:52
+- [x] `validFor` — packages/client/src/__tests__/grants-durable.test.ts:171
+- [x] `validFor` — packages/client/src/__tests__/history.test.ts:61
+- [x] `validFor` — packages/client/src/__tests__/internal.test.ts:67
+- [x] `validFor` — packages/client/src/__tests__/introduction-relay.test.ts:66
+- [x] `validFor` — packages/client/src/__tests__/mesh-relay.test.ts:57
+- [x] `validFor` — packages/client/src/__tests__/mesh-relay.test.ts:69
+- [x] `validFor` — packages/client/src/__tests__/mesh-transport.test.ts:57
+- [x] `validFor` — packages/client/src/__tests__/mesh-transport.test.ts:69
+- [x] `validFor` — packages/client/src/__tests__/mesh-transport.test.ts:92
+- [x] `validFor` — packages/client/src/__tests__/mesh.test.ts:74
+- [x] `validFor` — packages/client/src/__tests__/new-key.test.ts:78
+- [x] `validFor` — packages/client/src/__tests__/onboarding.test.ts:135
+- [x] `validFor` — packages/client/src/__tests__/onboarding.test.ts:145
+- [x] `validFor` — packages/client/src/__tests__/onboarding.test.ts:169
+- [x] `validFor` — packages/client/src/__tests__/onboarding.test.ts:197
+- [x] `validFor` — packages/client/src/__tests__/onboarding.test.ts:39
+- [x] `validFor` — packages/client/src/__tests__/operations.test.ts:64
+- [x] `validFor` — packages/client/src/__tests__/presence.test.ts:130
+- [x] `validFor` — packages/client/src/__tests__/recovery.test.ts:36
+- [x] `validFor` — packages/client/src/__tests__/renewal.test.ts:64
+- [x] `validFor` — packages/client/src/__tests__/sweep.test.ts:38
+- [x] `validFor` — packages/client/src/__tests__/sync-column.test.ts:46
+- [x] `validFor` — packages/client/src/__tests__/write.test.ts:55
+- [x] `validFor` — packages/client/src/grants.ts:22
+- [x] `validFor` — packages/client/src/grants.ts:226
+- [x] `validFor` — packages/client/src/grants.ts:59
+- [x] `validFor` — packages/engine/src/__tests__/accounts.test.ts:422
+- [x] `validFor` — packages/engine/src/__tests__/authority.test.ts:41
+- [x] `validFor` — packages/engine/src/__tests__/can.test.ts:44
+- [x] `validFor` — packages/engine/src/__tests__/cross-row.test.ts:72
+- [x] `validFor` — packages/engine/src/__tests__/fixtures.ts:116
+- [x] `validFor` — packages/engine/src/__tests__/grace.test.ts:57
+- [x] `validFor` — packages/engine/src/__tests__/grant-arrival.test.ts:161
+- [x] `validFor` — packages/engine/src/__tests__/grant-evidence.test.ts:35
+- [x] `validFor` — packages/engine/src/__tests__/overwrite.test.ts:108
+- [x] `validFor` — packages/engine/src/__tests__/policy-convergence.test.ts:92
+- [x] `validFor` — packages/engine/src/__tests__/revocation.test.ts:49
+- [x] `validFor` — packages/engine/src/__tests__/validate.test.ts:61
+- [x] `validFor` — packages/loro/src/__tests__/mesh.test.ts:142
+- [x] `validFor` — packages/orpc/src/__tests__/api.test.ts:98
+- [x] `validFor` — packages/orpc/src/__tests__/can.test.ts:47
+- [x] `validFor` — packages/orpc/src/__tests__/index.test.ts:68
+- [x] `validFor` — packages/orpc/src/__tests__/server.test.ts:178
+- [x] `validFor` — packages/orpc/src/__tests__/write.test.ts:62
+- [x] `validFor` — packages/react/src/__tests__/api-live.test.ts:74
+- [x] `validFor` — packages/relay/src/__tests__/fixtures.ts:78
+- [x] `validFor` — packages/relay/src/__tests__/room.test.ts:275
+- [x] `validFor` — packages/relay/src/__tests__/room.test.ts:304
+- [x] `validFor` — packages/relay/src/__tests__/room.test.ts:392
+- [x] `validFor` — packages/storage/src/__tests__/cascade.test.ts:106
+- [x] `validFor` — packages/transport/src/__tests__/gate.test.ts:25
+- [x] `validFor` — packages/transport/src/__tests__/introduction.test.ts:147
+- [x] `validFor` — packages/transport/src/__tests__/introduction.test.ts:228
+- [x] `validFor` — packages/transport/src/__tests__/sealed.test.ts:40
+- [x] `validFor` — packages/transport/src/test-fixtures/index.ts:42
+- [x] `validFor` — packages/transport/src/transport-tests/peers.ts:219
+- [x] `validFor` — packages/wire/src/__tests__/grant-registry.test.ts:22
+- [x] `validFor` — packages/wire/src/__tests__/grant-registry.test.ts:88
+- [x] `validFor` — packages/wire/src/__tests__/grant.test.ts:21
+- [x] `validFor` — packages/wire/src/__tests__/sealing.test.ts:161
+- [x] `validFor` — packages/wire/src/__tests__/sealing.test.ts:57
+- [x] `validFor` — packages/wire/src/grant.ts:92
+- [x] `vouchesOf` — adapters/browser/src/ledger.ts:54
+- [x] `vouchesOf` — packages/client/src/operations.ts:368
+- [x] `vouchesOf` — packages/client/src/operations.ts:44
+- [x] `vouchesOf` — packages/client/src/operations.ts:91
+- [x] `vouchesOf` — packages/storage/src/operation-store.ts:107
+- [x] `vouchesOf` — packages/storage/src/operation-store.ts:251
+- [x] `waitFor` — adapters/browser/src/host-handle.ts:152
+- [x] `wireFor` — packages/wire/src/grant-registry.ts:138
+- [x] `wireFor` — packages/wire/src/grant-registry.ts:46
