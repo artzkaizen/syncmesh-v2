@@ -12,7 +12,7 @@ import type {
 } from "./below-floor.js";
 import type { JoinOutcome, JoinPolicy } from "./join.js";
 
-import { belowPeerFloor } from "./below-floor.js";
+import { REBUILT, belowPeerFloor } from "./below-floor.js";
 
 /**
  * Rejoining from state (D46). A peer that compacted says how far on every cursors frame — its
@@ -136,9 +136,6 @@ const MESSAGES = {
   relayed:
     "this peer's floor reached this device through a relay, which carries no state, and no link of this device's own reaches the peer: take state from a peer link to it (accept it to adopt up to its floor once one opens) or $recovery.rebuild",
 } satisfies Record<BelowFloorReason, string>;
-
-const REBUILT =
-  "this device's state was rebuilt from its log without rows a snapshot install had brought (its state file was deleted, unreadable, or new under a changed schema): they come back from peers like a new device's, or $recovery.rebuild asks for state now";
 
 const RETENTION =
   "the relay has trimmed its history below these cursors and refused the join: take state from a peer that folds (a peer link, or $recovery.rebuild); the link dials that room again once this device holds the floor, or when it is woken";

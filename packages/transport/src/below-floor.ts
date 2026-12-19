@@ -83,6 +83,10 @@ export interface BelowRelayFloor {
   readonly message: string;
 }
 
+/** What {@link BelowInstalledFloor} says to a person. */
+export const REBUILT =
+  "this device's state was rebuilt from its log without rows a snapshot install had brought (its state file was deleted, unreadable, or new under a changed schema): they come back from peers like a new device's, or $recovery.rebuild asks for state now";
+
 /**
  * A device whose state was rebuilt from its log without rows a snapshot install had brought: the
  * state file was deleted, could not be read, or is a new one under a changed schema (gaps U33).

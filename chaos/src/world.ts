@@ -98,6 +98,8 @@ function report(mesh: Mesh, name: string, ledger: Ledger): void {
     const standing = new Set<string>();
     const peers = new Set<string>();
     for (const issue of mesh.recovery.belowFloor()) {
+      // the device's own lost install names no peer and excuses nothing another device holds
+      if (issue.reason === "rebuilt") continue;
       if (issue.reason !== "retention") {
         const peer = short(issue.peer);
         const floor = Object.fromEntries(issue.floor);
