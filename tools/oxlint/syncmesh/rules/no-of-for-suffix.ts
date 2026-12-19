@@ -2,14 +2,70 @@ import { defineRule } from "@oxlint/plugins";
 
 import type { ESTree } from "@oxlint/plugins";
 
-import { GRANDFATHERED } from "../naming-allowlist.ts";
+/**
+ * A camelCase value name with an Of/For suffix: `hintOf`, `storeNameFor`. Lowercase English
+ * (`before`) never matches, and neither does a type (`TablesOf<C>`), which starts uppercase.
+ */
+const SUFFIX = /^[a-z][A-Za-z0-9]*(Of|For)$/;
 
-/** camelCase Of/For suffix: `hintOf`, `storeNameFor`. Lowercase English (`before`) never matches. */
-const SUFFIX = /(Of|For)$/;
+/** The parent link oxlint sets on every node; absent from the public node types. */
+interface Linked {
+  readonly type: string;
+  readonly parent?: Linked | null;
+  readonly [key: string]: unknown;
+}
 
-/** Test fixtures collide freely — fixtures are local by design and outside the rule. */
-function isTestPath(filename: string): boolean {
-  return filename.includes("__tests__/") || filename.includes("fixtures");
+/**
+ * Whether `node`, an identifier, *names* something here rather than refers to it: a binding
+ * (const, let, function, parameter, destructured local, import alias), an interface or type
+ * member, a class member, or an object literal's key — an option key, a returned member.
+ *
+ * A reference (`a.indexOf(b)`, `expect(x).toBeInstanceOf(Y)`) is never a declaration, so a
+ * library's own names pass untouched; only a name this file chose is held to the rule.
+ */
+function declares(node: Linked): boolean {
+  const parent = node.parent;
+  if (parent === undefined || parent === null) return false;
+  switch (parent.type) {
+    case "VariableDeclarator":
+    case "FunctionDeclaration":
+    case "FunctionExpression":
+    case "ClassDeclaration":
+    case "TSEnumMember":
+      return parent["id"] === node || isParameter(parent, node);
+    case "ArrowFunctionExpression":
+      return isParameter(parent, node);
+    case "AssignmentPattern":
+      return parent["left"] === node;
+    case "ArrayPattern":
+    case "RestElement":
+    case "TSParameterProperty":
+      return true;
+    case "ImportSpecifier":
+    case "ImportDefaultSpecifier":
+    case "ImportNamespaceSpecifier":
+      return parent["local"] === node;
+    case "Property":
+      // a destructured binding names its value; an object literal names its key
+      return parent.parent?.type === "ObjectPattern"
+        ? parent["value"] === node
+        : parent["key"] === node && parent["computed"] !== true;
+    case "TSPropertySignature":
+    case "TSMethodSignature":
+    case "PropertyDefinition":
+    case "MethodDefinition":
+    case "TSAbstractPropertyDefinition":
+    case "TSAbstractMethodDefinition":
+      return parent["key"] === node && parent["computed"] !== true;
+    default:
+      return false;
+  }
+}
+
+/** Whether `node` is one of `fn`'s parameters, as written. */
+function isParameter(fn: Linked, node: Linked): boolean {
+  const params = fn["params"];
+  return Array.isArray(params) && params.includes(node);
 }
 
 export const noOfForSuffixRule = defineRule({
@@ -17,54 +73,22 @@ export const noOfForSuffixRule = defineRule({
     type: "problem",
     docs: {
       description:
-        "Disallow new exported *Of/*For helpers; name by product (.agents/skills/naming/SKILL.md).",
+        "Disallow *Of/*For names on anything this code declares; name by product (.agents/skills/naming/SKILL.md).",
     },
     messages: {
       suffixed:
-        "New exported helper uses an Of/For suffix. Name by product, not by source — see .agents/skills/naming/SKILL.md (methods for views, verbs for logic, noun-first for pure projections).",
+        "`{{name}}` uses an Of/For suffix. Name by product, not by source — see .agents/skills/naming/SKILL.md (methods for views, verbs for logic, noun-first for pure projections).",
     },
     schema: [],
   },
   createOnce(context) {
-    let inScope = false;
     return {
-      Program() {
-        // filename is per-file state: read it here, not in createOnce.
-        inScope = !isTestPath(context.filename);
-      },
-      FunctionDeclaration(node: ESTree.Node) {
-        if (!inScope || node.type !== "FunctionDeclaration") return;
-        if (!isExported(node)) return;
-        const id = node.id;
-        // declaration ids arrive as Identifier at runtime (BindingIdentifier in the types).
-        if (id !== null && id.type === "Identifier" && SUFFIX.test(id.name)) {
-          if (!GRANDFATHERED.has(id.name)) context.report({ node, messageId: "suffixed" });
-        }
-      },
-      VariableDeclaration(node: ESTree.Node) {
-        if (!inScope || node.type !== "VariableDeclaration") return;
-        if (!isExported(node)) return;
-        for (const declarator of node.declarations) {
-          const id = declarator.id;
-          if (
-            (id.type === "Identifier" || id.type === "BindingIdentifier") &&
-            SUFFIX.test(id.name)
-          ) {
-            if (!GRANDFATHERED.has(id.name)) context.report({ node, messageId: "suffixed" });
-          }
-        }
+      Identifier(node: ESTree.Node) {
+        if (node.type !== "Identifier" || !SUFFIX.test(node.name)) return;
+        // SAFETY: oxlint links every node to its parent at run time; the public types omit it
+        if (declares(node as unknown as Linked))
+          context.report({ node, messageId: "suffixed", data: { name: node.name } });
       },
     };
   },
 });
-
-/** Whether this declaration sits directly under `export ...` (specifier re-exports excluded). */
-function isExported(node: ESTree.Node): boolean {
-  return (
-    "parent" in node &&
-    node.parent !== null &&
-    typeof node.parent === "object" &&
-    "type" in node.parent &&
-    (node.parent as { readonly type: string }).type === "ExportNamedDeclaration"
-  );
-}

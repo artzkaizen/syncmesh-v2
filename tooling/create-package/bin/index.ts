@@ -8,7 +8,7 @@ import template from "../src/template.ts";
 
 // vp create swallows --directory and runs with cwd = tooling/; derive the destination here.
 const argv = process.argv;
-const valueOf = (flag: string) => {
+const flagValue = (flag: string) => {
   const i = argv.indexOf(flag);
   return i === -1 ? undefined : argv[i + 1];
 };
@@ -21,8 +21,8 @@ const workspaceRoot = () => {
   }
   return dir;
 };
-const name = valueOf("--name");
-const group = valueOf("--group") ?? "packages";
+const name = flagValue("--name");
+const group = flagValue("--group") ?? "packages";
 const groupIndex = argv.indexOf("--group");
 if (groupIndex !== -1) argv.splice(groupIndex, 2); // bingo rejects unknown options
 if (name !== undefined && !argv.includes("--directory")) {
