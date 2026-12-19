@@ -1,0 +1,1293 @@
+# Consolidation of 2026-12-19
+
+Every uncommitted checkout of this repository was saved before anything was merged, as `refs/backup/2026-12-19/<checkout>` and as branches `wip/2026-12-19/<checkout>`. Nothing below is deleted: each file listed here is still on its wip branch, byte for byte as it was in the checkout.
+
+## Merged onto `integrate/2026-12-19`
+
+- PR #45 (`fix/chaos-divergence`); its gaps U44–U47 renumbered U53–U56.
+- `perf/scale-ladder`; its gap U44 renumbered U57. Rust digests now skip tombstones as TypeScript does.
+- `exact-docs` (9 commits), ported onto main's document columns; its second `loro@1` adapter, its own adapter types and one revived-block undo case were not kept (the test is kept, ignored, with the reason).
+- `syncmesh-drizzle1`: `syncmesh-blocks`, `syncmesh-exact`, and the client's `schema` module.
+- `syncmesh-solid-docs`: engine, client, storage, transport, relay, orpc and browser fixes; `@syncmesh/solid` (on Solid 1.9), `@syncmesh/octane`, `@syncmesh/blocks`. Its `packages/loro` was dropped: it reused the name `@syncmesh/loro` for September's adapter, which `adapters/loro` replaces.
+- `api-surface-d26` and `t3code-8d5681ce`: everything listed under "Brought over" in their sections below.
+
+## Not merged yet
+
+- `t3/syncmesh-access-and-live-queries` (the "remove oRPC, host on the app's server" thread): 632 uncommitted paths, still a design in progress. Merge it once that thread commits. Its state today is `refs/backup/2026-12-19/t3-syncmesh-access-and--de897a32e85c363c`.
+
+## Decisions after the per-file plan
+
+The per-file plans below are what the files were sorted by. After a build and test gate, these
+"add-new" or "take-snapshot" files were still left on their wip branch:
+
+- api-surface-d26: `apps/chat`, `patches/`, `tooling/scripts/` (written against `createMesh`,
+  `meshApi` and `defineSchema`, which main no longer has: needs a port); `apps/rounds-web` edits
+  and `testing/chaos/*` (depend on the tree's own restructure); `snapshot-fallback.png` (a
+  screenshot nothing references); `packages/orpc/src/__tests__/fixtures.ts` (its test was
+  superseded); the four path-only edits to `conformance`, `examples` and `tools/oxlint`.
+- October worktree: all code except `tools/oxlint`, `adapters/lan-node` and
+  `tooling/create-package`. Its transports and tanstack-db edits fail main's tests; every other
+  package overlaps files main rewrote; its `packages/loro` duplicates `adapters/loro`. Its
+  research and plan documents all came over.
+
+## api-surface-d26 (`syncmesh-v2` checkout)
+
+Base b85a13c3, 2026-08-31. Each file was judged against that base: new, or untouched by main since, comes over; rewritten by main since, keeps main's version.
+
+### add-new (187)
+
+- `.agents/skills/convert-once/SKILL.md`
+- `.claude/skills/convert-once`
+- `apps/chat/.env.example`
+- `apps/chat/.gitignore`
+- `apps/chat/README.md`
+- `apps/chat/app.json`
+- `apps/chat/app/_layout.tsx`
+- `apps/chat/app/driver-check.tsx`
+- `apps/chat/app/index.tsx`
+- `apps/chat/app/log-check.tsx`
+- `apps/chat/app/network.tsx`
+- `apps/chat/app/room/[id].tsx`
+- `apps/chat/app/settings.tsx`
+- `apps/chat/babel.config.js`
+- `apps/chat/docker-compose.yml`
+- `apps/chat/index.js`
+- `apps/chat/metro.config.js`
+- `apps/chat/package.json`
+- `apps/chat/src/bind.ts`
+- `apps/chat/src/ble.ts`
+- `apps/chat/src/ble.web.ts`
+- `apps/chat/src/device.ts`
+- `apps/chat/src/domain/README.md`
+- `apps/chat/src/domain/api.ts`
+- `apps/chat/src/domain/schema.ts`
+- `apps/chat/src/domain/timeline.ts`
+- `apps/chat/src/driver.ts`
+- `apps/chat/src/driver.web.ts`
+- `apps/chat/src/failure.ts`
+- `apps/chat/src/host.ts`
+- `apps/chat/src/identity.ts`
+- `apps/chat/src/keystore.ts`
+- `apps/chat/src/keystore.web.ts`
+- `apps/chat/src/log.ts`
+- `apps/chat/src/mesh.ts`
+- `apps/chat/src/network.ts`
+- `apps/chat/src/polyfill-crypto.ts`
+- `apps/chat/src/reset.ts`
+- `apps/chat/src/rows.ts`
+- `apps/chat/src/server/keys.ts`
+- `apps/chat/src/server/relay.ts`
+- `apps/chat/src/server/server.ts`
+- `apps/chat/src/sign-up.tsx`
+- `apps/chat/src/styles.css`
+- `apps/chat/tsconfig.json`
+- `apps/chat/uniwind-env.d.ts`
+- `apps/rounds-web/src/routes/api/$.ts`
+- `packages/orpc/src/__tests__/fixtures.ts`
+- `packages/relay/src/client.ts`
+- `patches/@syncmesh%2Frn-ble@0.1.0.patch`
+- `patches/expo-crypto@57.0.2.patch`
+- `patches/expo-modules-jsi@57.0.6.patch`
+- `research/2026-09-06-api-investigation/README.md`
+- `research/2026-09-06-api-investigation/orpc.md`
+- `research/2026-09-06-api-investigation/tanstack-db.md`
+- `research/2026-09-06-api-investigation/versions.json`
+- `research/2026-10-05-auth-permissions-review.md`
+- `research/api-v2-consolidated.md`
+- `research/api-v3-surface.md`
+- `research/api-v3-walkthrough.md`
+- `research/backend-complete.md`
+- `research/backends/_TEMPLATE.md`
+- `research/backends/adonisjs.md`
+- `research/backends/appwrite.md`
+- `research/backends/convex-platform.md`
+- `research/backends/durable-execution.md`
+- `research/backends/effect.md`
+- `research/backends/encore.md`
+- `research/backends/nestjs.md`
+- `research/backends/pocketbase.md`
+- `research/backends/supabase.md`
+- `research/ditto-comparison.md`
+- `research/ditto-js-sdk-5.1.0/README.md`
+- `research/ditto-js-sdk-5.1.0/assets/hierarchy.js`
+- `research/ditto-js-sdk-5.1.0/assets/highlight.css`
+- `research/ditto-js-sdk-5.1.0/assets/icons.js`
+- `research/ditto-js-sdk-5.1.0/assets/icons.svg`
+- `research/ditto-js-sdk-5.1.0/assets/main.js`
+- `research/ditto-js-sdk-5.1.0/assets/navigation.js`
+- `research/ditto-js-sdk-5.1.0/assets/search.js`
+- `research/ditto-js-sdk-5.1.0/assets/style.css`
+- `research/ditto-js-sdk-5.1.0/classes/Attachment.html`
+- `research/ditto-js-sdk-5.1.0/classes/AttachmentFetcher.html`
+- `research/ditto-js-sdk-5.1.0/classes/Authenticator.html`
+- `research/ditto-js-sdk-5.1.0/classes/ConnectionRequest.html`
+- `research/ditto-js-sdk-5.1.0/classes/Diff.html`
+- `research/ditto-js-sdk-5.1.0/classes/Differ.html`
+- `research/ditto-js-sdk-5.1.0/classes/Ditto.html`
+- `research/ditto-js-sdk-5.1.0/classes/DittoConfig.html`
+- `research/ditto-js-sdk-5.1.0/classes/DittoError.html`
+- `research/ditto-js-sdk-5.1.0/classes/Logger.html`
+- `research/ditto-js-sdk-5.1.0/classes/Observer.html`
+- `research/ditto-js-sdk-5.1.0/classes/Presence.html`
+- `research/ditto-js-sdk-5.1.0/classes/QueryResult.html`
+- `research/ditto-js-sdk-5.1.0/classes/QueryResultItem.html`
+- `research/ditto-js-sdk-5.1.0/classes/SmallPeerInfo.html`
+- `research/ditto-js-sdk-5.1.0/classes/Store.html`
+- `research/ditto-js-sdk-5.1.0/classes/StoreObserver.html`
+- `research/ditto-js-sdk-5.1.0/classes/Sync.html`
+- `research/ditto-js-sdk-5.1.0/classes/SyncSubscription.html`
+- `research/ditto-js-sdk-5.1.0/classes/Transaction.html`
+- `research/ditto-js-sdk-5.1.0/classes/TransactionInfo.html`
+- `research/ditto-js-sdk-5.1.0/classes/TransportConfig.html`
+- `research/ditto-js-sdk-5.1.0/functions/getBridgeLoad.html`
+- `research/ditto-js-sdk-5.1.0/functions/init.html`
+- `research/ditto-js-sdk-5.1.0/hierarchy.html`
+- `research/ditto-js-sdk-5.1.0/index.html`
+- `research/ditto-js-sdk-5.1.0/interfaces/DittoConfigConnectServer.html`
+- `research/ditto-js-sdk-5.1.0/interfaces/DittoConfigConnectSmallPeersOnly.html`
+- `research/ditto-js-sdk-5.1.0/interfaces/QueryExecuting.html`
+- `research/ditto-js-sdk-5.1.0/interfaces/TransportConfigConnect.html`
+- `research/ditto-js-sdk-5.1.0/interfaces/TransportConfigGlobal.html`
+- `research/ditto-js-sdk-5.1.0/interfaces/TransportConfigLan.html`
+- `research/ditto-js-sdk-5.1.0/interfaces/TransportConfigListen.html`
+- `research/ditto-js-sdk-5.1.0/interfaces/TransportConfigListenHTTP.html`
+- `research/ditto-js-sdk-5.1.0/interfaces/TransportConfigListenTCP.html`
+- `research/ditto-js-sdk-5.1.0/interfaces/TransportConfigPeerToPeer.html`
+- `research/ditto-js-sdk-5.1.0/modules.html`
+- `research/ditto-js-sdk-5.1.0/types/AttachmentFetchEvent.html`
+- `research/ditto-js-sdk-5.1.0/types/AttachmentFetchEventCompleted.html`
+- `research/ditto-js-sdk-5.1.0/types/AttachmentFetchEventDeleted.html`
+- `research/ditto-js-sdk-5.1.0/types/AttachmentFetchEventProgress.html`
+- `research/ditto-js-sdk-5.1.0/types/AttachmentFetchEventType.html`
+- `research/ditto-js-sdk-5.1.0/types/AttachmentMetadata.html`
+- `research/ditto-js-sdk-5.1.0/types/AuthenticationExpirationHandler.html`
+- `research/ditto-js-sdk-5.1.0/types/AuthenticationStatus.html`
+- `research/ditto-js-sdk-5.1.0/types/ConditionSource.html`
+- `research/ditto-js-sdk-5.1.0/types/Connection.html`
+- `research/ditto-js-sdk-5.1.0/types/ConnectionRequestAuthorization.html`
+- `research/ditto-js-sdk-5.1.0/types/ConnectionRequestHandler.html`
+- `research/ditto-js-sdk-5.1.0/types/ConnectionType.html`
+- `research/ditto-js-sdk-5.1.0/types/CustomLogCallback.html`
+- `research/ditto-js-sdk-5.1.0/types/DQLQueryArgumentValue.html`
+- `research/ditto-js-sdk-5.1.0/types/DQLQueryArguments.html`
+- `research/ditto-js-sdk-5.1.0/types/DittoConfigConnect.html`
+- `research/ditto-js-sdk-5.1.0/types/ErrorCode.html`
+- `research/ditto-js-sdk-5.1.0/types/InitOptions.html`
+- `research/ditto-js-sdk-5.1.0/types/LogLevel.html`
+- `research/ditto-js-sdk-5.1.0/types/LoginResult.html`
+- `research/ditto-js-sdk-5.1.0/types/Peer.html`
+- `research/ditto-js-sdk-5.1.0/types/PeerOS.html`
+- `research/ditto-js-sdk-5.1.0/types/PresenceGraph.html`
+- `research/ditto-js-sdk-5.1.0/types/StoreObservationHandler.html`
+- `research/ditto-js-sdk-5.1.0/types/StoreObservationHandlerWithSignalNext.html`
+- `research/ditto-js-sdk-5.1.0/types/TransactionCompletionAction.html`
+- `research/ditto-js-sdk-5.1.0/types/TransactionOptions.html`
+- `research/ditto-js-sdk-5.1.0/types/TransportCondition.html`
+- `research/ditto-js-sdk-5.1.0/types/WebAssemblyModule.html`
+- `research/ditto-js-sdk-5.1.0/variables/ERROR_CODES.html`
+- `research/engine-complete.md`
+- `research/engines/_TEMPLATE.md`
+- `research/engines/automerge.md`
+- `research/engines/convex.md`
+- `research/engines/cr-sqlite.md`
+- `research/engines/ditto.md`
+- `research/engines/electric.md`
+- `research/engines/evolu.md`
+- `research/engines/firestore.md`
+- `research/engines/instantdb.md`
+- `research/engines/jazz.md`
+- `research/engines/liveblocks.md`
+- `research/engines/livestore.md`
+- `research/engines/loro.md`
+- `research/engines/pouchdb-couchdb.md`
+- `research/engines/powersync.md`
+- `research/engines/replicache.md`
+- `research/engines/rxdb.md`
+- `research/engines/syncmesh.md`
+- `research/engines/tandem.md`
+- `research/engines/tanstack-db.md`
+- `research/engines/tinybase.md`
+- `research/engines/triplit.md`
+- `research/engines/turso-or-sqlsync.md`
+- `research/engines/yjs.md`
+- `research/engines/zero.md`
+- `research/keep-refine-build.md`
+- `research/kyber-investigation.md`
+- `research/proposed-node-api-and-recovery.md`
+- `research/sync-engine-learnings.md`
+- `research/ultimate-spec.md`
+- `snapshot-fallback.png`
+- `testing/chaos/README.md`
+- `testing/chaos/src/sweep.ts`
+- `testing/chaos/src/world.ts`
+- `tooling/scripts/kill-dev.ts`
+- `tooling/scripts/reset-dev.ts`
+- `tooling/scripts/where.ts`
+
+### take-snapshot (8)
+
+- `.agents/skills/install-anti-slop/SKILL.md`
+- `apps/rounds-web/src/rounds.ts`
+- `apps/rounds-web/src/routeTree.gen.ts`
+- `apps/rounds-web/vite.config.ts`
+- `packages/ble/src/__tests__/dial.test.ts`
+- `packages/relay/vite.config.ts`
+- `packages/transport/src/__tests__/admission.test.ts`
+- `packages/transport/src/admission.ts`
+
+### superseded (main rewrote) (56)
+
+- `.gitignore`
+- `README.md`
+- `examples/README.md (moved to apps/hosting/README.md)`
+- `examples/package.json (moved to apps/hosting/package.json)`
+- `examples/src/embedded/README.md (moved to apps/hosting/src/embedded/README.md)`
+- `examples/src/fleet/README.md (moved to apps/hosting/src/fleet/README.md)`
+- `examples/src/fleet/compose.yaml (moved to apps/hosting/src/fleet/compose.yaml)`
+- `apps/rounds-web/README.md`
+- `apps/rounds-web/package.json`
+- `examples/src/rounds/device.ts (moved to apps/rounds-web/src/device.ts)`
+- `examples/src/rounds/README.md (moved to apps/rounds-web/src/domain/README.md)`
+- `apps/rounds-web/src/lib/api.ts`
+- `apps/rounds-web/src/server/mesh.ts`
+- `bun.lock`
+- `package.json`
+- `packages/ble/src/__tests__/advert.test.ts`
+- `packages/ble/src/__tests__/rn-ble.test.ts`
+- `packages/ble/src/__tests__/transport-suite.test.ts`
+- `packages/ble/src/__tests__/transport.test.ts`
+- `packages/ble/src/advert.ts`
+- `packages/ble/src/dial.ts`
+- `packages/ble/src/index.ts`
+- `packages/ble/src/link.ts`
+- `packages/ble/src/radio.ts`
+- `packages/ble/src/rn-ble.ts`
+- `packages/ble/src/testing/virtual-air.ts`
+- `packages/ble/src/transport.ts`
+- `packages/client/src/__tests__/flush.test.ts`
+- `packages/client/src/errors.ts`
+- `packages/client/src/flush.ts`
+- `packages/client/src/index.ts`
+- `packages/client/src/mesh.ts`
+- `packages/client/src/transports.ts`
+- `packages/kernel/src/event.ts`
+- `packages/orpc/package.json`
+- `packages/orpc/src/__tests__/api.test.ts`
+- `packages/orpc/src/api.ts`
+- `packages/orpc/src/http.ts`
+- `packages/orpc/src/index.ts`
+- `packages/relay/package.json`
+- `packages/relay/src/transport.ts`
+- `packages/storage/src/__tests__/accounts-blast-radius.test.ts`
+- `packages/storage/src/dialect-postgres.ts`
+- `packages/transport/src/bridge.ts`
+- `packages/transport/src/index.ts`
+- `packages/transport/src/route-scorer.ts`
+- `packages/transport/src/transport.ts`
+- `plan/codebase-map.md`
+- `plan/tool/explorer/data.ts`
+- `plan/use-cases.md`
+- `chaos/package.json (moved to testing/chaos/package.json)`
+- `chaos/src/ledger.ts (moved to testing/chaos/src/ledger.ts)`
+- `chaos/src/run.ts (moved to testing/chaos/src/run.ts)`
+- `chaos/src/schedule.ts (moved to testing/chaos/src/schedule.ts)`
+- `tools/oxlint/syncmesh/README.md (moved to tooling/oxlint/syncmesh/README.md)`
+- `vite.config.ts`
+
+### stale-move (pure rename, main layout kept) (62)
+
+- `examples/src/__tests__/fleet.test.ts -> apps/hosting/src/__tests__/fleet.test.ts`
+- `examples/src/embedded/device.ts -> apps/hosting/src/embedded/device.ts`
+- `examples/src/embedded/server.ts -> apps/hosting/src/embedded/server.ts`
+- `examples/src/fleet/nginx.conf -> apps/hosting/src/fleet/nginx.conf`
+- `examples/src/fleet/redis.ts -> apps/hosting/src/fleet/redis.ts`
+- `examples/src/fleet/relay.ts -> apps/hosting/src/fleet/relay.ts`
+- `examples/src/identity.ts -> apps/hosting/src/identity.ts`
+- `examples/src/notes.ts -> apps/hosting/src/notes.ts`
+- `bench/tsconfig.json -> apps/hosting/tsconfig.json`
+- `examples/vite.config.ts -> apps/hosting/vite.config.ts`
+- `examples/src/rounds/api.ts -> apps/rounds-web/src/domain/api.ts`
+- `examples/src/rounds/schema.ts -> apps/rounds-web/src/domain/schema.ts`
+- `bench/README.md -> testing/bench/README.md`
+- `bench/package.json -> testing/bench/package.json`
+- `bench/src/join.ts -> testing/bench/src/join.ts`
+- `bench/src/storage.ts -> testing/bench/src/storage.ts`
+- `chaos/tsconfig.json -> testing/bench/tsconfig.json`
+- `bench/vite.config.ts -> testing/bench/vite.config.ts`
+- `chaos/src/analyze.ts -> testing/chaos/src/analyze.ts`
+- `chaos/src/cells.ts -> testing/chaos/src/cells.ts`
+- `chaos/src/random.ts -> testing/chaos/src/random.ts`
+- `chaos/src/schema.ts -> testing/chaos/src/schema.ts`
+- `conformance/tsconfig.json -> testing/chaos/tsconfig.json`
+- `chaos/vite.config.ts -> testing/chaos/vite.config.ts`
+- `conformance/account-vectors.json -> testing/conformance/account-vectors.json`
+- `conformance/grant-vectors.json -> testing/conformance/grant-vectors.json`
+- `conformance/package.json -> testing/conformance/package.json`
+- `conformance/src/__tests__/account-vectors.test.ts -> testing/conformance/src/__tests__/account-vectors.test.ts`
+- `conformance/src/__tests__/conformance.test.ts -> testing/conformance/src/__tests__/conformance.test.ts`
+- `conformance/src/__tests__/fuzz.test.ts -> testing/conformance/src/__tests__/fuzz.test.ts`
+- `conformance/src/__tests__/grant-vectors.test.ts -> testing/conformance/src/__tests__/grant-vectors.test.ts`
+- `conformance/src/harness.ts -> testing/conformance/src/harness.ts`
+- `conformance/src/index.ts -> testing/conformance/src/index.ts`
+- `conformance/src/vectors.ts -> testing/conformance/src/vectors.ts`
+- `examples/tsconfig.json -> testing/conformance/tsconfig.json`
+- `conformance/vite.config.ts -> testing/conformance/vite.config.ts`
+- `conformance/wire-vectors.json -> testing/conformance/wire-vectors.json`
+- `tools/oxlint/anti-slop/effect/index.ts -> tooling/oxlint/anti-slop/effect/index.ts`
+- `tools/oxlint/anti-slop/effect/rules/no-service-constructor-imports.ts -> tooling/oxlint/anti-slop/effect/rules/no-service-constructor-imports.ts`
+- `tools/oxlint/anti-slop/index.ts -> tooling/oxlint/anti-slop/index.ts`
+- `tools/oxlint/anti-slop/rules/no-chained-type-assertions.ts -> tooling/oxlint/anti-slop/rules/no-chained-type-assertions.ts`
+- `tools/oxlint/anti-slop/rules/no-conditional-empty-object-spread.ts -> tooling/oxlint/anti-slop/rules/no-conditional-empty-object-spread.ts`
+- `tools/oxlint/anti-slop/rules/no-known-value-widening.ts -> tooling/oxlint/anti-slop/rules/no-known-value-widening.ts`
+- `tools/oxlint/anti-slop/rules/no-module-mocking.ts -> tooling/oxlint/anti-slop/rules/no-module-mocking.ts`
+- `tools/oxlint/anti-slop/rules/no-object-parameters.ts -> tooling/oxlint/anti-slop/rules/no-object-parameters.ts`
+- `tools/oxlint/anti-slop/rules/no-reflect-apply.ts -> tooling/oxlint/anti-slop/rules/no-reflect-apply.ts`
+- `tools/oxlint/anti-slop/rules/no-reflect-get.ts -> tooling/oxlint/anti-slop/rules/no-reflect-get.ts`
+- `tools/oxlint/anti-slop/rules/no-runtime-typeof.ts -> tooling/oxlint/anti-slop/rules/no-runtime-typeof.ts`
+- `tools/oxlint/anti-slop/rules/no-shape-in-symbol-names.ts -> tooling/oxlint/anti-slop/rules/no-shape-in-symbol-names.ts`
+- `tools/oxlint/anti-slop/rules/no-unknown-parameters.ts -> tooling/oxlint/anti-slop/rules/no-unknown-parameters.ts`
+- `tools/oxlint/anti-slop/rules/no-unknown-returns.ts -> tooling/oxlint/anti-slop/rules/no-unknown-returns.ts`
+- `tools/oxlint/anti-slop/rules/no-unknown-type-aliases.ts -> tooling/oxlint/anti-slop/rules/no-unknown-type-aliases.ts`
+- `tools/oxlint/anti-slop/rules/no-unsafe-dictionary-type.ts -> tooling/oxlint/anti-slop/rules/no-unsafe-dictionary-type.ts`
+- `tools/oxlint/anti-slop/rules/no-widen-then-assert.ts -> tooling/oxlint/anti-slop/rules/no-widen-then-assert.ts`
+- `tools/oxlint/anti-slop/rules/require-safety-comment-for-type-assertion.ts -> tooling/oxlint/anti-slop/rules/require-safety-comment-for-type-assertion.ts`
+- `tools/oxlint/anti-slop/shared/dictionary-types.ts -> tooling/oxlint/anti-slop/shared/dictionary-types.ts`
+- `tools/oxlint/anti-slop/shared/lexical-type-parameters.ts -> tooling/oxlint/anti-slop/shared/lexical-type-parameters.ts`
+- `tools/oxlint/anti-slop/shared/reflect-method.ts -> tooling/oxlint/anti-slop/shared/reflect-method.ts`
+- `tools/oxlint/syncmesh/fixture/.oxlintrc.json -> tooling/oxlint/syncmesh/fixture/.oxlintrc.json`
+- `tools/oxlint/syncmesh/fixture/shadowing.ts -> tooling/oxlint/syncmesh/fixture/shadowing.ts`
+- `tools/oxlint/syncmesh/index.ts -> tooling/oxlint/syncmesh/index.ts`
+- `tools/oxlint/syncmesh/rules/no-floating-result.ts -> tooling/oxlint/syncmesh/rules/no-floating-result.ts`
+
+### take-snapshot-at-old-path (4)
+
+- `examples/src/fleet/Dockerfile <= apps/hosting/src/fleet/Dockerfile`
+- `conformance/src/generate-account-vectors.ts <= testing/conformance/src/generate-account-vectors.ts`
+- `conformance/src/generate-grant-vectors.ts <= testing/conformance/src/generate-grant-vectors.ts`
+- `tools/oxlint/syncmesh/fixture/cases.ts <= tooling/oxlint/syncmesh/fixture/cases.ts`
+
+### keep-main (snapshot deleted) (2)
+
+- `chaos/README.md`
+- `chaos/src/world.ts`
+
+### main-deleted (snapshot edited) (2)
+
+- `packages/ble/src/session.ts`
+- `packages/orpc/src/app.ts`
+
+### superseded (both added) (2)
+
+- `packages/orpc/src/__tests__/http.test.ts`
+- `research/syncmesh-book.md`
+
+## October worktree (`t3code-8d5681ce`)
+
+Base 638eed60, 2026-09-29. Each file was judged against that base: new, or untouched by main since, comes over; rewritten by main since, keeps main's version.
+
+### superseded (main rewrote) (331)
+
+- `.agents/skills/naming/SKILL.md`
+- `adapters/browser/src/__tests__/origin-mesh.ts`
+- `adapters/browser/src/__tests__/origin.ts`
+- `adapters/browser/src/host.ts`
+- `adapters/browser/src/ledger.ts`
+- `adapters/browser/src/protocol.ts`
+- `adapters/browser/src/tabs.ts`
+- `adapters/cloudflare-do/src/__tests__/eviction.test.ts`
+- `adapters/cloudflare-do/src/__tests__/host.test.ts`
+- `adapters/cloudflare-do/src/driver.ts`
+- `adapters/cloudflare-do/src/host.ts`
+- `adapters/cloudflare-do/src/resume.ts`
+- `adapters/postgres/src/__tests__/rls.test.ts`
+- `adapters/react-native/package.json`
+- `adapters/relay-node/src/__tests__/serve.test.ts`
+- `adapters/relay-node/src/index.ts`
+- `adapters/sqlite-bun/src/index.ts`
+- `adapters/sqlite-expo/src/driver.ts`
+- `adapters/sqlite-expo/src/index.ts`
+- `adapters/sqlite-node/src/index.ts`
+- `adapters/sqlite-wasm/src/binding.ts`
+- `adapters/sqlite-wasm/src/databases.ts`
+- `adapters/sqlite-wasm/src/driver.ts`
+- `adapters/sqlite-wasm/src/host.ts`
+- `adapters/sqlite-wasm/src/pool.ts`
+- `adapters/sqlite-wasm/src/vfs.ts`
+- `apps/issues-native/app/devtools.tsx`
+- `apps/issues-native/app/index.tsx`
+- `apps/issues-native/app/issues/[id].tsx`
+- `apps/issues-native/app/issues/new.tsx`
+- `apps/issues-native/app/settings.tsx`
+- `apps/issues-native/src/devtools-readings.ts`
+- `apps/issues-native/src/glyphs.tsx`
+- `apps/issues-native/src/mesh.ts`
+- `apps/issues-native/src/picker-sheet.tsx`
+- `apps/issues/src/app/host.ts`
+- `apps/issues/src/index.ts`
+- `apps/rounds-web/src/lib/api.ts`
+- `bench/README.md`
+- `bench/src/browser-mesh.ts`
+- `bench/src/join.ts`
+- `bench/src/scale/harness.ts`
+- `bench/src/scale/index.ts`
+- `bun.lock`
+- `chaos/README.md`
+- `chaos/src/analyze.ts`
+- `chaos/src/ledger.ts`
+- `chaos/src/run.ts`
+- `chaos/src/schedule.ts`
+- `chaos/src/world.ts`
+- `conformance/relay-vectors.json`
+- `conformance/src/__tests__/relay-vectors.test.ts`
+- `conformance/src/generate-frame-vectors.ts`
+- `conformance/src/generate-relay-vectors.ts`
+- `conformance/src/generate-resume-vectors.ts`
+- `conformance/src/interop/relay-peer.ts`
+- `crates/syncmesh-client/src/driver.rs`
+- `crates/syncmesh-client/src/grants.rs`
+- `crates/syncmesh-client/src/lib.rs`
+- `crates/syncmesh-client/src/mesh.rs`
+- `crates/syncmesh-client/src/presence.rs`
+- `crates/syncmesh-client/src/relay.rs`
+- `crates/syncmesh-client/src/room.rs`
+- `crates/syncmesh-client/tests/convergence.rs`
+- `crates/syncmesh-client/tests/mesh.rs`
+- `crates/syncmesh-client/tests/relay_link.rs`
+- `crates/syncmesh-core/src/lib.rs`
+- `crates/syncmesh-core/src/relay_frames.rs`
+- `crates/syncmesh-core/src/strategy.rs`
+- `crates/syncmesh-core/tests/frame_vectors.rs`
+- `crates/syncmesh-core/tests/lattice.rs`
+- `crates/syncmesh-core/tests/signed_vectors.rs`
+- `crates/syncmesh-core/tests/vectors.rs`
+- `examples/src/__tests__/fleet.test.ts`
+- `examples/src/embedded/device.ts`
+- `examples/src/embedded/server.ts`
+- `examples/src/fleet/relay.ts`
+- `examples/src/rounds/README.md`
+- `examples/src/rounds/api.ts`
+- `examples/src/rounds/device.ts`
+- `examples/src/rounds/schema.ts`
+- `package.json`
+- `packages/ble/package.json`
+- `packages/ble/src/__tests__/transport.test.ts`
+- `packages/ble/src/advert.ts`
+- `packages/ble/src/link.ts`
+- `packages/ble/src/transport.ts`
+- `packages/cdc/src/__tests__/plan.test.ts`
+- `packages/cdc/src/errors.ts`
+- `packages/cdc/src/index.ts`
+- `packages/cdc/src/manual.ts`
+- `packages/cdc/src/mapping.ts`
+- `packages/cdc/src/plan.ts`
+- `packages/cdc/src/source.ts`
+- `packages/client/package.json`
+- `packages/client/src/__tests__/accounts-durable.test.ts`
+- `packages/client/src/__tests__/auth.test.ts`
+- `packages/client/src/__tests__/blobs.test.ts`
+- `packages/client/src/__tests__/clock-drift.test.ts`
+- `packages/client/src/__tests__/counter.test.ts`
+- `packages/client/src/__tests__/crash-fixture.ts`
+- `packages/client/src/__tests__/crash-writer.ts`
+- `packages/client/src/__tests__/crash.test.ts`
+- `packages/client/src/__tests__/delivered.test.ts`
+- `packages/client/src/__tests__/drafts.test.ts`
+- `packages/client/src/__tests__/durable.test.ts`
+- `packages/client/src/__tests__/flush.test.ts`
+- `packages/client/src/__tests__/forced.test.ts`
+- `packages/client/src/__tests__/grants-durable.test.ts`
+- `packages/client/src/__tests__/history.test.ts`
+- `packages/client/src/__tests__/inspect.test.ts`
+- `packages/client/src/__tests__/internal.test.ts`
+- `packages/client/src/__tests__/mesh-relay.test.ts`
+- `packages/client/src/__tests__/mesh-transport.test.ts`
+- `packages/client/src/__tests__/mesh.test.ts`
+- `packages/client/src/__tests__/onboarding.test.ts`
+- `packages/client/src/__tests__/operations.test.ts`
+- `packages/client/src/__tests__/presence.test.ts`
+- `packages/client/src/__tests__/recovery.test.ts`
+- `packages/client/src/__tests__/renewal.test.ts`
+- `packages/client/src/__tests__/scoped-stores.test.ts`
+- `packages/client/src/__tests__/status.test.ts`
+- `packages/client/src/__tests__/stranded.test.ts`
+- `packages/client/src/__tests__/surface.test.ts`
+- `packages/client/src/__tests__/sweep.test.ts`
+- `packages/client/src/__tests__/sync-column.test.ts`
+- `packages/client/src/__tests__/telemetry.test.ts`
+- `packages/client/src/__tests__/write.test.ts`
+- `packages/client/src/accounts.ts`
+- `packages/client/src/blobs.ts`
+- `packages/client/src/boot.ts`
+- `packages/client/src/can.ts`
+- `packages/client/src/delivered.ts`
+- `packages/client/src/drafts.ts`
+- `packages/client/src/errors.ts`
+- `packages/client/src/grants.ts`
+- `packages/client/src/history.ts`
+- `packages/client/src/index.ts`
+- `packages/client/src/inspect.ts`
+- `packages/client/src/mesh.ts`
+- `packages/client/src/operations.ts`
+- `packages/client/src/options.ts`
+- `packages/client/src/recovery.ts`
+- `packages/client/src/status.ts`
+- `packages/client/src/surface.ts`
+- `packages/client/src/sweep.ts`
+- `packages/client/src/telemetry.ts`
+- `packages/client/src/transport-context.ts`
+- `packages/client/src/transports.ts`
+- `packages/devtools/src/__tests__/link-panels.test.tsx`
+- `packages/devtools/src/__tests__/log-panels.test.tsx`
+- `packages/devtools/src/__tests__/readable-mesh.ts`
+- `packages/devtools/src/contract.ts`
+- `packages/devtools/src/source/mesh-source.ts`
+- `packages/devtools/src/source/sync.ts`
+- `packages/drizzle/src/__tests__/index.test.ts`
+- `packages/drizzle/src/__tests__/postgres.test.ts`
+- `packages/drizzle/src/__tests__/window.test.ts`
+- `packages/drizzle/src/face.ts`
+- `packages/drizzle/src/index.ts`
+- `packages/drizzle/src/live.ts`
+- `packages/drizzle/src/postgres.ts`
+- `packages/drizzle/src/read.ts`
+- `packages/drizzle/src/sqlite.ts`
+- `packages/drizzle/src/sync-of.ts`
+- `packages/drizzle/src/tree.ts`
+- `packages/drizzle/src/window.ts`
+- `packages/engine/src/__tests__/authority.test.ts`
+- `packages/engine/src/__tests__/boot.test.ts`
+- `packages/engine/src/__tests__/can.test.ts`
+- `packages/engine/src/__tests__/compaction.test.ts`
+- `packages/engine/src/__tests__/convergence-harness.ts`
+- `packages/engine/src/__tests__/errors-telemetry.test.ts`
+- `packages/engine/src/__tests__/evolution.test.ts`
+- `packages/engine/src/__tests__/interest.test.ts`
+- `packages/engine/src/__tests__/snapshot.test.ts`
+- `packages/engine/src/__tests__/undo-local.test.ts`
+- `packages/engine/src/__tests__/validate.test.ts`
+- `packages/engine/src/accounts.ts`
+- `packages/engine/src/admit.ts`
+- `packages/engine/src/boot.ts`
+- `packages/engine/src/can.ts`
+- `packages/engine/src/columns.ts`
+- `packages/engine/src/compaction.ts`
+- `packages/engine/src/coverage.ts`
+- `packages/engine/src/digest.ts`
+- `packages/engine/src/engine.ts`
+- `packages/engine/src/errors.ts`
+- `packages/engine/src/fold.ts`
+- `packages/engine/src/index.ts`
+- `packages/engine/src/interest.ts`
+- `packages/engine/src/link.ts`
+- `packages/engine/src/options.ts`
+- `packages/engine/src/quarantine.ts`
+- `packages/engine/src/snapshot.ts`
+- `packages/engine/src/state-store.ts`
+- `packages/engine/src/sync.ts`
+- `packages/engine/src/telemetry.ts`
+- `packages/engine/src/validate.ts`
+- `packages/engine/src/writes.ts`
+- `packages/kernel/src/__tests__/counter.test.ts`
+- `packages/kernel/src/apply.ts`
+- `packages/kernel/src/event.ts`
+- `packages/kernel/src/hlc.ts`
+- `packages/kernel/src/index.ts`
+- `packages/kernel/src/strategy.ts`
+- `packages/orpc/src/__tests__/api.test.ts`
+- `packages/orpc/src/__tests__/http.test.ts`
+- `packages/orpc/src/__tests__/index.test.ts`
+- `packages/orpc/src/__tests__/server.test.ts`
+- `packages/orpc/src/api.ts`
+- `packages/orpc/src/client.ts`
+- `packages/orpc/src/http.ts`
+- `packages/orpc/src/index.ts`
+- `packages/orpc/src/options.ts`
+- `packages/orpc/src/read.ts`
+- `packages/orpc/src/server.ts`
+- `packages/policy/src/__tests__/evaluate.test.ts`
+- `packages/policy/src/ast.ts`
+- `packages/policy/src/evaluate.ts`
+- `packages/policy/src/index.ts`
+- `packages/react/src/__tests__/api-live.test.ts`
+- `packages/react/src/index.ts`
+- `packages/react/src/use-operation.ts`
+- `packages/relay/src/__tests__/fixtures.ts`
+- `packages/relay/src/__tests__/limits.test.ts`
+- `packages/relay/src/__tests__/retention.test.ts`
+- `packages/relay/src/__tests__/room.test.ts`
+- `packages/relay/src/__tests__/scoped-cursors.test.ts`
+- `packages/relay/src/__tests__/secure.test.ts`
+- `packages/relay/src/__tests__/serve.test.ts`
+- `packages/relay/src/__tests__/telemetry.test.ts`
+- `packages/relay/src/blob-cap.ts`
+- `packages/relay/src/catchup.ts`
+- `packages/relay/src/connection.ts`
+- `packages/relay/src/describe.ts`
+- `packages/relay/src/dial.ts`
+- `packages/relay/src/frames.ts`
+- `packages/relay/src/grant-cache.ts`
+- `packages/relay/src/host.ts`
+- `packages/relay/src/index.ts`
+- `packages/relay/src/limits.ts`
+- `packages/relay/src/postgres-fanout.ts`
+- `packages/relay/src/retention.ts`
+- `packages/relay/src/room.ts`
+- `packages/relay/src/rooms.ts`
+- `packages/relay/src/serve.ts`
+- `packages/relay/src/session.ts`
+- `packages/relay/src/state.ts`
+- `packages/relay/src/transport.ts`
+- `packages/result/src/__tests__/wire.test.ts`
+- `packages/result/src/wire.ts`
+- `packages/schema/src/__tests__/bind.test.ts`
+- `packages/schema/src/__tests__/from-drizzle.test.ts`
+- `packages/schema/src/bind.ts`
+- `packages/schema/src/column.ts`
+- `packages/schema/src/convert.ts`
+- `packages/schema/src/drizzle-options.ts`
+- `packages/schema/src/from-drizzle.ts`
+- `packages/schema/src/index.ts`
+- `packages/schema/src/manifest.ts`
+- `packages/schema/src/table.ts`
+- `packages/storage/src/__tests__/blob.test.ts`
+- `packages/storage/src/__tests__/detach.test.ts`
+- `packages/storage/src/__tests__/inline-log.test.ts`
+- `packages/storage/src/__tests__/ladder.test.ts`
+- `packages/storage/src/__tests__/local-storage.test.ts`
+- `packages/storage/src/__tests__/operation-store.test.ts`
+- `packages/storage/src/__tests__/pair.ts`
+- `packages/storage/src/__tests__/schema-name.test.ts`
+- `packages/storage/src/__tests__/storage-isolation.test.ts`
+- `packages/storage/src/blob.ts`
+- `packages/storage/src/capture.ts`
+- `packages/storage/src/detach.ts`
+- `packages/storage/src/dialect-operations.ts`
+- `packages/storage/src/dialect-postgres.ts`
+- `packages/storage/src/dialect-sqlite.ts`
+- `packages/storage/src/dialect.ts`
+- `packages/storage/src/driver-tests/capture.ts`
+- `packages/storage/src/driver-tests/events.ts`
+- `packages/storage/src/driver-tests/fixtures.ts`
+- `packages/storage/src/driver-tests/index.ts`
+- `packages/storage/src/driver-tests/read-filter.ts`
+- `packages/storage/src/driver-tests/state.ts`
+- `packages/storage/src/event-store.ts`
+- `packages/storage/src/grant-store.ts`
+- `packages/storage/src/identifiers.ts`
+- `packages/storage/src/index.ts`
+- `packages/storage/src/local-log.ts`
+- `packages/storage/src/local-storage.ts`
+- `packages/storage/src/namespace.ts`
+- `packages/storage/src/open-stores.ts`
+- `packages/storage/src/operation-store.ts`
+- `packages/storage/src/projection.ts`
+- `packages/storage/src/read-filter.ts`
+- `packages/storage/src/rls.ts`
+- `packages/storage/src/row-sync.ts`
+- `packages/storage/src/sql.ts`
+- `packages/storage/src/state-store.ts`
+- `packages/storage/src/writer.ts`
+- `packages/transport/src/__tests__/bridge.test.ts`
+- `packages/transport/src/__tests__/digest.test.ts`
+- `packages/transport/src/__tests__/fixtures.ts`
+- `packages/transport/src/__tests__/holdback.test.ts`
+- `packages/transport/src/__tests__/join.test.ts`
+- `packages/transport/src/__tests__/resurrection.test.ts`
+- `packages/transport/src/bridge.ts`
+- `packages/transport/src/custody.ts`
+- `packages/transport/src/frame-parts.ts`
+- `packages/transport/src/gate.ts`
+- `packages/transport/src/index.ts`
+- `packages/transport/src/join.ts`
+- `packages/transport/src/outbound.ts`
+- `packages/transport/src/peer-session.ts`
+- `packages/transport/src/presence.ts`
+- `packages/transport/src/test-fixtures/index.ts`
+- `packages/transport/src/transport-tests/index.ts`
+- `packages/transport/src/transport.ts`
+- `packages/transport/src/upgrade.ts`
+- `packages/wire/src/__tests__/checkpoint.test.ts`
+- `packages/wire/src/__tests__/snapshot-codec.test.ts`
+- `packages/wire/src/cbor.ts`
+- `packages/wire/src/index.ts`
+- `packages/wire/src/record-codec.ts`
+- `packages/wire/src/snapshot-codec.ts`
+- `plan/decisions/D38.md`
+- `research/rfcs/0021-change-data-capture.md`
+- `research/rfcs/0024-accounts-and-offline-grants.md`
+- `tooling/hermes-profile/tsconfig.json`
+- `tooling/verify-node-consumer/bin/index.ts`
+- `vite.config.ts`
+
+### take-snapshot (280)
+
+- `AGENTS.md`
+- `adapters/browser/src/__tests__/api-over-port.test.ts`
+- `adapters/browser/src/__tests__/rehearsal-beside-read.test.ts`
+- `adapters/browser/src/asked.ts`
+- `adapters/browser/src/client.ts`
+- `adapters/browser/src/device.ts`
+- `adapters/browser/src/host-handle.ts`
+- `adapters/cloudflare-do/src/__tests__/driver.test.ts`
+- `adapters/lan-node/src/index.ts`
+- `adapters/react-native/src/__tests__/host.test.ts`
+- `adapters/react-native/src/ble.ts`
+- `adapters/react-native/src/dev-server.ts`
+- `adapters/react-native/src/host.ts`
+- `adapters/react-native/src/index.ts`
+- `adapters/react-native/src/p2p.ts`
+- `adapters/sqlite-wasm/src/__tests__/denied.test.ts`
+- `adapters/sqlite-wasm/src/__tests__/storage.test.ts`
+- `adapters/sqlite-wasm/src/protocol.ts`
+- `adapters/sqlite-wasm/src/remote.ts`
+- `apps/issues-native/app.json`
+- `apps/issues-native/src/choices.tsx`
+- `apps/issues-native/src/filter-bar.tsx`
+- `apps/issues-native/src/open.ts`
+- `apps/issues-native/src/people.tsx`
+- `apps/issues-native/src/section.tsx`
+- `apps/issues-native/src/toasts.tsx`
+- `apps/issues-native/src/workspace-rows.tsx`
+- `apps/issues/README.md`
+- `apps/issues/src/__tests__/allow.test.ts`
+- `apps/issues/src/__tests__/authority.test.ts`
+- `apps/issues/src/__tests__/find.test.ts`
+- `apps/issues/src/__tests__/fixtures.ts`
+- `apps/issues/src/__tests__/maintained.test.ts`
+- `apps/issues/src/__tests__/ordering.test.ts`
+- `apps/issues/src/__tests__/search.test.ts`
+- `apps/issues/src/__tests__/view.test.ts`
+- `apps/issues/src/__tests__/workspace.test.ts`
+- `apps/issues/src/actor.ts`
+- `apps/issues/src/app/chrome.tsx`
+- `apps/issues/src/app/context.ts`
+- `apps/issues/src/app/detail.tsx`
+- `apps/issues/src/app/identity.ts`
+- `apps/issues/src/app/install.ts`
+- `apps/issues/src/app/list.tsx`
+- `apps/issues/src/app/main.tsx`
+- `apps/issues/src/app/relay.ts`
+- `apps/issues/src/app/replica.ts`
+- `apps/issues/src/app/search.ts`
+- `apps/issues/src/app/settings.tsx`
+- `apps/issues/src/app/sidebar.tsx`
+- `apps/issues/src/app/sync-badge.tsx`
+- `apps/issues/src/app/thread.tsx`
+- `apps/issues/src/app/ui.ts`
+- `apps/issues/src/app/use-issues.ts`
+- `apps/issues/src/app/view.ts`
+- `apps/issues/src/domain.ts`
+- `apps/issues/src/overrule.ts`
+- `apps/issues/src/procedures.ts`
+- `apps/issues/src/procedures/reads.ts`
+- `apps/issues/src/procedures/social.ts`
+- `apps/issues/src/procedures/writes.ts`
+- `apps/issues/src/routes/_shell/route.tsx`
+- `apps/issues/src/schema.ts`
+- `apps/issues/src/seed-rows.ts`
+- `apps/issues/src/seed.ts`
+- `apps/issues/src/server/authority.ts`
+- `apps/issues/src/server/lan.ts`
+- `apps/issues/src/server/relay.ts`
+- `apps/issues/src/tables.ts`
+- `apps/issues/src/time.ts`
+- `apps/rounds-web/src/server/mesh.ts`
+- `chaos/src/schema.ts`
+- `conformance/grant-vectors.json`
+- `conformance/presence-vectors.json`
+- `conformance/src/__tests__/presence-vectors.test.ts`
+- `conformance/src/__tests__/sealing-vectors.test.ts`
+- `conformance/src/generate-feed-vectors.ts`
+- `conformance/src/generate-grant-vectors.ts`
+- `conformance/src/generate-presence-vectors.ts`
+- `conformance/src/generate-sealing-vectors.ts`
+- `crates/syncmesh-core/src/cbor.rs`
+- `crates/syncmesh-core/src/grant.rs`
+- `crates/syncmesh-core/src/identity.rs`
+- `examples/src/notes.ts`
+- `native/rn-nearby/ios/Errors.swift`
+- `native/rn-nearby/ios/WifiAwareEngine.swift`
+- `packages/ble/src/__tests__/advert.test.ts`
+- `packages/ble/src/__tests__/dial.test.ts`
+- `packages/ble/src/__tests__/fleet.test.ts`
+- `packages/ble/src/__tests__/one-radio-cycles.test.ts`
+- `packages/ble/src/__tests__/rn-ble.test.ts`
+- `packages/ble/src/__tests__/transport-suite.test.ts`
+- `packages/ble/src/dial.ts`
+- `packages/ble/src/index.ts`
+- `packages/ble/src/radio.ts`
+- `packages/ble/src/rn-ble.ts`
+- `packages/ble/src/testing/index.ts`
+- `packages/ble/src/testing/virtual-air.ts`
+- `packages/cdc/src/__tests__/backfill.test.ts`
+- `packages/cdc/src/__tests__/capture.test.ts`
+- `packages/cdc/src/__tests__/fixtures.ts`
+- `packages/cdc/src/apply.ts`
+- `packages/cdc/src/backfill.ts`
+- `packages/cdc/src/capture.ts`
+- `packages/cdc/src/watermark.ts`
+- `packages/client/src/__tests__/admission.test.ts`
+- `packages/client/src/__tests__/churn.test.ts`
+- `packages/client/src/__tests__/read-coverage.test.ts`
+- `packages/client/src/admission.ts`
+- `packages/client/src/auth.ts`
+- `packages/client/src/churn.ts`
+- `packages/client/src/flush.ts`
+- `packages/client/src/forced.ts`
+- `packages/client/src/handles.ts`
+- `packages/client/src/history-view.ts`
+- `packages/client/src/internal.ts`
+- `packages/client/src/presence.ts`
+- `packages/client/src/read-coverage.ts`
+- `packages/client/src/sync-state.ts`
+- `packages/devtools/src/__tests__/controls.test.tsx`
+- `packages/devtools/src/__tests__/sql.test.ts`
+- `packages/devtools/src/__tests__/store.test.ts`
+- `packages/devtools/src/dom.ts`
+- `packages/devtools/src/frames.ts`
+- `packages/devtools/src/index.ts`
+- `packages/devtools/src/mock/source.ts`
+- `packages/devtools/src/panels/custody.tsx`
+- `packages/devtools/src/panels/events.tsx`
+- `packages/devtools/src/panels/link-kit.tsx`
+- `packages/devtools/src/panels/medium-controls.tsx`
+- `packages/devtools/src/panels/medium-row.tsx`
+- `packages/devtools/src/panels/peer-view.tsx`
+- `packages/devtools/src/panels/peers.tsx`
+- `packages/devtools/src/panels/storage.tsx`
+- `packages/devtools/src/panels/writes.tsx`
+- `packages/devtools/src/react/boundary.tsx`
+- `packages/devtools/src/react/devtools.tsx`
+- `packages/devtools/src/react/frames.tsx`
+- `packages/devtools/src/react/mount.ts`
+- `packages/devtools/src/react/primitives/charts.tsx`
+- `packages/devtools/src/react/shell.tsx`
+- `packages/devtools/src/react/use-resize.ts`
+- `packages/devtools/src/react/use-shadow-host.ts`
+- `packages/devtools/src/react/use-shortcut.ts`
+- `packages/devtools/src/source/grants.ts`
+- `packages/devtools/src/source/health.ts`
+- `packages/devtools/src/source/index.ts`
+- `packages/devtools/src/source/inspect-wire.ts`
+- `packages/devtools/src/source/inspector-host.ts`
+- `packages/devtools/src/source/mediums.ts`
+- `packages/devtools/src/source/remote-controls.ts`
+- `packages/devtools/src/source/remote-source.ts`
+- `packages/devtools/src/source/sql.ts`
+- `packages/devtools/src/source/store.ts`
+- `packages/devtools/src/source/topology.ts`
+- `packages/drizzle/src/__tests__/live-sharing.test.ts`
+- `packages/drizzle/src/__tests__/proxy.test.ts`
+- `packages/drizzle/src/order.ts`
+- `packages/drizzle/src/patch.ts`
+- `packages/drizzle/src/proxy.ts`
+- `packages/engine/src/__tests__/accounts-owner.test.ts`
+- `packages/engine/src/__tests__/accounts.test.ts`
+- `packages/engine/src/__tests__/atomic-cells.test.ts`
+- `packages/engine/src/__tests__/clock-drift.test.ts`
+- `packages/engine/src/__tests__/counter-convergence.test.ts`
+- `packages/engine/src/__tests__/feed.test.ts`
+- `packages/engine/src/__tests__/field-clinic.test.ts`
+- `packages/engine/src/__tests__/fixtures.ts`
+- `packages/engine/src/__tests__/fold-receive.test.ts`
+- `packages/engine/src/__tests__/grace.test.ts`
+- `packages/engine/src/__tests__/link.test.ts`
+- `packages/engine/src/__tests__/own-position.test.ts`
+- `packages/engine/src/__tests__/partitions.test.ts`
+- `packages/engine/src/__tests__/policy-convergence.test.ts`
+- `packages/engine/src/__tests__/revocation.test.ts`
+- `packages/engine/src/__tests__/same-batch-update.test.ts`
+- `packages/engine/src/author.ts`
+- `packages/engine/src/feed.ts`
+- `packages/engine/src/inspector.ts`
+- `packages/engine/src/recent.ts`
+- `packages/engine/src/rules.ts`
+- `packages/engine/src/stranded.ts`
+- `packages/engine/src/suite.ts`
+- `packages/kernel/package.json`
+- `packages/kernel/src/__tests__/apply.test.ts`
+- `packages/kernel/src/partition.ts`
+- `packages/kernel/src/record.ts`
+- `packages/orpc/src/__tests__/can.test.ts`
+- `packages/orpc/src/__tests__/client.test.ts`
+- `packages/orpc/src/__tests__/deferred.test.ts`
+- `packages/orpc/src/__tests__/postgres-storage.test.ts`
+- `packages/orpc/src/__tests__/queue.test.ts`
+- `packages/orpc/src/__tests__/watch.test.ts`
+- `packages/orpc/src/__tests__/write.test.ts`
+- `packages/orpc/src/deferred.ts`
+- `packages/orpc/src/errors.ts`
+- `packages/orpc/src/idempotency.ts`
+- `packages/orpc/src/procedures.ts`
+- `packages/orpc/src/scope.ts`
+- `packages/policy/src/__tests__/doc.test.ts`
+- `packages/policy/src/__tests__/fixtures.ts`
+- `packages/policy/src/doc.ts`
+- `packages/react/src/__tests__/factory.test.ts`
+- `packages/react/src/__tests__/hooks.test.ts`
+- `packages/react/src/factory.ts`
+- `packages/react/src/use-live-query.ts`
+- `packages/react/src/use-presence.ts`
+- `packages/react/src/use-query.ts`
+- `packages/react/src/use-session.ts`
+- `packages/relay/src/__tests__/cursors.test.ts`
+- `packages/relay/src/__tests__/join-proof.test.ts`
+- `packages/relay/src/__tests__/lost-log.test.ts`
+- `packages/relay/src/__tests__/posture.test.ts`
+- `packages/relay/src/__tests__/retention-defaults.test.ts`
+- `packages/relay/src/__tests__/rooms.test.ts`
+- `packages/relay/src/__tests__/settled.test.ts`
+- `packages/relay/src/__tests__/transport.test.ts`
+- `packages/relay/src/link-report.ts`
+- `packages/result/src/__tests__/result.test.ts`
+- `packages/schema/src/__tests__/column-check.test.ts`
+- `packages/schema/src/__tests__/manifest.test.ts`
+- `packages/schema/src/__tests__/table.test.ts`
+- `packages/schema/src/__tests__/types.test.ts`
+- `packages/schema/src/check.ts`
+- `packages/schema/src/presence.ts`
+- `packages/schema/src/reserved.ts`
+- `packages/storage/src/__tests__/accounts-blast-radius.test.ts`
+- `packages/storage/src/__tests__/rls.test.ts`
+- `packages/storage/src/budget.ts`
+- `packages/storage/src/driver-tests/blobs.ts`
+- `packages/storage/src/driver-tests/tables.ts`
+- `packages/tanstack-db/package.json`
+- `packages/tanstack-db/src/__tests__/collection.test.ts`
+- `packages/tanstack-db/src/index.ts`
+- `packages/transport/src/__tests__/gate.test.ts`
+- `packages/transport/src/__tests__/peer-session.test.ts`
+- `packages/transport/src/__tests__/relay-hop.test.ts`
+- `packages/transport/src/__tests__/sealed.test.ts`
+- `packages/transport/src/__tests__/unsendable.test.ts`
+- `packages/transport/src/link-events.ts`
+- `packages/transport/src/medium.ts`
+- `packages/transport/src/route-scorer.ts`
+- `packages/transport/src/transport-tests/peers.ts`
+- `packages/transports/src/__tests__/channel.test.ts`
+- `packages/transports/src/__tests__/door.test.ts`
+- `packages/transports/src/__tests__/lan-room.test.ts`
+- `packages/transports/src/__tests__/lan-transport.test.ts`
+- `packages/transports/src/__tests__/p2p-transport.test.ts`
+- `packages/transports/src/__tests__/sessions.test.ts`
+- `packages/transports/src/lan/network.ts`
+- `packages/transports/src/lan/rn-lan.ts`
+- `packages/transports/src/lan/transport.ts`
+- `packages/transports/src/lan/virtual-lan.ts`
+- `packages/transports/src/native-paths.ts`
+- `packages/transports/src/p2p/fabric.ts`
+- `packages/transports/src/p2p/rn-p2p.ts`
+- `packages/transports/src/p2p/transport.ts`
+- `packages/transports/src/p2p/virtual-fabric.ts`
+- `packages/wire/src/__tests__/cbor.test.ts`
+- `packages/wire/src/__tests__/grant-registry.test.ts`
+- `packages/wire/src/__tests__/grant.test.ts`
+- `packages/wire/src/__tests__/sealing.test.ts`
+- `packages/wire/src/cbor-decode.ts`
+- `packages/wire/src/feed.ts`
+- `packages/wire/src/grant-registry.ts`
+- `packages/wire/src/grant.ts`
+- `packages/wire/src/keyring.ts`
+- `packages/wire/src/presence-codec.ts`
+- `packages/wire/src/sealing.ts`
+- `plan/decisions/D25.md`
+- `plan/decisions/D27.md`
+- `research/crdt-cells.md`
+- `tooling/create-package/bin/index.ts`
+- `tooling/hermes-profile/read.ts`
+- `tools/oxlint/syncmesh/README.md`
+- `tools/oxlint/syncmesh/fixture/.oxlintrc.json`
+- `tools/oxlint/syncmesh/fixture/naming.ts`
+- `tools/oxlint/syncmesh/index.ts`
+- `tools/oxlint/syncmesh/rules/no-length-against-limit.ts`
+- `tools/oxlint/syncmesh/rules/no-of-for-suffix.ts`
+
+### add-new (254)
+
+- `adapters/browser/src/__tests__/asked.test.ts`
+- `adapters/react-native/src/__tests__/p2p.test.ts`
+- `apps/issues-native/src/detail-sections.tsx`
+- `apps/issues-native/src/detail-sheet.ts`
+- `apps/issues-native/src/detail-writes.ts`
+- `apps/issues/src/__tests__/cascade.test.ts`
+- `apps/issues/src/__tests__/reactions.test.ts`
+- `apps/issues/src/app/pickers.tsx`
+- `apps/issues/src/app/storage.ts`
+- `apps/issues/src/server/numbering.ts`
+- `chaos/src/__tests__/lifecycle.test.ts`
+- `chaos/src/authority-lifecycle.ts`
+- `chaos/src/cut.ts`
+- `chaos/src/grants-lifecycle.ts`
+- `chaos/src/lifecycle.ts`
+- `chaos/src/observe.ts`
+- `chaos/src/state-lifecycle.ts`
+- `conformance/merge-vectors.json`
+- `conformance/src/__tests__/merge-vectors.test.ts`
+- `conformance/src/generate-merge-vectors.ts`
+- `crates/syncmesh-core/src/sealing.rs`
+- `crates/syncmesh-core/tests/carried_vectors.rs`
+- `crates/syncmesh-core/tests/sealing_vectors.rs`
+- `packages/ble/src/__tests__/fixtures.ts`
+- `packages/ble/src/__tests__/radio-cut-mid-run.test.ts`
+- `packages/ble/src/__tests__/two-centrals.test.ts`
+- `packages/ble/src/held.ts`
+- `packages/ble/src/options.ts`
+- `packages/ble/src/testing/cut.ts`
+- `packages/client/AGENTS.md`
+- `packages/client/COMMON-MISTAKES.md`
+- `packages/client/src/__tests__/introduction-relay.test.ts`
+- `packages/client/src/__tests__/new-key.test.ts`
+- `packages/client/src/__tests__/reset-issue.test.ts`
+- `packages/client/src/__tests__/trust.test.ts`
+- `packages/client/src/admin.ts`
+- `packages/client/src/document-editing.ts`
+- `packages/client/src/document-journal.ts`
+- `packages/client/src/document-store.ts`
+- `packages/client/src/document-types.ts`
+- `packages/client/src/presence-frames.ts`
+- `packages/client/src/presence-own.ts`
+- `packages/client/src/presence-sweep.ts`
+- `packages/client/src/presence-types.ts`
+- `packages/client/src/presence-values.ts`
+- `packages/drizzle/src/__tests__/column-rules.test.ts`
+- `packages/drizzle/src/__tests__/synced-rules.test.ts`
+- `packages/drizzle/src/computed.ts`
+- `packages/drizzle/src/pages.ts`
+- `packages/drizzle/src/runner.ts`
+- `packages/drizzle/src/write-naming.ts`
+- `packages/engine/src/__tests__/authority-admission.test.ts`
+- `packages/engine/src/__tests__/columns.test.ts`
+- `packages/engine/src/__tests__/cross-row.test.ts`
+- `packages/engine/src/__tests__/grant-arrival.test.ts`
+- `packages/engine/src/__tests__/grant-evidence.test.ts`
+- `packages/engine/src/__tests__/immutable.test.ts`
+- `packages/engine/src/__tests__/overlay.test.ts`
+- `packages/engine/src/__tests__/overwrite.test.ts`
+- `packages/engine/src/__tests__/staged.test.ts`
+- `packages/engine/src/keys.ts`
+- `packages/engine/src/overlay.ts`
+- `packages/engine/src/ruling.ts`
+- `packages/engine/src/turns.ts`
+- `packages/kernel/src/__tests__/merge.test.ts`
+- `packages/kernel/src/persistent.ts`
+- `packages/loro/package.json`
+- `packages/loro/src/__tests__/engine.test.ts`
+- `packages/loro/src/__tests__/hooks.test.ts`
+- `packages/loro/src/__tests__/mesh.test.ts`
+- `packages/loro/src/__tests__/postgres.test.ts`
+- `packages/loro/src/definition.ts`
+- `packages/loro/src/handles.ts`
+- `packages/loro/src/index.ts`
+- `packages/loro/src/wasm/index.ts`
+- `packages/loro/src/wasm/map.ts`
+- `packages/loro/src/wasm/tree.ts`
+- `packages/loro/src/wasm/values.ts`
+- `packages/loro/tsconfig.json`
+- `packages/loro/vite.config.ts`
+- `packages/orpc/src/__tests__/drafts-postgres.test.ts`
+- `packages/orpc/src/__tests__/fixtures.ts`
+- `packages/orpc/src/__tests__/idempotency.test.ts`
+- `packages/orpc/src/__tests__/postgres-synced-policy.test.ts`
+- `packages/orpc/src/authority-call.ts`
+- `packages/orpc/src/calls.ts`
+- `packages/orpc/src/documents.ts`
+- `packages/orpc/src/http-wire.ts`
+- `packages/orpc/src/link.ts`
+- `packages/policy/README.md`
+- `packages/policy/src/__tests__/ast.test.ts`
+- `packages/policy/src/__tests__/classify.test.ts`
+- `packages/policy/src/classify.ts`
+- `packages/react/src/use-cursors.ts`
+- `packages/react/src/use-document.ts`
+- `packages/react/src/use-rich-text.ts`
+- `packages/react/src/use-typing.ts`
+- `packages/relay/src/__tests__/host-open.test.ts`
+- `packages/relay/src/__tests__/impersonation.test.ts`
+- `packages/relay/src/__tests__/presence-limits.test.ts`
+- `packages/relay/src/__tests__/reset.test.ts`
+- `packages/relay/src/admit-join.ts`
+- `packages/relay/src/handshake.ts`
+- `packages/relay/src/options.ts`
+- `packages/relay/src/protocol.ts`
+- `packages/relay/src/readiness.ts`
+- `packages/relay/src/reset.ts`
+- `packages/relay/src/room-store.ts`
+- `packages/relay/src/session-frames.ts`
+- `packages/schema/src/__tests__/admission.test.ts`
+- `packages/schema/src/__tests__/document.test.ts`
+- `packages/schema/src/__tests__/owned-key.test.ts`
+- `packages/schema/src/__tests__/presence.test.ts`
+- `packages/schema/src/__tests__/strategy.test.ts`
+- `packages/schema/src/admission.ts`
+- `packages/schema/src/document.ts`
+- `packages/schema/src/drizzle-runtime.ts`
+- `packages/schema/src/owned-key.ts`
+- `packages/schema/src/rule-checks.ts`
+- `packages/schema/src/strategy.ts`
+- `packages/storage/src/__tests__/cascade.test.ts`
+- `packages/storage/src/driver-tests/cross-row.ts`
+- `packages/storage/src/rls-predicate.ts`
+- `packages/transport/src/__tests__/introduction.test.ts`
+- `packages/transport/src/__tests__/presence.test.ts`
+- `packages/transport/src/__tests__/reset.test.ts`
+- `packages/transport/src/__tests__/session-seat.test.ts`
+- `packages/transport/src/corridor.ts`
+- `packages/transport/src/introduction.ts`
+- `packages/transport/src/reset.ts`
+- `packages/transport/src/visibility.ts`
+- `plan/epics/E29.md`
+- `plan/naming-purge.md`
+- `research/clinic-schema/README.md`
+- `research/clinic-schema/SCHEMA.md`
+- `research/clinic-schema/bun.lock`
+- `research/clinic-schema/drizzle.config.ts`
+- `research/clinic-schema/drizzle/20261030100523_init/migration.sql`
+- `research/clinic-schema/drizzle/20261030100523_init/snapshot.json`
+- `research/clinic-schema/drizzle/20261030100603_guarantees/migration.sql`
+- `research/clinic-schema/drizzle/20261030100603_guarantees/snapshot.json`
+- `research/clinic-schema/package.json`
+- `research/clinic-schema/scripts/print-schema.ts`
+- `research/clinic-schema/scripts/verify.sql`
+- `research/clinic-schema/src/auth.ts`
+- `research/clinic-schema/src/schema/access.ts`
+- `research/clinic-schema/src/schema/ai.ts`
+- `research/clinic-schema/src/schema/auth.generated.ts`
+- `research/clinic-schema/src/schema/billing.ts`
+- `research/clinic-schema/src/schema/chart.ts`
+- `research/clinic-schema/src/schema/clinical.ts`
+- `research/clinic-schema/src/schema/columns.ts`
+- `research/clinic-schema/src/schema/directory.ts`
+- `research/clinic-schema/src/schema/encounters.ts`
+- `research/clinic-schema/src/schema/governance.ts`
+- `research/clinic-schema/src/schema/index.ts`
+- `research/clinic-schema/src/schema/messages.ts`
+- `research/clinic-schema/src/schema/orders.ts`
+- `research/clinic-schema/src/schema/patients.ts`
+- `research/clinic-schema/src/schema/practice.ts`
+- `research/clinic-schema/src/schema/scheduling.ts`
+- `research/clinic-schema/src/schema/terminology.ts`
+- `research/clinic-schema/tsconfig.json`
+- `research/convergence-audit-2026-10-02.md`
+- `research/figures/cursor-exchange/build.mjs`
+- `research/figures/cursor-exchange/cursor-exchange-light.html`
+- `research/figures/cursor-exchange/cursor-exchange.html`
+- `research/figures/cursor-exchange/model.mjs`
+- `research/figures/custody/build.mjs`
+- `research/figures/custody/custody-light.html`
+- `research/figures/custody/custody.html`
+- `research/figures/custody/model.mjs`
+- `research/figures/fold/build.mjs`
+- `research/figures/fold/fold-light.html`
+- `research/figures/fold/fold.html`
+- `research/figures/fold/model.mjs`
+- `research/figures/index.html`
+- `research/figures/no-broadcast/build.mjs`
+- `research/figures/no-broadcast/live.js`
+- `research/figures/no-broadcast/model.mjs`
+- `research/figures/no-broadcast/no-broadcast-light.html`
+- `research/figures/no-broadcast/no-broadcast.html`
+- `research/file-columns-review.md`
+- `research/instantdb-review-2026-09-30/gap-analysis.md`
+- `research/instantdb-review-2026-09-30/reproduce-collision.ts`
+- `research/instantdb-review-2026-09-30/reproduce-policy-overlay.ts`
+- `research/instantdb-review-2026-09-30/review-2026-10-01-pass-3.md`
+- `research/instantdb-review-2026-09-30/review-2026-10-01.md`
+- `research/instantdb-review-2026-09-30/review.md`
+- `research/medical-platform.md`
+- `research/opendental-schema-comparison.md`
+- `research/rfcs/0025-contested-keys.md`
+- `research/rivet-actors-eval.md`
+- `research/rivet-clinic/README.md`
+- `research/rivet-clinic/db/000_roles.sql`
+- `research/rivet-clinic/db/001_app.sql`
+- `research/rivet-clinic/db/002_auth_grants.sql`
+- `research/rivet-clinic/db/better-auth.generated.sql`
+- `research/rivet-clinic/package.json`
+- `research/rivet-clinic/scripts/migrate.ts`
+- `research/rivet-clinic/scripts/print-auth-sql.ts`
+- `research/rivet-clinic/scripts/setup-db.sh`
+- `research/rivet-clinic/scripts/verify.ts`
+- `research/rivet-clinic/src/access.ts`
+- `research/rivet-clinic/src/actors/clinic-day.ts`
+- `research/rivet-clinic/src/actors/patient-chart.ts`
+- `research/rivet-clinic/src/auth.ts`
+- `research/rivet-clinic/src/db.ts`
+- `research/rivet-clinic/src/permissions.ts`
+- `research/rivet-clinic/src/registry.ts`
+- `research/rivet-clinic/src/server.ts`
+- `research/rivet-clinic/src/web/auth-client.ts`
+- `research/rivet-clinic/src/web/use-patient-chart.ts`
+- `research/rivet-clinic/tsconfig.json`
+- `research/syncmesh-audit-2026-10-04/README.md`
+- `research/syncmesh-audit-2026-10-04/api-access.md`
+- `research/syncmesh-audit-2026-10-04/api-examples.md`
+- `research/syncmesh-audit-2026-10-04/api-review/README.md`
+- `research/syncmesh-audit-2026-10-04/api-review/current-api.md`
+- `research/syncmesh-audit-2026-10-04/api-review/current-usage.md`
+- `research/syncmesh-audit-2026-10-04/api-review/design-review.md`
+- `research/syncmesh-audit-2026-10-04/api-review/examples-design-review.md`
+- `research/syncmesh-audit-2026-10-04/api-review/examples-source-review.md`
+- `research/syncmesh-audit-2026-10-04/api-review/invitation-references.md`
+- `research/syncmesh-audit-2026-10-04/api-review/invitation-review-design.md`
+- `research/syncmesh-audit-2026-10-04/api-review/invitation-review-lifecycle.md`
+- `research/syncmesh-audit-2026-10-04/api-review/invitation-review-source.md`
+- `research/syncmesh-audit-2026-10-04/api-review/invitation-source.md`
+- `research/syncmesh-audit-2026-10-04/api-review/invitation-web.md`
+- `research/syncmesh-audit-2026-10-04/api-review/local-references.md`
+- `research/syncmesh-audit-2026-10-04/api-review/mutation-source-review.md`
+- `research/syncmesh-audit-2026-10-04/api-review/react-query-mutations.md`
+- `research/syncmesh-audit-2026-10-04/api-review/source-review.md`
+- `research/syncmesh-audit-2026-10-04/api-review/tanstack-db-mutations.md`
+- `research/syncmesh-audit-2026-10-04/api-review/web-references.md`
+- `research/syncmesh-audit-2026-10-04/api.md`
+- `research/syncmesh-audit-2026-10-04/crawl.py`
+- `research/syncmesh-audit-2026-10-04/evidence/README.md`
+- `research/syncmesh-audit-2026-10-04/evidence/code-inventory.json`
+- `research/syncmesh-audit-2026-10-04/evidence/community-followup.json`
+- `research/syncmesh-audit-2026-10-04/evidence/community-search.json`
+- `research/syncmesh-audit-2026-10-04/evidence/web-followup.json`
+- `research/syncmesh-audit-2026-10-04/evidence/web-manifest.json`
+- `research/syncmesh-audit-2026-10-04/evidence/web-targeted.json`
+- `research/syncmesh-audit-2026-10-04/findings.md`
+- `research/syncmesh-audit-2026-10-04/reproduce.test.ts`
+- `research/syncmesh-audit-2026-10-04/research.md`
+- `research/syncmesh-audit-2026-10-04/subsystems.md`
+- `research/syncmesh-audit-2026-10-04/validation.md`
+- `tools/oxlint/syncmesh/fixture/calls.tsx`
+- `tools/oxlint/syncmesh/rules/api-call.ts`
+- `tools/oxlint/syncmesh/rules/no-api-call-in-effect.ts`
+- `tools/oxlint/syncmesh/rules/no-member-on-mutation-call.ts`
+- `tools/oxlint/syncmesh/rules/no-void-api-call.ts`
+
+### superseded (both added) (8)
+
+- `adapters/cloudflare-do/src/__tests__/resume.test.ts`
+- `apps/issues-native/src/devtools-sections.tsx`
+- `packages/client/src/__tests__/documents.test.ts`
+- `packages/client/src/documents.ts`
+- `packages/engine/src/__tests__/coverage.test.ts`
+- `packages/engine/src/reserved.ts`
+- `packages/relay/src/heard.ts`
+- `plan/decisions/D39.md`
+
+### keep-main (snapshot deleted) (6)
+
+- `apps/issues/src/__tests__/counter.test.ts`
+- `apps/issues/src/app/opened.ts`
+- `apps/issues/src/authority.ts`
+- `apps/issues/src/procedures/numbering.ts`
+- `packages/orpc/src/write.ts`
+- `tools/oxlint/syncmesh/naming-allowlist.ts`
+
+### already-identical (6)
+
+- `packages/engine/src/__tests__/event.test.ts`
+- `packages/result/src/objects.ts`
+- `packages/schema/src/partition.ts`
+- `packages/storage/src/__tests__/sql.test.ts`
+- `packages/storage/src/lock.ts`
+- `packages/transports/package.json`
+
+### main-deleted (snapshot edited) (1)
+
+- `packages/storage/src/__tests__/lazy-state.test.ts`
