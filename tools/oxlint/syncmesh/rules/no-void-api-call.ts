@@ -7,8 +7,9 @@ import { isApiCall, unwrapped } from "./api-call.ts";
 /**
  * `void api.issues.claimNumber(…)` throws away a `Result` the type system made the caller carry.
  *
- * A procedure call resolves to `Result<Output, CallError>`: a refused input, a rule's refusal or an
- * unreachable authority arrives there and nowhere else. `void` is how `no-floating-promises` is
+ * A write resolves to `Result<Write<T>, WriteError>` and a `.server()` call to
+ * `Result<T, CallError>`: a refused input, a rule's refusal or an unreachable server arrives there
+ * and nowhere else. `void` is how `no-floating-promises` is
  * told to look away, so it is exactly the spelling a dropped refusal hides behind. Read the
  * answer — `await` it and branch — or hand the promise to something that does.
  */

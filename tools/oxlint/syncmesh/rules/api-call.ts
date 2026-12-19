@@ -7,14 +7,16 @@ import type { ESTree } from "@oxlint/plugins";
  * The heuristic: a call whose callee is a member chain (`a.b.c(…)`, at least one step) rooted at
  *
  * - an identifier named `api` — `api.issues.move(…)`, `const { api } = mesh`;
- * - a member named `api` — `mesh.api.issues.move(…)`, `server.api.numbering.assign(…)`;
+ * - a member named `api` — `client.api.notes.add(…)`, `server.api.numbering.assign(…)`;
  * - a call to `useApi()` — `useApi().issues.move(…)`.
  *
  * A chain that steps through a `$` or `~` member is framework or adapter surface
  * (`api.$operations.get(id)`, `call["~mesh"].live()`), not a procedure, and is not one; nor is a
- * `.can(…)` rehearsal, which is an inert descriptor read through `.run()`. A client
- * bound under another name (`client.books.add(…)`) is out of reach; that is the price of reading
- * names instead of types, and the reason the three rules that use this are narrow.
+ * `.can(…)` rehearsal, which is inert until it is awaited or handed to `useCan`. The client's own
+ * members (`client.writes.get(id)`, `client.active.set(…)`) are not rooted at `api`, so they are
+ * not procedure calls either. A client bound under another name (`client.books.add(…)`) is out of
+ * reach; that is the price of reading names instead of types, and the reason the three rules that
+ * use this are narrow.
  */
 export function isApiCall(node: ESTree.Node): node is ESTree.CallExpression {
 	if (node.type !== "CallExpression") return false;

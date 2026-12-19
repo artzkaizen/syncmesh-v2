@@ -102,11 +102,13 @@ what it folds, never a client asking.
   `useLayoutEffect` or `useInsertionEffect` callback (or `React.useEffect`), nested functions
   included. A write belongs to the event that means it; `useEffect(() => { void
   api.issues.claimNumber(…) })` is what it was written from.
-- `no-void-api-call` reports `void <call>` and `void (await <call>)`: a call resolves to
-  `Result<Output, CallError>`, and `void` is the spelling a dropped refusal hides behind.
+- `no-void-api-call` reports `void <call>` and `void (await <call>)`: a write resolves to
+  `Result<Write<T>, WriteError>` and a `.server()` call to `Result<T, CallError>`, and `void` is the
+  spelling a dropped refusal hides behind.
 - `no-member-on-mutation-call` reports any property read directly off a call expression —
-  `api.issues.move(input).id`, `.committed`, `.then` — because a call hands back no handle. A query
-  descriptor is read through `["~mesh"]`, which is the one exemption and how a read is told apart.
+  `api.notes.add(input).status`, `.id`, `.committed`, `.then` — because a call hands back a promise
+  and no handle. What became of a write is on the write the call resolves to, after `await`. A read
+  and a rehearsal are read through `["~mesh"]`, which is the one exemption.
 
 ### What counts as a procedure call
 
@@ -114,14 +116,16 @@ Syntactic, because a JS plugin has no types (see `no-floating-result` above). `r
 calls a call a procedure call when its callee is a member chain of at least one step rooted at an
 identifier named `api`, at a member named `api` (`mesh.api.…`, `server.api.…`), or at a `useApi()`
 call. A chain through a `$` or `~` member is framework or adapter surface (`api.$operations.get(id)`)
-and is left alone. A client bound under another name (`client.books.add(…)`, as the package tests
+and is left alone; so are `.can(…)`, which is inert until awaited or handed to `useCan`, and the
+client's own members (`client.writes`, `client.active`), which are not rooted at `api`. A client
+bound under another name (`client.books.add(…)`, as the package tests
 do) is out of reach — the heuristic reads the names this repository's apps use, and nothing else.
 
 ### Checking the rules
 
 ```
 cd tools/oxlint/syncmesh/fixture
-../../../../node_modules/.bin/oxlint --config .oxlintrc.json calls.tsx   # 11 diagnostics
+../../../../node_modules/.bin/oxlint --config .oxlintrc.json calls.tsx   # 15 diagnostics
 ```
 
 Eleven is correct: four effects (one also `void`, so five), two `void`s, four member reads. The
