@@ -12,8 +12,16 @@ import { NO_ROLES } from "@syncmesh/policy";
 import { panic } from "@syncmesh/result";
 
 import type { AllowFn, FieldsFn } from "./bind.js";
+import type {
+  DeclaredSchema,
+  DrizzleTables,
+  SchemaDeclaration,
+  TablePartitions,
+} from "./declared.js";
 import type { DeriveBlock, DocColumnEntry } from "./documents.js";
+import type { StandardSchemaV1 } from "./standard-schema.js";
 
+import { isDeclaredTable, manifestEntry, type AnyDeclaredTable } from "./declared.js";
 import { docColumnEntries } from "./documents.js";
 import { schemaEntry, mergeRules, derivedColumns, declarePartition } from "./manifest-entry.js";
 import { parseTableName } from "./names.js";
@@ -161,6 +169,8 @@ export interface Schema<C extends ColumnsMap, PC extends PresenceMap = Record<st
   readonly schemaVersion?: SchemaVersion;
   /** {@link Manifest.dropped}; empty for a manifest that dropped nothing. */
   readonly dropped: ReadonlySet<string>;
+  /** What the schema says is known about a user beside id and role; absent when it says nothing. */
+  readonly user?: StandardSchemaV1 | undefined;
 }
 
 /**
@@ -206,7 +216,32 @@ export const servedTables = (
       .map((entry) => databaseName(entry.table, dialect)),
   );
 
-/** One manifest for the data model (D06-A). Definition mistakes throw at module load. */
+/**
+ * The tables that sync, their rules, and what is known about a user. Definition mistakes throw
+ * at module load.
+ *
+ * @example
+ * export const schema = syncSchema({
+ *   user: z.object({ name: z.string() }),
+ *   tables: {
+ *     notes: {
+ *       table: notes,
+ *       partition: organization,
+ *       allow: ({ user, row, and, eq }) => ({
+ *         read: user.role("member"),
+ *         write: and(user.role("member"), eq(row.authorId, user.id)),
+ *       }),
+ *     },
+ *   },
+ * });
+ */
+export function syncSchema<
+  const D extends DrizzleTables,
+  const P extends TablePartitions,
+  U extends StandardSchemaV1 | undefined = undefined,
+  const PC extends PresenceMap = Record<string, never>,
+>(manifest: SchemaDeclaration<D, P, U, PC>): DeclaredSchema<D, U, PC>;
+/** One manifest for the data model (D06-A), with each table's columns written out. */
 export function syncSchema<
   const C extends ColumnsMap = {},
   const PC extends PresenceMap = Record<string, never>,
@@ -219,17 +254,14 @@ export function syncSchema<
     ),
 ): GroupedSchema<C, S, PC>;
 export function syncSchema<C extends ColumnsMap, PC extends PresenceMap>(
-  manifest: Omit<Manifest<C, PC>, "tables"> & {
-    readonly tables?: Manifest<C, PC>["tables"];
-    readonly schemas?: GroupManifest<Groups>;
-  },
+  manifest: WrittenManifest<PC>,
 ): Schema<C, PC> {
   const built: Record<string, Table> = {};
   const entries: SchemaEntry[] = [];
   const merge = new Map<TableName, Map<ColumnName, StrategyName>>();
   const docs = new Map<TableName, readonly DocColumnEntry[]>();
   const declaredGroups = manifest.schemas ?? {};
-  const { tables, bindings } = declarations(manifest.tables ?? {}, declaredGroups);
+  const { tables, bindings } = declarations(writtenEntries(manifest.tables), declaredGroups);
   const groups: Record<string, Record<string, Table>> = Object.fromEntries(
     Object.keys(declaredGroups).map((key) => [key, {}]),
   );
@@ -271,10 +303,9 @@ export function syncSchema<C extends ColumnsMap, PC extends PresenceMap>(
   }
   const presence = presenceTopics<PC>(manifest.presence, declare);
   const dropped = droppedTables(manifest.dropped ?? [], tables);
-  const version = declaredVersion(manifest.schemaVersion);
   return {
     ...groups,
-    ...(version !== undefined && { schemaVersion: version }),
+    ...declaredFacts(manifest),
     dropped,
     // SAFETY: built has exactly the keys of T, each the table its entry describes
     tables: built as Schema<C, PC>["tables"],
@@ -291,12 +322,45 @@ export function syncSchema<C extends ColumnsMap, PC extends PresenceMap>(
   };
 }
 
-/** The manifest's `schemaVersion`, checked: a definition mistake throws at module load. */
-function declaredVersion(version: number | undefined): SchemaVersion | undefined {
-  if (version === undefined) return undefined;
-  const parsed = parseSchemaVersion(version);
-  if (parsed.isErr()) panic(`schemaVersion: ${version} is not a positive integer`);
-  return parsed.value;
+/** A manifest's tables in either form: columns written out, or `{ table, partition, allow }`. */
+type WrittenTables = Readonly<Record<string, TableEntry | AnyDeclaredTable>>;
+
+/** A manifest as the implementation reads it, whichever overload typed it. */
+interface WrittenManifest<PC extends PresenceMap> {
+  readonly tables?: WrittenTables;
+  readonly schemas?: GroupManifest<Groups>;
+  readonly presence?: PresenceBlock<PC>;
+  readonly schemaVersion?: number;
+  readonly version?: number;
+  readonly dropped?: readonly string[];
+  readonly user?: StandardSchemaV1 | undefined;
+}
+
+/** Each entry as the manifest's own: one written as `{ table, partition, allow }` is converted. */
+const writtenEntries = (tables: WrittenTables = {}): Record<string, TableEntry> =>
+  Object.fromEntries(
+    Object.entries(tables).map(([name, entry]) => [
+      name,
+      isDeclaredTable(entry) ? manifestEntry(name, entry) : entry,
+    ]),
+  );
+
+/**
+ * The version a manifest declares and what it says about a user, each present only where it was
+ * declared. A definition mistake throws at module load.
+ */
+function declaredFacts(
+  manifest: Pick<WrittenManifest<PresenceMap>, "version" | "schemaVersion" | "user">,
+): Pick<Schema<ColumnsMap>, "schemaVersion" | "user"> {
+  const facts = {};
+  const version = manifest.version ?? manifest.schemaVersion;
+  if (version !== undefined) {
+    const parsed = parseSchemaVersion(version);
+    if (parsed.isErr()) panic(`schemaVersion: ${version} is not a positive integer`);
+    Object.assign(facts, { schemaVersion: parsed.value });
+  }
+  if (manifest.user !== undefined) Object.assign(facts, { user: manifest.user });
+  return facts;
 }
 
 /**

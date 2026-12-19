@@ -71,7 +71,39 @@ export { databaseName, postgresSource, relationId } from "./relations.js";
 export { authorityTables, servedTables, syncSchema, syncedTables } from "./manifest.js";
 export type { RoleSet } from "@syncmesh/policy";
 export type { Partition, ReservedPartition, RolesOf } from "./partition.js";
-export { flat, global, isPartition, ladder, local, partition, user } from "./partition.js";
+export {
+  deviceOnly,
+  everyone,
+  flat,
+  global,
+  isPartition,
+  ladder,
+  local,
+  partition,
+  personal,
+  ranked,
+  unranked,
+  user,
+} from "./partition.js";
+export type {
+  AllowRules,
+  FieldRules,
+  RowHandle,
+  RowRef,
+  Rule,
+  RuleHandles,
+  Rules,
+  UserHandle,
+  UserRef,
+} from "./rules.js";
+export type {
+  DeclaredSchema,
+  DeclaredTable,
+  DrizzleTables,
+  SchemaDeclaration,
+  TablePartitions,
+  UserFields,
+} from "./declared.js";
 export type { PresenceBlock, PresenceEntry, PresenceMap, PresenceTopic } from "./presence.js";
 export {
   RESERVED,

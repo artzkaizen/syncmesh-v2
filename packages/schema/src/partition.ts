@@ -21,7 +21,7 @@ export const RESERVED = new Set<string>(["global", "user", "local"]);
  * Sharing a ladder is a value reference now, which is what the tree was faking:
  *
  * ```ts
- * const workspace = partition("workspace", { roles: ladder("owner", "admin", "member") });
+ * const workspace = partition("workspace", { roles: ranked("owner", "admin", "member") });
  * const embargo   = partition("embargo",   { sealed: true, roles: workspace.roles });
  * ```
  *
@@ -38,7 +38,7 @@ export interface Partition<N extends string = string, R extends string = string>
    * this kind — no Postgres fold, no watchdogs, no corrections, because a judge has to read.
    */
   readonly sealed: boolean;
-  /** The roles its rules may name, as {@link ladder} or {@link flat} built them; {@link NO_ROLES} for a kind whose rules never name one. */
+  /** The roles its rules may name, as {@link ranked} or {@link unranked} built them; {@link NO_ROLES} for a kind whose rules never name one. */
   readonly roles: RoleSet<R>;
 }
 
@@ -49,7 +49,7 @@ export type RolesOf<P> = P extends Partition<string, infer R> ? R : never;
  * Declares a partition kind.
  *
  * ```ts
- * const ward = partition("ward", { roles: ladder("consultant", "nurse", "student") });
+ * const ward = partition("ward", { roles: ranked("consultant", "nurse", "student") });
  * const notes = partition("notes", { sealed: true, roles: ward.roles });
  * ```
  */
@@ -82,31 +82,26 @@ const roleSet = <const N extends readonly string[]>(
 };
 
 /**
- * The roles of a partition kind in seniority order, **most senior first**.
- *
- * `ladder("owner", "admin", "member")` means `role("member")` admits a member *and everyone
- * above them* — owners and admins — because `roleAtLeast` passes when the holder's index is at
- * or before the wanted one (`@syncmesh/policy`'s `roleAtLeast`, which documents the same
- * direction).
- *
- * A function rather than a bare array because the order **is** the rule: a manifest that listed
- * them the other way round would compile and quietly invert every permission in the app —
- * `role("owner")` would start admitting guests. Naming the shape is what makes the direction
- * reviewable at the call site, and what tells the evaluator this set is ordered where
- * {@link flat}'s is not.
+ * The roles of a partition in seniority order, **most senior first**: on
+ * `ranked("owner", "admin", "member")`, a rule that asks for a member admits an admin and an
+ * owner too. A manifest that listed them the other way round would compile and invert every
+ * permission in the app, which is why the order is named at the call site.
  */
-export const ladder = <const N extends readonly string[]>(...names: N): RoleSet<N[number]> =>
+export const ranked = <const N extends readonly string[]>(...names: N): RoleSet<N[number]> =>
   roleSet(names, true);
 
 /**
- * The roles of a partition kind with no order between them.
- *
- * `flat("auditor", "billing")` means `role("auditor")` admits an auditor and nobody else: the
- * position of a name in the list is spelling, not seniority, and the evaluator never compares
- * two of them. Where one role should stand in for another, that is a {@link ladder}.
+ * The roles of a partition with no order between them: on `unranked("auditor", "billing")`, a
+ * rule that asks for an auditor admits an auditor and nobody else.
  */
-export const flat = <const N extends readonly string[]>(...names: N): RoleSet<N[number]> =>
+export const unranked = <const N extends readonly string[]>(...names: N): RoleSet<N[number]> =>
   roleSet(names, false);
+
+/** @deprecated Use {@link ranked}. */
+export const ladder = ranked;
+
+/** @deprecated Use {@link unranked}. */
+export const flat = unranked;
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- this IS the boundary: a manifest entry's `partition` is whatever the app wrote there, and telling a declared kind from anything else is the parse. There is no earlier place to do it. */
 
@@ -117,31 +112,44 @@ export const isPartition = (value: unknown): value is Partition =>
 /* oxlint-enable anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion */
 
 /**
- * The three kinds every app has, as values — so `partition: global` needs no string and no
- * memory of which names are spelled which way.
- *
- * `global` is server-written and read by everyone (reference data); `user` follows one account
- * across its devices; `local` never leaves this device and is refused on the wire. None of them
- * takes an `allow` block: what they are *is* their rule.
+ * Every device holds the rows and only the server writes them: reference data. A table in it
+ * takes no `allow`, because what the partition is *is* its rule. On the wire its name is `global`.
  */
-export const global: Partition<"global", never> = {
+export const everyone: Partition<"global", never> = {
   declared: true,
   name: "global",
   sealed: false,
   roles: NO_ROLES,
 };
-export const user: Partition<"user", never> = {
+
+/** The user's own devices hold the rows, and the user writes them. On the wire its name is `user`. */
+export const personal: Partition<"user", never> = {
   declared: true,
   name: "user",
   sealed: false,
   roles: NO_ROLES,
 };
-export const local: Partition<"local", never> = {
+
+/** The rows never leave this device, and are refused on the wire. Its stored name is `local`. */
+export const deviceOnly: Partition<"local", never> = {
   declared: true,
   name: "local",
   sealed: false,
   roles: NO_ROLES,
 };
 
-/** One of the three kinds every app has, as the value that names it; a table in one takes no `allow`. */
-export type ReservedPartition = typeof global | typeof user | typeof local;
+/** @deprecated Use {@link everyone}. */
+export const global = everyone;
+
+/** @deprecated Use {@link personal}. */
+export const user = personal;
+
+/** @deprecated Use {@link deviceOnly}. */
+export const local = deviceOnly;
+
+/** One of the three partitions every app has, as the value that names it; a table in one takes no `allow`. */
+export type ReservedPartition = typeof everyone | typeof personal | typeof deviceOnly;
+
+/** Whether a partition is one of the three every app has. */
+export const isReserved = (value: Partition): value is ReservedPartition =>
+  value === everyone || value === personal || value === deviceOnly;

@@ -10,7 +10,7 @@ import type { Columns, Table } from "./table.js";
 import { combinators } from "./bind.js";
 import { columnFromDef, columnStrategy } from "./column.js";
 import { checkDerivedRules, type DeriveBlock } from "./documents.js";
-import { RESERVED, global, isPartition, type Partition } from "./partition.js";
+import { RESERVED, everyone, isPartition, type Partition } from "./partition.js";
 
 /** One table's entry as the schema hands it out: its rules as data, and each optional part it declares. */
 export function schemaEntry(
@@ -72,7 +72,7 @@ export function declarePartition(
   declare: (value: Partition) => string,
 ): string {
   if (entry.visibility === "authority") return "global";
-  const value = entry.partition ?? global;
+  const value = entry.partition ?? everyone;
   // a manifest built where the types did not reach — generated, or spread from `any`
   if (!isPartition(value)) panic(`${name}: unknown partition kind "${String(value)}"`);
   // a reserved kind's rule *is* what it is (server-written, one account, one device), so an
