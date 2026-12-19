@@ -42,6 +42,39 @@ describe("relayTransport", () => {
     room.close();
   });
 
+  // cos-odb.60: a fresh device (after an epoch bump, every device is one) joining a room where one
+  // author — the authority — has more events than the session's holdback gap limit (512). The page
+  // carries that author's run in order; counting the ready run as a gap overflowed into a rejoin
+  // that re-paged the same run, for ever, and the joiner never received that author at all.
+  test("a fresh joiner receives an author whose run is longer than the holdback's gap limit, in one join", async () => {
+    // the room's real page size and backlog: the run arrives as one page, as it does in production
+    const room = await openRoom({ pageSize: 2000, maxBacklog: 10_000 });
+    const a = peer(40, "acct_a");
+    const b = peer(80, "acct_b");
+    const LONG = 600;
+    for (let i = 1; i <= LONG; i++) await write(a, `n${i}`, `v${i}`);
+
+    const ta = relayTransport({ dial: dialTo(room).dial, reconnectMs: 10 });
+    await ta.start(a.context);
+    await ta.whenReady();
+    await tick(50);
+    expect(room.offset()).toBe(LONG);
+
+    const joiner = dialTo(room);
+    const tb = relayTransport({ dial: joiner.dial, reconnectMs: 10 });
+    await tb.start(b.context);
+    await tb.whenReady();
+    await tick(100);
+    expect(bodyOf(b, "n1")).toBe("v1");
+    expect(bodyOf(b, `n${LONG}`)).toBe(`v${LONG}`);
+    expect(Number(b.engine.coverage().synced.get(a.identity.peerId))).toBe(LONG);
+    expect(joiner.dials()).toBe(1); // no overflow, no rejoin
+
+    await ta.stop();
+    await tb.stop();
+    room.close();
+  });
+
   test("a hang-up reconnects with a fresh join and resumes; a version refusal never reconnects", async () => {
     const room = await openRoom();
     const a = peer(40, "acct_a");

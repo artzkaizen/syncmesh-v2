@@ -111,5 +111,46 @@ describe("the holdback's emptiness", () => {
   });
 });
 
+/**
+ * A relay catch-up page holds up to 2000 events ordered by author and sequence, and the session
+ * drains only once the page is buffered (cos-odb.60). An author with more events than the gap limit
+ * — the authority after a busy day — filled the buffer with a run that had no gap at all, overflowed
+ * into a rejoin, was paged the same run again, and a fresh device never got past it.
+ */
+describe("the holdback's gap rule against a long run", () => {
+  const LIMIT = 8;
+  const longRun = async (author: Peer, n: number) => {
+    const run: StoredEvent[] = [];
+    for (let i = 1; i <= n; i++)
+      run.push({ event: (await write(author, `r${i}`, `b${i}`)).unwrap() });
+    return run;
+  };
+
+  test("a contiguous run longer than the gap limit, buffered as one page, never overflows", async () => {
+    const author = peer(50, "acct_a");
+    const device = deviceKnowing(51, author);
+    const run = await longRun(author, LIMIT * 3);
+    const holdback = createHoldback(device.engine, LIMIT);
+    // the whole page first, then one drain: what `wireSession`'s fold does
+    for (const entry of run) expect(holdback.put(entry)).toBe(false);
+    const ready = holdback.drain(author.identity.peerId);
+    expect(ready).toHaveLength(LIMIT * 3);
+    (await device.engine.receiveBatch(ready)).unwrap();
+    expect(Number(device.engine.coverage().synced.get(author.identity.peerId))).toBe(LIMIT * 3);
+    expect(readBody(device, `r${LIMIT * 3}`)).toBe(`b${LIMIT * 3}`);
+  });
+
+  test("more than the gap limit waiting behind a hole still overflows into a rejoin", async () => {
+    const author = peer(52, "acct_a");
+    const device = deviceKnowing(53, author);
+    const run = await longRun(author, LIMIT + 3);
+    const holdback = createHoldback(device.engine, LIMIT);
+    // seq 1 never comes: everything after it waits on the hole
+    const verdicts = run.slice(1).map((entry) => holdback.put(entry));
+    // the put that takes the waiting count past the limit is the one that says so
+    expect(verdicts.indexOf(true)).toBe(LIMIT);
+  });
+});
+
 const readBody = (p: Peer, id: string) =>
   p.engine.state().get(NOTES)?.get(key(id))?.cells.get(BODY)?.value;

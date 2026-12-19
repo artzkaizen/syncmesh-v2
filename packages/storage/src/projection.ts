@@ -1,5 +1,6 @@
 import type { DerivedRow, DocColumnBytes, RowWrite, WriteKeys } from "@syncmesh/engine";
-import type { Table } from "@syncmesh/schema";
+import type { CellValue } from "@syncmesh/kernel";
+import type { ColumnKind, Table } from "@syncmesh/schema";
 
 import { counterValue, isVisible } from "@syncmesh/kernel";
 
@@ -10,6 +11,10 @@ import { driverDialect } from "./dialect.js";
 import { folding } from "./guard.js";
 import { tableColumns, quote, valueColumns } from "./identifiers.js";
 import { insertRows } from "./many-rows.js";
+
+/** A row key as the value of its key column: keys are text on the wire, an integer key reads back as a number. */
+const keyValue = (kind: ColumnKind, key: string): CellValue =>
+  kind === "integer" && /^-?\d+$/.test(key) ? Number(key) : key;
 
 /** A cell in the form the column's SQL type holds it on SQLite — what the fold writes and what a compiled rule compares against. */
 
@@ -92,7 +97,10 @@ export function tablesProjection(
             `UPDATE ${quote(table.name)} SET ${quote(name)} = ${dialect.placeholder(1, column.def.kind)} WHERE ${key} = ${dialect.placeholder(2)}`,
           ]),
       );
-      return [String(table.name), { columns, upsert, remove, key, derived, documents }] as const;
+      return [
+        String(table.name),
+        { columns, upsert, remove, key, pk, derived, documents },
+      ] as const;
     }),
   );
   const rowSync = options.rowSync;
@@ -110,7 +118,12 @@ export function tablesProjection(
           continue;
         }
         const values = plan.columns.map(([, name, column]) => {
-          const held = record.cells.get(name)?.value ?? null;
+          // The key column always holds the row's key. A patch can reach a device before the insert it follows (two
+          // authors, any order); its record then has cells for the patched columns only, and without this the row was
+          // projected with a NULL key — beside the real row once the insert landed (SQLite allows a NULL text key).
+          const held =
+            record.cells.get(name)?.value ??
+            (name === plan.pk ? keyValue(column.def.kind, key) : null);
           // a counter cell stores per-author totals; the app's table holds the read — their sum
           const value = column.def.merge === "counter" && held !== null ? counterValue(held) : held;
           return dialect.cell(column.def.kind, value);

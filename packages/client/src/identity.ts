@@ -53,9 +53,22 @@ export class DeviceKeyUnavailable extends TaggedError("DeviceKeyUnavailable")<{
 }> {}
 
 const CREATE = `CREATE TABLE IF NOT EXISTS "_device" ("key" TEXT PRIMARY KEY, "value" TEXT NOT NULL)`;
-const READ = `SELECT "value" FROM "_device" WHERE "key" = ?`;
-const WRITE = `INSERT INTO "_device" ("key", "value") VALUES (?, ?)`;
-const UPDATE = `UPDATE "_device" SET "value" = ? WHERE "key" = ?`;
+/**
+ * The statements in the driver's own placeholder style: a Postgres store (an authority, a relay on
+ * Postgres) reads its key and lineage through the same table, and `?` is a syntax error there.
+ */
+const deviceStatements = (driver: SqlDriver) =>
+  driver.dialect === "postgres"
+    ? {
+        READ: `SELECT "value" FROM "_device" WHERE "key" = $1`,
+        WRITE: `INSERT INTO "_device" ("key", "value") VALUES ($1, $2)`,
+        UPDATE: `UPDATE "_device" SET "value" = $1 WHERE "key" = $2`,
+      }
+    : {
+        READ: `SELECT "value" FROM "_device" WHERE "key" = ?`,
+        WRITE: `INSERT INTO "_device" ("key", "value") VALUES (?, ?)`,
+        UPDATE: `UPDATE "_device" SET "value" = ? WHERE "key" = ?`,
+      };
 
 const unavailable = (message: string) => (cause: unknown) =>
   new DeviceKeyUnavailable({ message, cause });
@@ -70,6 +83,7 @@ const unavailable = (message: string) => (cause: unknown) =>
 const remembered = (driver: SqlDriver, key: string, message: string) =>
   Result.tryPromise({
     try: async () => {
+      const { READ, WRITE } = deviceStatements(driver);
       await driver.run(CREATE);
       const held = await driver.all(READ, [key]);
       const value = held[0]?.[0];
@@ -111,6 +125,7 @@ async function rememberedSeed(
   vault: SeedVault,
   notice: (message: string) => void,
 ): Promise<ResultType<Uint8Array, DeviceKeyUnavailable>> {
+  const { READ, WRITE, UPDATE } = deviceStatements(driver);
   return Result.gen(async function* () {
     const held = yield* Result.await(
       Result.tryPromise({

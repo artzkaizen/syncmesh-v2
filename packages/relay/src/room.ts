@@ -196,6 +196,12 @@ export interface RelayRoom {
   readonly close: () => void;
 }
 
+/** A room task that threw: said, and the queue goes on. */
+const reportTaskFailure = (error: Error): void => {
+  // oxlint-disable-next-line no-console -- a room has no error sink of its own; a task that dies unheard is a room that stops
+  console.error(`syncmesh relay: a room task failed: ${error.stack ?? String(error)}`);
+};
+
 export async function openRelayRoom(
   options: RelayRoomOptions,
 ): Promise<Result<RelayRoom, StoreFailure>> {
@@ -323,7 +329,9 @@ export async function openRelayRoom(
       coverage.note(entry.event);
       receipts?.appended(entry.event.peerId);
     },
-    enqueue: (work) => void (queue = queue.then(work)),
+    // a task that throws must not leave the queue rejected: every later frame would be skipped
+    // and the room would stop taking events until a restart, with nothing said
+    enqueue: (work) => void (queue = queue.then(work).catch(reportTaskFailure)),
     now,
     report: telemetry.emit,
     gate: options.admission === undefined ? undefined : createGate(options.admission, name),

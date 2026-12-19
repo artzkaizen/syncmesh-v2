@@ -5,6 +5,12 @@ import type { PeerId } from "@syncmesh/kernel";
 export function createHoldback(engine: Engine, gapLimit: number) {
   const held = new Map<PeerId, Map<number, StoredEvent>>();
   /**
+   * Per author, the top of the run the buffer holds without a hole above {@link through}: events
+   * that are ready and only wait for the next drain. Remembered so a long run costs one step per
+   * put rather than a scan; dropped whenever a drain takes from the bottom.
+   */
+  const runTop = new Map<PeerId, number>();
+  /**
    * How far this device **holds** an author's run without a hole: its contiguous cursor, then
    * every sequence above it `engine.holding()` names — folded past a gap, or parked below one (D13).
    *
@@ -28,17 +34,27 @@ export function createHoldback(engine: Engine, gapLimit: number) {
      * Own events take the gap rule like everyone else's (RFC 0024 G7): a device only hears its own
      * back when its log lost them, and then they are the run it has to rebuild, in order. An
      * unsigned one cannot have come from a peer, and the engine skips it.
+     *
+     * Only what waits behind a hole counts against `gapLimit`. A relay page is buffered whole
+     * before it is drained, and it carries up to `pageSize` events of one author in order; counting
+     * that ready run as a gap overflowed on any author with more than `gapLimit` events, rejoined,
+     * was paged the same run and overflowed again, for ever (cos-odb.60).
      */
     put: ({ event, core, sig }: StoredEvent): boolean => {
       const seq = Number(event.seqNum);
-      if (seq <= through(event.peerId)) return false;
+      const from = through(event.peerId);
+      if (seq <= from) return false;
       const buffer = held.get(event.peerId) ?? new Map<number, StoredEvent>();
       // the three fields a store keeps, and not the envelope they arrived in: a `VerifiedEvent`
       // carries `wire` as well, and holding that would keep every buffered event's bytes twice
       buffer.set(seq, { event, core, sig });
       held.set(event.peerId, buffer);
-      if (buffer.size > gapLimit) {
+      let top = Math.max(runTop.get(event.peerId) ?? from, from);
+      while (buffer.has(top + 1)) top += 1;
+      runTop.set(event.peerId, top);
+      if (buffer.size - (top - from) > gapLimit) {
         buffer.clear();
+        runTop.delete(event.peerId);
         return true;
       }
       return false;
@@ -55,6 +71,7 @@ export function createHoldback(engine: Engine, gapLimit: number) {
     upTo: (author: PeerId, at: number): readonly StoredEvent[] => {
       const buffer = held.get(author);
       if (buffer === undefined) return [];
+      runTop.delete(author);
       const ready: StoredEvent[] = [];
       for (const seq of [...buffer.keys()].filter((s) => s <= at).sort((x, y) => x - y)) {
         const entry = buffer.get(seq);
@@ -76,6 +93,7 @@ export function createHoldback(engine: Engine, gapLimit: number) {
       for (const [author, buffer] of held) {
         const at = through(author);
         for (const seq of buffer.keys()) if (seq <= at) buffer.delete(seq);
+        runTop.delete(author);
         if (buffer.size === 0) held.delete(author);
       }
       return held.size === 0;
@@ -84,6 +102,7 @@ export function createHoldback(engine: Engine, gapLimit: number) {
     drain: (author: PeerId): readonly StoredEvent[] => {
       const buffer = held.get(author);
       if (buffer === undefined) return [];
+      runTop.delete(author);
       const ready: StoredEvent[] = [];
       let next = through(author) + 1;
       for (;;) {
