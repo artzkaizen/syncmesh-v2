@@ -4,7 +4,10 @@
 //! so a row present twice would digest identical to its absence. A row's digest is the first eight
 //! bytes of the sha-256 of its record encoding, whose cells go out in column order, so two peers
 //! holding the identical row agree whatever order their events built its cells in. The sum is
-//! order-free: two peers that folded the same events in different orders agree.
+//! order-free: two peers that folded the same events in different orders agree. A tombstone is
+//! not counted: compaction collects it on each peer's own schedule (gaps O1), so two peers that
+//! agree on every row they show can differ on which deletes they still hold (`counted` in
+//! `digest.ts`).
 //!
 //! What a peer link sends after every cursor exchange, and compares against when one arrives: only
 //! over the same slice, the same cursors and the same events held above them, or a peer that is
@@ -29,7 +32,7 @@ pub fn row_digest(record: &RowRecord) -> u64 {
     u64::from_be_bytes(head)
 }
 
-/// Per table, the sum of its rows' digests over the slice `interest` names. A table with no rows
+/// Per table, the sum of its visible rows' digests over the slice `interest` names. A table with no rows
 /// in that slice is absent, not zero: an absent table and an empty one are the same fact.
 pub fn table_digests(state: &State, interest: Option<&Interest>) -> BTreeMap<String, u64> {
     state
@@ -38,7 +41,7 @@ pub fn table_digests(state: &State, interest: Option<&Interest>) -> BTreeMap<Str
         .filter_map(|(table, rows)| {
             let mut within = rows
                 .values()
-                .filter(|record| rows_in(record, interest))
+                .filter(|record| record.is_visible() && rows_in(record, interest))
                 .peekable();
             within.peek()?;
             let sum = within.fold(0u64, |total, record| total.wrapping_add(row_digest(record)));
@@ -124,14 +127,27 @@ fn same_ahead(ours: &Ahead, theirs: &Ahead) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use syncmesh_core::event::PeerId;
+    use syncmesh_core::hlc::Hlc;
+    use syncmesh_core::stamp::Stamp;
+
+    fn at(ms: i64) -> Stamp {
+        Stamp::new(Hlc::new(ms, 0), PeerId::parse(&"a".repeat(64)).unwrap())
+    }
+
+    /// A live row in `org:acme`: written, never deleted.
+    fn written() -> RowRecord {
+        RowRecord {
+            partition: Some("org:acme".to_owned()),
+            write_stamp: Some(at(1)),
+            ..RowRecord::default()
+        }
+    }
 
     #[test]
     fn a_table_digest_is_a_sum_so_a_duplicate_row_is_not_its_absence() {
         let mut state = State::new();
-        let record = RowRecord {
-            partition: Some("org:acme".to_owned()),
-            ..RowRecord::default()
-        };
+        let record = written();
         let one = row_digest(&record);
         let notes = state.tables.entry("notes".into()).or_default();
         notes.insert("a".into(), record.clone());
@@ -143,10 +159,7 @@ mod tests {
     #[test]
     fn an_interest_leaves_out_the_rows_of_other_instances_and_a_table_with_none() {
         let mut state = State::new();
-        let record = RowRecord {
-            partition: Some("org:acme".to_owned()),
-            ..RowRecord::default()
-        };
+        let record = written();
         state
             .tables
             .entry("notes".into())
@@ -155,5 +168,24 @@ mod tests {
         let beta =
             Interest::partitions([syncmesh_core::event::PartitionKey::parse("org:beta").unwrap()]);
         assert!(table_digests(&state, Some(&beta)).is_empty());
+    }
+
+    #[test]
+    fn a_tombstone_is_not_counted_so_collecting_it_is_not_divergence() {
+        let mut state = State::new();
+        let deleted = RowRecord {
+            delete_stamp: Some(at(2)),
+            ..written()
+        };
+        let notes = state.tables.entry("notes".into()).or_default();
+        notes.insert("a".into(), written());
+        notes.insert("b".into(), deleted);
+        let mut collected = State::new();
+        collected
+            .tables
+            .entry("notes".into())
+            .or_default()
+            .insert("a".into(), written());
+        assert_eq!(table_digests(&state, None), table_digests(&collected, None));
     }
 }
