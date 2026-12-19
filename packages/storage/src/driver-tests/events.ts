@@ -9,6 +9,7 @@ import type { SqlDriver } from "../driver.js";
 import type { OpenDriver } from "./index.js";
 
 import { sqlEventStore } from "../event-store.js";
+import { batchCases } from "./batches.js";
 import { A, B, at, entry, event, grownEntry, hlc, ids2 as ids, seq, sqlOf } from "./fixtures.js";
 
 const ACME = parsePartitionKey("org:acme").unwrap();
@@ -87,6 +88,7 @@ const evictCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
 export const eventCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
   ...coreCases(openDriver),
   ...evictCases(openDriver),
+  ...batchCases(openDriver),
   {
     name: "events: core bytes survive, an absent partition stays absent, local survives",
     run: async () => {

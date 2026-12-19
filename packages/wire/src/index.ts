@@ -14,7 +14,13 @@ export {
 } from "./json.js";
 export { isBoolean, isNumber, isSafeNonNegative, isString } from "./cbor-guards.js";
 export { MalformedRow, cellFromCbor, cellToCbor, rowFromCbor, rowToCbor } from "./row-codec.js";
-export { MalformedRecord, decodeRecord, encodeRecord } from "./record-codec.js";
+export {
+  MalformedRecord,
+  decodeRecord,
+  encodeRecord,
+  packRecord,
+  unpackRecord,
+} from "./record-codec.js";
 export type { PageCheckpoint, PageDocs, SnapshotPage } from "./snapshot-codec.js";
 export {
   MalformedSnapshot,

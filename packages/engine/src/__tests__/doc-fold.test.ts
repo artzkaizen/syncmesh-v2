@@ -12,7 +12,6 @@ import {
   type LineageId,
   type PeerId,
   type RowKey,
-  type RowRecord,
   type SyncEvent,
 } from "@syncmesh/kernel";
 import { partition, syncSchema, t } from "@syncmesh/schema";
@@ -27,6 +26,7 @@ import type { DocWrite } from "../tx.js";
 import { openEngine } from "../boot.js";
 import { tableDigests } from "../digest.js";
 import { docDigests } from "../doc-log.js";
+import { packedTable } from "../packed-rows.js";
 import { createMemoryStateStore } from "../state-store.js";
 import { createValidator } from "../validate.js";
 import {
@@ -463,22 +463,14 @@ describe("a lineage cell that joins outside an event (RFC-0023 §5.3, §16.1)", 
     const stateStore = createMemoryStateStore();
     const a = setup(PEER_A, 100, { docs: DOCS, validate, stateStore });
     await write(a, (tx) => tx.insert(NOTES, N1, row({ id: "n1", title: "t" })));
-    /** A table of the cache that has not been decoded: reading any row of it fails the test. */
-    class Undecoded extends Map<RowKey, RowRecord> {
-      override get(): never {
-        throw new Error("a table with no doc column was decoded at boot");
-      }
-      override [Symbol.iterator](): never {
-        return this.get();
-      }
-      override entries(): never {
-        return this.get();
-      }
-    }
+    // a table of the cache as the store loads it, packed, whose one row cannot be decoded:
+    // reading it panics, so a boot that decodes a table with no doc column fails
+    // SAFETY: a fixture key, a brand over the string it names
+    const undecoded = packedTable(new Map([["p1" as RowKey, Uint8Array.of(1, 2, 3)]]));
     const lazy: typeof stateStore = {
       ...stateStore,
       loadAll: async () =>
-        (await stateStore.loadAll()).map((state) => new Map([...state, [PLAIN, new Undecoded()]])),
+        (await stateStore.loadAll()).map((state) => new Map([...state, [PLAIN, undecoded]])),
     };
     const booted = await openEngine({
       peerId: PEER_A,
@@ -580,7 +572,8 @@ describe("a lineage cell that joins outside an event (RFC-0023 §5.3, §16.1)", 
 
 describe("a lineage cell stays bounded however often a document is replaced (gaps U21)", () => {
   const DAY = 86_400_000;
-  const cellOf = (n: Node) => getRecord(n.engine.state(), NOTES, N1)?.cells.get(CONTENT)?.value;
+  const contentCell = (n: Node) =>
+    getRecord(n.engine.state(), NOTES, N1)?.cells.get(CONTENT)?.value;
   const genesesIn = (value: CellValue | undefined) =>
     isJsonArray(value) ? Object.keys(value[1] ?? {}).length : 0;
 
@@ -593,7 +586,7 @@ describe("a lineage cell stays bounded however often a document is replaced (gap
     for (let i = 0; i < 12; i += 1) {
       a.clock.set(100 + (i + 1) * 31 * DAY);
       events.push(await write(a, (tx) => tx.doc(NOTES, N1, replace(i))));
-      sizes.push(genesesIn(cellOf(a)));
+      sizes.push(genesesIn(contentCell(a)));
     }
     // from the second replace on, each settles the walk at the one before it
     expect(sizes).toEqual([1, ...Array.from({ length: 11 }, () => 1)]);
@@ -619,7 +612,7 @@ describe("a lineage cell stays bounded however often a document is replaced (gap
       const change = replaced.changes[0];
       expect(change?.kind === "doc" && change.settles).toBeUndefined();
     }
-    expect(genesesIn(cellOf(a))).toBe(4);
+    expect(genesesIn(contentCell(a))).toBe(4);
   });
 
   test("a window shorter than an hour is taken as an hour", async () => {

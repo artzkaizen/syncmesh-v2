@@ -171,15 +171,19 @@ export const POSTGRES: Dialect = {
       FROM syncmesh.events
       WHERE hlc_ms < $1 OR (hlc_ms = $1 AND hlc_logical < $2)
       ORDER BY hlc_ms DESC, hlc_logical DESC LIMIT $3`,
-    selectSince: `SELECT e.core, e.local, e.sig FROM syncmesh.events e
+    selectSince: `SELECT e.core, e.local, e.sig, e.peer, e.seq, e.partition FROM syncmesh.events e
       WHERE e.local = $1
         AND e.seq > COALESCE((SELECT f.value::bigint FROM jsonb_each_text($2::text::jsonb) AS f WHERE f.key = e.peer), 0)
       ORDER BY e.peer, e.seq`,
     selectStranded: `SELECT core, local, sig FROM syncmesh.events
       WHERE sig IS NULL AND local = 0 AND peer <> $1 ORDER BY peer, seq`,
     selectHas: `SELECT 1 FROM syncmesh.events WHERE peer = $1 AND seq = $2 AND local = $3 LIMIT 1`,
+    selectHeld: `SELECT e.peer, e.seq, e.local
+      FROM jsonb_to_recordset($1::text::jsonb) AS h(peer text, seq bigint, local integer)
+      JOIN syncmesh.events e ON e.peer = h.peer AND e.seq = h.seq AND e.local = h.local`,
     selectLastSeq: `SELECT MAX(seq) FROM (
-      SELECT seq FROM syncmesh.events WHERE peer = $1 AND local = $2
+      SELECT (SELECT seq FROM syncmesh.events WHERE peer = $1 AND local = $2
+        ORDER BY seq DESC LIMIT 1) AS seq
       UNION ALL SELECT seq FROM syncmesh.compaction WHERE peer = $1 AND local = $2) AS u`,
     selectCompactable: `SELECT e.peer, MAX(e.seq), COUNT(*) ${PG_COMPACTABLE} GROUP BY e.peer`,
     selectCompactableStamp: `SELECT e.hlc_ms, e.hlc_logical ${PG_COMPACTABLE} AND e.peer = $4
@@ -195,6 +199,7 @@ export const POSTGRES: Dialect = {
             THEN GREATEST(syncmesh.compaction.hlc_logical, excluded.hlc_logical)
           ELSE syncmesh.compaction.hlc_logical END,
         hlc_ms = GREATEST(syncmesh.compaction.hlc_ms, excluded.hlc_ms)`,
+    selectFloorStamps: `SELECT peer, hlc_ms, hlc_logical FROM syncmesh.compaction WHERE local = 0`,
     selectFloors: `SELECT peer, local, seq FROM syncmesh.compaction`,
     deleteEvent: `DELETE FROM syncmesh.events WHERE peer = $1 AND seq = $2 AND local = $3`,
     selectMaxHlc: `SELECT hlc_ms, hlc_logical FROM (
@@ -207,7 +212,8 @@ export const POSTGRES: Dialect = {
       ON CONFLICT (tbl, key) DO UPDATE SET record = excluded.record`,
     upsertCursor: `INSERT INTO syncmesh.cursors (peer, local, seq) VALUES ($1, $2, $3)
       ON CONFLICT (peer, local) DO UPDATE SET seq = excluded.seq`,
-    selectRows: `SELECT tbl, key, record FROM syncmesh.state_rows`,
+    selectRowsAfter: `SELECT tbl, key, record FROM syncmesh.state_rows
+      WHERE (tbl, key) > ($1, $2) ORDER BY tbl, key LIMIT $3`,
     selectCursors: `SELECT peer, local, seq FROM syncmesh.cursors`,
     anyCursor: `SELECT 1 FROM syncmesh.cursors LIMIT 1`,
     clearRows: `DELETE FROM syncmesh.state_rows`,

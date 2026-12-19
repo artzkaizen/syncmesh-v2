@@ -217,15 +217,19 @@ const sqliteDialect = (log: LogPlacement): Dialect => {
       selectRecent: `SELECT peer, seq, local, hlc_ms, hlc_logical, partition, length(core) FROM ${t("events")}
         WHERE hlc_ms < ?1 OR (hlc_ms = ?1 AND hlc_logical < ?2)
         ORDER BY hlc_ms DESC, hlc_logical DESC LIMIT ?3`,
-      selectSince: `SELECT core, local, sig FROM ${t("events")}
+      selectSince: `SELECT core, local, sig, peer, seq, partition FROM ${t("events")}
         WHERE local = ?
           AND seq > COALESCE((SELECT value FROM json_each(?) WHERE key = ${t("events")}.peer), 0)
         ORDER BY peer, seq`,
       selectStranded: `SELECT core, local, sig FROM ${t("events")}
         WHERE sig IS NULL AND local = 0 AND peer <> ? ORDER BY peer, seq`,
       selectHas: `SELECT 1 FROM ${t("events")} WHERE peer = ? AND seq = ? AND local = ? LIMIT 1`,
+      selectHeld: `SELECT e.peer, e.seq, e.local FROM json_each(?) AS h
+        JOIN ${t("events")} AS e ON e.peer = json_extract(h.value, '$.peer')
+          AND e.seq = json_extract(h.value, '$.seq') AND e.local = json_extract(h.value, '$.local')`,
       selectLastSeq: `SELECT MAX(seq) FROM (
-        SELECT seq FROM ${t("events")} WHERE peer = ?1 AND local = ?2
+        SELECT (SELECT seq FROM ${t("events")} WHERE peer = ?1 AND local = ?2
+          ORDER BY seq DESC LIMIT 1) AS seq
         UNION ALL SELECT seq FROM ${t("compaction")} WHERE peer = ?1 AND local = ?2)`,
       selectCompactable: `SELECT peer, MAX(seq), COUNT(*) ${compactable} GROUP BY peer`,
       selectCompactableStamp: `SELECT hlc_ms, hlc_logical ${compactable} AND peer = ?
@@ -240,6 +244,7 @@ const sqliteDialect = (log: LogPlacement): Dialect => {
             WHEN excluded.hlc_ms = hlc_ms THEN MAX(hlc_logical, excluded.hlc_logical)
             ELSE hlc_logical END,
           hlc_ms = MAX(hlc_ms, excluded.hlc_ms)`,
+      selectFloorStamps: `SELECT peer, hlc_ms, hlc_logical FROM ${t("compaction")} WHERE local = 0`,
       selectFloors: `SELECT peer, local, seq FROM ${t("compaction")}`,
       deleteEvent: `DELETE FROM ${t("events")} WHERE peer = ? AND seq = ? AND local = ?`,
       selectMaxHlc: `SELECT hlc_ms, hlc_logical FROM (
@@ -249,7 +254,8 @@ const sqliteDialect = (log: LogPlacement): Dialect => {
     state: {
       upsertRow: `INSERT OR REPLACE INTO syncmesh_state_rows (tbl, key, record) VALUES (?, ?, ?)`,
       upsertCursor: `INSERT OR REPLACE INTO syncmesh_cursors (peer, local, seq) VALUES (?, ?, ?)`,
-      selectRows: `SELECT tbl, key, record FROM syncmesh_state_rows`,
+      selectRowsAfter: `SELECT tbl, key, record FROM syncmesh_state_rows
+        WHERE (tbl, key) > (?, ?) ORDER BY tbl, key LIMIT ?`,
       selectCursors: `SELECT peer, local, seq FROM syncmesh_cursors`,
       anyCursor: `SELECT 1 FROM syncmesh_cursors LIMIT 1`,
       clearRows: `DELETE FROM syncmesh_state_rows`,

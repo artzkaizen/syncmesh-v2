@@ -1,7 +1,14 @@
 import type { AdapterId, DocColumns, MergeSpec, RowKey, State, TableName } from "@syncmesh/kernel";
 import type { Result } from "@syncmesh/result";
 
-import { applyChange, getRecord, docLineage, eventStamp, isVisible } from "@syncmesh/kernel";
+import {
+  applyChange,
+  getRecord,
+  docLineage,
+  eventStamp,
+  isVisible,
+  withoutEntries,
+} from "@syncmesh/kernel";
 
 import type { CoverageTracker } from "./coverage.js";
 import type { DocAddress, DocAppend, DocStore, LineageMove } from "./doc-log.js";
@@ -16,6 +23,7 @@ import { foldable } from "./columns.js";
 import { docColumnWrites, docsReseated } from "./doc-column.js";
 import { docAppends, recordDocs } from "./doc-log.js";
 import { relabelMoved } from "./lineage-moves.js";
+import { packState } from "./packed-rows.js";
 import { rowWrites, eventWriteKeys } from "./state-store.js";
 import { timed } from "./telemetry.js";
 
@@ -127,6 +135,14 @@ export interface FoldPath {
    * reports.
    */
   readonly writeDocColumns: (writes: readonly DocColumnBytes[], into: PersistInto) => Promise<void>;
+  /**
+   * The rows whose records are tombstones: deleted, and not written since. Kept as the fold
+   * writes; a state replaced whole (a snapshot install, a repair, a purge, boot) is walked once,
+   * the next time it is asked.
+   */
+  readonly tombstones: () => WriteKeys;
+  /** Drops these rows from the state, as if nothing had ever written them (gaps O1). */
+  readonly forget: (keys: WriteKeys) => void;
 }
 
 /** The keys derived values were written under, joined onto what a fold already touched. */
@@ -159,7 +175,21 @@ const NO_KEYS: FoldBatch = {
 export function createFoldPath(deps: FoldDeps): FoldPath {
   const { merge, coverage, feeds, folds, telemetry, errors, atomic, initial, hasAdapter, docs } =
     deps;
-  let state = initial;
+  // every table packed past its warm rows, so a replica costs its bytes and not its objects
+  let state = packState(initial);
+  // the tombstones as the fold leaves them; `undefined` until a walk of a state set whole
+  let tombstones = initial.size === 0 ? new Map<TableName, Set<RowKey>>() : undefined;
+  const noteTombstones = (keys: WriteKeys) => {
+    if (tombstones === undefined) return;
+    for (const [table, set] of keys)
+      for (const key of set) {
+        const record = getRecord(state, table, key);
+        const held = tombstones.get(table);
+        if (record !== undefined && !isVisible(record))
+          tombstones.set(table, (held ?? new Set()).add(key));
+        else held?.delete(key);
+      }
+  };
   const report = (written: Result<void, StoreFailure>) => {
     if (written.isOk()) return;
     if (atomic) throw written.error;
@@ -184,6 +214,8 @@ export function createFoldPath(deps: FoldDeps): FoldPath {
         entries.map((entry) => entry.event),
         hasAdapter,
       );
+      state = packState(state);
+      noteTombstones(writeKeys);
       const appeared = hiddenKeys(state, hidden, true);
       return {
         source,
@@ -204,7 +236,10 @@ export function createFoldPath(deps: FoldDeps): FoldPath {
 
   return {
     getState: () => state,
-    setState: (next) => void (state = next),
+    setState: (next) => {
+      state = packState(next);
+      tombstones = undefined;
+    },
     fold,
     persist: async (batch, into) => {
       if (batch.eventCount === 0 || into === undefined) return;
@@ -246,6 +281,26 @@ export function createFoldPath(deps: FoldDeps): FoldPath {
     writeDocColumns: async (writes, into) => {
       const write = into.state?.writeDocColumns;
       if (writes.length > 0 && write !== undefined) report(await write(writes));
+    },
+    tombstones: () => {
+      if (tombstones === undefined) {
+        tombstones = new Map();
+        for (const [table, rows] of state)
+          for (const [key, record] of rows)
+            if (!isVisible(record))
+              tombstones.set(table, (tombstones.get(table) ?? new Set()).add(key));
+      }
+      return tombstones;
+    },
+    forget: (keys) => {
+      const next = new Map(state);
+      for (const [table, set] of keys) {
+        const rows = state.get(table);
+        if (rows === undefined) continue;
+        next.set(table, withoutEntries(rows, set));
+        for (const key of set) tombstones?.get(table)?.delete(key);
+      }
+      state = next;
     },
   };
 }
