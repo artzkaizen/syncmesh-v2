@@ -1,0 +1,310 @@
+import type { Result } from "@syncmesh/result";
+
+import { createPlaintextVault } from "@syncmesh/client";
+import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
+import { Temporal } from "@syncmesh/temporal";
+import { linkTransport, loopbackPair } from "@syncmesh/transport";
+import { issueGrant } from "@syncmesh/wire";
+import { describe, expect, test } from "bun:test";
+
+import type {
+  CallError,
+  DeclaredFailure,
+  ReadError,
+  Write,
+  WriteError,
+  WriteStatus,
+} from "../device/index.js";
+
+import { openClient } from "../device/index.js";
+import { sqlite } from "../index.js";
+import {
+  ACME,
+  GLOBEX,
+  T0,
+  assertType,
+  issuer,
+  procedures,
+  rooms,
+  schema,
+  serverKey,
+  startServer,
+  type Equal,
+} from "./fixtures.js";
+
+/** A device as enrolment leaves it: its access registered, and the session acting as who it names. */
+const device = async (wiring: Parameters<typeof openClient>[1] = {}, role = "member") => {
+  const client = openClient(
+    {
+      schema,
+      procedures,
+      storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
+      clock: () => T0,
+      log: () => undefined,
+    },
+    { vault: createPlaintextVault(), trust: { issuer: issuer.peerId }, ...wiring },
+  );
+  const mesh = await client["~mesh"].opened;
+  const grant = mesh.grants
+    .register(
+      issueGrant(issuer, {
+        account: "ada",
+        device: mesh.engine.peerId,
+        role,
+        claims: { name: "Ada" },
+        // SAFETY: test fixture partitions in the documented kind:id form
+        partitions: [`organization:${ACME}`, `organization:${GLOBEX}`] as never,
+        validFor: Temporal.Duration.from({ hours: 1 }),
+        now: T0,
+      }),
+    )
+    .unwrap();
+  mesh.auth.update({ principal: grant, expiresAt: grant.expiresAt });
+  return { client, api: client.api, mesh, grant };
+};
+
+const SOON = { within: { milliseconds: 40 } };
+
+describe("what a call returns, as types", () => {
+  test("a read, a write, its rehearsal and a server call each carry their own union", async () => {
+    const { client, api } = await device();
+    const read = await api.rooms.list();
+    assertType<
+      Equal<
+        typeof read,
+        Result<
+          {
+            readonly data: readonly {
+              id: string;
+              name: string;
+              bookedBy: string;
+              bookedByName: string;
+            }[];
+            readonly answered: "none" | "local" | "settled";
+          },
+          ReadError
+        >
+      >
+    >();
+    const written = await api.rooms.add({ organizationId: ACME, id: "r0", name: "Hall" });
+    assertType<Equal<typeof written, Result<Write<{ id: string }>, WriteError>>>();
+    const asked = await api.rooms.add.can({ organizationId: ACME, id: "r0", name: "Hall" });
+    assertType<Equal<typeof asked, Result<void, WriteError>>>();
+    const reserved = await api.rooms.reserve({ organizationId: ACME, id: "r9", name: "Roof" });
+    // the failure the procedure declared is in its caller's union, by its tag
+    assertType<
+      Equal<
+        typeof reserved,
+        Result<
+          { id: string; visible: number; all: number },
+          CallError<DeclaredFailure<"NameTaken">>
+        >
+      >
+    >();
+    const write = written.unwrap();
+    assertType<Equal<ReturnType<typeof write.status>, WriteStatus>>();
+    assertType<Equal<typeof write.at, Temporal.Instant>>();
+    /** Never run: what the compiler must refuse. */
+    const refusedByTheCompiler = () => [
+      // @ts-expect-error a wait is bounded by a duration, never a bare number
+      write.accepted({ within: 30 }),
+      // @ts-expect-error and it cannot be left unbounded
+      write.accepted(),
+      // @ts-expect-error a write is awaited: it hands back no handle to read from
+      api.rooms.add({ organizationId: ACME, id: "r0", name: "Hall" }).status,
+    ];
+    expect(refusedByTheCompiler).toBeFunction();
+    await client.close();
+  });
+});
+
+describe("a device's calls", () => {
+  test("a read answers from this device's copy and says how far it was answered", async () => {
+    const { client, api } = await device();
+    client.active.set({ organizationId: ACME });
+    const empty = (await api.rooms.list()).unwrap();
+    expect(empty.data).toEqual([]);
+    expect(["local", "settled"]).toContain(empty.answered);
+    await client.close();
+  });
+
+  test("a write gives back the write: data, rows, id, partition, time and status", async () => {
+    const { client, api } = await device();
+    client.active.set({ organizationId: ACME });
+    const write = (await api.rooms.add({ id: "r1", name: "Annex" })).unwrap();
+    expect(write.data).toEqual({ id: "r1" });
+    expect(write.changes).toEqual([
+      {
+        table: "rooms",
+        kind: "insert",
+        key: "r1",
+        row: { id: "r1", name: "Annex", bookedBy: "ada", bookedByName: "Ada" },
+      },
+    ]);
+    expect(write.partition).toEqual({ organizationId: ACME });
+    expect(write.at).toBeInstanceOf(Temporal.Instant);
+    // no server is known to this device, so nothing can be said for one
+    expect(write.status()).toEqual({ server: "not-reached", heldBy: [], refusedBy: [] });
+    expect((await client.writes.get(write.id)).unwrap()).toMatchObject({
+      id: write.id,
+      procedure: "rooms.add",
+    });
+    expect((await client.writes.unsent()).unwrap().map((each) => each.id)).toEqual([write.id]);
+    expect((await api.rooms.list()).unwrap().data).toHaveLength(1);
+    await client.close();
+  });
+
+  test("with no id and none active, a read, a write and its rehearsal say NoActivePartition", async () => {
+    const { client, api } = await device();
+    for (const answer of [
+      await api.rooms.list(),
+      await api.rooms.add({ id: "r1", name: "Annex" }),
+      await api.rooms.add.can({ id: "r1", name: "Annex" }),
+    ])
+      expect(answer.isErr() && answer.error).toMatchObject({
+        _tag: "NoActivePartition",
+        partition: "organization",
+      });
+    // another organization, named by its id and nothing else
+    (await api.rooms.add({ organizationId: GLOBEX, id: "g1", name: "Roof" })).unwrap();
+    client.active.set({ organizationId: GLOBEX });
+    expect((await api.rooms.list()).unwrap().data).toMatchObject([{ id: "g1" }]);
+    await client.close();
+  });
+
+  test("a refusal is a value with the app's tag and a sentence", async () => {
+    const { client, api } = await device();
+    client.active.set({ organizationId: ACME });
+    const bad = await api.rooms.add({ id: "r1", name: "   " });
+    expect(bad.isErr() && bad.error._tag).toBe("InputInvalid");
+    (await api.rooms.add({ id: "r1", name: "Annex" })).unwrap();
+    // a member may not delete: the rule's refusal, in the schema's words
+    const asked = await api.rooms.remove.can({ id: "r1" });
+    expect(asked.isErr() && asked.error).toMatchObject({ _tag: "NotAllowed" });
+    const removed = await api.rooms.remove({ id: "r1" });
+    expect(removed.isErr() && removed.error).toMatchObject({ _tag: "NotAllowed" });
+    expect(removed.isErr() && removed.error.message).toContain("delete on rooms is not allowed");
+    expect((await api.rooms.add.can({ id: "r2", name: "Loft" })).isOk()).toBe(true);
+    // nothing was written by asking
+    expect((await api.rooms.list()).unwrap().data).toHaveLength(1);
+    await client.close();
+  });
+
+  test("a server call with no connection fails at once with ServerUnreachable", async () => {
+    const { client, api } = await device();
+    const reserved = await api.rooms.reserve({ organizationId: ACME, id: "r9", name: "Roof" });
+    expect(reserved.isErr() && reserved.error).toMatchObject({
+      _tag: "ServerUnreachable",
+      path: "rooms.reserve",
+    });
+    await client.close();
+  });
+
+  test("a server call through a url that cannot be reached says the same", async () => {
+    const client = openClient(
+      {
+        schema,
+        procedures,
+        url: "http://127.0.0.1:9/sync",
+        auth: { token: () => "t" },
+        storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
+        log: () => undefined,
+      },
+      { vault: createPlaintextVault(), trust: { issuer: issuer.peerId } },
+    );
+    const reserved = await client.api.rooms.reserve({ organizationId: ACME, id: "r", name: "R" });
+    expect(reserved.isErr() && reserved.error._tag).toBe("ServerUnreachable");
+    await client.close();
+  });
+});
+
+describe("what a write's status can say", () => {
+  /** A device and a server joined by one link, the device told which device the server is. */
+  const joined = async (told = true) => {
+    const { a, b, control } = loopbackPair();
+    const server = await startServer();
+    (await server.mesh.transports.add(linkTransport("loopback:server", () => a))).unwrap();
+    const wiring = { transports: [linkTransport("loopback:device", () => b)] };
+    if (told) Object.assign(wiring, { server: serverKey.peerId });
+    const made = await device(wiring);
+    made.client.active.set({ organizationId: ACME });
+    const settle = async () => {
+      for (let round = 0; round < 12; round += 1) {
+        await control.flush();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    };
+    return { ...made, server, settle };
+  };
+
+  test("accepted is the server's own signed receipt, and the waits are bounded", async () => {
+    const { client, api, server, settle } = await joined();
+    const write = (await api.rooms.add({ id: "r1", name: "Annex" })).unwrap();
+    expect(write.status().server).toBe("not-reached");
+    const seen: WriteStatus["server"][] = [];
+    const off = write.subscribe((status) => seen.push(status.server));
+    const waiting = write.accepted({ within: { seconds: 5 } });
+    await settle();
+    expect((await waiting).isOk()).toBe(true);
+    expect(write.status()).toEqual({ server: "accepted", heldBy: [], refusedBy: [] });
+    expect(seen).toEqual(["accepted"]);
+    off();
+    expect((await write.heldBy(serverKey.peerId, SOON)).isOk()).toBe(true);
+    // no such device ever signs: the wait ends, and says not yet
+    const never = await write.heldBy(issuer.peerId, SOON);
+    expect(never.isErr() && never.error._tag).toBe("NotYet");
+    expect((await client.writes.unsent()).unwrap()).toEqual([]);
+    // the server stored the row it accepted
+    const held = server.mesh.on(`organization:${ACME}`).unwrap();
+    expect(await held.db.select().from(held.read(rooms))).toHaveLength(1);
+    await client.close();
+    await server.close();
+  });
+
+  test("a device that was not told which device is the server never reads accepted", async () => {
+    const { client, api, server, settle } = await joined(false);
+    const write = (await api.rooms.add({ id: "r1", name: "Annex" })).unwrap();
+    await settle();
+    const status = write.status();
+    await settle();
+    // the same signed receipt, and it is only a device holding the write
+    expect(write.status()).toEqual({
+      server: "not-reached",
+      heldBy: [{ device: serverKey.peerId }],
+      refusedBy: [],
+    });
+    expect(status.server).toBe("not-reached");
+    const answer = await write.accepted(SOON);
+    expect(answer.isErr() && answer.error._tag).toBe("NotYet");
+    await client.close();
+    await server.close();
+  });
+
+  test("offline, the wait for the server answers NotYet and the write stands", async () => {
+    const { client, api } = await device({ server: serverKey.peerId });
+    client.active.set({ organizationId: ACME });
+    const write = (await api.rooms.add({ id: "r1", name: "Annex" })).unwrap();
+    const answer = await write.accepted(SOON);
+    expect(answer.isErr() && answer.error).toMatchObject({ _tag: "NotYet" });
+    expect(write.status().server).toBe("not-reached");
+    expect(client.status.get().state).toBe("offline");
+    expect(client.auth.user).toMatchObject({ id: "ada", role: "member", name: "Ada" });
+    expect(client.devices.get()).toEqual([]);
+    await client.close();
+  });
+});
+
+describe("whose receipt means accepted", () => {
+  test("a server refuses to start with rooms that would sign under its own key", async () => {
+    const { createServer } = await import("../index.js");
+    const started = createServer({
+      schema,
+      identity: serverKey,
+      storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
+      trust: { issuer: issuer.peerId },
+      custody: { identity: serverKey, custody: {} },
+      log: () => undefined,
+    });
+    await expect(started).rejects.toThrow("give the rooms a key of their own");
+  });
+});

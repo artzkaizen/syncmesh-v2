@@ -26,6 +26,10 @@ export interface TxReceipt {
   readonly eventId: EventId;
   /** The durable operation record's id — allocated before commit, absent for local-only writes or a writer with no store. */
   readonly operationId?: string;
+  /** The changes the event carries, as this device captured them. Absent on a receipt a rehearsal settles with. */
+  readonly changes?: readonly Change[];
+  /** The event's own stamp, in epoch milliseconds: a receipt crosses a port, which carries no `Temporal.Instant`. */
+  readonly hlcMs?: number;
 }
 
 /**
@@ -241,7 +245,11 @@ export function createWriter(deps: WriterDeps): Write {
             { around: (body) => inTransaction(driver, body) },
           ),
         );
-        const receipt = { eventId: event.id };
+        const receipt = {
+          eventId: event.id,
+          changes: event.changes,
+          hlcMs: event.hlc[0].epochMilliseconds,
+        };
         if (operationId !== undefined) Object.assign(receipt, { operationId });
         return Result.ok(receipt);
       }),

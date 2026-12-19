@@ -3,7 +3,7 @@ import type { BunWebSocketHandlers, RelayHost } from "@syncmesh/relay";
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
 
 import { createLogger } from "@syncmesh/engine";
-import { omitUndefined } from "@syncmesh/result";
+import { omitUndefined, panic } from "@syncmesh/result";
 
 import type { Api, Router, ServerHandlers } from "./api.js";
 import type { CallerOptions, ProcedureCall } from "./call.js";
@@ -242,6 +242,12 @@ export async function createServer<
   ];
 
   const stops = (watchdogs ?? []).map((start) => start(client));
+  // a device reads a receipt signed by this server's key as "the server judged and stored this
+  // write"; a room signs for whatever arrived, so it may not sign under the same key
+  if (custody?.custody !== undefined && custody.identity?.peerId === client.$mesh.engine.peerId)
+    panic(
+      "custody.identity is this server's own key and custody.custody signs with it: a room's receipt means a write arrived, the server's means it was accepted, so give the rooms a key of their own",
+    );
   const { serving, inline, hold } = await openCustody(custody, options.log, client.$transports);
 
   // custody first, because an upgrade and a room's GET are the only requests that are not a

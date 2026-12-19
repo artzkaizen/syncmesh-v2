@@ -18,6 +18,11 @@
       "@syncmesh/source": "./src/internal.ts",
       "types": "./dist/internal.d.ts",
       "default": "./dist/internal.js"
+    },
+    "./device": {
+      "@syncmesh/source": "./src/device/index.ts",
+      "types": "./dist/device/index.d.ts",
+      "default": "./dist/device/index.js"
     }
   },
   "dependencies": {
@@ -38,6 +43,7 @@
     "@syncmesh/postgres": "workspace:*",
     "@syncmesh/relay": "workspace:*",
     "@syncmesh/sqlite-bun": "workspace:*",
+    "@syncmesh/transport": "workspace:*",
     "@syncmesh/wire": "workspace:*",
     "@types/bun": "catalog:",
     "drizzle-orm": "catalog:",

@@ -116,7 +116,8 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
           message: `${path} staged no change, so there is no event to report`,
         }),
       );
-    return Result.ok({ eventId: receipt.eventId, data: ran.value });
+    // the receipt whole beside the data: what the event carries is what a write hands back
+    return Result.ok({ ...receipt, sent, data: ran.value });
   };
 
   /** The partition key one call of a procedure is about. */

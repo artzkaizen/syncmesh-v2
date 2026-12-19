@@ -1,0 +1,35 @@
+/**
+ * A device's client as plan/api-redesign.md gives it: `client.api`, results that say what a call
+ * did, and the members of section 5.5. The `syncmesh` package exports its names from here.
+ *
+ * @module
+ */
+export type { Answered, DeviceApi, Read, ReadAnswer, Rehearsal } from "./api.js";
+export type {
+  ClientCore,
+  ClientDeps,
+  Ledger,
+  ReachedDevice,
+  Seat,
+  SeatFacts,
+  Watched,
+} from "./client.js";
+export type { RecordedWrite, Writes } from "./writes.js";
+export { assembleClient } from "./client.js";
+export type { Client, ClientOptions, FileRef, Files, InterimWiring } from "./create.js";
+export { createClient, openClient } from "./create.js";
+export type { CallError, Declared, DeclaredFailure, ReadError, WriteError } from "./errors.js";
+export {
+  InputInvalid,
+  NoActivePartition,
+  NotAllowed,
+  NotYet,
+  NothingWritten,
+  Refused,
+  ServerUnreachable,
+  SignedOut,
+  StoreFailed,
+} from "./errors.js";
+export type { ClientStatus } from "./status-reading.js";
+export type { DeviceId, WriteStatus } from "./status.js";
+export type { Change, Wait, Write } from "./write.js";
