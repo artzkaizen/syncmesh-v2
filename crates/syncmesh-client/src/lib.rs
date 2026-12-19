@@ -38,6 +38,7 @@ pub mod random;
 pub mod rejoin;
 pub mod relay;
 pub mod room;
+pub mod schema;
 pub mod snapshot;
 pub mod store;
 pub mod undo;

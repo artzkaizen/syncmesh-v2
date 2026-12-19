@@ -30,6 +30,7 @@ use syncmesh_core::doc::Id16;
 
 use crate::coverage::higher_floor;
 use crate::doc_log::{DocAddress, DocEntryState, DocHead, DocHeadMode, DocLogEntry, DocStore};
+use crate::schema::{EVENTS_DDL, STATE_DDL};
 use crate::store::{Coverage, Cursors, EventStore, RowWrite, StateStore, StoreError, StoredEvent};
 
 /// The one key `sm_meta` holds today.
@@ -76,25 +77,6 @@ pub fn open_in_memory() -> Result<(SqliteEventStore, SqliteStateStore), StoreErr
 }
 
 // --- the log ---------------------------------------------------------------------------------
-
-const EVENTS_DDL: &str = "
-CREATE TABLE IF NOT EXISTS sm_events (
-    id          TEXT PRIMARY KEY,
-    peer        TEXT NOT NULL,
-    seq         INTEGER NOT NULL,
-    hlc_ms      INTEGER,
-    hlc_logical INTEGER,
-    partition   TEXT,
-    core        BLOB,
-    sig         BLOB,
-    local       INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS sm_events_peer_seq ON sm_events (peer, seq);
-CREATE TABLE IF NOT EXISTS sm_log_meta (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-";
 
 /// The key `sm_log_meta` keeps the installed floor under (`EventStore::installed_below`), as a JSON
 /// list of `[peer, seq]` pairs — the TypeScript logs' `installed` value. No row is no floor.
@@ -412,19 +394,6 @@ impl EventStore for SqliteEventStore {
 }
 
 // --- the rows --------------------------------------------------------------------------------
-
-const STATE_DDL: &str = "
-CREATE TABLE IF NOT EXISTS sm_state (
-    tbl    TEXT NOT NULL,
-    key    TEXT NOT NULL,
-    record BLOB NOT NULL,
-    PRIMARY KEY (tbl, key)
-);
-CREATE TABLE IF NOT EXISTS sm_meta (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-";
 
 /// The folded rows in SQLite: one record blob per `(table, key)` in the record codec's shape, and
 /// the coverage they reflect as one JSON value in `sm_meta` —

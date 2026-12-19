@@ -2007,6 +2007,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "syncmesh-blocks"
+version = "0.0.0"
+dependencies = [
+ "syncmesh-loro",
+]
+
+[[package]]
 name = "syncmesh-client"
 version = "0.0.0"
 dependencies = [
@@ -2033,6 +2040,17 @@ dependencies = [
  "serde_json",
  "sha2",
  "x25519-dalek",
+]
+
+[[package]]
+name = "syncmesh-exact"
+version = "0.0.0"
+dependencies = [
+ "rusqlite",
+ "serde_json",
+ "syncmesh-blocks",
+ "syncmesh-client",
+ "syncmesh-loro",
 ]
 
 [[package]]
