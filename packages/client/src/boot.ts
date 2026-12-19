@@ -55,6 +55,7 @@ export interface BootOptions {
   readonly identity: Identity;
   readonly issuer?: PeerId;
   readonly authority?: PeerId;
+  readonly retired?: ValidatorOptions["retired"];
   readonly undoDepth?: number;
   /** How long after a replace its lineage counts as settled (gaps U21); the engine's default when absent. */
   readonly lineageSettleAfter?: Temporal.Duration;
@@ -188,6 +189,7 @@ function validatorSettings(options: BootOptions, docs: DocColumns | undefined): 
     maxDrift: options.clockDrift ?? DEFAULT_MAX_DRIFT,
   } satisfies ValidatorOptions;
   if (authority !== undefined) Object.assign(validatorOptions, { authority });
+  if (options.retired !== undefined) Object.assign(validatorOptions, { retired: options.retired });
   if (options.accounts === true) Object.assign(validatorOptions, { accounts: true });
   if (docs !== undefined) Object.assign(validatorOptions, { docs });
   return validatorOptions;

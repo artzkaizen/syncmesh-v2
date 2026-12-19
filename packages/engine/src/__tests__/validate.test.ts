@@ -1,3 +1,5 @@
+import type { Hlc, Logical, RowRecord } from "@syncmesh/kernel";
+
 import {
   parsePartitionKey,
   readRow,
@@ -14,7 +16,7 @@ import { can } from "../can.js";
 import { createEngine } from "../engine.js";
 import { createMemoryEventStore } from "../store.js";
 import { createValidator } from "../validate.js";
-import { CREATE, fakeClock, key, row, table } from "./fixtures.js";
+import { CREATE, column, fakeClock, key, row, table } from "./fixtures.js";
 
 const org = partition("org", { roles: ladder("admin", "member") });
 const schema = syncSchema({
@@ -197,6 +199,78 @@ describe("createValidator — the ladder", () => {
     grants.set(device.peerId, grantFor("admin"));
     expect(tag(update(theirs))).toBe("ok");
     grants.set(device.peerId, grantFor("member"));
+  });
+});
+
+describe("an insert over a held row is judged as the update it amounts to", () => {
+  const theirs = () => row({ id: "b1", title: "t", createdBy: "acct_b" });
+  const overwrite = (values: Parameters<typeof row>[0]) =>
+    validator.validate(
+      {
+        peerId: device.peerId,
+        partition: ACME,
+        changes: [{ kind: "insert", table: BOOKS, key: B1, row: row(values) }],
+      },
+      { row: theirs, partition: none },
+    );
+
+  test("a member's insert over someone else's row is refused by the update rule", () => {
+    // the owner column is left as stored, so `owner` reads acct_b and the member is not it
+    expect(tag(overwrite({ id: "b1", title: "x", createdBy: "acct_b" }))).toBe("PolicyDenied");
+    // with no stored row the same insert is an insert
+    expect(tag(insert({ id: "b1", title: "x", createdBy: "acct_a" }))).toBe("ok");
+  });
+
+  test("an insert repeating the stored cells changes nothing and stays allowed", () => {
+    expect(tag(overwrite({ id: "b1", title: "t", createdBy: "acct_b" }))).toBe("ok");
+  });
+  /**
+   * cos-odb.60: a relay pages its log by author, not causally, so a fresh device can fold the
+   * authority's later update (a number, a status) before the insert that made the row. The merge
+   * keeps the newer cells either way; judging the late insert by the cells it *loses* refused the
+   * row's own creation, and the device was left with a row of nothing but the authority's cells.
+   */
+  describe("judged by the merge: only cells the insert would win", () => {
+    // SAFETY: a logical counter of 0 is the first stamp of its instant
+    const at = (ms: number): Hlc => [Temporal.Instant.fromEpochMilliseconds(ms), 0 as Logical];
+    // the stored row is partial: only the owner's later patch to `title` has landed
+    const patched = new Map([
+      [column("title"), { value: "t2", stamp: { hlc: at(2_000), peer: other.peerId } }],
+    ]);
+    const held = (): RowRecord => ({
+      cells: patched,
+      writeStamp: { hlc: at(2_000), peer: other.peerId },
+    });
+    const lookup = {
+      row: () => row({ title: "t2" }),
+      records: () => new Map([[B1, held()]]),
+      partition: none,
+    };
+    const lateInsert = (ms: number) =>
+      validator.validate(
+        {
+          peerId: device.peerId,
+          partition: ACME,
+          hlc: at(ms),
+          changes: [
+            {
+              kind: "insert",
+              table: BOOKS,
+              key: B1,
+              row: row({ id: "b1", title: "t", createdBy: "acct_b" }),
+            },
+          ],
+        },
+        lookup,
+      );
+
+    test("an insert older than the stored cells it differs from overwrites nothing, and stays an insert", () => {
+      expect(tag(lateInsert(1_000))).toBe("ok");
+    });
+
+    test("the same insert stamped after them would replace them, and is refused by the update rule", () => {
+      expect(tag(lateInsert(3_000))).toBe("PolicyDenied");
+    });
   });
 });
 

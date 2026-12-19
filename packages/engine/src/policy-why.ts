@@ -83,3 +83,20 @@ export function createPolicyDenied(
     message: `${op} on ${table} denied by the ${rule.entry} rule (${rule.source}): ${failed}`,
   });
 }
+
+/** The refusal of `op` under `rules`, explained: asked only once the answer is no, so an admitted write pays for none. */
+export function createRuleDenied(
+  table: string,
+  key: string,
+  op: Operation,
+  rules: SourcedRules,
+  context: PolicyContext,
+): PolicyDenied {
+  const { rule, verdict } = explainRule(op, rules, context);
+  return createPolicyDenied(table, key, op, {
+    allowed: false,
+    rung: "policy",
+    rule,
+    because: verdict.because,
+  });
+}

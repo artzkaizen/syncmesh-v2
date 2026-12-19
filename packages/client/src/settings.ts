@@ -49,6 +49,7 @@ export function bootSettings<C extends ColumnsMap, D extends SqlDialect, PC exte
     ...omitUndefined({
       issuer: trust.issuer,
       authority: trust.authority,
+      retired: trust.retired,
       accounts: trust.accounts,
       driver: storage?.driver,
       stores: local?.stores,

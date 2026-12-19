@@ -255,6 +255,16 @@ describe("a doc change against the schema (RFC-0023 §10)", () => {
     expect(verdict([insert], {}, NONE)).toEqual({ tag: "DocColumnWrite", rung: undefined });
     expect(verdict([update])).toEqual({ tag: "DocColumnWrite", rung: undefined });
   });
+
+  test("a captured insert with the doc column null writes no value, so it is not a doc write", () => {
+    const insert: Change = {
+      kind: "insert",
+      table: NOTES,
+      key: N1,
+      row: row({ id: "n1", title: "t", content: null }),
+    };
+    expect(verdict([insert], {}, NONE)).not.toEqual({ tag: "DocColumnWrite", rung: undefined });
+  });
 });
 
 describe("a doc change against the policy (RFC-0023 §11)", () => {

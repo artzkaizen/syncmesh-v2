@@ -164,6 +164,7 @@ export type {
   ValidatorOptions,
   ValidatorSchema,
 } from "./validate.js";
+export type { RetiredAuthority } from "./rotation.js";
 export { createValidator, policyContext } from "./validate.js";
 export type { Author } from "./validate.js";
 export type { PolicySource } from "./can.js";

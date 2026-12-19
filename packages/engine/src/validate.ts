@@ -6,10 +6,12 @@ import type {
   PeerId,
   Row,
   RowKey,
+  Stamp,
   SyncEvent,
   TableName,
 } from "@syncmesh/kernel";
 import type { TableState } from "@syncmesh/kernel";
+import type { Temporal } from "@syncmesh/temporal";
 import type { Grant } from "@syncmesh/wire";
 
 import {
@@ -21,24 +23,25 @@ import {
   type PolicyGrant,
   type RoleSet,
 } from "@syncmesh/policy";
-import { Result } from "@syncmesh/result";
+import { Result, omitUndefined } from "@syncmesh/result";
 import { type Table } from "@syncmesh/schema";
-import { Temporal } from "@syncmesh/temporal";
 
 import { checkAuthor } from "./author.js";
 import { RESERVED_TABLE_NAMES } from "./authority.js";
+import { checkClock } from "./clock-check.js";
 import { checkCells, policyPatch } from "./doc-rules.js";
 import {
-  ClockAhead,
   LocalOnly,
   PartitionNotGranted,
   ReadOnlyPartition,
   WrongPartition,
   type ValidationError,
 } from "./errors.js";
-import { createPolicyDenied, explainRule, sourced, type SourcedRules } from "./policy-why.js";
+import { eventStamp, overwritten } from "./overwrite.js";
+import { createRuleDenied, sourced, type SourcedRules } from "./policy-why.js";
 import { checkReserved } from "./reserved.js";
 import { resolveEntry, retiredColumn } from "./retired.js";
+import { resolveAuthority, type RetiredAuthority } from "./rotation.js";
 import { syncedRules } from "./rules.js";
 
 /** What validation needs from a schema, structurally, so any concrete `Schema<P, R, C>` fits. */
@@ -102,6 +105,13 @@ export interface ValidatorOptions {
   readonly grantFor: ((peer: PeerId) => Grant | undefined) | null;
   /** The one peer whose events may write `global` tables; named like the issuer is, checked against the event's author. Absent, global tables are read-only everywhere. */
   readonly authority?: PeerId;
+  /**
+   * Authorities trusted before a key rotation. An event a retired authority wrote up to `through`
+   * is judged as the authority's, so the history it wrote stays valid on a device that replays it;
+   * a later one is refused. By sequence number, never by stamp: a stamp is the author's word, and
+   * a retired key that leaked could back-date whatever it liked.
+   */
+  readonly retired?: readonly RetiredAuthority[];
   /** Reads the wall clock for the grace rung. Absent, a partition's grace window is not applied at all — a validator with no clock never starts refusing what it used to admit. */
   readonly now?: () => Temporal.Instant;
   /**
@@ -146,14 +156,17 @@ export interface Validator {
 const RESERVED = new Set(["global", "user", "local"]);
 
 export function createValidator(options: ValidatorOptions): Validator {
-  const { schema, authority, now, maxDrift } = options;
+  const { schema, now, maxDrift } = options;
   const entries = new Map(schema.entries.map((e) => [String(e.table.name), e]));
   const reserved = new Map((schema.reserved ?? []).map((t) => [String(t.name), t]));
 
   const validate: Validator["validate"] = (event, before) => {
     const clock = checkClock(event, now, maxDrift);
     if (clock !== undefined) return Result.err(clock);
-    const verdict = checkAuthor(event, before, options);
+    const resolved = resolveAuthority(event, options.authority, options.retired);
+    if (resolved.isErr()) return resolved;
+    const authority = resolved.value;
+    const verdict = checkAuthor(event, before, { ...options, ...omitUndefined({ authority }) });
     if (verdict.isErr()) return verdict;
     const author = verdict.value;
     for (const [index, change] of event.changes.entries()) {
@@ -180,7 +193,7 @@ export function createValidator(options: ValidatorOptions): Validator {
       const synced = syncedRules(entry.table.name, event.partition, before.row);
       const rules =
         synced === undefined ? sourced(entry.allow, "manifest") : sourced(synced, "policy-doc");
-      const policy = checkPolicy(entry, rules, change, author, before.row, schema);
+      const policy = checkPolicy(entry, rules, change, author, before, schema, eventStamp(event));
       if (policy.isErr()) return policy;
     }
     return Result.ok(undefined);
@@ -188,37 +201,13 @@ export function createValidator(options: ValidatorOptions): Validator {
 
   return {
     validate,
-    ...(authority !== undefined && { authority }),
+    ...(options.authority !== undefined && { authority: options.authority }),
     retiredColumn: (table, column) => {
       const entry = entries.get(table);
       return entry !== undefined && retiredColumn(entry.table, column);
     },
     localTable: (table) => entries.get(table)?.partition === "local",
   };
-}
-
-/**
- * The first rung, and the only one that reads a clock: a stamp further ahead of `now()` than
- * `maxDrift` is `ClockAhead`. A probe carries no stamp and is not judged — it has not happened
- * yet — and a validator given no bound judges nothing, so the rung costs one comparison and
- * changes no verdict a caller did not ask for. Ahead only: a stamp from the past is history, and
- * history is exactly what a device that was offline for a month has to be able to fold.
- */
-function checkClock(
-  event: ProbeEvent,
-  now: (() => Temporal.Instant) | undefined,
-  maxDrift: Temporal.Duration | undefined,
-): ClockAhead | undefined {
-  if (event.hlc === undefined || now === undefined || maxDrift === undefined) return undefined;
-  const at = event.hlc[0];
-  const limit = now().add(maxDrift);
-  if (Temporal.Instant.compare(at, limit) <= 0) return undefined;
-  return new ClockAhead({
-    peer: event.peerId,
-    at: at.toString(),
-    limit: limit.toString(),
-    message: `stamped ${at.toString()}, past the ${limit.toString()} this device believes in`,
-  });
 }
 
 type Entry = ValidatorSchema["entries"][number];
@@ -302,20 +291,28 @@ function checkPolicy(
   rules: SourcedRules | undefined,
   change: Change,
   author: Author | undefined,
-  before: RowLookup,
+  before: StateLookup,
   schema: ValidatorSchema,
+  stamp: Stamp | undefined,
 ): Result<void, ValidationError> {
   if (author === undefined || rules === undefined) return Result.ok(undefined);
   const op: Operation =
     change.kind === "doc" ? (change.genesis === true ? "replace" : "update") : change.kind;
-  const row = before(change.table, change.key);
+  const row = before.row(change.table, change.key);
   const patch = policyPatch(change);
-  const context = policyContext(author, schema.rolesFor(entry.partition), row, patch);
-  if (evaluate(resolveAllow(rules.block, op), context)) return Result.ok(undefined);
-  // asked only now that the answer is no, so an admitted write pays for no explanation
-  const { rule, verdict } = explainRule(op, rules, context);
-  const answer = { allowed: false, rung: "policy", rule, because: verdict.because } as const;
-  return Result.err(createPolicyDenied(entry.table.name, change.key, op, answer));
+  const roles = schema.rolesFor(entry.partition);
+  const context = policyContext(author, roles, row, patch);
+  const deny = (asked: Operation, judged: PolicyContext) =>
+    Result.err(createRuleDenied(entry.table.name, change.key, asked, rules, judged));
+  if (!evaluate(resolveAllow(rules.block, op), context)) return deny(op, context);
+  const changed = overwritten(change, row, {
+    record: before.records?.(change.table)?.get(change.key),
+    stamp,
+  });
+  if (changed === undefined) return Result.ok(undefined);
+  const update = policyContext(author, roles, row, changed);
+  if (evaluate(resolveAllow(rules.block, "update"), update)) return Result.ok(undefined);
+  return deny("update", update);
 }
 
 /** Builds the evaluator's context with absent (not undefined) optionals. */

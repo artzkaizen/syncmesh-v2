@@ -1,4 +1,10 @@
-import type { EngineError, EventStore, Narrowed, StateStore } from "@syncmesh/engine";
+import type {
+  EngineError,
+  EventStore,
+  Narrowed,
+  RetiredAuthority,
+  StateStore,
+} from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 import type { ColumnsMap, PresenceMap, Schema } from "@syncmesh/schema";
 import type {
@@ -161,6 +167,12 @@ export interface Trust {
   readonly issuer?: PeerId;
   /** The peer whose events may write `global` tables — shipped in config like the issuer's. */
   readonly authority?: PeerId;
+  /**
+   * Authorities trusted before a key rotation, each through the sequence number of its last event
+   * then: that history stays the authority's on a device that replays it, and nothing it signs
+   * after is admitted.
+   */
+  readonly retired?: readonly RetiredAuthority[];
   /** The issuer's private half. Only the org's root of trust holds this; it unlocks `grants.issue`. */
   readonly issuerKey?: Identity;
   /**
