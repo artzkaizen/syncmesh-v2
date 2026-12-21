@@ -36,7 +36,12 @@ const WINDOWS = durationMs(EVERY) * 2;
 
 /** A room that signs its own custody: a configured key, a durable log, nothing trimmed. */
 const signingRoom = () =>
-  openRoom({ identity: ROOM_KEY, durable: true, custody: { every: EVERY } });
+  openRoom({
+    store: createMemoryEventStore(),
+    identity: ROOM_KEY,
+    durable: true,
+    custody: { every: EVERY },
+  });
 
 /** What an author kept, and of it what the room itself signed. */
 const keeping = () => {

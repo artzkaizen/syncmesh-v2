@@ -458,12 +458,14 @@ describe("backpressure", () => {
   });
 });
 
+// Replicating an event over fanout needs two separate logs. The corresponding
+// shared-log tests exercise two rooms over one database in one-copy-counterparts.
 describe("fanout (D09-B)", () => {
   test("an ingest on one instance reaches the other instance's clients; never doubled locally", async () => {
     const a = peer(40, "acct_a");
     const b = peer(80, "acct_b");
     const fanout = memoryFanout();
-    const one = await open({ fanout });
+    const one = await open({ fanout, store: createMemoryEventStore() });
     const two = await open({ fanout, store: createMemoryEventStore() });
     const sa = fakeSocket();
     const sb = fakeSocket();
@@ -494,7 +496,7 @@ describe("fanout (D09-B)", () => {
     const c = peer(120, "acct_c");
     const fanout = memoryFanout();
     const far = createMemoryEventStore();
-    const one = await open({ fanout });
+    const one = await open({ fanout, store: createMemoryEventStore() });
     const two = await open({ fanout, store: far });
 
     const sa = fakeSocket();
@@ -609,7 +611,7 @@ describe("fanout (D09-B)", () => {
     const a = peer(40, "acct_a");
     const b = peer(80, "acct_b");
     const fanout = memoryFanout();
-    const one = await open({ fanout });
+    const one = await open({ fanout, store: createMemoryEventStore() });
     const two = await open({ fanout, store: createMemoryEventStore() });
 
     const ca = one.connect(fakeSocket().socket);

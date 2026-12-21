@@ -302,7 +302,7 @@ export const openRoom = async (overrides: Partial<RelayRoomOptions> = {}) =>
   (
     await openRelayRoom({
       name: "main",
-      store: await roomLog(),
+      store: overrides.store ?? (await roomLog()),
       epoch: "epoch-1",
       keepaliveMs: 60_000,
       pageSize: 2,

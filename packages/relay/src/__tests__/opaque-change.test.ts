@@ -1,5 +1,6 @@
 import type { Change } from "@syncmesh/kernel";
 
+import { createMemoryEventStore } from "@syncmesh/engine";
 import { eventFrame } from "@syncmesh/transport";
 import { decodeAndVerify, signEvent } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
@@ -22,7 +23,8 @@ const opaque = (at: { readonly table: Change["table"]; readonly key: Change["key
 describe("an event a relay cannot read", () => {
   test("is stored and re-served, rather than refused at the door", async () => {
     const author = peer(40, "acct_a");
-    const room = await scriptedRoom({ pageSize: 100 });
+    // A standalone relay stores opaque changes. The server case is in one-copy-counterparts.
+    const room = await scriptedRoom({ pageSize: 100, store: createMemoryEventStore() });
     const writer = fakeSocket();
     const conn = room.connect(writer.socket);
     conn.receive(joinFrame([1], author.identity.peerId, new Map()));
