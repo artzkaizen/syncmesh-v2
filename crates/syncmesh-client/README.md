@@ -176,11 +176,14 @@ our cursors when it is ahead; the gap rule on arrival, with a fold announced by 
 custody receipts with an `incarnation`, signed refusals of what parked; presence slotted by
 `(topic, instance, author)`; and the join exchange with D46's floor.
 
-`Framing` says what the medium is: `Framing::STREAM` (TCP, a Wi-Fi Aware or AWDL data path: a
-four-byte length before each frame), `Framing::Messages` (a WebSocket), or
-`Framing::fragments(write_limit)` (a BLE characteristic: eight-byte headers, reassembled in any
-order, `syncmesh_core::fragment` against `conformance/fragment-vectors.json`). The machine is
-sans-IO; the host moves bytes:
+For TCP, Wi-Fi Aware or AWDL, `Framing::STREAM` prefixes each frame with a four-byte length.
+Use `Framing::Messages` for WebSockets. On BLE, choose `Framing::BleCentral { write_limit }`
+for the dialler and `Framing::BlePeripheral { write_limit }` for the other end. The limit
+includes the four-byte connection tag and eight-byte fragment header. The peripheral sends its
+hello after the first write supplies the tag. A central ignores notifications for other links.
+`Framing::fragments(write_limit)` remains available for a channel that already handles tags.
+
+The host moves bytes for the sans-IO machine.
 
 ```rust
 use syncmesh_client::{Framing, PeerAction, PeerLink, PeerOptions};

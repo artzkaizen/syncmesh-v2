@@ -80,6 +80,7 @@ impl End {
     }
 
     fn over(engine: Engine, n: u8, options: PeerOptions) -> End {
+        let peripheral = matches!(options.framing, Framing::BlePeripheral { .. });
         let (link, actions) = PeerLink::open(identity(n), options, NOW);
         let mut end = End {
             engine,
@@ -90,7 +91,9 @@ impl End {
             hello: Vec::new(),
         };
         end.take(actions);
-        end.hello = end.wire.first().cloned().expect("a hello first");
+        if !peripheral {
+            end.hello = end.wire.first().cloned().expect("a hello first");
+        }
         end
     }
 
@@ -189,6 +192,45 @@ fn a_stream_delivered_one_byte_at_a_time_still_converges() {
 #[test]
 fn two_devices_converge_over_a_message_medium() {
     converge(Framing::Messages, false);
+}
+
+#[test]
+fn tagged_ble_accounts_for_the_tag_and_filters_other_connections() {
+    let mut central = End::open(1, options(Framing::BleCentral { write_limit: 40 }));
+    let mut peripheral = End::open(2, options(Framing::BlePeripheral { write_limit: 40 }));
+    assert!(peripheral.wire.is_empty());
+    let tag = central.hello[..4].to_vec();
+    assert!(
+        central
+            .wire
+            .iter()
+            .all(|p| p.starts_with(&tag) && p.len() <= 40)
+    );
+    deliver(&mut central, &mut peripheral, false);
+    assert!(!peripheral.wire.is_empty());
+    for unit in &peripheral.wire {
+        assert!(unit.starts_with(&tag) && unit.len() <= 40);
+        let mut foreign = unit.clone();
+        foreign[0] ^= 1;
+        assert!(
+            central
+                .link
+                .on_bytes(&mut central.engine, &foreign, NOW)
+                .is_empty()
+        );
+    }
+    assert!(!central.link.is_established());
+    pump(&mut central, &mut peripheral, false);
+    assert!(central.link.is_established() && peripheral.link.is_established());
+    let entry = write(&mut peripheral.engine, "p1", "from the peripheral");
+    let actions = peripheral.link.on_local_write(&entry);
+    peripheral.take(actions);
+    peripheral.wire.reverse();
+    pump(&mut central, &mut peripheral, false);
+    assert_eq!(
+        body(&central.engine, "p1"),
+        Some(CellValue::text("from the peripheral"))
+    );
 }
 
 #[test]

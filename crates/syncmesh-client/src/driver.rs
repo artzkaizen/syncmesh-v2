@@ -496,7 +496,7 @@ where
 }
 
 /// A medium that keeps message boundaries; pair it with [`crate::peer::Framing::Messages`], or
-/// [`crate::peer::Framing::Fragments`] when each message is one BLE write.
+/// [`crate::peer::Framing::BleCentral`] or [`crate::peer::Framing::BlePeripheral`] for GATT packets.
 #[derive(Debug)]
 pub struct MessageMedium<T> {
     inner: T,

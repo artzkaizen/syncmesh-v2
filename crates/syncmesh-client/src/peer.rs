@@ -80,6 +80,9 @@ pub const UPDATE_NEEDED: &str =
 pub const OLDER_PEER: &str = "the peer speaks an older protocol than this build";
 pub const CLOSED: &str = "the link was closed";
 
+/// Big-endian connection tag before each BLE fragment (`ble/src/link.ts`).
+const LINK_TAG_BYTES: usize = 4;
+
 /// How the medium carries bytes, and so how a frame's boundaries survive it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -91,7 +94,11 @@ pub enum Framing {
     /// A medium that keeps message boundaries — a WebSocket, a datagram path that reassembles:
     /// one frame per message, as the TypeScript upgrader's `frames` takes it.
     Messages,
-    /// A BLE characteristic: every frame cut into fragments of at most `write_limit` bytes, each
+    /// A central writes with a fresh connection tag and ignores other centrals' notifications.
+    BleCentral { write_limit: usize },
+    /// A peripheral waits for the first write, then echoes the central's tag on notifications.
+    BlePeripheral { write_limit: usize },
+    /// An already demultiplexed channel: every frame cut into fragments of at most `write_limit` bytes, each
     /// with an eight-byte header (`fragment.ts`, `conformance/fragment-vectors.json`), and put back
     /// together in any order on arrival.
     Fragments {
@@ -107,7 +114,7 @@ impl Framing {
         max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
     };
 
-    /// A BLE link writing at most `write_limit` bytes at a time, with the TypeScript's caps.
+    /// An untagged link writing at most `write_limit` bytes at a time, with the TypeScript's caps.
     pub fn fragments(write_limit: usize) -> Framing {
         Framing::Fragments {
             write_limit,
@@ -1137,6 +1144,8 @@ pub struct PeerLink {
     name: String,
     framing: Framing,
     unframe: Unframe,
+    /// Chosen by the central once per link, learned by the peripheral on its first write.
+    ble_tag: Option<[u8; LINK_TAG_BYTES]>,
     /// The next fragment message id.
     message: u32,
     secure: Secure,
@@ -1165,8 +1174,8 @@ impl std::fmt::Debug for PeerLink {
 }
 
 impl PeerLink {
-    /// A link over a medium that just opened, and our hello — the first thing it sends, unprompted,
-    /// whichever end dialled. `now_ms` starts the liveness clock.
+    /// A link over a medium that just opened. The BLE peripheral sends its hello once it
+    /// learns the connection tag. Other media send it immediately. `now_ms` starts the clock.
     pub fn open(
         identity: Identity,
         options: PeerOptions,
@@ -1177,6 +1186,9 @@ impl PeerLink {
                 Unframe::Stream(FrameReader::new(max_frame_bytes))
             }
             Framing::Messages => Unframe::Messages,
+            Framing::BleCentral { .. } | Framing::BlePeripheral { .. } => Unframe::Fragments(
+                Reassembler::new(DEFAULT_MAX_MESSAGE_BYTES, DEFAULT_MAX_ASSEMBLIES),
+            ),
             Framing::Fragments {
                 max_message_bytes,
                 max_assemblies,
@@ -1187,6 +1199,11 @@ impl PeerLink {
             name: options.name,
             framing: options.framing,
             unframe,
+            ble_tag: matches!(options.framing, Framing::BleCentral { .. }).then(|| {
+                let mut tag = [0; LINK_TAG_BYTES];
+                crate::platform::fill(&mut tag);
+                tag
+            }),
             message: 0,
             secure: Secure::offer(identity),
             peer_key: options.peer_key,
@@ -1203,8 +1220,10 @@ impl PeerLink {
             ended: false,
         };
         let mut out = Vec::new();
-        let hello = link.secure.ours.frame.to_vec();
-        link.write(&hello, None, &mut out);
+        if !matches!(link.framing, Framing::BlePeripheral { .. }) {
+            let hello = link.secure.ours.frame.to_vec();
+            link.write(&hello, None, &mut out);
+        }
         (link, out)
     }
 
@@ -1240,6 +1259,23 @@ impl PeerLink {
         if self.is_closed() {
             return out;
         }
+        let raw = match self.framing {
+            Framing::BleCentral { .. } | Framing::BlePeripheral { .. } => {
+                let Some((&tag, packet)) = raw.split_first_chunk::<LINK_TAG_BYTES>() else {
+                    return vec![PeerAction::Dropped("missing BLE connection tag".into())];
+                };
+                if matches!(self.framing, Framing::BleCentral { .. }) {
+                    if self.ble_tag != Some(tag) {
+                        return out;
+                    }
+                } else if self.ble_tag.replace(tag).is_none() {
+                    let hello = self.secure.ours.frame.to_vec();
+                    self.write(&hello, None, &mut out);
+                }
+                packet
+            }
+            _ => raw,
+        };
         self.heard_ms = Some(now_ms);
         let frames = match &mut self.unframe {
             Unframe::Messages => vec![raw.to_vec()],
@@ -1411,6 +1447,22 @@ impl PeerLink {
             Framing::Stream { max_frame_bytes } => frame_with_length(frame, max_frame_bytes)
                 .map(|framed| vec![framed])
                 .map_err(|e| e.to_string()),
+            Framing::BleCentral { write_limit } | Framing::BlePeripheral { write_limit } => {
+                let Some(tag) = self.ble_tag else { return };
+                self.message = self.message.wrapping_add(1);
+                fragment(
+                    frame,
+                    write_limit.saturating_sub(LINK_TAG_BYTES),
+                    self.message,
+                )
+                .map(|parts| {
+                    parts
+                        .into_iter()
+                        .map(|part| [tag.as_slice(), &part].concat())
+                        .collect()
+                })
+                .map_err(|e| e.to_string())
+            }
             Framing::Fragments { write_limit, .. } => {
                 self.message = self.message.wrapping_add(1);
                 fragment(frame, write_limit, self.message).map_err(|e| e.to_string())
