@@ -12,6 +12,7 @@ export type {
   HandlerFields,
   HttpLine,
   Lines,
+  NamesPartition,
   ProcedureHeads,
   ProcedureLines,
   ServerFields,
