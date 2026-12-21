@@ -96,6 +96,19 @@ const until = async (ok: () => boolean): Promise<void> => {
 };
 
 describe("the write ledger", () => {
+  test("a nearby receipt cannot compact the only copy of a write still owed to the authority", async () => {
+    const mesh = await soloMesh({ authority: issuer.peerId });
+    try {
+      await mesh.on("org:acme").unwrap().db.insert(notes).values({ id: "n1", body: "offline" });
+      mesh.engine.acknowledge(deviceB.peerId, mesh.engine.coverage().synced, T0);
+      const result = (await mesh.engine.compact({ now: T0.add({ seconds: 1 }) })).unwrap();
+      expect(result.removed).toBe(0);
+      expect((await mesh.engine.eventsSince(new Map())).unwrap()).toHaveLength(1);
+    } finally {
+      await mesh.stop();
+    }
+  });
+
   test("a write records an operation; a peer's acknowledgement becomes a durable receipt", async () => {
     const open = async (device: typeof deviceA) => {
       const mesh = (

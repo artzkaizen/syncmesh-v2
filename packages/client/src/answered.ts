@@ -1,4 +1,4 @@
-import type { Engine, StoreFailure, StoredEvent } from "@syncmesh/engine";
+import type { Engine, EngineOptions, StoreFailure, StoredEvent } from "@syncmesh/engine";
 import type { PeerId, SeqNum } from "@syncmesh/kernel";
 import type {
   AnswerStore,
@@ -189,3 +189,22 @@ export const openLedger = (driver: SqlDriver, beforeWrite: (() => Promise<void>)
     const answers = yield* Result.await(answerStore(driver, options));
     return Result.ok({ operations, answers });
   });
+
+/** Open the ledger on the journalled connection and protect pending writes during compaction. */
+export function deviceLedger(
+  driver: SqlDriver | undefined,
+  beforeWrite: (() => Promise<void>) | undefined,
+  settings: EngineOptions,
+) {
+  return Result.gen(async function* () {
+    if (driver === undefined) return Result.ok(undefined);
+    const ledger = yield* Result.await(openLedger(driver, beforeWrite));
+    const { keyHolder, peerId } = settings;
+    if (keyHolder !== undefined && keyHolder !== peerId)
+      Object.assign(settings, {
+        firstUnanswered: (through: SeqNum) =>
+          ledger.answers.firstUnanswered(peerId, keyHolder, through),
+      });
+    return Result.ok(ledger);
+  });
+}

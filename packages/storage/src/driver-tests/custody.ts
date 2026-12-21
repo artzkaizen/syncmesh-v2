@@ -7,9 +7,11 @@ import { createIdentity, issueAnswer, verifyAnswer } from "@syncmesh/wire";
 
 import type { OpenDriver } from "./index.js";
 
+import { answerStore } from "../answer-store.js";
 import { carriedAnswerStore } from "../carried-answers.js";
+import { sqlEventStore } from "../event-store.js";
 import { operationStore } from "../operation-store.js";
-import { A, B, seq } from "./fixtures.js";
+import { A, B, seq, event, at } from "./fixtures.js";
 
 const C = parsePeerId("c".repeat(64)).unwrap();
 
@@ -21,6 +23,49 @@ const C = parsePeerId("c".repeat(64)).unwrap();
  */
 export function custodyCases(openDriver: OpenDriver): readonly SuiteCase[] {
   return [
+    {
+      name: "custody: only the configured holder's final answer releases pending writes for compaction",
+      run: async () => {
+        const driver = await openDriver("custody-pending");
+        const log = (await sqlEventStore(driver)).unwrap();
+        const store = (await answerStore(driver)).unwrap();
+        const holder = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 50 + i)).unwrap();
+        const pending = async (through: number) =>
+          (await store.firstUnanswered(A, holder.peerId, seq(through))).unwrap();
+        const answer = async (
+          start: number,
+          end: number,
+          verdict: "accepted" | "waiting" | "refused",
+          ms: number,
+        ) => {
+          const wire = issueAnswer(holder, {
+            author: A,
+            seq: seq(start),
+            through: seq(end),
+            verdict,
+            now: at(ms),
+          });
+          (await store.keep(verifyAnswer(wire).unwrap())).unwrap();
+        };
+        (
+          await log.appendBatch([
+            { event: event(A, 1, 1, { local: true }) },
+            { event: event(B, 1, 2) },
+            ...[2, 3, 4, 5].map((n) => ({ event: event(A, n, n + 1) })),
+          ])
+        ).unwrap();
+        equal(await pending(5), seq(2), "the first retained synced write");
+        await answer(2, 3, "accepted", 10);
+        await answer(4, 4, "waiting", 11);
+        await answer(5, 5, "accepted", 12);
+        equal(await pending(3), undefined, "the covered prefix");
+        equal(await pending(5), seq(4), "waiting pins later writes");
+        equal((await store.firstUnanswered(A, B, seq(5))).unwrap(), seq(2), "a different holder");
+        await answer(4, 4, "refused", 13);
+        equal(await pending(5), undefined, "the refusal settles the remaining write");
+        await driver.close?.();
+      },
+    },
     {
       name: "custody: a vouch replaces the holder's other lineage, and a proven lineage retires it unsigned",
       run: async () => {

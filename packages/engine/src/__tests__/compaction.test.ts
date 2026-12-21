@@ -209,6 +209,28 @@ describe("compaction — RFC-0015 §2", () => {
     ).toBe(2);
   });
 
+  test("a gap in the holder's answers pins the suffix, and an unreadable ledger pins the log", async () => {
+    let readable = false;
+    let pending = true;
+    const { engine, store } = setup(PEER_A, 100, {
+      stateStore: createMemoryStateStore(),
+      firstUnanswered: async () =>
+        readable
+          ? Result.ok(pending ? seq(2) : undefined)
+          : Result.err(new StoreFailure({ message: "ledger unavailable" })),
+    });
+    for (const id of ["one", "two", "three"]) (await write(engine, id, id)).unwrap();
+    engine.acknowledge(PEER_B, engine.coverage().synced, T0);
+    expect((await engine.compact({ now: T0 })).isErr()).toBe(true);
+    expect(await count(store)).toBe(3);
+    readable = true;
+    const first = (await engine.compact({ now: T0 })).unwrap();
+    expect(first.floor.synced.get(PEER_A)).toBe(seq(1));
+    expect(first.removed).toBe(1);
+    pending = false;
+    expect((await engine.compact({ now: T0 })).unwrap().removed).toBe(2);
+  });
+
   test("a silent peer pins the floor until forgetPeersAfter passes", async () => {
     const { engine, store } = setup(PEER_A, 100, { stateStore: createMemoryStateStore() });
     for (const k of ["n1", "n2", "n3", "n4", "n5"]) (await write(engine, k, k)).unwrap();

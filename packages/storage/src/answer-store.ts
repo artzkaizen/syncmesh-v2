@@ -34,6 +34,12 @@ export interface AnswerStore {
   readonly settledRuns: (
     author: PeerId,
   ) => Promise<Result<readonly (readonly [number, number])[], StoreFailure>>;
+  /** First synced write still in this device's log without a final answer from its holder. */
+  readonly firstUnanswered: (
+    author: PeerId,
+    signer: PeerId,
+    through: SeqNum,
+  ) => Promise<Result<SeqNum | undefined, StoreFailure>>;
   /** Whether any answer signed by `signer` is kept: that key holder answers writes. */
   readonly answers: (signer: PeerId) => Promise<Result<boolean, StoreFailure>>;
   /** Keeps a refused write as its author signed it, for the list of refused writes. */
@@ -139,6 +145,25 @@ export function answerStore(
           found.map(([from, through]) => [Number(from), Number(through)] as const),
         ),
       ),
+    firstUnanswered: (author, signer, through) =>
+      attempt("pending writes could not be read", async () => {
+        // A device keeps its own original writes unsigned until transmission. A signed
+        // blank replacing one is final, even after the app dismisses its refusal.
+        const events = await driver.all(
+          `SELECT seq FROM ${logTable("events", placement)}
+            WHERE peer = ${bind(1)} AND local = 0 AND seq <= ${bind(2)} AND sig IS NULL ORDER BY seq`,
+          [author, through],
+        );
+        const first = events[0]?.[0];
+        if (first === undefined) return undefined;
+        const runs = await driver.all(
+          `SELECT seq, through FROM ${answers}
+            WHERE peer = ${bind(1)} AND signer = ${bind(2)} AND through >= ${bind(3)}
+              AND seq <= ${bind(4)} AND verdict IN ('accepted', 'refused') ORDER BY seq`,
+          [author, signer, first, through],
+        );
+        return firstGap(events, runs);
+      }),
     answers: (signer) =>
       attempt("the answers could not be read", () =>
         driver.all(`SELECT 1 FROM ${answers} WHERE signer = ${bind(1)} LIMIT 1`, [signer]),
@@ -209,4 +234,17 @@ export function answerStore(
     if (carried.isErr()) throw carried.error;
     return { ...store, carried: carried.value };
   });
+}
+
+/** Walk the sorted event and answer rows together, ignoring holes left by earlier purges. */
+function firstGap(events: readonly SqlRow[], runs: readonly SqlRow[]) {
+  let i = 0;
+  for (const [seq] of events) {
+    while (i < runs.length && Number(runs[i]?.[1]) < Number(seq)) i++;
+    if (i === runs.length || Number(runs[i]?.[0]) > Number(seq)) {
+      // SAFETY: seq came from the event log's positive sequence column.
+      return Number(seq) as SeqNum;
+    }
+  }
+  return undefined;
 }

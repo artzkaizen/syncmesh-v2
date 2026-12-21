@@ -38,7 +38,7 @@ import { Result, panic } from "@syncmesh/result";
 import { syncedTables } from "@syncmesh/schema";
 import { sqlNoticeArchive, installRls, openStores } from "@syncmesh/storage";
 
-import { openLedger } from "./answered.js";
+import { deviceLedger } from "./answered.js";
 import { NoDefaultStore } from "./errors.js";
 import { deviceIncarnation } from "./identity.js";
 import { correctingAuthority, keyHolding, oneCopyEngine, storeSettings } from "./one-copy.js";
@@ -315,6 +315,8 @@ export function openMeshEngine(options: BootOptions): Promise<Result<Booted, Mes
       const notices = yield* Result.await(sqlNoticeArchive(owned.driver, options.identity));
       Object.assign(settings, { notices });
     }
+    const driver = owned?.driver ?? options.driver;
+    const ledger = yield* Result.await(deviceLedger(driver, owned?.beforeWrite, settings));
     const engine = yield* Result.await(openEngine(settings));
     // the authority answers what it refuses for good, so no device keeps a write it turned down:
     // with a correction, or where its database is its only store with a blank and the rows as
@@ -324,12 +326,9 @@ export function openMeshEngine(options: BootOptions): Promise<Result<Booted, Mes
     if (owned?.rowSync !== undefined) Object.assign(booted, { rowSync: owned.rowSync });
     // the stores' own connection over yours: on a device it journals a write across both files,
     // and a ledger on the bare driver would write its log rows past the journal (RFC-0022)
-    const driver = owned?.driver ?? options.driver;
     yield* Result.await(installPolicies(options, driver));
     if (driver !== undefined) {
-      Object.assign(booted, { driver });
-      // the ledger lives in the log's file: a receipt that lands in the background opens it (D39)
-      Object.assign(booted, yield* Result.await(openLedger(driver, owned?.beforeWrite)));
+      Object.assign(booted, { driver }, ledger);
       /*
        * Beside the device key, in the same table and for the same reason: both are true of this
        * database and neither may outlive it.

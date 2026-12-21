@@ -243,7 +243,7 @@ export function createEngine(options: EngineOptions): Engine {
   const authors = () => coverage.current().synced;
   const collected = { ...foldPath, getState, store, exclusive, docs: options.docs, authors, merge };
   const collect = () => collectTombstones(collected);
-  const compactDeps = { store, stateStore, acks: fleet.acks, ...docPath.compaction, collect };
+  const compactDeps = { options, acks: fleet.acks, ...docPath.compaction, collect };
   const compaction = refusing.compact(createCompaction(compactDeps, coverage, boot?.compacted));
   const snapshots = createSnapshotPath(options, {
     ...held,

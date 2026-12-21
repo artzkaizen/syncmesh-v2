@@ -6,6 +6,7 @@ import type {
   PeerId,
   TableName,
   SchemaVersion,
+  SeqNum,
   SyncEvent,
 } from "@syncmesh/kernel";
 import type { Result } from "@syncmesh/result";
@@ -19,7 +20,7 @@ import type { Log } from "./log.js";
 import type { NoticeArchive } from "./notices.js";
 import type { UnknownHandling } from "./quarantine.js";
 import type { DerivedRow, StateStore } from "./state-store.js";
-import type { EventStore, StoredEvent } from "./store.js";
+import type { EventStore, StoreFailure, StoredEvent } from "./store.js";
 import type { Validator } from "./validate.js";
 
 /**
@@ -41,6 +42,8 @@ export interface EngineOptions extends DocEngineOptions {
   readonly merge?: MergeSpec;
   /** How many of this engine's own writes stay revertable. Default 0. */
   readonly undoDepth?: number;
+  /** Earliest local write still needing its original bytes for delivery to the key holder. */
+  readonly firstUnanswered?: (through: SeqNum) => Promise<Result<SeqNum | undefined, StoreFailure>>;
   /**
    * The app schema this build declares (D31): stamped on every event it writes (key 9) and sent
    * on its cursors frame. A reading for the fleet, never a gate; absent, nothing is stamped.
