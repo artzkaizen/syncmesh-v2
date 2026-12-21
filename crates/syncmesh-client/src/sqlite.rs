@@ -29,7 +29,9 @@ use std::collections::BTreeMap;
 use syncmesh_core::doc::Id16;
 
 use crate::coverage::higher_floor;
-use crate::doc_log::{DocAddress, DocEntryState, DocHead, DocHeadMode, DocLogEntry, DocStore};
+use crate::doc_log::{
+    DocAddress, DocEntryState, DocHead, DocHeadMode, DocLogEntry, DocSnapshot, DocStore,
+};
 use crate::schema::{EVENTS_DDL, STATE_DDL};
 use crate::store::{Coverage, Cursors, EventStore, RowWrite, StateStore, StoreError, StoredEvent};
 
@@ -827,6 +829,14 @@ CREATE TABLE IF NOT EXISTS sm_doc_heads (
     materialised_at INTEGER,
     PRIMARY KEY (tbl, key, col)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sm_doc_snapshots (
+    tbl     TEXT NOT NULL,
+    key     TEXT NOT NULL,
+    col     TEXT NOT NULL,
+    lineage BLOB,
+    bytes   BLOB NOT NULL,
+    PRIMARY KEY (tbl, key, col)
+) WITHOUT ROWID;
 ";
 
 const ENTRY_COLUMNS: &str = "author, seq, idx, tbl, key, col, lineage, hlc_ms, hlc_logical, \
@@ -1102,6 +1112,71 @@ impl DocStore for SqliteDocStore {
         })
         .collect()
     }
+
+    fn keep_snapshot(
+        &mut self,
+        doc: &DocAddress,
+        snapshot: &DocSnapshot,
+    ) -> Result<(), StoreError> {
+        let lineage = snapshot.lineage.map(|l| l.to_vec());
+        self.conn
+            .execute(
+                "INSERT INTO sm_doc_heads (tbl, key, col, adapter, lineage, covers, version,
+                     tail_count, tail_bytes, mode, materialised_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, 'checkpoint', ?8)
+                 ON CONFLICT (tbl, key, col) DO UPDATE SET adapter = excluded.adapter,
+                     lineage = excluded.lineage, covers = excluded.covers,
+                     version = excluded.version, mode = excluded.mode,
+                     materialised_at = excluded.materialised_at",
+                params![
+                    doc.table,
+                    doc.key,
+                    doc.column,
+                    snapshot.adapter,
+                    lineage,
+                    floor_json(&snapshot.covers),
+                    snapshot.version,
+                    snapshot.at,
+                ],
+            )
+            .map_err(failed("doc head"))?;
+        self.conn
+            .execute(
+                "INSERT INTO sm_doc_snapshots (tbl, key, col, lineage, bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (tbl, key, col) DO UPDATE SET lineage = excluded.lineage,
+                     bytes = excluded.bytes",
+                params![doc.table, doc.key, doc.column, lineage, snapshot.bytes],
+            )
+            .map_err(failed("doc snapshot"))?;
+        Ok(())
+    }
+
+    fn snapshot(&self, doc: &DocAddress) -> Result<Option<DocSnapshot>, StoreError> {
+        let bytes: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT bytes FROM sm_doc_snapshots WHERE tbl = ?1 AND key = ?2 AND col = ?3",
+                params![doc.table, doc.key, doc.column],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(failed("doc snapshot"))?;
+        let Some(bytes) = bytes else {
+            return Ok(None);
+        };
+        let head = self.heads()?.into_iter().find(|h| &h.doc == doc);
+        Ok(head.and_then(|head| {
+            Some(DocSnapshot {
+                adapter: head.adapter,
+                lineage: head.lineage,
+                covers: head.covers,
+                version: head.version?,
+                bytes,
+                at: head.materialised_at.unwrap_or_default(),
+            })
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -1111,6 +1186,37 @@ mod tests {
 
     fn peer(n: u8) -> PeerId {
         PeerId::parse(&syncmesh_core::to_hex(&[n; 32])).unwrap()
+    }
+
+    #[test]
+    fn a_snapshot_kept_under_a_checkpoint_is_read_back_with_its_floor_and_replaced_by_the_next() {
+        let mut store = SqliteDocStore::open_in_memory().unwrap();
+        let doc = DocAddress {
+            table: "notes".into(),
+            key: "n1".into(),
+            column: "content".into(),
+        };
+        assert_eq!(store.snapshot(&doc).unwrap(), None);
+        let kept = DocSnapshot {
+            adapter: "loro@1".into(),
+            lineage: None,
+            covers: Cursors::from([(peer(7), SeqNum::parse(4).unwrap())]),
+            version: vec![1, 2],
+            bytes: vec![9, 9, 9],
+            at: 1_000,
+        };
+        store.keep_snapshot(&doc, &kept).unwrap();
+        assert_eq!(store.snapshot(&doc).unwrap(), Some(kept.clone()));
+        let [head] = store.heads().unwrap().try_into().unwrap();
+        assert_eq!(head.mode, DocHeadMode::Checkpoint);
+        assert_eq!(head.covers, kept.covers);
+        let next = DocSnapshot {
+            lineage: Some([3; 16]),
+            bytes: vec![8],
+            ..kept
+        };
+        store.keep_snapshot(&doc, &next).unwrap();
+        assert_eq!(store.snapshot(&doc).unwrap(), Some(next));
     }
 
     fn unsigned(p: u8, seq: u64) -> StoredEvent {

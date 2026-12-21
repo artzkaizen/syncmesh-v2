@@ -2062,6 +2062,7 @@ dependencies = [
  "loro-internal",
  "proptest",
  "serde_json",
+ "sha2",
  "syncmesh-client",
  "syncmesh-core",
  "tokio",

@@ -17,11 +17,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use sha2::{Digest, Sha256};
 use syncmesh_core::apply::{apply_change, merge_record};
 use syncmesh_core::doc::{
     DocColumns, Id16, LineageCellRefused, derive_lineage, lineage_of, parse_lineage_cells,
     read_lineage_cell, settle_walk, with_doc_columns,
 };
+use syncmesh_core::doc_checkpoint::decode_doc_checkpoint;
 use syncmesh_core::envelope::sign_event;
 use syncmesh_core::event::{
     Blank, Change, PartitionKey, PeerId, RowKey, SchemaVersion, SeqNum, SyncEvent, TableName,
@@ -39,8 +41,8 @@ use crate::blank_rows::{
 };
 use crate::coverage::CoverageTracker;
 use crate::doc_log::{
-    DocAddress, DocAppend, DocHead, DocLogEntry, DocStore, MemoryDocStore, doc_appends,
-    lineage_moves, record_docs, relabel_docs,
+    DocAddress, DocAppend, DocHead, DocLogEntry, DocSnapshot, DocStore, MemoryDocStore,
+    doc_appends, lineage_moves, record_docs, relabel_docs,
 };
 use crate::doc_rules::{DerivedColumns, derived_refusal, doc_refusal, doc_verdict};
 use crate::interest::{Interest, interest_text, matches_interest, rows_in, window_rows};
@@ -1184,6 +1186,80 @@ impl Engine {
     /// Every document's head: its winning lineage and where its tail stands.
     pub fn doc_heads(&self) -> Result<Vec<DocHead>, StoreError> {
         self.doc_store.heads()
+    }
+
+    /// The snapshot kept of a document under a checkpoint, when it is of the lineage that wins:
+    /// what the document is opened from, with the tail above its floor.
+    pub fn doc_snapshot(&self, doc: &DocAddress) -> Result<Option<DocSnapshot>, StoreError> {
+        let winner = lineage_of(self.state.record(&doc.table, &doc.key), &doc.column);
+        Ok(self
+            .doc_store
+            .snapshot(doc)?
+            .filter(|kept| kept.lineage == winner))
+    }
+
+    /// Keeps the checkpoint of one document that came with its row as it stands
+    /// (plan/api-redesign.md, 15.1 part 7), as `producer` signed it: the signature must be
+    /// `producer`'s, the snapshot the bytes the checkpoint names, the column a document column of
+    /// the adapter it names where this device knows the column, and the lineage the one that
+    /// wins on the row as held here. The version is checked when the document is opened with
+    /// its adapter. A snapshot already held that covers as much is left as it is.
+    ///
+    /// The caller answers for `producer`: rows as they stand take only the key holder's.
+    pub fn keep_doc_checkpoint(
+        &mut self,
+        producer: &PeerId,
+        wire: &[u8],
+        snapshot: &[u8],
+        now_ms: i64,
+    ) -> Result<DocAddress, String> {
+        let checkpoint = decode_doc_checkpoint(wire, producer)
+            .map_err(|e| format!("not a checkpoint its producer signed: {e:?}"))?;
+        let hash: [u8; 32] = Sha256::digest(snapshot).into();
+        if checkpoint.snapshot.size != snapshot.len() as u64 || checkpoint.snapshot.hash != hash {
+            return Err("the snapshot bytes are not the ones the checkpoint names".to_owned());
+        }
+        let doc = DocAddress {
+            table: checkpoint.table.clone(),
+            key: checkpoint.key.clone(),
+            column: checkpoint.column.clone(),
+        };
+        let declared = self.docs.get(&doc.table).and_then(|t| t.get(&doc.column));
+        if declared.is_some_and(|adapter| adapter != &checkpoint.adapter) {
+            return Err(format!("merged by {}", checkpoint.adapter));
+        }
+        let winner = lineage_of(self.state.record(&doc.table, &doc.key), &doc.column);
+        if winner != checkpoint.lineage {
+            return Err("the checkpoint is of a lineage that does not win here".to_owned());
+        }
+        let held = self
+            .doc_store
+            .snapshot(&doc)
+            .map_err(|e| e.message)?
+            .filter(|kept| kept.lineage == winner);
+        let past = held.is_some_and(|kept| {
+            checkpoint
+                .covers
+                .iter()
+                .all(|(author, seq)| kept.covers.get(author).is_some_and(|at| at >= seq))
+        });
+        if past {
+            return Ok(doc);
+        }
+        self.doc_store
+            .keep_snapshot(
+                &doc,
+                &DocSnapshot {
+                    adapter: checkpoint.adapter,
+                    lineage: checkpoint.lineage,
+                    covers: checkpoint.covers,
+                    version: checkpoint.version,
+                    bytes: snapshot.to_vec(),
+                    at: now_ms,
+                },
+            )
+            .map_err(|e| e.message)?;
+        Ok(doc)
     }
 
     /// The visible rows of `table` that belong to `partition`.

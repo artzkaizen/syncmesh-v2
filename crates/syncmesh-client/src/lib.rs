@@ -64,7 +64,7 @@ pub use blobs::{
 pub use coverage::CoverageTracker;
 pub use digest::{row_digest, table_digests};
 pub use doc_log::{
-    DocAddress, DocAppend, DocEntryState, DocHead, DocHeadMode, DocLogEntry, DocStore,
+    DocAddress, DocAppend, DocEntryState, DocHead, DocHeadMode, DocLogEntry, DocSnapshot, DocStore,
     MemoryDocStore, doc_digests,
 };
 pub use doc_set::{ActionId, DocColumn, DocError, DocMut, DocSet, DocStatus, Pacing, Target};

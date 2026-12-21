@@ -22,6 +22,7 @@ loro-internal = "=1.17.1"
 [dev-dependencies]
 syncmesh-core = { path = "../syncmesh-core" }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 proptest = { workspace = true }
 # tests/mesh.rs drives the assembled tokio device
 syncmesh-client = { path = "../syncmesh-client", features = ["tokio"] }

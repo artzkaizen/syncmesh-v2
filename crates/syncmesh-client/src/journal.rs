@@ -21,7 +21,7 @@ use syncmesh_core::event::{PeerId, SeqNum};
 use syncmesh_core::hlc::Hlc;
 use syncmesh_core::state::State;
 
-use crate::doc_log::{DocAddress, DocEntryState, DocHead, DocLogEntry, DocStore};
+use crate::doc_log::{DocAddress, DocEntryState, DocHead, DocLogEntry, DocSnapshot, DocStore};
 use crate::store::{Coverage, Cursors, EventStore, RowWrite, StateStore, StoreError, StoredEvent};
 
 /// One thing a store was asked to keep, in the order it was asked.
@@ -51,6 +51,11 @@ pub enum JournalOp {
         lineage: Option<Id16>,
         tail_count: u64,
         tail_bytes: u64,
+    },
+    /// A document's snapshot kept under a checkpoint ([`DocStore::keep_snapshot`]).
+    DocSnapshot {
+        doc: DocAddress,
+        snapshot: DocSnapshot,
     },
 }
 
@@ -250,6 +255,21 @@ impl<S: DocStore> DocStore for JournaledDocStore<S> {
     }
     fn uncovered_floor(&self) -> Result<BTreeMap<PeerId, u64>, StoreError> {
         self.inner.uncovered_floor()
+    }
+    fn keep_snapshot(
+        &mut self,
+        doc: &DocAddress,
+        snapshot: &DocSnapshot,
+    ) -> Result<(), StoreError> {
+        self.inner.keep_snapshot(doc, snapshot)?;
+        self.journal.push(JournalOp::DocSnapshot {
+            doc: doc.clone(),
+            snapshot: snapshot.clone(),
+        });
+        Ok(())
+    }
+    fn snapshot(&self, doc: &DocAddress) -> Result<Option<DocSnapshot>, StoreError> {
+        self.inner.snapshot(doc)
     }
 }
 

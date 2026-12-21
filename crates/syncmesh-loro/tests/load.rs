@@ -282,3 +282,151 @@ fn a_column_snapshot_opens_under_the_tail() {
         LoadError::UnknownDocument
     );
 }
+
+/// What a key holder signs for the document as `source` holds it: the checkpoint that comes
+/// with the row as it stands, and the snapshot it names.
+fn checkpoint_of(source: &Engine, adapters: &Adapters, holder: &Identity) -> (Vec<u8>, Vec<u8>) {
+    use sha2::{Digest, Sha256};
+    use syncmesh_client::core::doc_checkpoint::{DocCheckpoint, sign_doc_checkpoint};
+    let held = docs::load(source, adapters, &address(), None, 90)
+        .unwrap()
+        .into_doc::<LoroDoc>()
+        .unwrap();
+    let snapshot = LORO.snapshot(&held).unwrap();
+    let covers = source
+        .doc_log()
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.author, entry.seq))
+        .collect();
+    let checkpoint = DocCheckpoint {
+        table: "notes".into(),
+        key: "n1".into(),
+        column: "content".into(),
+        adapter: "loro@1".into(),
+        lineage: None,
+        covers,
+        version: LORO.version(&held),
+        snapshot: DocBlobRef {
+            hash: Sha256::digest(&snapshot).into(),
+            size: snapshot.len() as u64,
+        },
+        derived: Default::default(),
+        at: syncmesh_client::core::hlc::Hlc::new(1, 0),
+    };
+    (sign_doc_checkpoint(&checkpoint, holder), snapshot)
+}
+
+/// The row of the note as `source` holds it, installed on `device` as rows as they stand are.
+fn take_row(device: &mut Engine, source: &Engine) {
+    use syncmesh_client::core::snapshot_codec::SnapshotRow;
+    let record = source.state().record("notes", "n1").unwrap().clone();
+    device
+        .install_snapshot(syncmesh_client::Snapshot {
+            rows: vec![SnapshotRow::new("notes", "n1", record)],
+            coverage: Default::default(),
+            scope: None,
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_document_that_came_with_its_row_opens_as_on_a_device_that_replayed_it_and_takes_what_follows()
+{
+    let adapters = Adapters::new().with(LORO);
+    let holder = Identity::from_seed(&[90; 32]);
+    let mut a = engine(1, &adapters);
+    a.mutate("notes.create", vec![insert()], partition())
+        .unwrap();
+    let editing = LORO.create(11);
+    let mut since = empty();
+    flush_edit(&mut a, &editing, &mut since, None, |d| {
+        d.get_text("body").insert(0, "hello").unwrap()
+    });
+
+    // a device that was there from the start, and then wrote on its own out of reach
+    let mut away = engine(3, &adapters);
+    away.receive_batch(a.all_events().unwrap()).unwrap();
+    let theirs = docs::load(&away, &adapters, &address(), None, 31)
+        .unwrap()
+        .into_doc::<LoroDoc>()
+        .unwrap();
+    let mut their_since = LORO.version(&theirs);
+    flush_edit(&mut away, &theirs, &mut their_since, None, |d| {
+        d.get_text("body").insert(0, "mine: ").unwrap()
+    });
+
+    flush_edit(&mut a, &editing, &mut since, None, |d| {
+        d.get_text("body").insert(5, " world").unwrap()
+    });
+    let (wire, snapshot) = checkpoint_of(&a, &adapters, &holder);
+
+    // a new device: the row, then the document as the key holder signed it
+    let mut late = engine(2, &adapters);
+    take_row(&mut late, &a);
+    late.keep_doc_checkpoint(holder.peer_id(), &wire, &snapshot, 0)
+        .unwrap();
+    let opened = docs::load(&late, &adapters, &address(), None, 21).unwrap();
+    assert!(opened.is_current());
+    assert_eq!(text_of(opened), "hello world");
+
+    // the one that was away keeps its own edit on top of what it is handed
+    away.keep_doc_checkpoint(holder.peer_id(), &wire, &snapshot, 0)
+        .unwrap();
+    let merged = docs::load(&away, &adapters, &address(), None, 32).unwrap();
+    assert_eq!(text_of(merged), "mine: hello world");
+
+    // an edit after the checkpoint is an event on top of it, on every device
+    let before = a.all_events().unwrap().len();
+    flush_edit(&mut a, &editing, &mut since, None, |d| {
+        d.get_text("body").insert(11, "!").unwrap()
+    });
+    let after: Vec<_> = a.all_events().unwrap().into_iter().skip(before).collect();
+    let floor = syncmesh_client::Coverage {
+        synced: a.coverage().synced.clone(),
+        ..Default::default()
+    };
+    // the positions the rows stood for, adopted once the document is held: one below the edit
+    let mut stood = floor.clone();
+    let author = a.peer_id().clone();
+    stood.synced.insert(
+        author.clone(),
+        syncmesh_client::core::event::SeqNum::parse(3).unwrap(),
+    );
+    late.install_snapshot(syncmesh_client::Snapshot {
+        rows: Vec::new(),
+        coverage: stood,
+        scope: None,
+    })
+    .unwrap();
+    late.receive_batch(after).unwrap();
+    assert_eq!(
+        text_of(docs::load(&late, &adapters, &address(), None, 22).unwrap()),
+        text_of(docs::load(&a, &adapters, &address(), None, 13).unwrap()),
+    );
+
+    // a snapshot that does not open to the version its checkpoint names is refused at open
+    let mut fooled = engine(4, &adapters);
+    take_row(&mut fooled, &a);
+    let other = LORO.create(99);
+    other.get_text("body").insert(0, "something else").unwrap();
+    other.commit();
+    let swapped = LORO.snapshot(&other).unwrap();
+    let (forged, _) = {
+        use sha2::{Digest, Sha256};
+        use syncmesh_client::core::doc_checkpoint::{decode_doc_checkpoint, sign_doc_checkpoint};
+        let mut claim = decode_doc_checkpoint(&wire, holder.peer_id()).unwrap();
+        claim.snapshot = DocBlobRef {
+            hash: Sha256::digest(&swapped).into(),
+            size: swapped.len() as u64,
+        };
+        (sign_doc_checkpoint(&claim, &holder), ())
+    };
+    fooled
+        .keep_doc_checkpoint(holder.peer_id(), &forged, &swapped, 0)
+        .unwrap();
+    assert!(matches!(
+        docs::load(&fooled, &adapters, &address(), None, 41),
+        Err(LoadError::Snapshot(_))
+    ));
+}

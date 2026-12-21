@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use syncmesh_core::answer::{Answer, AnswerVerdict};
-use syncmesh_core::checkpoint::{CheckpointRow, verify_checkpoint};
+use syncmesh_core::checkpoint::{CheckpointRow, verify_standing};
 use syncmesh_core::envelope::decode_and_verify;
 use syncmesh_core::event::{PartitionKey, PeerId, SeqNum};
 use syncmesh_core::frames::{
@@ -39,7 +39,7 @@ use syncmesh_core::relay_frames::{
     decode_relay_frame, heard_frame, join_core, join_frame, speaks_handshake,
 };
 use syncmesh_core::sealing::EventKeys;
-use syncmesh_core::snapshot_codec::{SnapshotRow, decode_snapshot_rows};
+use syncmesh_core::snapshot_codec::{PageCheckpoint, SnapshotRow, decode_snapshot_page};
 
 use crate::answers::{Answers, WriteStatus};
 use crate::blobs::{BLOB_ANSWER_WAIT, PutRefusal, put_answer};
@@ -323,6 +323,8 @@ struct Live {
     answering: bool,
     /// The pages of a set of rows as they stand, gathered until its last one.
     standing: Vec<SnapshotRow>,
+    /// The checkpoints of those rows' documents, as the pages carried them.
+    standing_docs: Vec<PageCheckpoint>,
     /// A page of the set being gathered would not decode: the set is dropped whole.
     standing_broken: bool,
     /// The signed sets gathered since the last closing one: every room of this device's slice.
@@ -337,6 +339,8 @@ struct StandingSet {
     /// The room the statement signs for; empty for the rows in no partition.
     room: String,
     rows: Vec<SnapshotRow>,
+    /// The checkpoint of each document the rows came with: the statement names them too.
+    documents: Vec<PageCheckpoint>,
     coverage: Cursors,
 }
 
@@ -626,6 +630,7 @@ impl RelayLink {
             heard_floors: BTreeMap::new(),
             answering: false,
             standing: Vec::new(),
+            standing_docs: Vec::new(),
             standing_broken: false,
             sets: Vec::new(),
             sets_unsound: false,
@@ -1008,7 +1013,7 @@ impl RelayLink {
                 statement,
                 scope,
                 role,
-            } => self.on_rows(engine, &page, more, statement, scope, role, out),
+            } => self.on_rows(engine, &page, more, statement, scope, role, now_ms, out),
             // a device's own frame: a room never sends one
             RelayFrame::Heard { .. } => {}
             RelayFrame::Error {
@@ -1132,13 +1137,18 @@ impl RelayLink {
         statement: Option<Vec<u8>>,
         scope: Option<String>,
         role: Option<RowsRole>,
+        now_ms: i64,
         out: &mut Vec<Action>,
     ) {
         let Some(live) = self.live.as_mut() else {
             return;
         };
-        match decode_snapshot_rows(page) {
-            Ok(rows) if !live.standing_broken => live.standing.extend(rows),
+        match decode_snapshot_page(page) {
+            Ok(page) if !live.standing_broken => {
+                live.standing.extend(page.rows);
+                live.standing_docs
+                    .extend(page.docs.into_iter().flat_map(|docs| docs.checkpoints));
+            }
             Ok(_) => {}
             Err(e) => {
                 live.standing_broken = true;
@@ -1151,6 +1161,7 @@ impl RelayLink {
             return;
         }
         let rows = std::mem::take(&mut live.standing);
+        let documents = std::mem::take(&mut live.standing_docs);
         // a set with a page missing is not the rows the statement signed, and is not merged
         if std::mem::take(&mut live.standing_broken) {
             if statement.is_some() {
@@ -1179,11 +1190,11 @@ impl RelayLink {
             (None, Some(RowsRole::Gated)) => self.join_gated(engine, rows),
             (None, _) => self.join_blank_rows(engine, rows),
             (Some(statement), role) => {
-                self.gather(engine, rows, &statement, out);
+                self.gather(engine, rows, documents, &statement, out);
                 if role != Some(RowsRole::Closing) {
                     return;
                 }
-                self.close_standing(engine, scope, &own, out)
+                self.close_standing(engine, scope, &own, now_ms, out)
             }
         };
         match installed {
@@ -1278,6 +1289,7 @@ impl RelayLink {
         &mut self,
         engine: &Engine,
         rows: Vec<SnapshotRow>,
+        documents: Vec<PageCheckpoint>,
         statement: &[u8],
         out: &mut Vec<Action>,
     ) {
@@ -1294,7 +1306,15 @@ impl RelayLink {
                     record: encode_record(&row.record),
                 })
                 .collect();
-            let certificate = verify_checkpoint(statement, &signer, Some(&hashed))
+            // a document is the key holder's own word, as the statement over it is
+            if documents.iter().any(|carried| carried.producer != signer) {
+                return Err("a document came signed by somebody other than the key holder".into());
+            }
+            let envelopes: Vec<&[u8]> = documents
+                .iter()
+                .map(|carried| carried.checkpoint.as_slice())
+                .collect();
+            let certificate = verify_standing(statement, &signer, Some(&hashed), &envelopes)
                 .map_err(|e| format!("they do not match their statement: {e}"))?
                 .value;
             let room = certificate
@@ -1319,6 +1339,7 @@ impl RelayLink {
             Ok(StandingSet {
                 room,
                 rows: Vec::new(),
+                documents: Vec::new(),
                 coverage,
             })
         })();
@@ -1326,7 +1347,11 @@ impl RelayLink {
             return;
         };
         match checked {
-            Ok(set) => live.sets.push(StandingSet { rows, ..set }),
+            Ok(set) => live.sets.push(StandingSet {
+                rows,
+                documents,
+                ..set
+            }),
             Err(why) => {
                 live.sets_unsound = true;
                 out.push(Action::Dropped(format!(
@@ -1339,11 +1364,17 @@ impl RelayLink {
     /// Installs the sets gathered, with the positions they stand for together: per author the
     /// lowest any set names, and none unless there is a set for the rows in no partition and for
     /// every partition this device's access names. A position is claimed only for rows carried.
+    ///
+    /// With documents the rows go in first under this device's own positions, since a checkpoint
+    /// is checked against the lineage its row names; then every document is kept as the key
+    /// holder signed it; and the positions are adopted last, and only with every document held.
+    /// One refused abandons the session, as a set that failed its statement does.
     fn close_standing(
         &mut self,
         engine: &mut Engine,
         scope: Option<String>,
         own: &Option<BTreeSet<String>>,
+        now_ms: i64,
         out: &mut Vec<Action>,
     ) -> Result<FoldBatch, String> {
         let Some(live) = self.live.as_mut() else {
@@ -1396,14 +1427,56 @@ impl RelayLink {
             scope,
             ..Coverage::default()
         };
-        engine
+        let mut rows = Vec::new();
+        let mut documents = Vec::new();
+        for set in sets {
+            rows.extend(set.rows);
+            documents.extend(set.documents);
+        }
+        if documents.is_empty() {
+            return engine
+                .install_snapshot(Snapshot {
+                    rows,
+                    coverage,
+                    scope: None,
+                })
+                .map(|installed| installed.batch)
+                .map_err(|e| e.to_string());
+        }
+        let batch = engine
             .install_snapshot(Snapshot {
-                rows: sets.into_iter().flat_map(|set| set.rows).collect(),
-                coverage,
+                rows,
+                coverage: Coverage::default(),
                 scope: None,
             })
             .map(|installed| installed.batch)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        let refused = documents.iter().find_map(|carried| {
+            engine
+                .keep_doc_checkpoint(
+                    &carried.producer,
+                    &carried.checkpoint,
+                    &carried.snapshot,
+                    now_ms,
+                )
+                .err()
+        });
+        if let Some(why) = refused {
+            out.push(Action::Dropped(format!(
+                "a document that came with rows as they stand was refused ({why}): no position is adopted"
+            )));
+            self.reentitled = true;
+            self.hang_up(UNSOUND_ROWS, out);
+            return Ok(batch);
+        }
+        engine
+            .install_snapshot(Snapshot {
+                rows: Vec::new(),
+                coverage,
+                scope: None,
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(batch)
     }
 
     /// The room's log runs at least to `offset`, and everything sent below it has been folded.
@@ -2136,6 +2209,16 @@ mod tests {
     }
 
     fn statement(rows: &[SnapshotRow], partition: Option<&str>, coverage: &[(u8, u64)]) -> Vec<u8> {
+        standing_statement(rows, &[], partition, coverage)
+    }
+
+    /// The key holder's statement over rows and the signed checkpoints of their documents.
+    fn standing_statement(
+        rows: &[SnapshotRow],
+        documents: &[&[u8]],
+        partition: Option<&str>,
+        coverage: &[(u8, u64)],
+    ) -> Vec<u8> {
         let hashed: Vec<CheckpointRow> = rows
             .iter()
             .map(|row| CheckpointRow {
@@ -2148,7 +2231,7 @@ mod tests {
             &identity(90),
             &syncmesh_core::checkpoint::CheckpointRequest {
                 partition: partition.map(|p| syncmesh_core::event::PartitionKey::parse(p).unwrap()),
-                state_hash: syncmesh_core::checkpoint_hash(&hashed).to_vec(),
+                state_hash: syncmesh_core::standing_hash(&hashed, documents).to_vec(),
                 coverage: coverage
                     .iter()
                     .map(|(n, seq)| (identity(*n).peer_id().clone(), *seq))
@@ -2156,6 +2239,126 @@ mod tests {
                 now_ms: 0,
             },
         )
+    }
+
+    /// A checkpoint of the document `notes/a1/content` over `bytes`, signed by device `signer`.
+    fn document(bytes: &[u8], signer: u8) -> PageCheckpoint {
+        use sha2::{Digest, Sha256};
+        let checkpoint = syncmesh_core::doc_checkpoint::DocCheckpoint {
+            table: "notes".into(),
+            key: "a1".into(),
+            column: "content".into(),
+            adapter: "oplog@1".into(),
+            lineage: None,
+            covers: BTreeMap::from([(identity(50).peer_id().clone(), SeqNum::parse(4).unwrap())]),
+            version: vec![1],
+            snapshot: syncmesh_core::doc::DocBlobRef {
+                hash: Sha256::digest(bytes).into(),
+                size: bytes.len() as u64,
+            },
+            derived: Default::default(),
+            at: syncmesh_core::hlc::Hlc::new(1, 0),
+        };
+        PageCheckpoint {
+            producer: identity(signer).peer_id().clone(),
+            checkpoint: syncmesh_core::doc_checkpoint::sign_doc_checkpoint(
+                &checkpoint,
+                &identity(signer),
+            ),
+            snapshot: bytes.to_vec(),
+        }
+    }
+
+    /// A device handed one closing set of a row with its document: `sent` in the page, `signed`
+    /// under the statement. Answers what the link said, and the engine.
+    fn takes_document(
+        n: u8,
+        sent: &[PageCheckpoint],
+        signed: &[PageCheckpoint],
+    ) -> (Vec<Action>, Engine) {
+        use syncmesh_core::relay_frames::rows_frame;
+        use syncmesh_core::snapshot_codec::{PageDocs, encode_snapshot_page};
+        let rows = [note("a1", "one", 3, None)];
+        let envelopes: Vec<&[u8]> = signed.iter().map(|d| d.checkpoint.as_slice()).collect();
+        let statement = standing_statement(&rows, &envelopes, None, &[(50, 4)]);
+        let docs = PageDocs {
+            checkpoints: sent.to_vec(),
+            complete: true,
+        };
+        let page = encode_snapshot_page(&rows, (!sent.is_empty()).then_some(&docs));
+        let mut engine = believing(n);
+        let mut link = seated(&mut engine, n, "e");
+        let frame = rows_frame(
+            &page,
+            false,
+            Some(&statement),
+            None,
+            Some(RowsRole::Closing),
+        );
+        let out = link.on_bytes(&mut engine, &frame, 1);
+        (out, engine)
+    }
+
+    #[test]
+    fn a_document_that_comes_with_a_row_is_kept_as_signed_and_one_altered_swapped_or_forged_is_refused()
+     {
+        let doc = crate::DocAddress {
+            table: "notes".into(),
+            key: "a1".into(),
+            column: "content".into(),
+        };
+        let author = identity(50).peer_id().clone();
+        let held = b"the document as the server holds it";
+        let abandoned = |out: &[Action]| {
+            out.iter()
+                .any(|action| matches!(action, Action::Close { reason } if reason == UNSOUND_ROWS))
+        };
+
+        // as signed: the snapshot is kept under its floor, and the position adopted after it
+        let whole = document(held, 90);
+        let signed = std::slice::from_ref(&whole);
+        let (out, engine) = takes_document(1, signed, signed);
+        assert!(!abandoned(&out), "{out:?}");
+        let kept = engine
+            .doc_snapshot(&doc)
+            .unwrap()
+            .expect("the document is kept");
+        assert_eq!(kept.bytes, held);
+        assert_eq!(kept.covers.get(&author).map(|s| s.get()), Some(4));
+        assert_eq!(
+            engine.coverage().synced.get(&author).map(|s| s.get()),
+            Some(4)
+        );
+        assert_eq!(
+            body(&engine, "a1"),
+            Some(syncmesh_core::CellValue::text("one"))
+        );
+
+        // its bytes altered: not what the checkpoint names
+        let altered = PageCheckpoint {
+            snapshot: b"another document entirely, same length!".to_vec(),
+            ..whole.clone()
+        };
+        let (out, engine) = takes_document(2, &[altered], signed);
+        assert!(abandoned(&out), "{out:?}");
+        assert!(engine.doc_snapshot(&doc).unwrap().is_none());
+        assert!(engine.coverage().synced.is_empty());
+
+        // swapped for another the key holder signed, or left out: not what the statement names
+        for sent in [vec![document(b"an earlier document", 90)], vec![]] {
+            let (out, engine) = takes_document(3, &sent, signed);
+            assert!(abandoned(&out), "{out:?}");
+            assert!(engine.doc_snapshot(&doc).unwrap().is_none());
+            assert!(engine.coverage().synced.is_empty());
+        }
+
+        // signed by anybody else, whatever the statement names
+        let forger = document(held, 77);
+        let forged = std::slice::from_ref(&forger);
+        let (out, engine) = takes_document(4, forged, forged);
+        assert!(abandoned(&out), "{out:?}");
+        assert!(engine.doc_snapshot(&doc).unwrap().is_none());
+        assert!(engine.coverage().synced.is_empty());
     }
 
     fn body(engine: &Engine, key: &str) -> Option<syncmesh_core::CellValue> {

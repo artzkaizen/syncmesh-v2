@@ -634,10 +634,12 @@ impl Loaded {
 /// Opens `doc` from its column snapshot plus the tail the engine's doc log holds on the winning
 /// lineage — the read half of `mesh.docs().open(...)`.
 ///
-/// `column` is the column's snapshot bytes (`None` = NULL). With no column snapshot, entries the
-/// log calls `covered` are replayed too, since nothing else holds them; a genesis on the winning
-/// lineage opens the document from its snapshot either way. Orphaned and failed entries are never
-/// applied.
+/// `column` is the column's snapshot bytes (`None` = NULL). With none given, the snapshot the
+/// engine keeps under a checkpoint of the winning lineage is the base (what rows as they stand
+/// brought for the document), and it must open to the version its checkpoint named. With no
+/// snapshot at all, entries the log calls `covered` are replayed too, since nothing else holds
+/// them; a genesis on the winning lineage opens the document from its snapshot either way.
+/// Orphaned and failed entries are never applied.
 pub fn load(
     engine: &Engine,
     adapters: &Adapters,
@@ -658,6 +660,11 @@ pub fn load(
                 adapter: head.adapter.clone(),
             })?;
     let lineage = lineage_of(engine.state().record(&doc.table, &doc.key), &doc.column);
+    let kept = match column {
+        Some(_) => None,
+        None => engine.doc_snapshot(doc)?,
+    };
+    let column = column.or(kept.as_ref().map(|k| k.bytes.as_slice()));
 
     let wanted: Vec<DocPosition> = engine
         .doc_log()?
@@ -718,6 +725,19 @@ pub fn load(
             adapter.open(None, replica).map_err(LoadError::Snapshot)?
         }
     };
+
+    // a snapshot kept as its checkpoint signed it was never opened: it is held to the version
+    // the checkpoint named before anything lands on it
+    if let Some(kept) = &kept {
+        let version = adapter.version(&opened).map_err(LoadError::Snapshot)?;
+        if version != kept.version {
+            return Err(LoadError::Snapshot(UpdateRejected {
+                adapter: adapter.id().to_owned(),
+                message: "the snapshot kept does not open to the version its checkpoint names"
+                    .to_owned(),
+            }));
+        }
+    }
 
     let mut pending = false;
     let batch: Vec<&[u8]> = updates.iter().map(|(_, b)| *b).collect();
