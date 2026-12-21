@@ -8,12 +8,15 @@ import type { WindowClient } from "@syncmesh/window";
 import type { ActivePartitions, ActingUser } from "../acting.js";
 import type { LazyApiMesh } from "../deferred.js";
 import type { AuthorityLink, Router } from "../procedures.js";
-import type { DeviceApi } from "./api.js";
+import type { AccessDesk } from "./access.js";
+import type { Active, ActiveKeep, KeptActive } from "./active.js";
+import type { ActiveMode, DeviceApi } from "./api.js";
 import type { ClientStatus } from "./status-reading.js";
 import type { DeviceId } from "./status.js";
 import type { StatusLedger } from "./write.js";
 import type { Writes } from "./writes.js";
 
+import { createActive, memoryKeep } from "./active.js";
 import { deviceApi } from "./api.js";
 import { clientStatus } from "./status-reading.js";
 import { createWrites } from "./writes.js";
@@ -31,15 +34,22 @@ export interface ReachedDevice {
 }
 
 /** The members every client has, whichever thread holds this device's copy. */
-export interface ClientCore<R extends Router> {
+export interface ClientCore<R extends Router, M extends ActiveMode = "ambient"> {
   /** The app's procedures. */
-  readonly api: DeviceApi<R>;
-  /** Which partition of each kind this person is working in: what a call that names no id is about. */
-  readonly active: Watched<ActivePartitions> & { readonly set: (next: ActivePartitions) => void };
+  readonly api: DeviceApi<R, M>;
+  /**
+   * Which partition of each kind this tab's person is working in: what a call that names no id
+   * is about. Kept per tab across a reload, and started from what sign-in says is active.
+   */
+  readonly active: Active;
   readonly status: Watched<ClientStatus>;
   readonly auth: {
     /** Whoever is acting on this device; `undefined` while nobody is signed in. */
     readonly user: ActingUser | undefined;
+    /** Asks the server again who this device is: call it after a sign-in or a sign-out. */
+    readonly refresh: () => Promise<void>;
+    /** Stops acting as anybody on this device, and syncing, until the next `refresh`. */
+    readonly signOut: () => Promise<void>;
   };
   readonly writes: Writes;
   /** Which devices this one reaches right now, and over what. */
@@ -85,7 +95,23 @@ export interface ClientDeps<R extends Router, PC extends PresenceMap> {
   readonly server: () => DeviceId | undefined;
   /** Whether this client was given a server to sync with. */
   readonly expectsServer: boolean;
+  /** The device's keeper of access, on a client that enrols by itself. */
+  readonly access?: AccessDesk | undefined;
+  /** Where this tab's active partitions are kept; memory when absent. */
+  readonly keep?: ActiveKeep | undefined;
+  /** What a device with no tab kept before it restarted. */
+  readonly restored?: Promise<KeptActive | undefined> | undefined;
+  /** `active: "explicit"`: no call takes its partition from {@link ClientCore.active}. */
+  readonly explicit?: boolean | undefined;
+  /** Ends the session on a device whose session is still handed to it. */
+  readonly signOut?: (() => Promise<void>) | undefined;
 }
+
+/** What a call reads in place of the active partitions when every call must name its own. */
+const noActive = () => ({
+  get: (): ActivePartitions => ({}),
+  subscribe: () => (): void => undefined,
+});
 
 const NOBODY: readonly ReachedDevice[] = [];
 
@@ -104,9 +130,11 @@ const createListeners = () => {
 };
 
 /** The client's members over one seat (plan/api-redesign.md, 5.5). */
-export function assembleClient<R extends Router, PC extends PresenceMap>(
-  deps: ClientDeps<R, PC>,
-): ClientCore<R> {
+export function assembleClient<
+  R extends Router,
+  PC extends PresenceMap,
+  M extends ActiveMode = "ambient",
+>(deps: ClientDeps<R, PC>): ClientCore<R, M> {
   const { seat } = deps;
   const opened = createListeners();
   void seat.lazy.ready.then(opened.tell, opened.tell);
@@ -129,46 +157,55 @@ export function assembleClient<R extends Router, PC extends PresenceMap>(
       };
     };
 
-  let chosen: ActivePartitions = {};
-  const switched = createListeners();
-  const active = {
-    get: () => chosen,
-    set: (next: ActivePartitions) => {
-      chosen = next;
-      switched.tell();
-    },
-    subscribe: switched.add,
-  };
+  const { access } = deps;
+  const active = createActive(deps.keep ?? memoryKeep(), access, deps.restored);
 
   const ledger = () => seat.facts()?.operations;
-  const source = { ledger, server: deps.server };
-  const api = deviceApi<R, PC>(seat.lazy, deps.procedures, {
+  const source = { ledger, server: () => deps.server() ?? access?.get().server };
+  const api = deviceApi<R, PC, M>(seat.lazy, deps.procedures, {
     ...source,
     link: deps.link,
     windows: deps.windows,
-    active,
+    active: deps.explicit === true ? noActive() : active,
   });
+
+  /** Whoever the device acts as; an empty account is how a device says nobody. */
+  const acting = () => {
+    const principal = seat.facts()?.auth.principal();
+    return principal === undefined || principal.account === "" ? undefined : principal;
+  };
 
   let reading = clientStatus(undefined, { signedIn: false, expectsServer: deps.expectsServer });
   const status: Watched<ClientStatus> = {
     get: () => {
       const facts = seat.facts();
       const next = clientStatus(facts?.status.get().health, {
-        signedIn: facts?.auth.principal() !== undefined,
+        signedIn: acting() !== undefined,
         expectsServer: deps.expectsServer,
         refused: seat.refused(),
+        access: access?.get(),
       });
       if (next.state !== reading.state || next.message !== reading.message) reading = next;
       return reading;
     },
-    subscribe: whenOpen((facts, listener) => {
-      const offStatus = facts.status.subscribe(listener);
-      const offSession = facts.auth.subscribe(listener);
+    subscribe: (listener) => {
+      const offAccess = access?.subscribe(listener);
+      const offOpen = whenOpen((facts, changed) => {
+        const offStatus = facts.status.subscribe(changed);
+        const offSession = facts.auth.subscribe(changed);
+        // a connection added after this began watching says so here, and nowhere else
+        const offLinks = facts.transports.onLinkEvent(changed);
+        return () => {
+          offStatus();
+          offSession();
+          offLinks();
+        };
+      })(listener);
       return () => {
-        offStatus();
-        offSession();
+        offAccess?.();
+        offOpen();
       };
-    }),
+    },
   };
 
   let reached = NOBODY;
@@ -203,10 +240,12 @@ export function assembleClient<R extends Router, PC extends PresenceMap>(
     status,
     auth: {
       get user() {
-        const principal = seat.facts()?.auth.principal();
-        if (principal === undefined || principal.account === "") return undefined;
+        const principal = acting();
+        if (principal === undefined) return undefined;
         return { ...principal.claims, id: principal.account, role: principal.role };
       },
+      refresh: () => access?.refresh() ?? Promise.resolve(),
+      signOut: () => access?.signOut() ?? deps.signOut?.() ?? Promise.resolve(),
     },
     writes,
     devices,

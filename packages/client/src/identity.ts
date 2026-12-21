@@ -88,6 +88,32 @@ const remembered = (driver: SqlDriver, key: string, message: string) =>
     catch: unavailable(message),
   });
 
+/**
+ * One durable value of this install that is no secret, kept beside its key: `undefined` when
+ * nothing was ever kept under `key`.
+ */
+export const readDeviceValue = (driver: SqlDriver, key: string) =>
+  Result.tryPromise({
+    try: async () => {
+      await driver.run(CREATE);
+      const value = (await driver.all(read(driver), [key]))[0]?.[0];
+      return value === undefined || value === null ? undefined : String(value);
+    },
+    catch: unavailable(`this install could not read what it keeps under ${key}`),
+  });
+
+/** Keeps one value of this install under `key`, over whatever was there. */
+export const keepDeviceValue = (driver: SqlDriver, key: string, value: string) =>
+  Result.tryPromise({
+    try: async () => {
+      await driver.run(CREATE);
+      const held = await driver.all(read(driver), [key]);
+      if (held.length === 0) await driver.run(write(driver), [key, value]);
+      else await driver.run(update(driver), [value, key]);
+    },
+    catch: unavailable(`this install could not keep ${key}`),
+  });
+
 export interface DeviceIdentityOptions {
   /**
    * Where the seed is sealed at rest (gaps U4). Default {@link platformVault}: WebCrypto in a

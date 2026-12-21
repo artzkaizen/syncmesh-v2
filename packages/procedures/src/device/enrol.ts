@@ -1,0 +1,153 @@
+import type { Mesh, Trust } from "@syncmesh/client";
+import type { PeerId } from "@syncmesh/kernel";
+import type { SqlDriver } from "@syncmesh/storage";
+
+import { keepDeviceValue, readDeviceValue } from "@syncmesh/client";
+import { parsePeerId } from "@syncmesh/kernel";
+import { Temporal, backoff, durationMs } from "@syncmesh/temporal";
+
+import type { AccessDesk, AccessReading, DeviceMemory } from "./access.js";
+import type { ActiveKeep, KeptActive } from "./active.js";
+import type { Carrier } from "./carrier.js";
+
+import { readServer } from "./access-answer.js";
+import { keepAccess } from "./access.js";
+import { memoryKeep, parseKept } from "./active.js";
+
+/** Runs something later; answers what cancels it. */
+export type Schedule = (run: () => void, after: Temporal.Duration) => () => void;
+
+export interface EnrollingDeps {
+  readonly carrier: Carrier;
+  /** This device's own database: where it records which key its server signs with. */
+  readonly driver?: SqlDriver | undefined;
+  readonly kinds: readonly string[];
+  readonly clock?: (() => Temporal.Instant) | undefined;
+  readonly schedule?: Schedule | undefined;
+}
+
+const SERVER = "server";
+const ACTIVE = "active";
+const RETRY = {
+  first: Temporal.Duration.from({ seconds: 1 }),
+  most: Temporal.Duration.from({ minutes: 1 }),
+};
+const UNASKED: AccessReading = { state: "unasked" };
+
+const timer: Schedule = (run, after) => {
+  const pending = setTimeout(run, durationMs(after));
+  return () => clearTimeout(pending);
+};
+
+/** What this install keeps beside its key, or a stand-in for a device with no database. */
+const createMemory = (driver: SqlDriver | undefined): DeviceMemory => {
+  const held = new Map<string, string>();
+  if (driver === undefined)
+    return {
+      read: (key) => Promise.resolve(held.get(key)),
+      keep: (key, value) => Promise.resolve(void held.set(key, value)),
+    };
+  return {
+    read: async (key) => (await readDeviceValue(driver, key)).unwrapOr(undefined),
+    keep: async (key, value) => void (await keepDeviceValue(driver, key, value)),
+  };
+};
+
+/**
+ * One device's enrolment, from before its copy opens: which key it believes, then the keeper of
+ * its access once there is a mesh to keep it on.
+ */
+export function enrolling(deps: EnrollingDeps) {
+  const { carrier } = deps;
+  const schedule = deps.schedule ?? timer;
+  const memory = createMemory(deps.driver);
+  const listeners = new Set<() => void>();
+  let keeper: ReturnType<typeof keepAccess> | undefined;
+  let stopped = false;
+  /** Ends a wait between two tries, when the client is closed in the middle of one. */
+  let release = (): void => undefined;
+  let resolveKept = (_desk: AccessDesk): void => undefined;
+  const kept = new Promise<AccessDesk>((resolve) => (resolveKept = resolve));
+
+  /**
+   * The key this device's server signs with: the one it recorded when it first reached that
+   * server, asked for until answered on a device that never has.
+   */
+  const learn = async (): Promise<PeerId> => {
+    const recorded = parsePeerId((await memory.read(SERVER)) ?? "").unwrapOr(undefined);
+    if (recorded !== undefined) return recorded;
+    for (let failures = 1; !stopped; failures += 1) {
+      const answered = await carrier.ask({});
+      const server = answered.isOk() ? readServer(answered.value) : undefined;
+      if (server !== undefined) {
+        await memory.keep(SERVER, server);
+        return server;
+      }
+      await new Promise<void>((resolve) => {
+        const cancel = schedule(resolve, backoff(RETRY, failures));
+        release = () => {
+          cancel();
+          resolve();
+        };
+      });
+    }
+    throw new Error("the client was closed before it reached its server");
+  };
+
+  let server: PeerId | undefined;
+  const inner = memoryKeep();
+  const desk: AccessDesk = {
+    get: () => keeper?.get() ?? (server === undefined ? UNASKED : { ...UNASKED, server }),
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    refresh: async () => (await kept).refresh(),
+    work: async (active) => (await kept).work(active),
+    signOut: async () => (await kept).signOut(),
+  };
+
+  return {
+    desk,
+    /** The trust this device's copy opens with: its server signs access and writes the corrections. */
+    believed: async (): Promise<{ readonly trust: Trust }> => {
+      server = await learn();
+      return { trust: { issuer: server, authority: server } };
+    },
+    /** Starts keeping this device's access, on the mesh its copy opened as. */
+    keep: (mesh: Pick<Mesh, "grants" | "auth" | "transports" | "engine">): void => {
+      if (server === undefined || stopped) return;
+      keeper = keepAccess({
+        mesh,
+        carrier,
+        server,
+        kinds: deps.kinds,
+        clock: deps.clock ?? (() => Temporal.Now.instant()),
+        schedule,
+        memory,
+      });
+      keeper.subscribe(() => {
+        for (const listener of listeners) listener();
+      });
+      for (const listener of listeners) listener();
+      resolveKept(keeper);
+    },
+    /** The active partitions of a device with no tab: kept beside its key, across restarts. */
+    kept: {
+      read: inner.read,
+      write: (next) => {
+        inner.write(next);
+        void memory.keep(ACTIVE, JSON.stringify(next ?? null));
+      },
+    } satisfies ActiveKeep,
+    restored: memory.read(ACTIVE).then(
+      (text): KeptActive | undefined => parseKept(text),
+      () => undefined,
+    ),
+    stop: (): void => {
+      stopped = true;
+      release();
+      keeper?.stop();
+    },
+  };
+}

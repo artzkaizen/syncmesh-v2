@@ -80,7 +80,13 @@ export { TransportAddFailed, runTransports } from "./transports.js";
 export { createGrantKeyRing, createTransportContext } from "./transport-context.js";
 
 export type { DeviceIdentityOptions } from "./identity.js";
-export { DeviceKeyUnavailable, deviceIdentity, deviceIncarnation } from "./identity.js";
+export {
+  DeviceKeyUnavailable,
+  deviceIdentity,
+  deviceIncarnation,
+  keepDeviceValue,
+  readDeviceValue,
+} from "./identity.js";
 // the vault seam is wire's, where the relay reaches it too (N26); a client app imports it from here
 export type {
   CryptoKeyHolder,

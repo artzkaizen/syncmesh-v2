@@ -12,7 +12,6 @@
     "server": "bun --conditions=@syncmesh/source src/server/index.ts"
   },
   "dependencies": {
-    "@syncmesh/better-auth": "workspace:*",
     "@syncmesh/postgres": "workspace:*",
     "better-auth": "^1.7.31",
     "drizzle-orm": "catalog:",

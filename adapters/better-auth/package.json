@@ -18,20 +18,26 @@
       "@syncmesh/source": "./src/client.ts",
       "types": "./dist/client.d.ts",
       "default": "./dist/client.js"
+    },
+    "./adapter": {
+      "@syncmesh/source": "./src/adapter-entry.ts",
+      "types": "./dist/adapter-entry.d.ts",
+      "default": "./dist/adapter-entry.js"
     }
   },
   "dependencies": {
     "@syncmesh/client": "workspace:*",
+    "@syncmesh/engine": "workspace:*",
     "@syncmesh/kernel": "workspace:*",
     "@syncmesh/procedures": "workspace:*",
     "@syncmesh/result": "workspace:*",
+    "@syncmesh/schema": "workspace:*",
     "@syncmesh/temporal": "workspace:*"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.7",
     "@syncmesh/config": "workspace:*",
     "@syncmesh/postgres": "workspace:*",
-    "@syncmesh/schema": "workspace:*",
     "@syncmesh/wire": "workspace:*",
     "@types/bun": "catalog:",
     "better-auth": "^1.3.0",

@@ -4,7 +4,13 @@
  *
  * @module
  */
-export type { Answered, DeviceApi, Read, ReadAnswer, Rehearsal } from "./api.js";
+export type { AccessDesk, AccessReading } from "./access.js";
+export type { Active, ActiveKeep, KeptActive } from "./active.js";
+export { memoryKeep, tabKeep } from "./active.js";
+export type { ActiveMode, Answered, DeviceApi, Read, ReadAnswer, Rehearsal } from "./api.js";
+export type { Carrier, HttpCarrierOptions } from "./carrier.js";
+export { httpCarrier } from "./carrier.js";
+export type { Schedule } from "./enrol.js";
 export type {
   ClientCore,
   ClientDeps,

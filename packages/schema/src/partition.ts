@@ -59,11 +59,38 @@ export interface PlacedPartition<
   };
 }
 
+/**
+ * One partition somebody belongs to, and the role they hold in it: what a server's `auth` option
+ * answers `memberships` with.
+ */
+export interface Membership<N extends string = string, R extends string = string> {
+  /** The partition's declared name: `"organization"`. */
+  readonly partition: N;
+  /** Which one: the organization's id. */
+  readonly id: string;
+  /** The role held there; `undefined` in a partition that declares no roles. */
+  readonly role: R | undefined;
+}
+
+/** `membership`'s arguments: the id, and a role exactly when the partition declares roles. */
+export type MembershipArgs<R extends string> = [R] extends [never]
+  ? [id: string]
+  : [id: string, role: R];
+
 /** What {@link partition} returns: the partition, and a way to name the column a table keeps its id in. */
 export interface DeclaredPartition<
   N extends string = string,
   R extends string = string,
 > extends Partition<N, R> {
+  /**
+   * Somebody's membership of one partition of this kind. A role the partition did not declare is
+   * a type error.
+   *
+   * @example
+   * memberships: async (user) =>
+   *   (await rows(user.id)).map((row) => organization.membership(row.organizationId, row.role)),
+   */
+  readonly membership: (...args: MembershipArgs<R>) => Membership<N, R>;
   /**
    * The same partition, for a table whose column for it has another name than `<partition>Id`.
    *
@@ -100,8 +127,11 @@ export function partition<const N extends string, const R extends string = never
     sealed: options.sealed ?? false,
     roles: options.roles ?? NO_ROLES,
   } as const;
+  const membership = (id: string, role?: R): Membership<N, R> => ({ partition: name, id, role });
   const declared: DeclaredPartition<N, R> = {
     ...kind,
+    // SAFETY: the conditional tuple is `[id]` or `[id, role]`, and this takes the wider of the two
+    membership: membership as DeclaredPartition<N, R>["membership"],
     column: (column) => ({ ...kind, placed: { partition: declared, column } }),
   };
   return declared;

@@ -82,6 +82,8 @@ export { authorityTables, servedTables, syncSchema, syncedTables } from "./manif
 export type { RoleSet } from "@syncmesh/policy";
 export type {
   DeclaredPartition,
+  Membership,
+  MembershipArgs,
   Partition,
   PlacedPartition,
   ReservedPartition,

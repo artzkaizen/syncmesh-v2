@@ -31,6 +31,11 @@ export type LogEventName =
   | "procedure.call"
   | "procedure.unserved"
   | "watch.failed"
+  // a server's sign-in, its key, and the access it signs for devices
+  | "auth.dev"
+  | "auth.key"
+  | "access.changed"
+  | "access.failed"
   // a node's own mesh
   | "mesh.event.written"
   | "mesh.event.folded"

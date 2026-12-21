@@ -22,6 +22,11 @@ export interface Caller {
   /** The instances the role holds in — `"org:acme"`. A call about any other is made with no role. */
   readonly partitions?: readonly string[];
   /**
+   * The role held in each partition, by its key: `{ "organization:acme": "admin" }`. Where a
+   * partition is named here, this is the caller's role in it, whatever {@link Caller.role} says.
+   */
+  readonly roles?: Readonly<Record<string, string>>;
+  /**
    * Which partition of each kind the session is working in: `{ organizationId: "acme" }`. A call
    * that passes no id for its partition is about the one named here.
    */
@@ -41,6 +46,8 @@ export const callerPrincipal = (
 ): Principal => {
   if (caller === undefined) return NOBODY;
   const known = { account: caller.account, claims: caller.claims ?? {} };
+  const named = scope === undefined ? undefined : caller.roles?.[scope];
+  if (named !== undefined) return { ...known, role: named };
   const holds =
     caller.role !== undefined && scope !== undefined && caller.partitions?.includes(scope) === true;
   return holds ? { ...known, role: caller.role } : known;

@@ -34,7 +34,7 @@ export async function startServer(port: number) {
     DATABASE_URL: url.toString(),
     BETTER_AUTH_URL: base,
     BETTER_AUTH_SECRET: "a".repeat(64),
-    SYNC_SIGNING_KEY: "1e".repeat(32),
+    // no key for syncmesh: outside production the server makes one and keeps it in this database
     SYNC_DATA_DIR: rooms,
     PORT: String(port),
   };

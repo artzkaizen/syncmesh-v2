@@ -9,6 +9,7 @@ import { servedTables } from "@syncmesh/schema";
 import type { ActivePartitions } from "../acting.js";
 import type { ApiMesh } from "../api.js";
 import type { LazyApiMesh } from "../deferred.js";
+import type { NamesPartition } from "../lines.js";
 import type {
   AuthorityDef,
   AuthorityLink,
@@ -56,7 +57,7 @@ export interface Read<T, E = never> extends PromiseLike<ResultType<ReadAnswer<T>
     readonly key: string;
     readonly live: () => Live<T>;
     readonly settled: () => Promise<void>;
-    /** Calls `listener` when the active partition changes, which changes what a call with no id means. */
+    /** Calls `listener` when the active partition changes, or who is acting: either changes what the call answers. */
     readonly onActive: (listener: () => void) => () => void;
     /** The same object for every call of one client: a call knows its client. */
     readonly client: object;
@@ -78,19 +79,40 @@ export interface Rehearsal<E = never> extends PromiseLike<ResultType<void, Write
 
 type ServerDef<I, T, E extends DeclaredErrors> = AuthorityDef<I, T, E, never>;
 
+/**
+ * Where a call that names no partition id gets one: `"ambient"` from `client.active`, or
+ * `"explicit"`, which takes none and makes the id required in every call's type.
+ */
+export type ActiveMode = "ambient" | "explicit";
+
+type Simplify<T> = { readonly [K in keyof T]: T[K] } & {};
+
+/** A call's input with its partition's id required, for a procedure that is in a partition. */
+type Named<D, I> =
+  D extends NamesPartition<infer F>
+    ? [F] extends [never]
+      ? I
+      : string extends F
+        ? I
+        : Simplify<Exclude<I, void> & { readonly [K in F]: string }>
+    : I;
+
+/** What a caller passes to one procedure under one {@link ActiveMode}. */
+type Passed<D, I, M extends ActiveMode> = M extends "explicit" ? Named<D, I> : I;
+
 /** The app's procedures as a device calls them (plan/api-redesign.md, 5.7). */
-export type DeviceApi<R extends Router> = {
+export type DeviceApi<R extends Router, M extends ActiveMode = "ambient"> = {
   readonly [K in keyof R]: R[K] extends QueryDef<infer I, infer T, infer E extends DeclaredErrors>
-    ? (input: I) => Read<T, Declared<E>>
+    ? (input: Passed<R[K], I, M>) => Read<T, Declared<E>>
     : R[K] extends MutationDef<infer I, infer T, infer E extends DeclaredErrors>
-      ? ((input: I) => Promise<ResultType<Write<T>, WriteError<Declared<E>>>>) & {
+      ? ((input: Passed<R[K], I, M>) => Promise<ResultType<Write<T>, WriteError<Declared<E>>>>) & {
           /** The same write, asked and not made. */
-          readonly can: (input: I) => Rehearsal<Declared<E>>;
+          readonly can: (input: Passed<R[K], I, M>) => Rehearsal<Declared<E>>;
         }
       : R[K] extends ServerDef<infer I, infer T, infer E extends DeclaredErrors>
-        ? (input: I) => Promise<ResultType<T, CallError<Declared<E>>>>
+        ? (input: Passed<R[K], I, M>) => Promise<ResultType<T, CallError<Declared<E>>>>
         : R[K] extends Router
-          ? DeviceApi<R[K]>
+          ? DeviceApi<R[K], M>
           : never;
 };
 
@@ -125,17 +147,34 @@ const calledPartition = (def: ProcedureDef, sent: unknown): Readonly<Record<stri
  * The app's procedures over one device: a read is a descriptor, a write resolves to the write, a
  * `.server()` call to its answer.
  */
-export function deviceApi<R extends Router, PC extends PresenceMap = Record<string, never>>(
-  source: ApiMesh<PC> | LazyApiMesh<PC>,
-  router: R,
-  deps: ApiDeps,
-): DeviceApi<R> {
+export function deviceApi<
+  R extends Router,
+  PC extends PresenceMap = Record<string, never>,
+  M extends ActiveMode = "ambient",
+>(source: ApiMesh<PC> | LazyApiMesh<PC>, router: R, deps: ApiDeps): DeviceApi<R, M> {
   const { lazy, mesh, handle, context, reading, write } = bindMesh(source);
   const active = (): ActivePartitions => deps.active.get();
-  /** The key of one question: the procedure, what was passed, and the partition it will be about. */
+  /**
+   * The key of one question: the procedure, what was passed, the partition it will be about, and
+   * who is asking with which role, because the rules answer by both.
+   */
   const key = (path: string, def: ProcedureDef, input: unknown): string => {
     const chosen = def.partition === undefined ? null : active()[partitionField(def.partition)];
-    return JSON.stringify([path, input ?? null, chosen ?? null]);
+    const acting = lazy.current()?.auth.principal();
+    const who = acting === undefined ? null : [acting.account, acting.role ?? null];
+    return JSON.stringify([path, input ?? null, chosen ?? null, who]);
+  };
+  /** Calls `listener` when what a call with no id is about, or who is asking, changes. */
+  const onMoved = (listener: () => void): (() => void) => {
+    const offActive = deps.active.subscribe(listener);
+    const offActing = deferredSubscribe(
+      lazy,
+      (m) => m.auth.subscribe?.(listener) ?? (() => undefined),
+    );
+    return () => {
+      offActive();
+      offActing();
+    };
   };
   let settled = false;
   void lazy.ready
@@ -169,7 +208,7 @@ export function deviceApi<R extends Router, PC extends PresenceMap = Record<stri
         key: key(path, def, input),
         live: call["~mesh"].live,
         settled: call["~mesh"].settled,
-        onActive: deps.active.subscribe,
+        onActive: onMoved,
         client: deps.active,
       },
       /* oxlint-disable-next-line unicorn/no-thenable -- a read is awaited to run it, and nothing runs when it is built */
@@ -199,10 +238,10 @@ export function deviceApi<R extends Router, PC extends PresenceMap = Record<stri
         key: key(path, def, input),
         subscribe: (listener) => {
           const offAccess = deferredSubscribe(lazy, (m) => m.grants.onRegistered(() => listener()));
-          const offActive = deps.active.subscribe(listener);
+          const offMoved = onMoved(listener);
           return () => {
             offAccess();
-            offActive();
+            offMoved();
           };
         },
       },
@@ -266,7 +305,7 @@ export function deviceApi<R extends Router, PC extends PresenceMap = Record<stri
     return out;
   };
 
-  // SAFETY: `build` walks the router `DeviceApi<R>` maps, leaf for leaf
-  return build(router, "") as DeviceApi<R>;
+  // SAFETY: `build` walks the router `DeviceApi<R, M>` maps, leaf for leaf
+  return build(router, "") as DeviceApi<R, M>;
 }
 /* oxlint-enable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns */

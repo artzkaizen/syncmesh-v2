@@ -1,26 +1,20 @@
 import { sqlite } from "syncmesh/advanced";
 import {
   createTabPhases,
-  enrolDevice,
-  fetchSyncConfig,
   openClient,
-  relayTransport,
   schemaName,
   serveMesh,
   syncedTables,
   wasmSqliteDriver,
-  webSocketDial,
   type WirePort,
 } from "syncmesh/internal";
 
 import { schema } from "../sync.js";
 
-const SYNC = `${self.location.origin.replace(/^http/, "ws")}/sync`;
-
 /**
  * This device: a SQLite database in the origin's private file system, a key minted into it and
- * sealed by the browser, and a mesh over both. It believes grants signed by the server it was
- * loaded from, and is let into an organization by enrolling as the signed-in member.
+ * sealed by the browser, and a client over both. The client asks the server it was loaded from
+ * who is signed in, enrols, connects and renews by itself; every tab reads it over a port.
  */
 export async function openHost(): Promise<(port: WirePort) => void> {
   const driver = (
@@ -31,35 +25,12 @@ export async function openHost(): Promise<(port: WirePort) => void> {
       whenHeld: "wait",
     })
   ).unwrap();
-  // which key's grants to believe comes from the server, not from this bundle
-  const trust = (await fetchSyncConfig()).unwrap();
   const phases = createTabPhases();
   const device = openClient(
-    { schema, storage: sqlite({ driver }) },
-    { trust: { issuer: trust.issuer }, knocks: [phases.knock], server: trust.issuer },
+    { schema, url: "/sync", storage: sqlite({ driver }) },
+    { knocks: [phases.knock] },
   );
   const mesh = await device["~mesh"].opened;
-  const enrolling = { $mesh: mesh, $grants: mesh.grants, $auth: mesh.auth };
-
-  /** The organizations this device already dials: one room each, dialled once. */
-  const dialled = new Set<string>();
-  /**
-   * Enrols for whoever is signed in and the organization they are working in, then dials that
-   * organization's room. Nobody signed in is not a failure: the device simply stays local.
-   */
-  const enrol = async (): Promise<void> => {
-    const enrolled = await enrolDevice(enrolling);
-    if (enrolled.isErr() || dialled.has(enrolled.value.room)) return;
-    const { room } = enrolled.value;
-    dialled.add(room);
-    await mesh.transports.add(
-      relayTransport({ dial: webSocketDial(`${SYNC}/${room}`), name: `organization:${room}` }),
-    );
-  };
-  // a tab says when the session or the organization changes; a reload finds out by asking
-  new BroadcastChannel("notes-session").addEventListener("message", () => void enrol());
-  await enrol();
-
-  const host = serveMesh(mesh, { phases });
+  const host = serveMesh(mesh, { phases, access: device["~mesh"].access });
   return (port) => void host.accept(port);
 }

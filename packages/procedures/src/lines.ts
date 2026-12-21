@@ -26,6 +26,15 @@ type Accepted<S> = S extends StandardSchemaV1<infer I, unknown> ? I : never;
 /** `organizationId` for the partition `organization`. */
 type IdField<P> = P extends Partition<infer N, string> ? `${N}Id` : never;
 
+/**
+ * Carries, in a procedure's type only, which field of its input names its partition: what lets a
+ * client made with `active: "explicit"` require it.
+ */
+export interface NamesPartition<F extends string> {
+  /** Adapter surface. Never set. */
+  readonly "~partitionField"?: F;
+}
+
 /** What a caller passes: the input, and the partition's id only to reach one that is not active. */
 export type CallInput<P, A> = [P] extends [undefined]
   ? [A] extends [Unset]
@@ -105,14 +114,14 @@ type WriteFields<U, P, I, E extends DeclaredErrors, Db> = HandlerFields<
 type HandlerEnding<V, U, P, A, I, O, E extends DeclaredErrors, Db> = V extends "query"
   ? <T>(
       body: (fields: ReadFields<U, P, I, E, Db>) => Runnable<T>,
-    ) => QueryDef<CallInput<P, A>, T, E>
+    ) => QueryDef<CallInput<P, A>, T, E> & NamesPartition<IdField<P>>
   : [O] extends [Unset]
     ? <T>(
         body: (fields: WriteFields<U, P, I, E, Db>) => Promise<T> | T,
-      ) => MutationDef<CallInput<P, A>, T, E>
+      ) => MutationDef<CallInput<P, A>, T, E> & NamesPartition<IdField<P>>
     : (
         body: (fields: WriteFields<U, P, I, E, Db>) => Promise<O> | O,
-      ) => MutationDef<CallInput<P, A>, O, E>;
+      ) => MutationDef<CallInput<P, A>, O, E> & NamesPartition<IdField<P>>;
 
 /**
  * The lines of a procedure, after `query` or `mutation`. Every line is optional; the chain ends
@@ -174,7 +183,7 @@ interface ServerEnding<
     O,
     E,
     ServerFields<BodyInput<P, I>, U, P, E, Db>
-  > & { readonly via: V };
+  > & { readonly via: V } & NamesPartition<IdField<P>>;
 }
 
 export type Lines<

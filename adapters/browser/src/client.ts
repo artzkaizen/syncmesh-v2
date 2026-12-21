@@ -3,6 +3,7 @@ import type { LiveSource } from "@syncmesh/drizzle";
 import type { FoldBatch, Principal, ValidatorSchema } from "@syncmesh/engine";
 import type { InvalidPartitionKey, PeerId } from "@syncmesh/kernel";
 import type { Api, AuthorityLink, Router } from "@syncmesh/procedures";
+import type { AccessDesk } from "@syncmesh/procedures/device";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { SqlRow, SqlValue } from "@syncmesh/storage";
 
@@ -15,6 +16,7 @@ import type { RemoteInspect } from "./inspect.js";
 import type { RemoteOperations } from "./ledger.js";
 import type { MeshLink } from "./link.js";
 
+import { remoteAccess } from "./access.js";
 import { createAsked } from "./asked.js";
 import { remoteDevice } from "./device.js";
 import { remoteInspect } from "./inspect.js";
@@ -108,6 +110,11 @@ export interface FollowerMesh extends Pick<
    * four other tabs are reading from it. A tab closing is a client leaving, never a shutdown.
    */
   readonly stop: () => Promise<void>;
+  /**
+   * The device's keeper of access, read and steered from this tab. Opened when first asked for,
+   * so a tab that never asks holds no feed for it.
+   */
+  readonly access: () => AccessDesk;
 }
 
 export interface ConnectOptions<R extends Router> {
@@ -169,6 +176,7 @@ export function followerMesh(
    * its first session.
    */
   let acting: Principal | undefined;
+  const session = (): Principal | undefined => acting;
   wire.listen("auth", (payload) => {
     // SAFETY: the host sends what its own `auth.principal()` returned, or null for nobody
     acting = (payload ?? undefined) as Principal | undefined;
@@ -192,7 +200,9 @@ export function followerMesh(
     Result.gen(function* () {
       const partition = instance === undefined ? undefined : yield* parsePartitionKey(instance);
       const acting = opts.as;
-      const key = JSON.stringify([instance ?? null, acting ?? null]);
+      // by who the device acts as too: the host's handle judges by its session as it stood when
+      // the handle was opened, so a session that changed is a handle opened afresh
+      const key = JSON.stringify([instance ?? null, acting ?? session() ?? null]);
       const held = handles.get(key);
       if (held !== undefined) return Result.ok(held);
       const number = (next += 1);
@@ -212,6 +222,7 @@ export function followerMesh(
 
   let alive = true;
   link.onLost(() => (alive = false));
+  let desk: AccessDesk | undefined;
 
   // the device's facts, asked once now and pushed on change once something watches
   const device = remoteDevice(wire);
@@ -259,6 +270,7 @@ export function followerMesh(
     ready: () => wire.ask({ kind: "call", path: "ready", args: [] }),
     settled: () => wire.ask({ kind: "call", path: "settled", args: [] }),
     running: () => alive,
+    access: () => (desk ??= remoteAccess(wire)),
     stop: () => {
       alive = false;
       handles.clear();

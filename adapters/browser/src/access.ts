@@ -1,0 +1,43 @@
+import type { ActivePartitions } from "@syncmesh/procedures";
+import type { AccessDesk, AccessReading } from "@syncmesh/procedures/device";
+
+import type { MeshWire } from "./wire.js";
+
+const UNASKED: AccessReading = { state: "unasked" };
+const ABSENT: AccessReading = { state: "absent" };
+
+/**
+ * The device's keeper of access as one tab reads and steers it, across the port: what the server
+ * last said is pushed, and `refresh`, `work` and `signOut` are asked of the one device.
+ *
+ * A host that keeps no access answers nothing, and the reading is `absent`.
+ */
+export function remoteAccess(wire: MeshWire): AccessDesk {
+  const listeners = new Set<() => void>();
+  let reading = UNASKED;
+  const heard = (said: AccessReading | null | undefined): void => {
+    reading = said ?? ABSENT;
+    for (const listener of listeners) listener();
+  };
+  const ask = async (verb: string, active?: ActivePartitions): Promise<void> =>
+    heard(
+      await wire.ask<AccessReading | null>({
+        kind: "call",
+        path: "access",
+        args: [verb, active ?? null],
+      }),
+    );
+  // SAFETY: the host sends what its own keeper's `get()` returned
+  wire.listen("access", (payload) => heard(payload as AccessReading | null));
+  ask("reading").catch(() => undefined);
+  return {
+    get: () => reading,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    refresh: () => ask("refresh"),
+    work: (active) => ask("work", active),
+    signOut: () => ask("signOut"),
+  };
+}

@@ -5,16 +5,12 @@ import { useCan, useQuery, useStatus, useWrite } from "syncmesh/react";
 
 import { api, client } from "./sync.js";
 
-interface Props {
-  readonly organization: { readonly name: string };
-}
-
 /**
- * One organization's notes, read from this device's own copy. The list is live: a note written
- * on any device of any member appears here when it arrives. Nothing is fetched because this
- * rendered, and nothing is written except by a person pressing a button.
+ * The notes of the organization this tab is working in, read from this device's own copy. The
+ * list is live: a note written on any device of any member appears here when it arrives. Nothing
+ * is fetched because this rendered, and nothing is written except by a person pressing a button.
  */
-export function Notes({ organization }: Props) {
+export function Notes() {
   const notes = useQuery(api.notes.list());
   const status = useStatus(client);
   const [failure, setFailure] = useState<string>();
@@ -36,7 +32,7 @@ export function Notes({ organization }: Props) {
   };
 
   return (
-    <section aria-label={`${organization.name} notes`}>
+    <section aria-label="Notes">
       <p aria-label="Sync" title={status.message}>
         {status.state}
       </p>

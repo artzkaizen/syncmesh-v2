@@ -17,6 +17,9 @@ export {
 } from "@syncmesh/procedures";
 export { createClient } from "@syncmesh/procedures/device";
 export type {
+  AccessReading,
+  Active,
+  ActiveMode,
   ActivePartitions,
   Answered,
   CallError,

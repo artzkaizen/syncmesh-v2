@@ -1,7 +1,7 @@
 import type { Caller, ProcedureCall, ProcedureRoute, ServedAddress } from "@syncmesh/procedures";
 import type { RelayHost, SocketSession } from "@syncmesh/relay";
 
-import { REQUEST_ID_HEADER, httpAnswer } from "@syncmesh/procedures";
+import { REQUEST_ID_HEADER, httpAnswer, noteRemoteAddress } from "@syncmesh/procedures";
 import { bunRelaySocket } from "@syncmesh/relay";
 import { panic } from "@syncmesh/result";
 import { Elysia } from "elysia";
@@ -28,7 +28,13 @@ export interface MountedServer {
   /** The server's own handler: who is calling is what the server was told at construction. */
   readonly handler?: ((request: Request) => Promise<Response>) | undefined;
   /** What `handler` answers beside the routes: the `.server()` calls and the OpenAPI documents. */
-  readonly "~mount"?: { readonly served: readonly ServedAddress[] } | undefined;
+  readonly "~mount"?:
+    | {
+        readonly served: readonly ServedAddress[];
+        /** The sync path, on a server that keeps the door of its own rooms (one given `auth`). */
+        readonly rooms?: string;
+      }
+    | undefined;
 }
 
 export interface MountOptions {
@@ -42,7 +48,8 @@ export interface MountOptions {
   readonly caller?: (request: Request) => Promise<Caller | undefined> | Caller | undefined;
   /**
    * The path the sync rooms are served under: `"/sync"` serves a room at `/sync/<room>`.
-   * Absent, no socket route is added.
+   * Absent, a server given `auth` serves them under its own sync path, and any other adds no
+   * socket route.
    */
   readonly rooms?: string;
 }
@@ -50,12 +57,24 @@ export interface MountOptions {
 /** The methods Elysia routes; a procedure declared with another cannot be mounted here. */
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 
+/** The far end of a request's socket, as Bun's server tells it. */
+interface Listening {
+  readonly requestIP?: (request: Request) => { readonly address: string } | null;
+}
+
 /** A request for a room's socket, before the upgrade. */
 interface Knocking {
   readonly request: Request;
   readonly params: { readonly room: string };
+  readonly server?: Listening | null;
   readonly status: (code: number, body: string) => object;
 }
+
+/** Says where a request came from, for a sign-in that answers only this machine. */
+const located = (request: Request, server: Listening | null | undefined): Request => {
+  noteRemoteAddress(request, server?.requestIP?.(request)?.address);
+  return request;
+};
 
 /** What rides beside a call's input: who is asking, the id a retry is answered under, the trace. */
 const beside = async (request: Request, options: MountOptions) => {
@@ -81,7 +100,7 @@ const roomSockets = (rooms: Pick<RelayHost, "gate" | "accept">) => {
   const sessions = new WeakMap<object, SocketSession>();
   const door = {
     derive: async (asked: Knocking) => {
-      const refused = await rooms.gate(asked.request, asked.params.room);
+      const refused = await rooms.gate(located(asked.request, asked.server), asked.params.room);
       return refused ? asked.status(refused.status, await refused.text()) : {};
     },
   };
@@ -89,7 +108,8 @@ const roomSockets = (rooms: Pick<RelayHost, "gate" | "accept">) => {
 };
 
 /**
- * The plugin: `app.use(syncmesh(server, { rooms: server.path }))`.
+ * The plugin: `app.use(syncmesh(server))`. For a server given `auth` that is the sync connection,
+ * enrolment, every `.http` route and the OpenAPI document.
  *
  * Use it before the app's own hooks. A hook the app adds earlier would run for these routes
  * too, and for a socket route that is once per sync frame.
@@ -102,10 +122,11 @@ const roomSockets = (rooms: Pick<RelayHost, "gate" | "accept">) => {
 export function syncmesh(server: MountedServer, options: MountOptions = {}): Elysia {
   const app = new Elysia({ name: "syncmesh" });
 
-  if (options.rooms !== undefined) {
+  const under = options.rooms ?? server["~mount"]?.rooms;
+  if (under !== undefined) {
     const rooms = server.custody ?? panic("`rooms` needs a server built with `custody`");
     const { sessions, door } = roomSockets(rooms);
-    app.use(websocket()).ws(`${options.rooms}/:room`, {
+    app.use(websocket()).ws(`${under}/:room`, {
       ...door,
       open({ raw, params }) {
         sessions.set(raw, rooms.accept(bunRelaySocket(raw), params.room));
@@ -132,7 +153,9 @@ export function syncmesh(server: MountedServer, options: MountOptions = {}): Ely
     const path = route.path.replaceAll(/\{(\w+)\}/g, ":$1");
     if (options.caller === undefined && handler !== undefined) {
       // the server reads the request itself: its body is left unparsed for it
-      app.route(method, path, { parse: "none" }, ({ request }) => handler(request));
+      app.route(method, path, { parse: "none" }, ({ request, server: bun }) =>
+        handler(located(request, bun)),
+      );
       continue;
     }
     app.route(method, path, async ({ request, params, query, body, status }) => {
@@ -147,6 +170,8 @@ export function syncmesh(server: MountedServer, options: MountOptions = {}): Ely
   }
   if (handler !== undefined)
     for (const address of server["~mount"]?.served ?? [])
-      app.route(address.method, address.path, { parse: "none" }, ({ request }) => handler(request));
+      app.route(address.method, address.path, { parse: "none" }, ({ request, server: bun }) =>
+        handler(located(request, bun)),
+      );
   return app;
 }

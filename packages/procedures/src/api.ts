@@ -243,7 +243,11 @@ export interface ApiMesh<PC extends PresenceMap = Record<string, never>> {
   /** Only the subscription: a grant landing is what makes a rehearsal re-ask. */
   readonly grants: { readonly onRegistered: (listener: () => void) => () => void };
   /** Who this device acts as; a handler is handed it rather than asking, because it never picks. */
-  readonly auth: { readonly principal: () => Principal | undefined };
+  readonly auth: {
+    readonly principal: () => Principal | undefined;
+    /** Calls `listener` when who this device acts as changes; absent where nothing can say. */
+    readonly subscribe?: (listener: () => void) => () => void;
+  };
   /**
    * This device's author id, for the columns correlated on it (`rowSyncState`).
    *

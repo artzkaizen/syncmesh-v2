@@ -4,6 +4,7 @@ import type { AppPhase, ForcedMedium, MeshStatus, PeerGraph } from "@syncmesh/cl
 import type { ProxyMethod, ProxyResult } from "@syncmesh/drizzle";
 import type { Principal } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
+import type { AccessReading } from "@syncmesh/procedures/device";
 import type { WirePort } from "@syncmesh/sqlite-wasm";
 import type { OperationRow, ReceiptRow, RefusalRow, SqlRow } from "@syncmesh/storage";
 import type { LinkEvent, Route, TransportKind } from "@syncmesh/transport";
@@ -55,7 +56,9 @@ export type Topic =
    */
   | "device"
   /** One link-level fact as it happens; a sequence rather than a state, so not in the reading. */
-  | "links";
+  | "links"
+  /** What the server last said about the device's access, re-sent whole when it changes. */
+  | "access";
 
 /** The mesh methods a follower asks for by name; each answers with plain data or throws. */
 export type CallPath =
@@ -78,7 +81,12 @@ export type CallPath =
    * itself, and both halves inside it are the *deleting device's* — a peer id, not an account,
    * and that device's clock, not this window's. What a window can honestly draw is the boolean.
    */
-  | "deleted";
+  | "deleted"
+  /**
+   * The device's keeper of access: `["reading"]` for what the server last said, and `["refresh"]`,
+   * `["work", active]` and `["signOut"]` to steer it. A host that keeps no access answers `null`.
+   */
+  | "access";
 
 /** The four reads of the durable write ledger, by the names `OperationsView` already gives them. */
 export type LedgerPath =
@@ -254,6 +262,7 @@ export type CallAnswer =
   | readonly SqlRow[]
   | Principal
   | DeviceReading
+  | AccessReading
   | undefined;
 
 /** What a {@link LedgerBody} answers with — the ledger's own rows, and `undefined` for a miss. */

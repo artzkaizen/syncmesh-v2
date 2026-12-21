@@ -3,6 +3,7 @@ import type { Browser, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { chromium } from "playwright";
+import { z } from "zod";
 
 import { root, startServer, until } from "./fixtures.js";
 
@@ -24,6 +25,25 @@ const device = async (): Promise<Page> => {
 };
 
 const notesOn = (page: Page) => page.locator("section li span").allTextContents();
+
+const signUp = async (page: Page, name: string) => {
+  await page.getByRole("button", { name: "I need an account" }).click();
+  await page.getByPlaceholder("Your name").fill(name);
+  await page.getByPlaceholder("Email").fill(`${name.toLowerCase()}@example.com`);
+  await page.getByPlaceholder("Password").fill("correct horse battery");
+  await page.getByRole("button", { name: "Create account" }).click();
+};
+
+/** One call to better-auth with a browser's own cookies: what its admin screens would send. */
+const authCall = async (page: Page, path: string, data: Readonly<Record<string, string>>) => {
+  const answered = await page
+    .context()
+    .request.post(`${server.base}/api/auth${path}`, { data, headers: { origin: server.base } });
+  expect(answered.status()).toBe(200);
+  // oxlint-disable-next-line anti-slop/no-unknown-returns -- a response body, parsed by whoever reads it
+  const body: unknown = await answered.json();
+  return body;
+};
 
 describe.if(root !== "")("the notes app in a browser", () => {
   beforeAll(async () => {
@@ -91,5 +111,74 @@ describe.if(root !== "")("the notes app in a browser", () => {
       true,
     );
     expect(await until(async () => (await rows()).length === 2)).toBe(true);
+  }, 120_000);
+
+  test("a member removed in better-auth: their open tab stops being served within seconds", async () => {
+    const owners = await device();
+    await signUp(owners, "Olu");
+    await owners.getByPlaceholder("New organization").fill("Initech");
+    await owners.getByRole("button", { name: "Create", exact: true }).click();
+    await owners.getByPlaceholder("Write a note").fill("the owner's note");
+    await owners.getByRole("button", { name: "Add" }).click();
+    expect(await until(async () => (await notesOn(owners)).length === 1)).toBe(true);
+    const [organization] = await server.pg`select id from organization where name = 'Initech'`;
+    const organizationId = String(organization?.id);
+
+    // Ben signs up in his own browser, and joins by an invitation: better-auth's own two calls
+    const bens = await device();
+    await signUp(bens, "Ben");
+    await bens.getByRole("button", { name: "Sign out" }).waitFor();
+    const invited = await authCall(owners, "/organization/invite-member", {
+      organizationId,
+      email: "ben@example.com",
+      role: "member",
+    });
+    await authCall(bens, "/organization/accept-invitation", {
+      invitationId: z.object({ id: z.string() }).parse(invited).id,
+    });
+    // a reload asks the server who this is: the session's organization is where the tab starts,
+    // and nothing on the page names it
+    await bens.reload();
+    expect(await until(async () => (await notesOn(bens)).includes("the owner's note"))).toBe(true);
+    await bens.getByPlaceholder("Write a note").fill("ben's note");
+    await bens.getByRole("button", { name: "Add" }).click();
+    expect(await until(async () => (await notesOn(owners)).includes("ben's note"))).toBe(true);
+    // a member may not delete: no button is drawn for him, and one is for the owner on each note
+    expect(await bens.getByRole("button", { name: "Delete" }).count()).toBe(0);
+    expect(await owners.getByRole("button", { name: "Delete" }).count()).toBe(2);
+
+    // the tab's choice is its own and a reload keeps it
+    await bens.reload();
+    expect(await until(async () => (await notesOn(bens)).length === 2)).toBe(true);
+
+    // the owner removes Ben in better-auth; nothing else is told
+    const removedAt = performance.now();
+    await authCall(owners, "/organization/remove-member", {
+      organizationId,
+      memberIdOrEmail: "ben@example.com",
+    });
+    // Ben's open tab says why it syncs nothing, and draws none of the organization's notes
+    const ended = bens.getByRole("status");
+    expect(await until(async () => (await ended.count()) === 1, 5_000)).toBe(true);
+    const took = performance.now() - removedAt;
+    expect(await ended.textContent()).toContain("ended this device's access");
+    expect(await notesOn(bens)).toEqual([]);
+    console.log(
+      JSON.stringify({ measured: "a removed member's open tab", removedMs: Math.round(took) }),
+    );
+    expect(took).toBeLessThan(5_000);
+    // what the owner writes next is not his to see, now or after a reload
+    await owners.getByPlaceholder("Write a note").fill("after ben left");
+    await owners.getByRole("button", { name: "Add" }).click();
+    expect(await until(async () => (await notesOn(owners)).length === 3)).toBe(true);
+    await bens.reload();
+    expect(await until(async () => (await ended.count()) === 1, 5_000)).toBe(true);
+    expect(await notesOn(bens)).toEqual([]);
+
+    // signing out, with the auth library's own button, leaves the sign-in form
+    await bens.getByRole("button", { name: "Sign out" }).click();
+    expect(
+      await until(async () => (await bens.getByRole("button", { name: "Sign in" }).count()) === 1),
+    ).toBe(true);
   }, 120_000);
 });

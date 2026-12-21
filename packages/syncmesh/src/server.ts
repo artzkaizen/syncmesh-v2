@@ -1,7 +1,16 @@
 /**
- * What a server imports. `devAuth` is in the plan's list and waits for the one `auth` option.
+ * What a server imports.
  *
  * @module
  */
-export { createServer } from "@syncmesh/procedures";
-export type { Server, ServerHandlers, ServerOptions } from "@syncmesh/procedures";
+export { createServer, devAuth } from "@syncmesh/procedures";
+export type {
+  AccessOptions,
+  Auth,
+  AuthCallbacks,
+  AuthUser,
+  Server,
+  ServerAccess,
+  ServerHandlers,
+  ServerOptions,
+} from "@syncmesh/procedures";

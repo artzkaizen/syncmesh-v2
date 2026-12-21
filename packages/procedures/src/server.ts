@@ -1,15 +1,20 @@
-import type { Mesh } from "@syncmesh/client";
+import type { Mesh, Trust } from "@syncmesh/client";
+import type { Logger } from "@syncmesh/engine";
 import type { BunWebSocketHandlers, RelayHost } from "@syncmesh/relay";
-import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
+import type { ColumnsMap, PresenceMap, StandardSchemaV1, UserFields } from "@syncmesh/schema";
+import type { SqlDriver } from "@syncmesh/storage";
+import type { Identity } from "@syncmesh/wire";
 
 import { createLogger } from "@syncmesh/engine";
 import { omitUndefined, panic } from "@syncmesh/result";
+import { Temporal } from "@syncmesh/temporal";
 
 import type { Api, Router, ServerHandlers } from "./api.js";
+import type { AccessOptions, Auth, ServerAccess } from "./auth.js";
 import type { CallerOptions, ProcedureCall } from "./call.js";
 import type { Client } from "./client.js";
 import type { ContractJsonOptions, OpenApiDocument, OpenApiInfo } from "./contract.js";
-import type { Custody, Serving, Upgrading } from "./custody.js";
+import type { Custody, InlineCustody, Serving, Upgrading } from "./custody.js";
 import type { HandlerOptions } from "./http.js";
 import type { IdempotencyStore } from "./idempotency.js";
 import type { ClientOptions } from "./options.js";
@@ -23,6 +28,7 @@ import { createHandler, serverCallPath } from "./http.js";
 import { memoryIdempotency } from "./idempotency.js";
 import { leaves, resolveRoutes } from "./routes.js";
 import { serveDocuments } from "./served-face.js";
+import { announceAuth, openServerAuth, signingTrust } from "./server-auth.js";
 
 /**
  * A server is a node with extra duties, not a different world (book ch. 19): it folds events and
@@ -38,9 +44,25 @@ export interface ServerOptions<
   R extends Router,
   C extends ColumnsMap,
   PC extends PresenceMap,
-> extends Omit<ClientOptions<R, C, PC>, "link"> {
+  F = unknown,
+> extends Omit<ClientOptions<R, C, PC>, "link" | "auth"> {
   /** Bodies for the router's `.server()` procedures, in the router's own shape. */
   readonly handlers?: ServerHandlers<R>;
+  /**
+   * Who a request is from and what they belong to: an adapter for the app's auth library, the
+   * two callbacks `{ user, memberships }`, or `devAuth()`. From it the server settles who calls
+   * a route, who may open the connection, what each device may sync and when that is withdrawn,
+   * and it signs with a key it finds itself (see {@link ServerOptions.secret}).
+   */
+  readonly auth?: Auth<F>;
+  /** How long a device's signed access lasts: `{ lifetime }`, seven days when absent. */
+  readonly access?: AccessOptions;
+  /**
+   * The server's signing key, 32 bytes as hex, when it should not come from `SYNCMESH_SECRET`.
+   * With neither, a development server makes one and keeps it in its database, and a production
+   * server refuses to start. Read only on a server given `auth` and no `identity`.
+   */
+  readonly secret?: string;
   /**
    * Where the `.http` routes are mounted, which versions are served, and the title of the
    * OpenAPI document: `{ base: "/api", versions: [1, 2], info: { title: "Notes" } }`. Absent, the
@@ -130,12 +152,18 @@ export type Server<R extends Router, PC extends PresenceMap = Record<string, nev
   readonly handler: (request: Request) => Promise<Response>;
   /** The sync path: where devices connect, and under which `.server()` calls are answered. */
   readonly path: string;
+  /** Re-issues, narrows or ends what this server signed for a user's devices, at once. */
+  readonly access: ServerAccess;
   /**
    * Adapter surface. What {@link Server.handler} answers beside {@link Server.routes}, as
    * addresses a mount registers in the host's own router: the `.server()` calls, and each
    * OpenAPI document. A `*` stands for the rest of the path.
    */
-  readonly "~mount": { readonly served: readonly ServedAddress[] };
+  readonly "~mount": {
+    readonly served: readonly ServedAddress[];
+    /** Where the mount serves the sync connection itself, on a server given `auth`. */
+    readonly rooms?: string;
+  };
   /** The OpenAPI 3.1 document for the `.http` routes, as data. */
   readonly openapi: ServerOpenApi;
   /**
@@ -169,8 +197,8 @@ export interface ServerOpenApi {
 }
 
 /** What `call` is built from: the server's own mesh, with the bodies, log and trace hook it was given. */
-const callerOptions = <R extends Router, C extends ColumnsMap, PC extends PresenceMap>(
-  options: ServerOptions<R, C, PC>,
+const callerOptions = <R extends Router, C extends ColumnsMap, PC extends PresenceMap, F>(
+  options: ServerOptions<R, C, PC, F>,
   procedures: R,
   mesh: Mesh<"sqlite", PC>,
 ): CallerOptions<R, PC> => {
@@ -181,21 +209,67 @@ const callerOptions = <R extends Router, C extends ColumnsMap, PC extends Presen
   return built;
 };
 
+const clock = (now: (() => Temporal.Instant) | undefined): (() => Temporal.Instant) =>
+  now ?? (() => Temporal.Now.instant());
+
+/** A server's mesh options: with the one key it signs with settled, on a server given `auth`. */
+const keyed = async <O extends { readonly identity?: Identity; readonly trust?: Trust }>(
+  options: O & { readonly storage?: { readonly driver?: SqlDriver } },
+  found: { readonly secret: string | undefined; readonly log: Logger; readonly signs: boolean },
+) => {
+  if (!found.signs) return options;
+  const { identity, trust } = options;
+  const driver = options.storage?.driver;
+  const signed = await signingTrust({
+    identity,
+    trust,
+    driver,
+    secret: found.secret,
+    log: found.log,
+  });
+  return { ...options, ...signed };
+};
+
+/** What a mount registers: the addresses, and the sync path itself where the server keeps the door. */
+const mounted = (
+  served: readonly ServedAddress[],
+  access: string | undefined,
+  rooms: InlineCustody | undefined,
+  path: string,
+) => (access !== undefined && rooms !== undefined ? { served, rooms: path } : { served });
+
+/** What a server answers beside its procedures' routes, as addresses a mount registers. */
+const servedAddresses = (
+  path: string,
+  access: string | undefined,
+  documents: readonly string[],
+): readonly ServedAddress[] => [
+  { method: "POST", path: serverCallPath(path, "*") },
+  ...(access === undefined ? [] : [{ method: "POST" as const, path: access }]),
+  ...documents.map((address) => ({ method: "GET" as const, path: address })),
+];
+
 export async function createServer<
   // no procedures and no handlers is the relay: custody alone (book ch. 19)
   R extends Router = Record<never, never>,
   C extends ColumnsMap = ColumnsMap,
   PC extends PresenceMap = Record<string, never>,
->(options: ServerOptions<R, C, PC>): Promise<Server<R, PC>> {
+  // what the schema says is known about a user: what `auth.user` has to answer with
+  S extends StandardSchemaV1 | undefined = undefined,
+>(
+  options: ServerOptions<R, C, PC, UserFields<S>> & { readonly schema: { readonly user?: S } },
+): Promise<Server<R, PC>> {
   const {
     handlers: _handlers,
     watchdogs,
-    custody,
     authenticate,
     idempotency,
     http,
     path = "/sync",
-    ...clientOptions
+    auth,
+    access: lifetime,
+    secret,
+    ...given
   } = options;
   // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
   const procedures = options.procedures ?? ({} as R);
@@ -203,11 +277,16 @@ export async function createServer<
   const resolved = resolveRoutes(procedures, http);
   if (resolved.isErr()) throw resolved.error;
   const { routes, unserved } = resolved.value;
+  const log = createLogger(options.log);
 
+  // SAFETY: the hooks read nothing of a user, whatever fields the schema gives one
+  announceAuth(auth as Auth | undefined, log);
+  const { custody: _custody, ...meshOptions } = given;
+  // a server given `auth` signs with one key it finds itself; any other is built as it was
+  const clientOptions = await keyed(meshOptions, { secret, log, signs: auth !== undefined });
   // the same construction a device makes: a server is a node with extra duties (ch. 19)
   const client = createClient(clientOptions);
   await client.$ready;
-  const log = createLogger(options.log);
   for (const name of unserved)
     log.warn(
       "procedure.unserved",
@@ -217,6 +296,21 @@ export async function createServer<
       },
     );
 
+  /** Joins this node to one of its rooms; assigned once the rooms are open. */
+  let joinRoom = (_room: string): Promise<void> => Promise.resolve();
+  const signing = openServerAuth({
+    // SAFETY: the user handed back to `memberships` and `active` is the one `user` answered with, fields and all
+    auth: auth as Auth | undefined,
+    access: lifetime,
+    schema: options.schema,
+    mesh: client.$mesh,
+    now: clock(options.now),
+    log,
+    path,
+    join: (room) => joinRoom(room),
+  });
+  const custody = signing.custody(given.custody);
+
   const call = rememberAnswers(
     createCaller(callerOptions(options, procedures, client.$mesh)),
     idempotency ?? memoryIdempotency(),
@@ -225,21 +319,19 @@ export async function createServer<
     def.kind === "authority" && def.legacy !== true ? [name] : [],
   );
   const documents = serveDocuments(routes, http);
-  const handler = createHandler(
+  const procedureHandler = createHandler(
     omitUndefined({
       routes,
       call,
-      authenticate,
+      authenticate: authenticate ?? signing.caller,
       server: { path, names: new Set(names) },
       documents: documents.served,
     }),
   );
+  const handler = (request: Request): Promise<Response> =>
+    signing.take(request) ?? procedureHandler(request);
 
-  // annotated, because the member it fills is a readonly list and an inferred one is not
-  const served: readonly ServedAddress[] = [
-    { method: "POST", path: serverCallPath(path, "*") },
-    ...[...documents.served.keys()].map((address) => ({ method: "GET" as const, path: address })),
-  ];
+  const served = servedAddresses(path, signing.address, [...documents.served.keys()]);
 
   const stops = (watchdogs ?? []).map((start) => start(client));
   // a device reads a receipt signed by this server's key as "the server judged and stored this
@@ -249,6 +341,8 @@ export async function createServer<
       "custody.identity is this server's own key and custody.custody signs with it: a room's receipt means a write arrived, the server's means it was accepted, so give the rooms a key of their own",
     );
   const { serving, inline, hold } = await openCustody(custody, options.log, client.$transports);
+  joinRoom = hold ?? joinRoom;
+  await signing.start();
 
   // custody first, because an upgrade and a room's GET are the only requests that are not a
   // procedure call, and both are told apart by the request alone
@@ -268,6 +362,7 @@ export async function createServer<
       : documents.document(asked.version)) as ServerOpenApi;
 
   const close = async () => {
+    signing.stop();
     for (const stop of stops) stop();
     await serving?.stop();
     await client.$close();
@@ -283,7 +378,9 @@ export async function createServer<
     fetch,
     handler,
     path,
-    "~mount": { served },
+    access: signing.access,
+    // only a server given `auth` has a door of its own on its rooms, for a mount to serve them by
+    "~mount": mounted(served, signing.address, inline, path),
     openapi,
     close,
     stop: close,

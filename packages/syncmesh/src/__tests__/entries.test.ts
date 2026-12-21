@@ -18,7 +18,7 @@ const ENTRIES = {
     "syncSchema",
     "unranked",
   ],
-  "syncmesh/server": ["createServer"],
+  "syncmesh/server": ["createServer", "devAuth"],
   "syncmesh/react": [
     "SyncProvider",
     "useCan",
@@ -31,16 +31,11 @@ const ENTRIES = {
     "useWrite",
   ],
   "syncmesh/elysia": ["syncmesh"],
+  "syncmesh/better-auth": ["betterAuthAdapter", "syncmeshClient"],
+  "syncmesh/testing": ["createTestDevice", "createTestServer"],
   "syncmesh/loro": ["loro"],
   "syncmesh/otel": ["otelLog", "otelMetrics"],
-  "syncmesh/advanced": [
-    "createIdentity",
-    "postgres",
-    "sqlIdempotency",
-    "sqlite",
-    "sqliteReplica",
-    "syncedColumns",
-  ],
+  "syncmesh/advanced": ["postgres", "sqlIdempotency", "sqlite", "sqliteReplica", "syncedColumns"],
 } as const;
 
 describe("the one package", () => {

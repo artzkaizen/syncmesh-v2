@@ -29,6 +29,11 @@
       "types": "./dist/elysia.d.ts",
       "default": "./dist/elysia.js"
     },
+    "./better-auth": {
+      "@syncmesh/source": "./src/better-auth.ts",
+      "types": "./dist/better-auth.d.ts",
+      "default": "./dist/better-auth.js"
+    },
     "./loro": {
       "@syncmesh/source": "./src/loro.ts",
       "types": "./dist/loro.d.ts",
@@ -44,6 +49,11 @@
       "types": "./dist/devtools.d.ts",
       "default": "./dist/devtools.js"
     },
+    "./testing": {
+      "@syncmesh/source": "./src/testing.ts",
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
+    },
     "./advanced": {
       "@syncmesh/source": "./src/advanced.ts",
       "types": "./dist/advanced.d.ts",
@@ -58,24 +68,30 @@
   "dependencies": {
     "@syncmesh/better-auth": "workspace:*",
     "@syncmesh/browser": "workspace:*",
+    "@syncmesh/client": "workspace:*",
     "@syncmesh/devtools": "workspace:*",
     "@syncmesh/drizzle": "workspace:*",
     "@syncmesh/elysia": "workspace:*",
+    "@syncmesh/engine": "workspace:*",
     "@syncmesh/loro": "workspace:*",
     "@syncmesh/otel": "workspace:*",
     "@syncmesh/procedures": "workspace:*",
     "@syncmesh/react": "workspace:*",
     "@syncmesh/relay": "workspace:*",
+    "@syncmesh/result": "workspace:*",
     "@syncmesh/schema": "workspace:*",
+    "@syncmesh/sqlite-bun": "workspace:*",
     "@syncmesh/sqlite-wasm": "workspace:*",
     "@syncmesh/storage": "workspace:*",
+    "@syncmesh/temporal": "workspace:*",
     "@syncmesh/wire": "workspace:*"
   },
   "devDependencies": {
     "@syncmesh/config": "workspace:*",
     "@types/bun": "catalog:",
     "typescript": "catalog:",
-    "vite-plus": "catalog:"
+    "vite-plus": "catalog:",
+    "zod": "catalog:"
   },
   "peerDependencies": {
     "@opentelemetry/api": "^1.9.0",

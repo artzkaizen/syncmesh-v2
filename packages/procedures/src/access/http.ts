@@ -1,0 +1,183 @@
+import type { PeerId } from "@syncmesh/kernel";
+
+import { parsePeerId } from "@syncmesh/kernel";
+import { Result } from "@syncmesh/result";
+
+import type { ActivePartitions } from "../acting.js";
+import type { Auth, AuthUser } from "../auth.js";
+import type { Caller } from "../caller.js";
+import type { AccessSchema } from "./choice.js";
+import type { OpenedAccess } from "./server.js";
+
+import { authHooks } from "../auth.js";
+import { membershipKey, workingKeys } from "./choice.js";
+
+/* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- the wire boundary of enrolment: a device's question arrives as untyped JSON and each field is narrowed here before anything is signed */
+
+/** What follows the sync path in the address a device asks for its access at. */
+const ACCESS = "/access";
+
+/** Where a device asks who it is and what it may sync: `POST <path>/access`. */
+export const accessPath = (path: string): string => `${path.replace(/\/+$/, "")}${ACCESS}`;
+
+/**
+ * What a device asks the server: itself, by its id, and where its person is working. Naming no
+ * device asks only who is signed in and which device the server is.
+ */
+export interface AccessQuestion {
+  readonly device?: PeerId;
+  readonly working?: ActivePartitions;
+}
+
+/**
+ * What the server answers a device that asked: who it is signed in as, which device is the
+ * server, where a new tab starts, and its signed access when it named itself.
+ */
+export interface AccessAnswer {
+  readonly user: AuthUser;
+  /** The server's own device: the key that signs access, and whose receipt reads `accepted`. */
+  readonly server: PeerId;
+  /** Which partition of each kind the sign-in session has active. */
+  readonly active: ActivePartitions;
+  /** The signed access, base64; absent when the device did not name itself. */
+  readonly access?: string;
+  /** The server ended this device's access somewhere its user still belongs. */
+  readonly withdrawn: boolean;
+}
+
+export interface ServedAccessDeps {
+  readonly auth: Auth;
+  readonly opened: OpenedAccess;
+  readonly schema: AccessSchema;
+  readonly self: PeerId;
+  /** Joins the server's own node to a partition's room. */
+  readonly join: (room: string) => Promise<void>;
+}
+
+const toBase64 = (bytes: Uint8Array): string => btoa(String.fromCodePoint(...bytes));
+
+const refused = (status: number, code: string, message: string): Response =>
+  Response.json({ code, message }, { status });
+
+/** The ids a device says it works in, when it said any: strings by name, and nothing else. */
+const readWorking = (sent: unknown): ActivePartitions => {
+  if (typeof sent !== "object" || sent === null) return {};
+  return Object.fromEntries(
+    Object.entries(sent).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  );
+};
+
+/**
+ * The server's `auth` option as the three things a request can ask of it: a device's access, who
+ * is calling a route, and whether a socket may open onto a partition.
+ */
+export function serveAccess(deps: ServedAccessDeps) {
+  const { auth, opened, schema, self } = deps;
+  const hooks = authHooks(auth);
+
+  /** Who a request is from, or nobody. A sign-in that throws is nobody, and is said in the log. */
+  const signedIn = async (request: Request): Promise<AuthUser | undefined> => {
+    const user = await auth.user(request);
+    if (user === null || user === undefined || user === false) return undefined;
+    return typeof user.id === "string" && user.id !== "" ? user : undefined;
+  };
+
+  const answer = async (request: Request): Promise<Response> => {
+    const text = await request.text();
+    const body = Result.try({
+      try: (): unknown => (text === "" ? {} : JSON.parse(text)),
+      catch: () => undefined,
+    }).unwrapOr(undefined);
+    if (typeof body !== "object" || body === null)
+      return refused(400, "InputInvalid", "the request body is not a JSON object");
+    const sent = body as Record<string, unknown>;
+    const user = await signedIn(request);
+    if (user === undefined)
+      // which device the server is travels even here: a device opens its copy before anybody signs in
+      return Response.json(
+        {
+          code: "SignedOut",
+          message: "nobody is signed in, so there is no access to sign",
+          server: self,
+        },
+        { status: 401 },
+      );
+    const claims = opened.vouch(user);
+    if (claims.isErr())
+      return refused(
+        500,
+        "AccessFailed",
+        `the server's sign-in does not say what the schema says is known about a user: ${claims.error.message}`,
+      );
+    const active = (await auth.active?.(user, request)) ?? {};
+    const known = { user: { ...claims.value, id: user.id }, server: self, active };
+    if (sent["device"] === undefined)
+      return Response.json({ ...known, withdrawn: false } satisfies AccessAnswer);
+    const device = parsePeerId(typeof sent["device"] === "string" ? sent["device"] : "");
+    if (device.isErr()) return refused(400, "InputInvalid", "device is not a device id");
+    // where the device works first, then where the session does
+    const working = [
+      ...workingKeys(readWorking(sent["working"]), schema.kinds),
+      ...workingKeys(active, schema.kinds),
+    ];
+    const memberships = await opened.belongs(user, working);
+    const signed = await opened.sign(
+      { id: user.id, claims: claims.value },
+      device.value,
+      memberships,
+      {
+        prefer: working,
+        deliberate: false,
+      },
+    );
+    if (signed.isErr()) return refused(500, "AccessFailed", signed.error.message);
+    return Response.json({
+      ...known,
+      access: toBase64(signed.value.wire),
+      withdrawn: signed.value.withdrawn,
+    } satisfies AccessAnswer);
+  };
+
+  /** Who is calling a route: the signed-in user, with the role they hold in each partition. */
+  const caller = async (request: Request): Promise<Caller | undefined> => {
+    const user = await signedIn(request);
+    if (user === undefined) return undefined;
+    const claims = opened.vouch(user);
+    if (claims.isErr()) return undefined;
+    const active = (await auth.active?.(user, request)) ?? {};
+    // with `devAuth()` a caller holds the top role wherever the request says it is working
+    const asked =
+      hooks.everyPartition === true
+        ? [...workingKeys(active, schema.kinds), ...namedIn(request, schema.kinds)]
+        : [];
+    const memberships = await opened.belongs(user, asked);
+    const keys = memberships.map(membershipKey);
+    // the server's own node writes for a caller, so its access has to name the partition too
+    await opened.serve(keys);
+    const roles = Object.fromEntries(
+      memberships.flatMap((held) =>
+        held.role === undefined ? [] : [[membershipKey(held), held.role]],
+      ),
+    );
+    return { account: user.id, claims: claims.value, partitions: keys, roles, active };
+  };
+
+  /** Whether a socket may open onto one partition's room: only for somebody who belongs to it. */
+  const admitsJoin = async (request: Request, room: string): Promise<boolean> => {
+    const user = await signedIn(request);
+    if (user === undefined) return false;
+    const memberships = await opened.belongs(user, [room]);
+    if (!memberships.some((held) => membershipKey(held) === room)) return false;
+    await opened.serve([room]);
+    await deps.join(room);
+    return true;
+  };
+
+  return { answer, caller, admitsJoin };
+}
+
+/** The partitions a request's query string names by their id field: `?organizationId=acme`. */
+const namedIn = (request: Request, kinds: readonly string[]): string[] =>
+  workingKeys(Object.fromEntries(new URL(request.url).searchParams), kinds);
+
+/* oxlint-enable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion */

@@ -6,6 +6,8 @@ export default library({
     "src/server.ts",
     "src/react.ts",
     "src/elysia.ts",
+    "src/better-auth.ts",
+    "src/testing.ts",
     "src/loro.ts",
     "src/otel.ts",
     "src/devtools.ts",

@@ -1,0 +1,125 @@
+/**
+ * A server and its devices in one process, in memory, for an app's own tests: no sockets, no
+ * keys to make, no sign-in to stand up. Runs on Bun.
+ *
+ * @module
+ */
+import type { Router } from "@syncmesh/procedures";
+import type { Client } from "@syncmesh/procedures/device";
+import type {
+  ColumnsMap,
+  Membership,
+  PresenceMap,
+  StandardSchemaV1,
+  UserFields,
+} from "@syncmesh/schema";
+
+import { createMemoryEventStore } from "@syncmesh/engine";
+import { createServer, sqlite } from "@syncmesh/procedures";
+import { Temporal, durationMs } from "@syncmesh/temporal";
+import { bytesToHex, randomBytes } from "@syncmesh/wire";
+
+import type { TestMember, TestServer, TestServerOptions } from "./test-device.js";
+
+import { openTestDevice } from "./test-device.js";
+
+export type { TestMember, TestServer, TestServerOptions } from "./test-device.js";
+
+/** How long `settled()` waits for every device and the server to agree before it says they did not. */
+const SETTLE_WITHIN = Temporal.Duration.from({ seconds: 10 });
+const SETTLE_EVERY = Temporal.Duration.from({ milliseconds: 5 });
+
+const pause = (wait: Temporal.Duration): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, durationMs(wait)));
+
+const belongs = (member: TestMember): readonly Membership[] => [
+  ...(member.membership === undefined ? [] : [member.membership]),
+  ...(member.memberships ?? []),
+];
+
+/**
+ * A server in memory. Its devices are made with {@link createTestDevice}; each is whoever the
+ * test says it is.
+ *
+ * @example
+ * const server = await createTestServer({ schema, procedures });
+ * const phone = await createTestDevice(server, {
+ *   user: { id: "ada", name: "Ada" },
+ *   membership: organization.membership("acme", "member"),
+ * });
+ * await phone.api.notes.add({ organizationId: "acme", id: "n1", body: "hello" });
+ * await server.settled();
+ */
+export async function createTestServer<
+  R extends Router = Record<never, never>,
+  C extends ColumnsMap = ColumnsMap,
+  PC extends PresenceMap = Record<string, never>,
+  S extends StandardSchemaV1 | undefined = undefined,
+>(
+  options: TestServerOptions<R, C, PC, UserFields<S>> & {
+    readonly schema: { readonly user?: S };
+  },
+): Promise<TestServer<R, C, PC, UserFields<S>>> {
+  const members = new Map<string, TestMember<UserFields<S>>>();
+  const devices = new Set<Client<R, PC>>();
+  const token = (request: Request): string =>
+    (request.headers.get("authorization") ?? "").replace(/^Bearer /, "");
+  // loaded here, so the entry itself imports on a runtime that has no `bun:sqlite`
+  const { bunSqliteDriver } = await import("@syncmesh/sqlite-bun");
+  const memory = () => bunSqliteDriver(":memory:");
+  const server = await createServer({
+    ...options,
+    storage: sqlite({ driver: memory() }),
+    secret: bytesToHex(randomBytes(32)),
+    custody: {
+      openRoomStore: () =>
+        Promise.resolve({
+          store: createMemoryEventStore(),
+          epoch: crypto.randomUUID(),
+          release: () => undefined,
+        }),
+    },
+    auth: {
+      user: (request) => members.get(token(request))?.user,
+      memberships: (user) =>
+        [...members.values()].filter((member) => member.user.id === user.id).flatMap(belongs),
+    },
+  });
+  /** Every device has nothing only it holds, and the server has sent what it had. */
+  const settled = async (): Promise<void> => {
+    const deadline = Date.now() + durationMs(SETTLE_WITHIN);
+    for (;;) {
+      await server.$flush();
+      const waiting = await Promise.all(
+        [...devices].map(async (device) => {
+          await (await device["~mesh"].opened).flush();
+          return (await device.writes.unsent()).unwrapOr([]).length;
+        }),
+      );
+      if (waiting.every((unsent) => unsent === 0)) return;
+      if (Date.now() > deadline)
+        throw new Error(
+          "the test server and its devices did not settle: some writes were never taken",
+        );
+      await pause(SETTLE_EVERY);
+    }
+  };
+  return Object.assign(server, { settled, "~testing": { members, devices, options, memory } });
+}
+
+/**
+ * One device of a test server, signed in as `member.user` and enrolled by their memberships. It
+ * resolves once the device holds its access and is connected.
+ */
+export async function createTestDevice<
+  R extends Router,
+  C extends ColumnsMap,
+  PC extends PresenceMap,
+  F,
+>(server: TestServer<R, C, PC, F>, member: TestMember<F>): Promise<Client<R, PC>> {
+  const client = openTestDevice(server, member);
+  const mesh = await client["~mesh"].opened;
+  await client.auth.refresh();
+  await mesh.settled();
+  return client;
+}

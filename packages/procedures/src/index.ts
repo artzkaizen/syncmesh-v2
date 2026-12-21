@@ -20,6 +20,19 @@ export type {
 export type { ActivePartitions, ActingFacts, ActingUser } from "./acting.js";
 export { partitionField, resolvePartition, resolveUser } from "./acting.js";
 export type { Caller } from "./caller.js";
+export type {
+  AccessOptions,
+  Auth,
+  AuthAdapter,
+  AuthCallbacks,
+  AuthHooks,
+  AuthUser,
+  ServerAccess,
+} from "./auth.js";
+export { devAuth, noteRemoteAddress } from "./auth.js";
+export { accessPath } from "./access/http.js";
+export type { AccessAnswer } from "./access/http.js";
+export { SECRET_VARIABLE } from "./server-key.js";
 export type { CallOptions, CallerOptions, ProcedureCall } from "./call.js";
 export { createCaller, rememberAnswers } from "./call.js";
 export type { CallOutcome, FailureBody, HttpAnswer } from "./wire.js";

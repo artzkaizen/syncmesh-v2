@@ -1,10 +1,12 @@
 import type { MeshHealth } from "@syncmesh/client";
 
+import type { AccessReading } from "./access.js";
+
 /**
  * Whether this device is up to date, and why not: one word and one sentence.
  *
- * `update-needed`, `keys-changed`, `fork` and `group-moved` are in the list of
- * plan/api-redesign.md 15.16 and nothing reports them yet.
+ * `update-needed`, `fork` and `group-moved` are in the list of plan/api-redesign.md 15.16 and
+ * nothing reports them yet. `keys-changed` is reported, and nothing accepts the new keys yet.
  */
 export interface ClientStatus {
   readonly state:
@@ -45,6 +47,32 @@ const READINGS = {
   },
 } as const satisfies Readonly<Record<string, ClientStatus>>;
 
+/** What the server's answer about this device says, where it says more than the connection does. */
+const ACCESS = {
+  "signed-out": READINGS["signed-out"],
+  withdrawn: {
+    state: "signed-out",
+    message: "The server ended this device's access, so it syncs nothing.",
+  },
+  "keys-changed": {
+    state: "keys-changed",
+    message:
+      "The server signs with another key than the one this device recorded, so it takes nothing from it.",
+  },
+} as const satisfies Partial<Record<AccessReading["state"], ClientStatus>>;
+
+/** The copy is open, and the server has not yet said who this device is. */
+const ASKING = {
+  state: "opening",
+  message: "This device's copy is open; it is asking the server who is signed in.",
+} as const satisfies ClientStatus;
+
+/** Signed in, and a member of nothing yet: there is no connection to be behind on. */
+const NOTHING_TO_SYNC = {
+  state: "up-to-date",
+  message: "Signed in, with access to nothing that syncs yet.",
+} as const satisfies ClientStatus;
+
 const STATES = {
   opening: "opening",
   "blocked-recovery": "blocked",
@@ -60,6 +88,8 @@ export const clientStatus = (
     readonly signedIn: boolean;
     readonly expectsServer: boolean;
     readonly refused?: Error | undefined;
+    /** What the device's own keeper of access says, on a client that keeps its access itself. */
+    readonly access?: AccessReading | undefined;
   },
 ): ClientStatus => {
   if (facts.refused !== undefined)
@@ -69,6 +99,15 @@ export const clientStatus = (
     };
   if (health === undefined || health === "opening") return READINGS.opening;
   if (health === "blocked-recovery") return READINGS.blocked;
+  const { access } = facts;
+  if (access !== undefined && access.state !== "absent") {
+    // the copy is open and the server has not been heard yet: not signed out, and not offline
+    if (access.state === "unasked") return ASKING;
+    if (access.state === "signed-out" || access.state === "withdrawn") return ACCESS[access.state];
+    if (access.state === "keys-changed") return ACCESS["keys-changed"];
+    if (access.state === "signed-in" && access.partitions === 0) return NOTHING_TO_SYNC;
+    return READINGS[STATES[health]];
+  }
   // a server that refuses a device nobody is signed in on is not a dead network
   if (facts.expectsServer && !facts.signedIn) return READINGS["signed-out"];
   return READINGS[STATES[health]];
