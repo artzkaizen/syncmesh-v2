@@ -3,7 +3,7 @@ import type { PartitionKey } from "@syncmesh/kernel";
 import { drizzleTable, partition, ranked, syncSchema } from "@syncmesh/schema";
 import { describe, expect, test } from "bun:test";
 import { and, eq, getColumns, getTableName, gt, inArray, sql } from "drizzle-orm";
-import { boolean, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { alias, boolean, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 import { SQLiteTable, sqliteTable, text as sqliteText } from "drizzle-orm/sqlite-core";
 import { drizzle } from "drizzle-orm/sqlite-proxy";
 
@@ -38,6 +38,8 @@ const AT = new Date(1_700_000_000_000);
 
 describe("a pgTable as a device's SQLite holds it", () => {
   const local = twins(tables);
+  /** The device's own declaration of the same table: what a twin is read as. */
+  const held = sqliteTable("notes", { id: sqliteText().primaryKey() });
 
   test("the table keeps its keys and database names, in SQLite's value forms", () => {
     const twin = local(notes);
@@ -74,6 +76,25 @@ describe("a pgTable as a device's SQLite holds it", () => {
       'select "id", "organization_id", "author_id", "pinned", "written_at", "meta" from "notes" where (("notes"."pinned" = ?) and ("notes"."written_at" > ?) and ("notes"."author_id" in (?, ?)) and ("notes"."meta" = ?))',
     );
     expect(query.params).toEqual([1, AT.getTime(), "ada", "bo", '{"colour":"red"}']);
+  });
+
+  test("an alias of the table is a table of its own on the device, under the alias's name", () => {
+    const earlier = alias(notes, "earlier");
+    const on = and(eq(earlier.authorId, notes.authorId), eq(earlier.pinned, true));
+    // SAFETY: the twins are the tables as the device holds them, and the fragment a join's condition
+    const query = device
+      .select({ id: (local(notes) as typeof held).id, earlier: (local(earlier) as typeof held).id })
+      .from(local(notes) as SQLiteTable)
+      .innerJoin(local(earlier) as SQLiteTable, local(on) as never)
+      .toSQL();
+    expect(query.sql).toBe(
+      'select "notes"."id", "earlier"."id" from "notes" inner join "notes" "earlier" on (("earlier"."author_id" = "notes"."author_id") and ("earlier"."pinned" = ?))',
+    );
+    // the alias's column encodes as the table's own does
+    expect(query.params).toEqual([1]);
+    // one twin for one alias, however many times Drizzle is asked for it
+    expect(local(alias(notes, "earlier"))).toBe(local(earlier));
+    expect(local(alias(notes, "other"))).not.toBe(local(earlier));
   });
 
   test("what names no declared Postgres table is handed back as it is", () => {
@@ -127,6 +148,44 @@ describe("a handle's db, for the app's own tables", () => {
     expect(() => db.insert(notes).values({ ...row, organizationId: "globex" })).toThrow(
       "an insert does not name another (globex)",
     );
+  });
+
+  test("raw SQL that could read a table the handle never saw is refused", () => {
+    const db = handed(ACME);
+    const refused = "raw SQL names its tables as text";
+    // a fragment where a table stands, whatever it says
+    expect(() => db.select().from(sql`notes`)).toThrow(refused);
+    expect(() =>
+      db
+        .select()
+        .from(notes)
+        .innerJoin(sql`_device`, sql`true`),
+    ).toThrow(refused);
+    expect(() => db.$count(sql`notes`)).toThrow(refused);
+    // a fragment that selects by itself: in what is selected, in a filter, in a write
+    expect(() => db.select({ n: sql<number>`(select count(*) from notes)` })).toThrow(refused);
+    expect(() =>
+      db
+        .select()
+        .from(notes)
+        .where(sql`${notes.id} in (SELECT id FROM notes)`),
+    ).toThrow(refused);
+    expect(() =>
+      db.update(notes).set({ authorId: sql`(select author_id from notes limit 1)` }),
+    ).toThrow(refused);
+    expect(() => db.$with("every", { id: sql<string>`id` }).as(sql`select * from notes`)).toThrow(
+      refused,
+    );
+    // what names no table is Drizzle's as it was: an expression, a bound value, a count, a subquery
+    const earlier = db.select({ id: notes.id }).from(notes).as("earlier");
+    const built = db
+      .select({ id: notes.id, shouted: sql<string>`upper(${notes.authorId})`, n: db.$count(notes) })
+      .from(notes)
+      .innerJoin(earlier, eq(earlier.id, notes.id))
+      .where(and(sql`${notes.authorId} <> ${"select"}`, inArray(notes.id, ["n1"])))
+      .toSQL();
+    expect(built.sql).toContain('upper("notes"."author_id")');
+    expect(built.params).toContain("select");
   });
 
   test("a handle about no partition, or another kind of one, fills nothing", () => {

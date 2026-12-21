@@ -67,6 +67,7 @@ export async function createTestServer<
   // loaded here, so the entry itself imports on a runtime that has no `bun:sqlite`
   const { bunSqliteDriver } = await import("@syncmesh/sqlite-bun");
   const memory = () => bunSqliteDriver(":memory:");
+  const heard = { recheck: (_userId: string): Promise<void> => Promise.resolve() };
   const server = await createServer({
     ...options,
     storage: sqlite({ driver: memory() }),
@@ -83,6 +84,13 @@ export async function createTestServer<
       user: (request) => members.get(token(request))?.user,
       memberships: (user) =>
         [...members.values()].filter((member) => member.user.id === user.id).flatMap(belongs),
+      // what an auth adapter is handed, kept for a test that ends a session as an adapter would
+      "~auth": {
+        listen: (_access, facts) => {
+          heard.recheck = facts.recheck;
+          return () => undefined;
+        },
+      },
     },
   });
   /** Every device has nothing only it holds, and the server has sent what it had. */
@@ -104,7 +112,11 @@ export async function createTestServer<
       await pause(SETTLE_EVERY);
     }
   };
-  return Object.assign(server, { settled, "~testing": { members, devices, options, memory } });
+  const recheck = (userId: string): Promise<void> => heard.recheck(userId);
+  return Object.assign(server, {
+    settled,
+    "~testing": { members, devices, options, memory, recheck },
+  });
 }
 
 /**

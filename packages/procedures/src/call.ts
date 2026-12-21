@@ -220,18 +220,27 @@ const replayed = (status: number, body: string): CallOutcome => {
 };
 
 /**
- * `call`, answering a request id it has seen from what it kept: the body runs once per id, a
- * duplicate that arrives mid-run waits for the first, and a call that carries no id runs fresh.
+ * What one answer is kept under: the request's id, the procedure it called and whoever called.
+ * The id is a header its sender chose, so by itself it would answer one caller with what was
+ * kept for another.
+ */
+const keptUnder = (id: string, name: string, options: CallOptions): string =>
+  JSON.stringify([id, name, options.caller?.account ?? null]);
+
+/**
+ * `call`, answering a request id it has seen from what it kept: the body runs once per id for
+ * one caller of one procedure, a duplicate that arrives mid-run waits for the first, and a call
+ * that carries no id runs fresh.
  *
  * A replayed refusal comes back as `ForeignTagged` under its original code, because what was
  * kept is the answer as it crossed, not the class that made it.
  */
 export function rememberAnswers(call: ProcedureCall, store: IdempotencyStore): ProcedureCall {
-  /** Calls in flight by request id: a duplicate that arrives mid-run waits for the first. */
+  /** Calls in flight by what they are kept under: a duplicate that arrives mid-run waits for the first. */
   const running = new Map<string, Promise<CallOutcome>>();
   return async (name, input, options = {}) => {
-    const id = options.requestId;
-    if (id === undefined) return call(name, input, options);
+    if (options.requestId === undefined) return call(name, input, options);
+    const id = keptUnder(options.requestId, name, options);
     const kept = await store.get(id);
     if (kept !== undefined) return replayed(kept.status, kept.body);
     const inflight = running.get(id);

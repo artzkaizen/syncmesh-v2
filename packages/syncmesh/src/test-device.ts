@@ -43,6 +43,8 @@ export type TestServer<
     readonly options: TestServerOptions<R, C, PC, F>;
     /** A fresh database in memory, for the server's own copy and for each device's. */
     readonly memory: () => SqlDriver;
+    /** Says a user's sessions changed, as an auth adapter that heard it would. */
+    readonly recheck: (userId: string) => Promise<void>;
   };
 };
 

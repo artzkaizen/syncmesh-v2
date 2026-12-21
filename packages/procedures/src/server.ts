@@ -1,5 +1,6 @@
 import type { Mesh, Trust } from "@syncmesh/client";
 import type { Logger } from "@syncmesh/engine";
+import type { PeerId } from "@syncmesh/kernel";
 import type { BunWebSocketHandlers, RelayHost } from "@syncmesh/relay";
 import type { ColumnsMap, PresenceMap, StandardSchemaV1, UserFields } from "@syncmesh/schema";
 import type { SqlDriver } from "@syncmesh/storage";
@@ -14,18 +15,22 @@ import type { AccessOptions, Auth, ServerAccess } from "./auth.js";
 import type { CallerOptions, ProcedureCall } from "./call.js";
 import type { Client } from "./client.js";
 import type { ContractJsonOptions, OpenApiDocument, OpenApiInfo } from "./contract.js";
-import type { Custody, InlineCustody, Serving, Upgrading } from "./custody.js";
+import type { Custody, Serving, Upgrading } from "./custody.js";
 import type { HandlerOptions } from "./http.js";
 import type { IdempotencyStore } from "./idempotency.js";
+import type { Mounted } from "./mount.js";
 import type { ClientOptions } from "./options.js";
 import type { HttpFace, ProcedureRoute } from "./routes.js";
 
+import { noteRemoteAddress } from "./auth.js";
 import { createCaller, rememberAnswers } from "./call.js";
 import { createClient } from "./client.js";
 import { contractJson, openApi } from "./contract.js";
 import { openCustody } from "./custody.js";
-import { createHandler, serverCallPath } from "./http.js";
+import { createHandler } from "./http.js";
 import { memoryIdempotency } from "./idempotency.js";
+import { mounted } from "./mount.js";
+import { openRequestDoor } from "./origin.js";
 import { leaves, resolveRoutes } from "./routes.js";
 import { serveDocuments } from "./served-face.js";
 import { announceAuth, openServerAuth, signingTrust } from "./server-auth.js";
@@ -154,16 +159,8 @@ export type Server<R extends Router, PC extends PresenceMap = Record<string, nev
   readonly path: string;
   /** Re-issues, narrows or ends what this server signed for a user's devices, at once. */
   readonly access: ServerAccess;
-  /**
-   * Adapter surface. What {@link Server.handler} answers beside {@link Server.routes}, as
-   * addresses a mount registers in the host's own router: the `.server()` calls, and each
-   * OpenAPI document. A `*` stands for the rest of the path.
-   */
-  readonly "~mount": {
-    readonly served: readonly ServedAddress[];
-    /** Where the mount serves the sync connection itself, on a server given `auth`. */
-    readonly rooms?: string;
-  };
+  /** Adapter surface. What {@link Server.handler} answers beside {@link Server.routes}. */
+  readonly "~mount": Mounted;
   /** The OpenAPI 3.1 document for the `.http` routes, as data. */
   readonly openapi: ServerOpenApi;
   /**
@@ -178,12 +175,6 @@ export type Server<R extends Router, PC extends PresenceMap = Record<string, nev
   /** @deprecated Use {@link Server.close}. */
   readonly stop: () => Promise<void>;
 };
-
-/** One address a server answers that is not a procedure's route. */
-export interface ServedAddress {
-  readonly method: "GET" | "POST";
-  readonly path: string;
-}
 
 /** `server.openapi`, as it is asked for now and as the earlier surface asked. */
 export interface ServerOpenApi {
@@ -229,25 +220,6 @@ const keyed = async <O extends { readonly identity?: Identity; readonly trust?: 
   });
   return { ...options, ...signed };
 };
-
-/** What a mount registers: the addresses, and the sync path itself where the server keeps the door. */
-const mounted = (
-  served: readonly ServedAddress[],
-  access: string | undefined,
-  rooms: InlineCustody | undefined,
-  path: string,
-) => (access !== undefined && rooms !== undefined ? { served, rooms: path } : { served });
-
-/** What a server answers beside its procedures' routes, as addresses a mount registers. */
-const servedAddresses = (
-  path: string,
-  access: string | undefined,
-  documents: readonly string[],
-): readonly ServedAddress[] => [
-  { method: "POST", path: serverCallPath(path, "*") },
-  ...(access === undefined ? [] : [{ method: "POST" as const, path: access }]),
-  ...documents.map((address) => ({ method: "GET" as const, path: address })),
-];
 
 export async function createServer<
   // no procedures and no handlers is the relay: custody alone (book ch. 19)
@@ -296,18 +268,24 @@ export async function createServer<
       },
     );
 
-  /** Joins this node to one of its rooms; assigned once the rooms are open. */
-  let joinRoom = (_room: string): Promise<void> => Promise.resolve();
+  /** What is asked of the rooms before they are open: assigned once they are. */
+  const rooms = {
+    join: (_room: string): Promise<void> => Promise.resolve(),
+    hangUp: (_device: PeerId, _rooms: readonly string[]): Promise<void> => Promise.resolve(),
+  };
   const signing = openServerAuth({
     // SAFETY: the user handed back to `memberships` and `active` is the one `user` answered with, fields and all
     auth: auth as Auth | undefined,
     access: lifetime,
     schema: options.schema,
     mesh: client.$mesh,
+    identity: clientOptions.identity,
+    storage: clientOptions.storage,
     now: clock(options.now),
     log,
     path,
-    join: (room) => joinRoom(room),
+    join: (room) => rooms.join(room),
+    hangUp: (device, named) => rooms.hangUp(device, named),
   });
   const custody = signing.custody(given.custody);
 
@@ -319,19 +297,21 @@ export async function createServer<
     def.kind === "authority" && def.legacy !== true ? [name] : [],
   );
   const documents = serveDocuments(routes, http);
+  /** Who a request is from, where this server says: its own `authenticate`, or its `auth`. */
+  const whoCalls = authenticate ?? signing.caller;
   const procedureHandler = createHandler(
     omitUndefined({
       routes,
       call,
-      authenticate: authenticate ?? signing.caller,
+      authenticate: whoCalls,
       server: { path, names: new Set(names) },
       documents: documents.served,
     }),
   );
-  const handler = (request: Request): Promise<Response> =>
-    signing.take(request) ?? procedureHandler(request);
-
-  const served = servedAddresses(path, signing.address, [...documents.served.keys()]);
+  // asked before anybody reads who the request is from: a page of another site is turned away
+  const door = await openRequestDoor({ custody, guarded: whoCalls !== undefined, log });
+  const handler = async (request: Request): Promise<Response> =>
+    door(request) ?? signing.take(request) ?? procedureHandler(request);
 
   const stops = (watchdogs ?? []).map((start) => start(client));
   // a device reads a receipt signed by this server's key as "the server judged and stored this
@@ -340,16 +320,19 @@ export async function createServer<
     panic(
       "custody.identity is this server's own key and custody.custody signs with it: a room's receipt means a write arrived, the server's means it was accepted, so give the rooms a key of their own",
     );
-  const { serving, inline, hold } = await openCustody(custody, options.log, client.$transports);
-  joinRoom = hold ?? joinRoom;
+  const opened = await openCustody(custody, options.log, client.$transports);
+  const { serving, inline, hold } = opened;
+  Object.assign(rooms, omitUndefined({ join: hold, hangUp: opened.hangUp }));
   await signing.start();
 
   // custody first, because an upgrade and a room's GET are the only requests that are not a
   // procedure call, and both are told apart by the request alone
   // SAFETY: the two overloads differ only in whether Bun's server is passed, and `take` answers
   // `undefined` only on the path that took an upgrade, which needs it
-  const fetch = ((request: Request, upgrading?: Upgrading) =>
-    inline?.take(request, upgrading) ?? handler(request)) as ServerFetch;
+  const fetch = ((request: Request, upgrading?: Upgrading) => {
+    noteRemoteAddress(request, upgrading?.requestIP?.(request)?.address);
+    return inline?.take(request, upgrading) ?? handler(request);
+  }) as ServerFetch;
 
   // SAFETY: the two signatures differ in their first argument, told apart by the title only the
   // earlier one carries
@@ -379,8 +362,13 @@ export async function createServer<
     handler,
     path,
     access: signing.access,
-    // only a server given `auth` has a door of its own on its rooms, for a mount to serve them by
-    "~mount": mounted(served, signing.address, inline, path),
+    "~mount": mounted({
+      path,
+      access: signing.address,
+      inline: inline !== undefined,
+      documents: [...documents.served.keys()],
+      door,
+    }),
     openapi,
     close,
     stop: close,

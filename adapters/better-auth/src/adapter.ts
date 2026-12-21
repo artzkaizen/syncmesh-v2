@@ -4,6 +4,10 @@ import type { Partition } from "@syncmesh/schema";
 
 import { Result } from "@syncmesh/result";
 
+import type { EndpointHook } from "./ended-sessions.js";
+
+import { endedSessionHooks } from "./ended-sessions.js";
+
 /**
  * better-auth as a syncmesh server's one `auth` option, and its client plugin. Nothing here
  * imports better-auth at run time, so one entry serves the server and the browser.
@@ -16,19 +20,6 @@ import { Result } from "@syncmesh/result";
 /** better-auth's database, as the lookups this adapter makes of it. */
 interface Adapter {
   findMany<T>(asked: { model: string; where?: { field: string; value: string }[] }): Promise<T[]>;
-}
-
-/** One hook better-auth runs around an endpoint. */
-interface EndpointHook {
-  readonly matcher: (context: HookContext) => boolean;
-  readonly handler: (context: HookContext) => Promise<object>;
-}
-
-/** What better-auth hands a hook, as far as this adapter reads it. */
-interface HookContext {
-  readonly path?: string;
-  readonly body?: unknown;
-  readonly context: { readonly returned?: unknown; readonly session?: unknown };
 }
 
 interface Plugin {
@@ -94,7 +85,9 @@ const HOOKS = "syncmesh-access";
  * A session is who a request is from; a membership of an organization is a membership of the
  * partition; the session's active organization is where a new tab starts. When a member is
  * added, removed or given another role, or an organization is deleted, the adapter hears it and
- * calls `server.access.refresh` for whoever it changed.
+ * calls `server.access.refresh` for whoever it changed. When somebody signs out, has sessions
+ * revoked or is banned, their devices are asked again at once, and somebody whose account is
+ * deleted has their access ended on every device.
  *
  * `auth.ts` stays plain better-auth: the adapter adds its hooks to the running instance.
  *
@@ -111,8 +104,8 @@ export function betterAuthAdapter<N extends string>(
   const partition = options.organization.name;
   const idField = `${partition}Id`;
 
-  const signedIn = async (request: Request) => {
-    const read = record(await auth.api.getSession({ headers: request.headers }));
+  const signedIn = async (headers: Headers) => {
+    const read = record(await auth.api.getSession({ headers }));
     const user = record(read["user"]);
     const id = text(user["id"]);
     if (id === undefined) return undefined;
@@ -125,8 +118,18 @@ export function betterAuthAdapter<N extends string>(
   /** The members of one organization, read before it is deleted, to be told after. */
   const leaving = new Map<string, readonly string[]>();
 
-  const listen = async (access: ServerAccess, facts: { readonly log: Logger }) => {
+  const listen = async (
+    access: ServerAccess,
+    facts: { readonly log: Logger; readonly recheck: (userId: string) => Promise<void> },
+  ) => {
     const { adapter, options: running } = await auth.$context;
+    const sessions = endedSessionHooks({
+      sessionUser: async (headers) => (await signedIn(headers))?.user.id,
+      findMany: (asked) => adapter.findMany(asked),
+      access,
+      recheck: facts.recheck,
+      log: facts.log,
+    });
     const refreshed = async (users: readonly string[]): Promise<void> => {
       for (const userId of new Set(users)) {
         const done = await Result.tryPromise({
@@ -143,6 +146,7 @@ export function betterAuthAdapter<N extends string>(
       id: HOOKS,
       hooks: {
         before: [
+          sessions.before,
           {
             matcher: (context) => context.path === DELETED,
             handler: async (context) => {
@@ -161,6 +165,7 @@ export function betterAuthAdapter<N extends string>(
           },
         ],
         after: [
+          sessions.after,
           {
             matcher: (context) => context.path?.startsWith(ORGANIZATIONS) === true,
             handler: async (context) => {
@@ -192,7 +197,7 @@ export function betterAuthAdapter<N extends string>(
   };
 
   return {
-    user: async (request) => (await signedIn(request))?.user,
+    user: async (request) => (await signedIn(request.headers))?.user,
     memberships: async (user) => {
       const { adapter } = await auth.$context;
       const members = await adapter.findMany<{ organizationId: string; role: unknown }>({
@@ -206,7 +211,7 @@ export function betterAuthAdapter<N extends string>(
       }));
     },
     active: async (_user, request) => {
-      const active = (await signedIn(request))?.active;
+      const active = (await signedIn(request.headers))?.active;
       return active === undefined ? {} : { [idField]: active };
     },
     "~auth": { listen },

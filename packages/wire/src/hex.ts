@@ -1,13 +1,20 @@
 import { Result, TaggedError } from "@syncmesh/result";
 
-export class InvalidHex extends TaggedError("InvalidHex")<{ input: string; message: string }> {}
+/**
+ * Text that is not hex. It carries the text's length and never the text: what is parsed here may
+ * be a key, and an error is printed.
+ */
+export class InvalidHex extends TaggedError("InvalidHex")<{ length: number; message: string }> {}
 
 const HEX = /^(?:[0-9a-f]{2})*$/;
 
 export function hexToBytes(hex: string): Result<Uint8Array, InvalidHex> {
   if (!HEX.test(hex)) {
     return Result.err(
-      new InvalidHex({ input: hex, message: "expected an even count of lowercase hex characters" }),
+      new InvalidHex({
+        length: hex.length,
+        message: "expected an even count of lowercase hex characters",
+      }),
     );
   }
   const out = new Uint8Array(hex.length / 2);

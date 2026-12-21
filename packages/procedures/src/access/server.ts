@@ -15,6 +15,8 @@ import { createSigner } from "./sign.js";
 
 export interface AccessDeps extends SignerDeps {
   readonly auth: Auth;
+  /** Hangs up on one device in the rooms named, so the join it makes next is judged again. */
+  readonly hangUp: (device: PeerId, rooms: readonly string[]) => Promise<void>;
 }
 
 // the membership's kind, and its id, which may itself hold a colon
@@ -94,16 +96,7 @@ export function openAccess(deps: AccessDeps) {
     },
     revoke: async (userId, only = {}) => {
       for (const held of devices(userId, only.device)) {
-        const ended = await signer.exclusive(async () => {
-          await signer.end(held.device, held.partitions, "access ended");
-          return signer.issue({
-            account: userId,
-            device: held.device,
-            partitions: [],
-            claims: held.claims,
-            validFor: deps.lifetime,
-          });
-        });
+        const ended = await signer.revoke(held);
         if (ended.isErr())
           log.error("access.failed", "a device's access could not be ended", {
             cause: ended.error,
@@ -112,7 +105,12 @@ export function openAccess(deps: AccessDeps) {
     },
   };
 
-  return { access, serve: signer.serve, belongs, vouch, sign: signer.sign };
+  /** Has every device of one user ask again who it is: what a session that ended calls for. */
+  const recheck = async (userId: string): Promise<void> => {
+    for (const held of devices(userId)) await deps.hangUp(held.device, held.partitions);
+  };
+
+  return { access, recheck, serve: signer.serve, belongs, vouch, sign: signer.sign };
 }
 
 export type OpenedAccess = ReturnType<typeof openAccess>;

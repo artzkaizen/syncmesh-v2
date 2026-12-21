@@ -1,4 +1,4 @@
-import type { Caller, ProcedureCall, ProcedureRoute, ServedAddress } from "@syncmesh/procedures";
+import type { Caller, Mounted, ProcedureCall, ProcedureRoute } from "@syncmesh/procedures";
 import type { RelayHost, SocketSession } from "@syncmesh/relay";
 
 import { REQUEST_ID_HEADER, httpAnswer, noteRemoteAddress } from "@syncmesh/procedures";
@@ -27,14 +27,11 @@ export interface MountedServer {
   readonly custody?: Pick<RelayHost, "gate" | "accept"> | undefined;
   /** The server's own handler: who is calling is what the server was told at construction. */
   readonly handler?: ((request: Request) => Promise<Response>) | undefined;
-  /** What `handler` answers beside the routes: the `.server()` calls and the OpenAPI documents. */
-  readonly "~mount"?:
-    | {
-        readonly served: readonly ServedAddress[];
-        /** The sync path, on a server that keeps the door of its own rooms (one given `auth`). */
-        readonly rooms?: string;
-      }
-    | undefined;
+  /**
+   * What `handler` answers beside the routes, the sync path of a server that keeps the door of
+   * its own rooms, and the door a request passes before this mount runs a procedure for it.
+   */
+  readonly "~mount"?: Partial<Mounted> | undefined;
 }
 
 export interface MountOptions {
@@ -159,6 +156,9 @@ export function syncmesh(server: MountedServer, options: MountOptions = {}): Ely
       continue;
     }
     app.route(method, path, async ({ request, params, query, body, status }) => {
+      // the server's own handler asks its door itself; a call made past it is asked here
+      const refused = server["~mount"]?.door?.(request);
+      if (refused !== undefined) return refused;
       // A GET carries its input in the query string, every other method in the body. A path
       // parameter wins over both: the id a route was guarded by is the id the procedure is given.
       const sent = route.method === "GET" ? query : body;

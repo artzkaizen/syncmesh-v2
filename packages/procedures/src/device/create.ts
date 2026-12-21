@@ -17,6 +17,7 @@ import type { DeviceId } from "./status.js";
 import { createClient as openMesh } from "../client.js";
 import { asError } from "../errors.js";
 import { serverLink } from "../link.js";
+import { named } from "../options.js";
 import { tabKeep } from "./active.js";
 import { httpCarrier } from "./carrier.js";
 import { assembleClient } from "./client.js";
@@ -167,13 +168,15 @@ function openCopy<C extends ColumnsMap, PC extends PresenceMap>(
     // which key signs access is the server's to say, once, before this device's copy opens
     const trust = await enrolment?.believed();
     if (closed) throw new Error("the client was closed before its copy opened");
-    const made = openMesh({ ...given, ...trust });
+    // the device's key is settled here, so the keeper of its access can prove it is this device
+    const keyed = await named({ ...given, ...trust });
+    const made = openMesh(keyed);
     device = made;
     await made.$ready;
     // SAFETY: the mesh was opened with this schema, whose presence map is `PC`
     const open = made.$mesh as Mesh<"sqlite", PC>;
     mesh = open;
-    enrolment?.keep(open);
+    enrolment?.keep(open, keyed.identity);
     return open;
   };
   const opened = opening().catch((cause: unknown) => {

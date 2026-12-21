@@ -35,6 +35,20 @@ const ORIGINAL_NAME: unique symbol = Symbol.for("drizzle:OriginalName") as never
 const SCHEMA: unique symbol = Symbol.for("drizzle:Schema") as never;
 
 /**
+ * The name a query calls a table by, when that is not the table's own: what `alias(mail, "m2")`
+ * was given. `undefined` for a table under its own name.
+ *
+ * @example
+ * tableAlias(alias(mail, "m2")); // "m2"
+ */
+export const tableAlias = (table: Table): string | undefined => {
+  const original = ORIGINAL_NAME in table ? table[ORIGINAL_NAME] : undefined;
+  const called = getTableName(table);
+  /* oxlint-disable-next-line anti-slop/no-runtime-typeof -- a symbol Drizzle keeps holds whatever Drizzle put there: this is the parse */
+  return typeof original === "string" && original !== called ? called : undefined;
+};
+
+/**
  * The table a source **is**, as the manifest and the change feed name it: `mail`, or
  * `crm.mail` outside Postgres's `public` schema.
  *

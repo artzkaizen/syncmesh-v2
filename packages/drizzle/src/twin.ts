@@ -3,9 +3,9 @@ import type { ColumnKind, Table as SchemaTable } from "@syncmesh/schema";
 import { databaseName } from "@syncmesh/schema";
 import { Column, Param, SQL, Table, getColumnTable, getColumns, is } from "drizzle-orm";
 import { PgTable } from "drizzle-orm/pg-core";
-import { customType, integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { alias, customType, integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
-import { tableIdentity } from "./tree.js";
+import { tableAlias, tableIdentity } from "./tree.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-runtime-typeof, anti-slop/no-unsafe-dictionary-type, anti-slop/no-known-value-widening, anti-slop/no-reflect-get, typescript/no-unsafe-return -- a Drizzle expression is an arbitrary nesting of selections, fragments and values with no declared shape; `is()` is the parse, and what it does not recognise is handed back by identity */
 
@@ -60,16 +60,28 @@ function sqliteTwin(source: Table, declared: SchemaTable) {
  *
  * A column is matched by its database name, and a bound value takes the SQLite column's encoder,
  * so `eq(notes.done, true)` compares with `1` on a device as it compares with `true` on Postgres.
- * An aliased table, and a table the schema does not declare, are left as they are.
+ * An alias of a table has a twin of its own under the alias's name, so a table joined to itself
+ * is two tables on a device as it is on Postgres. A table the schema does not declare is left as
+ * it is.
  */
 export function twins(tables: readonly SchemaTable[]) {
   const made = new WeakMap<Table, Table>();
+  /** One twin per alias of a table: Drizzle hands out a new object for an alias at every column. */
+  const aliased = new Map<string, Table>();
+  const twinned = (source: Table, declared: SchemaTable): Table => {
+    const called = tableAlias(source);
+    if (called === undefined) return sqliteTwin(source, declared);
+    const name = `${declared.name}\n${called}`;
+    const twin = aliased.get(name) ?? alias(sqliteTwin(source, declared), called);
+    aliased.set(name, twin);
+    return twin;
+  };
   const table = (source: Table): Table => {
     if (!is(source, PgTable)) return source;
     const known = made.get(source);
     if (known !== undefined) return known;
     const declared = declaredAs(tables, source);
-    const twin = declared === undefined ? source : sqliteTwin(source, declared);
+    const twin = declared === undefined ? source : twinned(source, declared);
     made.set(source, twin);
     return twin;
   };

@@ -73,6 +73,18 @@ async function appPort(mode: string, envDir: string): Promise<string | undefined
 const opensPage = (request: IncomingMessage): boolean =>
   request.method === "GET" && (request.headers.accept ?? "").includes("text/html");
 
+const FORWARDED_FOR = "x-forwarded-for";
+
+/**
+ * What a forwarded request says of where it came from: whatever the far end wrote itself, then
+ * the address of its socket. The app's server sees only this dev server's socket, so a sign-in
+ * that answers one machine (`devAuth()`) reads the far end from here.
+ */
+const forwardedFor = (request: IncomingMessage): string =>
+  [request.headers[FORWARDED_FOR] ?? [], request.socket.remoteAddress ?? "unknown"]
+    .flat()
+    .join(", ");
+
 /**
  * Sends one request to the app's server as it came, and its answer back as it was given.
  *
@@ -91,7 +103,7 @@ function forward(
       path,
       method: request.method,
       // the page's own host stays on it: the server judges the origin and sets cookies by it
-      headers: request.headers,
+      headers: { ...request.headers, [FORWARDED_FOR]: forwardedFor(request) },
     },
     (answer) => {
       response.writeHead(answer.statusCode ?? 502, answer.headers);
@@ -110,7 +122,9 @@ function tunnel(target: URL, request: IncomingMessage, socket: Duplex, head: Buf
   const upstream = connect(Number(target.port), target.hostname, () => {
     const lines = [`${request.method} ${request.url} HTTP/${request.httpVersion}`];
     for (let at = 0; at < request.rawHeaders.length; at += 2)
-      lines.push(`${request.rawHeaders[at]}: ${request.rawHeaders[at + 1]}`);
+      if (request.rawHeaders[at]?.toLowerCase() !== FORWARDED_FOR)
+        lines.push(`${request.rawHeaders[at]}: ${request.rawHeaders[at + 1]}`);
+    lines.push(`${FORWARDED_FOR}: ${forwardedFor(request)}`);
     upstream.write(`${lines.join("\r\n")}\r\n\r\n`);
     upstream.write(head);
     upstream.pipe(socket);

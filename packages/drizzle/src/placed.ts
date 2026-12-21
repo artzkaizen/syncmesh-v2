@@ -8,6 +8,7 @@ import { Table, getColumns, is } from "drizzle-orm";
 
 import type { ReadSchema } from "./read.js";
 
+import { refuseRawReads } from "./raw-sql.js";
 import { tableIdentity } from "./tree.js";
 import { twins } from "./twin.js";
 
@@ -50,7 +51,8 @@ interface Filling {
  * schema with none, whose handle is Drizzle's as it is.
  *
  * - `db`: an insert is given the id of the handle's partition in the table's column for it, and
- *   one that names another partition's id is refused with `WrongPartition`.
+ *   one that names another partition's id is refused with `WrongPartition`. Raw SQL that selects,
+ *   or that stands where a table does, is refused ({@link refuseRawReads}).
  * - On a device, a body written against the app's `pgTable` runs on SQLite: each table and
  *   column it names is the one the device holds ({@link twins}).
  */
@@ -93,8 +95,13 @@ export function placement(deps: PlacedDeps) {
         const value = Reflect.get(target, property, target);
         if (typeof value !== "function") return value;
         const method = value.bind(target);
-        if (ENDS.has(property)) return method;
+        if (ENDS.has(property))
+          return (...args: readonly unknown[]) => {
+            refuseRawReads(property, args);
+            return method(...args);
+          };
         return (...args: readonly unknown[]) => {
+          refuseRawReads(property, args);
           if (property === "transaction") {
             const [body, ...rest] = args;
             return method(

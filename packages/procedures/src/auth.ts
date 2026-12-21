@@ -7,6 +7,10 @@ import { panic } from "@syncmesh/result";
 
 import type { ActivePartitions } from "./acting.js";
 
+import { fromThisMachine } from "./remote.js";
+
+export { noteRemoteAddress } from "./remote.js";
+
 type Awaitable<T> = T | Promise<T>;
 
 /** Somebody the app's sign-in knows: their id, and what the schema says is known about a user. */
@@ -37,18 +41,36 @@ export interface AuthCallbacks<F = unknown> {
 
 /** Withdrawing and re-issuing what the server signed for a user's devices. */
 export interface ServerAccess {
-  /** Memberships changed: re-issue or narrow that user's devices now. */
+  /**
+   * Memberships changed: re-issue or narrow that user's devices now. A device is let back in
+   * where its access ended with a membership that has since come back, and never where it was
+   * revoked.
+   */
   readonly refresh: (userId: string) => Promise<void>;
-  /** Ends that user's access on every device, or on the one named. */
+  /**
+   * Ends that user's access on every device they hold it on, or on the one named, and keeps it
+   * ended there: neither `refresh` nor the device asking again signs it anything.
+   */
   readonly revoke: (userId: string, only?: { readonly device?: PeerId }) => Promise<void>;
 }
 
 /** What an adapter does beside answering the callbacks. Adapter surface. */
 export interface AuthHooks {
-  /** Hears the auth library change a membership and calls `access.refresh` itself. */
+  /**
+   * Hears the auth library change a membership and calls `access.refresh` itself, and hears a
+   * session end and says so with `facts.recheck`.
+   */
   readonly listen?: (
     access: ServerAccess,
-    facts: { readonly log: Logger },
+    facts: {
+      readonly log: Logger;
+      /**
+       * That user's sessions changed. The server hangs up on each of their devices, so each asks
+       * again who it is: one whose session lives carries on with what it held, and one whose
+       * session is gone is told nobody is signed in.
+       */
+      readonly recheck: (userId: string) => Promise<void>;
+    },
   ) => Awaitable<() => void>;
   /** Run once when the server starts; throws to refuse the start. */
   readonly start?: (facts: { readonly log: Logger; readonly production: boolean }) => void;
@@ -89,30 +111,14 @@ export interface AccessOptions {
   readonly lifetime?: Temporal.Duration | Temporal.DurationLike;
 }
 
-/** Who a mount says a request came from: the address of the far end of its socket. */
-const remotes = new WeakMap<Request, string>();
-
-/** Records where a request came from, for a mount that knows. Adapter surface. */
-export const noteRemoteAddress = (request: Request, address: string | undefined): void => {
-  if (address !== undefined) remotes.set(request, address);
-};
-
-const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "::ffff:127.0.0.1"]);
-
-/**
- * Whether a request came from this machine: by the address its mount recorded, or, where the
- * mount recorded none, by the host it was sent to.
- */
-const fromThisMachine = (request: Request): boolean => {
-  const remote = remotes.get(request);
-  if (remote !== undefined) return LOOPBACK.has(remote);
-  return LOOPBACK.has(new URL(request.url).hostname);
-};
-
 /**
  * Development sign-in: everyone on this machine is one user, with the top role in every
  * partition they ask for. It answers no other machine, refuses to start in production, and
  * says so in the log at every start.
+ *
+ * "This machine" is a request whose mount recorded a loopback socket, sent to `localhost` or a
+ * loopback address, through no forwarder that names another machine. Served by a mount that
+ * records no address, it answers nobody.
  *
  * @param user Who everyone is. Pass the fields the schema says are known about a user.
  *

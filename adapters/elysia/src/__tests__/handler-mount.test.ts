@@ -118,8 +118,9 @@ const call = async (
   path: string,
   user?: string,
   body?: Readonly<Record<string, string>>,
+  origin = BASE,
 ) => {
-  const headers = new Headers({ origin: BASE });
+  const headers = new Headers({ origin });
   if (user !== undefined) headers.set("x-user", user);
   const init = { method, headers };
   if (body !== undefined) {
@@ -183,5 +184,18 @@ describe("syncmesh(server): one mount line, and the server says who is calling",
         paths: { "/api/organizations/{organizationId}/notes": { get: {}, post: {} } },
       },
     });
+  });
+
+  test("a request another site's page makes is refused before the server reads who it is from", async () => {
+    const elsewhere = "https://evil.example";
+    const note = { id: "x1", body: "forged" };
+    expect(
+      await call("POST", "/api/organizations/acme/notes", "ada", note, elsewhere),
+    ).toMatchObject({ status: 403, body: { code: "OriginNotAllowed" } });
+    expect(
+      await call("POST", "/sync/call/notes.count", "ada", { organizationId: "acme" }, elsewhere),
+    ).toMatchObject({ status: 403, body: { code: "OriginNotAllowed" } });
+    const held = (await call("GET", "/api/organizations/acme/notes", "ada")).body;
+    expect(JSON.stringify(held)).not.toContain("forged");
   });
 });

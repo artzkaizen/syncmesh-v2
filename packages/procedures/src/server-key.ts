@@ -40,11 +40,15 @@ export interface ServerKeyOptions {
  * copy of that database would carry the key.
  */
 export async function resolveServerKey(options: ServerKeyOptions): Promise<Identity> {
-  const secret = options.secret ?? environment()[SECRET_VARIABLE];
+  // as an operator pastes it: either case, and whatever white space a file or a shell left around it
+  const secret = (options.secret ?? environment()[SECRET_VARIABLE])?.trim().toLowerCase();
   if (secret !== undefined && secret !== "") {
     const key = hexToBytes(secret).andThen(createIdentity);
+    // the sentence carries the length alone, and no cause: a cause is printed, and this one is about a key
     if (key.isErr())
-      panic(`${SECRET_VARIABLE} must be 32 bytes as 64 hexadecimal characters`, key.error);
+      panic(
+        `${SECRET_VARIABLE} must be 32 bytes as 64 hexadecimal characters, and what was given is ${secret.length} characters that are not that`,
+      );
     return key.value;
   }
   if (inProduction())

@@ -99,9 +99,17 @@ export function createActive(
 ): Active {
   const listeners = new Set<() => void>();
   let held = keep.read();
+  /** Tells the device where this tab works, so the access it asks for covers it. */
+  const work = (kept: KeptActive | undefined): void => {
+    if (kept !== undefined && chosen(kept.active)) access?.work(kept.active).catch(() => undefined);
+  };
+  // a choice kept across a reload is what the device asks its server for, from its first question
+  work(held);
   // what a device with no tab kept before it restarted, unless somebody has chosen since
   void restored?.then((kept) => {
-    if (kept !== undefined && held === undefined) put(kept);
+    if (kept === undefined || held !== undefined) return;
+    put(kept);
+    work(kept);
   });
   const tell = (): void => {
     for (const listener of listeners) listener();

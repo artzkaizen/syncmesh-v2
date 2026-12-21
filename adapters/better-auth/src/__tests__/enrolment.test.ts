@@ -173,4 +173,32 @@ describe("syncmeshAuth: a better-auth session is who syncmesh sees", () => {
       await server.stop();
     }
   }, 30_000);
+
+  test("a device enrolled as one person is not enrolled as another who names it", async () => {
+    const { sync, auth } = start();
+    const ada = await person(auth, "Ada");
+    await ada.call("POST", "/organization/create", { name: "Acme", slug: "acme" });
+    const server = await node();
+    await sync.attach(server, auth);
+    try {
+      const hers = await ada.call("POST", "/syncmesh/enroll", { device: deviceKey.peerId });
+      expect(hers.status).toBe(200);
+      // Bob has an organization of his own, and names Ada's device: its id is on every event
+      const bob = await person(auth, "Bob");
+      await bob.call("POST", "/organization/create", { name: "Globex", slug: "globex" });
+      const taken = await bob.call("POST", "/syncmesh/enroll", { device: deviceKey.peerId });
+      expect(taken.status).toBe(409);
+      expect(server.$grants.latest(deviceKey.peerId)?.account).not.toBe(undefined);
+      const stillHers = await ada.call("GET", "/get-session");
+      expect(server.$grants.latest(deviceKey.peerId)?.account).toBe(
+        z.object({ user: idOf }).parse(stillHers.body).user.id,
+      );
+      // and she enrols it again as before
+      expect(
+        (await ada.call("POST", "/syncmesh/enroll", { device: deviceKey.peerId })).status,
+      ).toBe(200);
+    } finally {
+      await server.close();
+    }
+  }, 30_000);
 });

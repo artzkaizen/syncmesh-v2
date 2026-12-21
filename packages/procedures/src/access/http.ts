@@ -1,4 +1,6 @@
 import type { PeerId } from "@syncmesh/kernel";
+import type { Temporal } from "@syncmesh/temporal";
+import type { Identity } from "@syncmesh/wire";
 
 import { parsePeerId } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
@@ -7,10 +9,12 @@ import type { ActivePartitions } from "../acting.js";
 import type { Auth, AuthUser } from "../auth.js";
 import type { Caller } from "../caller.js";
 import type { AccessSchema } from "./choice.js";
+import type { Challenge, DeviceProof } from "./proof.js";
 import type { OpenedAccess } from "./server.js";
 
 import { authHooks } from "../auth.js";
 import { membershipKey, workingKeys } from "./choice.js";
+import { createChallenge, provesDevice } from "./proof.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- the wire boundary of enrolment: a device's question arrives as untyped JSON and each field is narrowed here before anything is signed */
 
@@ -27,7 +31,15 @@ export const accessPath = (path: string): string => `${path.replace(/\/+$/, "")}
 export interface AccessQuestion {
   readonly device?: PeerId;
   readonly working?: ActivePartitions;
+  /**
+   * The device's own key over a challenge this server made. Without it the server signs nothing
+   * for the device named, and answers {@link PROOF_REQUIRED} with a challenge to sign.
+   */
+  readonly proof?: DeviceProof;
 }
+
+/** The status of a question that named a device and did not prove it: the answer carries a challenge. */
+export const PROOF_REQUIRED = 428;
 
 /**
  * What the server answers a device that asked: who it is signed in as, which device is the
@@ -43,6 +55,8 @@ export interface AccessAnswer {
   readonly access?: string;
   /** The server ended this device's access somewhere its user still belongs. */
   readonly withdrawn: boolean;
+  /** What the device signs to prove itself the next time it asks. */
+  readonly challenge: Challenge;
 }
 
 export interface ServedAccessDeps {
@@ -50,6 +64,9 @@ export interface ServedAccessDeps {
   readonly opened: OpenedAccess;
   readonly schema: AccessSchema;
   readonly self: PeerId;
+  /** The server's own key: what seals the challenge a device signs. */
+  readonly key: Pick<Identity, "sign">;
+  readonly now: () => Temporal.Instant;
   /** Joins the server's own node to a partition's room. */
   readonly join: (room: string) => Promise<void>;
 }
@@ -110,11 +127,25 @@ export function serveAccess(deps: ServedAccessDeps) {
         `the server's sign-in does not say what the schema says is known about a user: ${claims.error.message}`,
       );
     const active = (await auth.active?.(user, request)) ?? {};
-    const known = { user: { ...claims.value, id: user.id }, server: self, active };
+    const challenge = createChallenge(deps.key, user.id, deps.now());
+    const known = { user: { ...claims.value, id: user.id }, server: self, active, challenge };
     if (sent["device"] === undefined)
       return Response.json({ ...known, withdrawn: false } satisfies AccessAnswer);
     const device = parsePeerId(typeof sent["device"] === "string" ? sent["device"] : "");
     if (device.isErr()) return refused(400, "InputInvalid", "device is not a device id");
+    // a device id is public: only the key it names, signing for this session, speaks for it
+    const proof = { proof: sent["proof"], device: device.value, user: user.id, server: self };
+    if (!provesDevice({ ...proof, now: deps.now() }))
+      return Response.json(
+        {
+          code: "ProofRequired",
+          message:
+            "a device is signed access only when it proves the key its id names: sign the challenge and ask again",
+          server: self,
+          challenge,
+        },
+        { status: PROOF_REQUIRED },
+      );
     // where the device works first, then where the session does
     const working = [
       ...workingKeys(readWorking(sent["working"]), schema.kinds),

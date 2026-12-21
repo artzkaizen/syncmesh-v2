@@ -236,6 +236,40 @@ describe("request ids and traces across httpLink", () => {
     }
   });
 
+  test("a kept answer is its caller's and its procedure's: nobody else is answered with it", async () => {
+    const counting = answering((_input, options) => ({
+      outcome: "answered",
+      data: { secretOf: options.caller?.account ?? "nobody" },
+    }));
+    const call = rememberAnswers(counting.call, memoryIdempotency());
+    const as = (account: string) => ({ caller: { account }, requestId: "req-7" });
+    expect(await call("rooms.reserve", {}, as("ada"))).toMatchObject({
+      data: { secretOf: "ada" },
+    });
+    // Mal sends the id Ada's request carried: it is a header, and Mal chose it
+    expect(await call("rooms.reserve", {}, as("mal"))).toMatchObject({
+      data: { secretOf: "mal" },
+    });
+    // nobody at all, under the same id
+    expect(await call("rooms.reserve", {}, { requestId: "req-7" })).toMatchObject({
+      data: { secretOf: "nobody" },
+    });
+    // and Ada's own retry is still answered from what was kept, for that procedure alone
+    expect(await call("rooms.reserve", {}, as("ada"))).toMatchObject({
+      data: { secretOf: "ada" },
+    });
+    expect(counting.asked).toHaveLength(3);
+    await call("rooms.find", { building: "b1" }, as("ada"));
+    expect(counting.asked.at(-1)?.name).toBe("rooms.find");
+    // two callers in flight at once under one id: each has its own answer
+    const [hers, his] = await Promise.all([
+      call("rooms.reserve", {}, { caller: { account: "ada" }, requestId: "req-8" }),
+      call("rooms.reserve", {}, { caller: { account: "mal" }, requestId: "req-8" }),
+    ]);
+    expect(hers).toMatchObject({ data: { secretOf: "ada" } });
+    expect(his).toMatchObject({ data: { secretOf: "mal" } });
+  });
+
   test("answers kept in the node's database survive the process that kept them", async () => {
     const driver = bunSqliteDriver(":memory:");
     let ran = 0;

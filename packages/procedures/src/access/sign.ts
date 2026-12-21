@@ -9,15 +9,19 @@ import { revocations, revokeDevices, revokedAt } from "@syncmesh/engine";
 import { Result } from "@syncmesh/result";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 
+import type { DeviceMemory } from "../install-memory.js";
 import type { AccessChoice, AccessSchema } from "./choice.js";
 
 import { asError } from "../errors.js";
 import { chooseAccess, membershipKey, topRole } from "./choice.js";
+import { rememberRevoked } from "./revoked.js";
 
 export interface SignerDeps {
   readonly schema: AccessSchema;
   /** The server's own node: the registry it signs into, and the log a withdrawal is written to. */
   readonly mesh: Pick<Mesh, "grants" | "engine">;
+  /** Where the server keeps what it must remember beside its key: the devices it revoked. */
+  readonly memory: DeviceMemory;
   readonly lifetime: Temporal.Duration;
   readonly now: () => Temporal.Instant;
   readonly log: Logger;
@@ -41,8 +45,9 @@ export interface SigningPlan {
   /** Partition keys, most wanted first: where the device works, then what it held. */
   readonly prefer: readonly string[];
   /**
-   * The app said memberships changed, which may let a device back in where its access was
-   * ended. A device asking by itself is never let back in.
+   * The app said memberships changed, which lets a device back in where its access ended with a
+   * membership. A device asking by itself is never let back in, and a device the app revoked is
+   * let back in by neither.
    */
   readonly deliberate: boolean;
 }
@@ -86,6 +91,7 @@ export function createSigner(deps: SignerDeps) {
   const { schema, mesh, log, now } = deps;
   const { grants, engine } = mesh;
   const self = engine.peerId;
+  const revoked = rememberRevoked(deps.memory);
   /** The partitions the server's own node writes in, as its own access names them. */
   const served = new Set<string>(grants.latest(self)?.partitions ?? []);
 
@@ -145,11 +151,21 @@ export function createSigner(deps: SignerDeps) {
     now().epochMilliseconds - held.issuedAt.epochMilliseconds <
     durationMs(deps.lifetime) / FRESH_SHARE;
 
-  /** The memberships a device may be signed for: all of them only when the app said so. */
-  const admitted = (device: PeerId, memberships: readonly Membership[], deliberate: boolean) =>
-    deliberate
+  /**
+   * The memberships a device may be signed for: none for a device revoked for this user, all of
+   * them when the app said memberships changed, and otherwise those it was not withdrawn from.
+   */
+  const admitted = async (
+    who: Vouched,
+    device: PeerId,
+    memberships: readonly Membership[],
+    deliberate: boolean,
+  ) => {
+    if (await revoked.has(device, who.id)) return [];
+    return deliberate
       ? memberships
       : memberships.filter((held) => !withdrawn(device, membershipKey(held)));
+  };
 
   /**
    * One signing at a time. A device asking by itself reads what it may be signed and then signs;
@@ -172,7 +188,7 @@ export function createSigner(deps: SignerDeps) {
     memberships: readonly Membership[],
     plan: SigningPlan,
   ): Promise<ResultType<Issued, Error>> => {
-    const allowed = admitted(device, memberships, plan.deliberate);
+    const allowed = await admitted(who, device, memberships, plan.deliberate);
     const refused = allowed.length < memberships.length;
     const choice = chooseAccess(allowed, plan.prefer);
     await serve(choice.partitions);
@@ -208,5 +224,22 @@ export function createSigner(deps: SignerDeps) {
     plan: SigningPlan,
   ) => exclusive(() => signNow(who, device, memberships, plan));
 
-  return { issue, serve, end, sign, served, exclusive };
+  /**
+   * Ends one device's access for one user and records it as revoked: what it held is withdrawn
+   * in the log every peer folds, and it is signed access that names nothing.
+   */
+  const revoke = (held: Grant) =>
+    exclusive(async () => {
+      await revoked.add(held.device, held.account, now());
+      await end(held.device, held.partitions, "access ended");
+      return issue({
+        account: held.account,
+        device: held.device,
+        partitions: [],
+        claims: held.claims,
+        validFor: deps.lifetime,
+      });
+    });
+
+  return { serve, sign, served, revoke };
 }

@@ -1,6 +1,7 @@
 import type { Answered, Read, ReadAnswer } from "@syncmesh/procedures/device";
-import type { Result } from "@syncmesh/result";
+import type { Result as ResultType } from "@syncmesh/result";
 
+import { Result } from "@syncmesh/result";
 import { useEffect, useMemo, useReducer } from "react";
 
 import { useLiveQuery } from "../use-live-query.js";
@@ -43,7 +44,9 @@ export function useQuery<T>(call: Read<T, unknown> | undefined): QueryReading<T>
 /** One call's first answer: what a suspended render waits on, and what it draws once it has it. */
 interface First {
   readonly asked: Promise<void>;
-  answer?: Result<ReadAnswer<unknown>, unknown>;
+  answer?: ResultType<ReadAnswer<unknown>, unknown>;
+  /** A render has thrown this answer's failure, and it is on its way out. */
+  thrown?: true;
 }
 
 /** The first answer of each call still mounting, per client. */
@@ -56,12 +59,32 @@ const firstAnswer = (call: Read<unknown, unknown>): First => {
   const known = held.get(key);
   if (known !== undefined) return known;
   const first: First = {
-    asked: Promise.resolve(call).then((answer) => {
-      first.answer = answer;
-    }),
+    asked: Promise.resolve(call).then(
+      (answer) => {
+        first.answer = answer;
+      },
+      // a read that rejects is a failure to draw too, not a render that waits for ever
+      (cause: unknown) => {
+        first.answer = Result.err(cause);
+      },
+    ),
   };
   held.set(key, first);
   return first;
+};
+
+/**
+ * A failure is the answer for the turn that threw it and no longer: React draws the same render
+ * again before it gives up on it, and that one must fail the same way. A mount after that (an
+ * error boundary's retry) finds nothing kept, and asks again.
+ */
+const forgetFailure = (call: Read<unknown, unknown>, first: First): void => {
+  if (first.thrown === true) return;
+  first.thrown = true;
+  const { client, key } = call["~mesh"];
+  setTimeout(() => {
+    if (FIRST.get(client)?.get(key) === first) FIRST.get(client)?.delete(key);
+  });
 };
 
 /**
@@ -77,9 +100,15 @@ export function useSuspenseQuery<T>(call: Read<T, unknown>): {
   readonly answered: Answered;
 } {
   useActive(call);
-  const { asked, answer: first } = firstAnswer(call);
+  const held = firstAnswer(call);
+  const { asked, answer: first } = held;
   // thrown, which is how a component suspends on every React this package supports
   if (first === undefined) throw asked;
+  // before the live read is opened: a render that throws never mounts, so it would never close it
+  if (first.isErr()) {
+    forgetFailure(call, held);
+    throw first.error;
+  }
   const live = useLiveQuery(call);
   const { client, key } = call["~mesh"];
   const answered = live.answered !== "none";
@@ -88,7 +117,6 @@ export function useSuspenseQuery<T>(call: Read<T, unknown>): {
     if (answered) FIRST.get(client)?.delete(key);
   }, [answered, client, key]);
   if (live.error !== undefined) throw live.error;
-  if (first.isErr()) throw first.error;
   return useMemo(() => {
     if (answered) return { data: live.data, answered: live.answered };
     // SAFETY: `first` is this call's own answer, whose rows are the `T` its procedure returns

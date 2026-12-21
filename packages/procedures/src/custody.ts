@@ -1,5 +1,6 @@
 import type { Mesh } from "@syncmesh/client";
 import type { Log } from "@syncmesh/engine";
+import type { PeerId } from "@syncmesh/kernel";
 import type {
   BunWebSocketHandlers,
   RelayHost,
@@ -54,9 +55,11 @@ export interface Serving {
   readonly stop: () => Promise<void>;
 }
 
-/** Bun's `server.upgrade`, as the one call the single-port fetch needs of it. */
+/** Bun's server, as the single-port fetch uses it: the upgrade, and where a request came from. */
 export interface Upgrading {
   readonly upgrade: (request: Request, options: { readonly data: SocketData }) => boolean;
+  /** The far end of a request's socket; what a sign-in that answers only this machine reads. */
+  readonly requestIP?: (request: Request) => { readonly address: string } | null;
 }
 
 /**
@@ -119,6 +122,17 @@ const createRoomJoiner = (transports: Mesh["transports"], host: RelayHost) => {
   };
 };
 
+/** Hangs up on one device in the rooms named: the join it makes next is judged again (D24). */
+const createHangUp =
+  (host: RelayHost) =>
+  async (device: PeerId, rooms: readonly string[]): Promise<void> => {
+    for (const name of rooms) {
+      const held = await host.acquire(name);
+      held.room.reentitle([device]);
+      held.release();
+    }
+  };
+
 export const inlineCustody = async (
   { port: _port, join: _join, openRoomStore, ...given }: Custody,
   log?: Log,
@@ -156,6 +170,7 @@ export const openCustody = async (
   readonly serving?: Serving;
   readonly inline?: InlineCustody;
   readonly hold?: (room: string) => Promise<void>;
+  readonly hangUp?: (device: PeerId, rooms: readonly string[]) => Promise<void>;
 }> => {
   if (custody === undefined) return {};
   // custody on its own port is the relay as it was; custody with none rides the host's server
@@ -164,5 +179,5 @@ export const openCustody = async (
   // this node holds what its rooms hold, through a link that never leaves the process
   const hold = createRoomJoiner(transports, inline.host);
   await Promise.all((custody.join ?? []).map(hold));
-  return { inline, hold };
+  return { inline, hold, hangUp: createHangUp(inline.host) };
 };

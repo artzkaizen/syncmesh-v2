@@ -4,7 +4,7 @@ import { createLogger } from "@syncmesh/engine";
 import { partition, ranked } from "@syncmesh/schema";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
-import { organization as organizations } from "better-auth/plugins";
+import { admin as administrators, organization as organizations } from "better-auth/plugins";
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 
@@ -35,7 +35,10 @@ const idOf = z.object({ id: z.string() });
 const joined = z.object({ member: z.object({ id: z.string(), userId: z.string() }) });
 
 /** One signed-up person, talking to the auth handler as a browser would: one cookie. */
-const person = async (auth: ReturnType<typeof start>, name: string) => {
+const person = async (
+  auth: { readonly handler: (request: Request) => Promise<Response> },
+  name: string,
+) => {
   let cookie = "";
   const call = async (method: string, path: string, body?: Readonly<Record<string, string>>) => {
     const init = { method, headers: { cookie, origin: BASE, "content-type": "application/json" } };
@@ -59,14 +62,26 @@ const person = async (auth: ReturnType<typeof start>, name: string) => {
   };
 };
 
-/** `server.access`, as a record of who it was asked to re-issue for. */
+/** `server.access`, as a record of who it was asked to re-issue for, to end, and to ask again. */
 const recording = () => {
   const refreshed: string[] = [];
+  const revoked: string[] = [];
+  const rechecked: string[] = [];
   const access: ServerAccess = {
     refresh: (userId) => Promise.resolve(void refreshed.push(userId)),
-    revoke: () => Promise.resolve(),
+    revoke: (userId) => Promise.resolve(void revoked.push(userId)),
   };
-  return { access, refreshed, take: () => refreshed.splice(0).sort((a, b) => a.localeCompare(b)) };
+  return {
+    access,
+    refreshed,
+    revoked,
+    rechecked,
+    facts: {
+      log: createLogger(),
+      recheck: (userId: string) => Promise.resolve(void rechecked.push(userId)),
+    },
+    take: () => refreshed.splice(0).sort((a, b) => a.localeCompare(b)),
+  };
 };
 
 describe("betterAuthAdapter: better-auth as a server's one `auth` option", () => {
@@ -92,7 +107,7 @@ describe("betterAuthAdapter: better-auth as a server's one `auth` option", () =>
     const auth = start();
     const adapter = betterAuthAdapter(auth, { organization });
     const heard = recording();
-    const stop = await adapter["~auth"].listen?.(heard.access, { log: createLogger() });
+    const stop = await adapter["~auth"].listen?.(heard.access, heard.facts);
 
     const ada = await person(auth, "Ada");
     const ben = await person(auth, "Ben");
@@ -164,15 +179,93 @@ describe("betterAuthAdapter: better-auth as a server's one `auth` option", () =>
   });
 });
 
+describe("betterAuthAdapter: a session that ends is heard at once", () => {
+  /** better-auth with sessions an admin can end and accounts a person can delete. */
+  const startWithAdmin = (admins: string[]) =>
+    betterAuth({
+      baseURL: BASE,
+      secret: "s".repeat(32),
+      database: memoryAdapter({
+        user: [],
+        session: [],
+        account: [],
+        verification: [],
+        organization: [],
+        member: [],
+        invitation: [],
+      }),
+      emailAndPassword: { enabled: true },
+      user: { deleteUser: { enabled: true } },
+      plugins: [organizations(), administrators({ adminUserIds: admins })],
+    });
+
+  test("sessions revoked, a sign-out and a ban have that user's devices asked again", async () => {
+    const admins: string[] = [];
+    const auth = startWithAdmin(admins);
+    const adapter = betterAuthAdapter(auth, { organization });
+    const heard = recording();
+    await adapter["~auth"].listen?.(heard.access, heard.facts);
+    const ada = await person(auth, "Ada");
+    const ben = await person(auth, "Ben");
+    admins.push(ada.id);
+
+    expect((await ben.call("POST", "/revoke-other-sessions")).status).toBe(200);
+    expect(heard.rechecked.splice(0)).toEqual([ben.id]);
+    expect((await ben.call("POST", "/revoke-sessions")).status).toBe(200);
+    expect(heard.rechecked.splice(0)).toEqual([ben.id]);
+
+    const again = await person(auth, "Cy");
+    expect((await again.call("POST", "/sign-out")).status).toBe(200);
+    expect(heard.rechecked.splice(0)).toEqual([again.id]);
+
+    // an administrator bans somebody, or ends their sessions: it is that person who is asked again
+    const banned = await ada.call("POST", "/admin/ban-user", { userId: ben.id });
+    expect(banned.status).toBe(200);
+    expect(heard.rechecked.splice(0)).toEqual([ben.id]);
+    const ended = await ada.call("POST", "/admin/revoke-user-sessions", { userId: again.id });
+    expect(ended.status).toBe(200);
+    expect(heard.rechecked.splice(0)).toEqual([again.id]);
+    // a request that was refused ended nobody's session
+    const refused = await again.call("POST", "/admin/ban-user", { userId: ada.id });
+    expect(refused.status).not.toBe(200);
+    expect(heard.rechecked).toEqual([]);
+    expect(heard.revoked).toEqual([]);
+  });
+
+  test("a user who is deleted has their access ended on every device", async () => {
+    const admins: string[] = [];
+    const auth = startWithAdmin(admins);
+    const adapter = betterAuthAdapter(auth, { organization });
+    const heard = recording();
+    await adapter["~auth"].listen?.(heard.access, heard.facts);
+    const ada = await person(auth, "Ada");
+    const ben = await person(auth, "Ben");
+    const cy = await person(auth, "Cy");
+    admins.push(ada.id);
+
+    const own = await ben.call("POST", "/delete-user", { password: "correct horse battery" });
+    expect(own.status).toBe(200);
+    expect(heard.revoked.splice(0)).toEqual([ben.id]);
+    const removed = await ada.call("POST", "/admin/remove-user", { userId: cy.id });
+    expect(removed.status).toBe(200);
+    expect(heard.revoked.splice(0)).toEqual([cy.id]);
+  });
+});
+
 describe("syncmeshClient: better-auth's client plugin", () => {
   /** A syncmesh client as the plugin steers it, and a record of what it was asked. */
   const following = () => {
     let active: Readonly<Record<string, string | undefined>> = {};
     const listeners = new Set<() => void>();
     let refreshes = 0;
+    let signOuts = 0;
     return {
+      signOuts: () => signOuts,
       client: {
-        auth: { refresh: () => Promise.resolve(void (refreshes += 1)) },
+        auth: {
+          refresh: () => Promise.resolve(void (refreshes += 1)),
+          signOut: () => Promise.resolve(void (signOuts += 1)),
+        },
         active: {
           get: () => active,
           subscribe: (listener: () => void) => {
@@ -195,7 +288,7 @@ describe("syncmeshClient: better-auth's client plugin", () => {
   });
 
   test("whatever the auth client changes on the server, the client asks who it is again", async () => {
-    const { client, refreshes } = following();
+    const { client, refreshes, signOuts } = following();
     const plugin = syncmeshClient(client);
     const onSuccess = plugin.fetchPlugins[0]?.hooks.onSuccess;
     // SAFETY: the plugin reads the method and the url of what succeeded, and nothing else
@@ -203,9 +296,21 @@ describe("syncmeshClient: better-auth's client plugin", () => {
     done("GET", `${BASE}/api/auth/get-session`);
     expect(refreshes()).toBe(0);
     done("POST", `${BASE}/api/auth/sign-in/email`);
-    done("POST", `${BASE}/api/auth/sign-out`);
     done("POST", `${BASE}/api/auth/organization/create`);
-    expect(refreshes()).toBe(3);
+    expect(refreshes()).toBe(2);
+    expect(signOuts()).toBe(0);
+  });
+
+  test("a sign-out signs the device out itself, whether or not the server is asked again", async () => {
+    const { client, refreshes, signOuts } = following();
+    const plugin = syncmeshClient(client);
+    const onSuccess = plugin.fetchPlugins[0]?.hooks.onSuccess;
+    // SAFETY: as above
+    onSuccess?.(succeeded("POST", `${BASE}/api/auth/sign-out`) as never);
+    // the device stops acting as whoever was here now, and keeps it so: asking the server again
+    // could fail, and a reload with no network would then act as them
+    expect(signOuts()).toBe(1);
+    expect(refreshes()).toBe(0);
   });
 
   test("a switch made with `client.active.set` is told to better-auth, when a request gets through", async () => {

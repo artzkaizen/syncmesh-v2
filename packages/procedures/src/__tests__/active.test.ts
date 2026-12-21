@@ -79,6 +79,9 @@ describe("client.active: per tab, on the device", () => {
     const second = desk();
     const after = createActive(keep, second.access);
     expect(after.get()).toEqual({ organizationId: "globex" });
+    // the device is told at once: what it asks the server for is where this tab works, not
+    // wherever the session or the first membership would put it
+    expect(second.worked).toEqual([{ organizationId: "globex" }]);
     // the server cannot be reached: nothing changes
     second.say({ state: "unreached" });
     expect(after.get()).toEqual({ organizationId: "globex" });
@@ -97,10 +100,13 @@ describe("client.active: per tab, on the device", () => {
 
   test("a device with no tab finds what it kept before it restarted", async () => {
     const restored = Promise.resolve({ user: "ada", active: { organizationId: "acme" } });
-    const active = createActive(memoryKeep(), undefined, restored);
+    const { access, worked } = desk();
+    const active = createActive(memoryKeep(), access, restored);
     expect(active.get()).toEqual({});
+    expect(worked).toEqual([]);
     await restored;
     expect(active.get()).toEqual({ organizationId: "acme" });
+    expect(worked).toEqual([{ organizationId: "acme" }]);
   });
 });
 

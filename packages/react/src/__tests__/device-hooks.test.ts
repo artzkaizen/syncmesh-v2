@@ -11,7 +11,7 @@ import { createIdentity, issueGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { Suspense, act, createElement, useState } from "react";
+import { Component, Suspense, act, createElement, useState, type ReactNode } from "react";
 import { z } from "zod";
 
 import {
@@ -51,9 +51,18 @@ const schema = syncSchema({
   },
 });
 const { query, mutation } = schema;
+/** Whether `notes.whenReady` answers: a test turns a read that failed into one that does not. */
+const ready = { yes: true };
 const procedures = {
   notes: {
     list: query.partition(organization).handler(({ db }) => db.select().from(notes)),
+    whenReady: query
+      .partition(organization)
+      .errors({ NotReady: { message: "The notes are not ready" } })
+      .handler(({ db, errors }) => {
+        if (!ready.yes) throw errors.NotReady();
+        return db.select().from(notes);
+      }),
     add: mutation
       .partition(organization)
       .input(z.object({ id: z.string(), body: z.string().min(1) }))
@@ -146,6 +155,59 @@ describe("hooks over a device's client, with no provider", () => {
     const { container, settle, root } = await mount(tree);
     await settle();
     expect(container.textContent).toBe("s1");
+    await act(async () => root.unmount());
+    await client.close();
+  });
+
+  test("useSuspenseQuery asks again when an error boundary retries: a first failure is not kept", async () => {
+    const client = await device();
+    const { api } = client;
+    (await api.notes.add({ id: "s1", body: "kept" })).unwrap();
+    // the read fails, as a value, when the screen first draws
+    ready.yes = false;
+    const first = await api.notes.whenReady();
+    expect(first.isErr() && first.error._tag).toBe("NotReady");
+
+    let retry = (): void => undefined;
+    class Boundary extends Component<
+      { readonly children: ReactNode },
+      { readonly failed: boolean }
+    > {
+      override state = { failed: false };
+      static getDerivedStateFromError() {
+        return { failed: true };
+      }
+      override render() {
+        retry = () => this.setState({ failed: false });
+        return this.state.failed ? "failed" : this.props.children;
+      }
+    }
+    function List() {
+      const { data } = useSuspenseQuery(api.notes.whenReady());
+      return createElement("ul", null, data.map((n) => n.id).join());
+    }
+    const tree = createElement(
+      Boundary,
+      null,
+      createElement(Suspense, { fallback: "waiting" }, createElement(List)),
+    );
+    const { container, settle, root } = await mount(tree);
+    await settle();
+    expect(container.textContent).toBe("failed");
+
+    // what failed is put right, and they press the boundary's retry: the same read is asked
+    // again, not answered from the failure it kept
+    ready.yes = true;
+    await act(async () => retry());
+    await settle();
+    expect(container.textContent).toBe("s1");
+    // and one that fails again says so again, having asked
+    ready.yes = false;
+    await act(async () => root.render(null));
+    await act(async () => root.render(tree));
+    await settle();
+    expect(container.textContent).toBe("failed");
+    ready.yes = true;
     await act(async () => root.unmount());
     await client.close();
   });

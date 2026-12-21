@@ -1,67 +1,25 @@
 import type { LogEntry } from "@syncmesh/engine";
 
 import { createPlaintextVault } from "@syncmesh/client";
-import { createMemoryEventStore } from "@syncmesh/engine";
 import { createLogger } from "@syncmesh/engine";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
-import { Temporal } from "@syncmesh/temporal";
-import { bytesToHex, createGrantRegistry, createIdentity } from "@syncmesh/wire";
+import { createIdentity } from "@syncmesh/wire";
 import { afterEach, describe, expect, test } from "bun:test";
-import { z } from "zod";
-
-import type { AccessQuestion } from "../access/http.js";
 
 import { chooseAccess } from "../access/choice.js";
-import { accessPath } from "../access/http.js";
 import { createClient, openClient } from "../device/index.js";
 import { createServer, devAuth, noteRemoteAddress, partition, ranked, sqlite } from "../index.js";
 import { SECRET_VARIABLE, resolveServerKey } from "../server-key.js";
+import { SECRET, SYNC, ask, enrol, prove, read, rooms } from "./access-fixtures.js";
 import { organization, procedures, schema } from "./fixtures.js";
 
-const SYNC = "http://localhost/sync";
 const DEVICE = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 60 + i)).unwrap();
-const SECRET = bytesToHex(Uint8Array.from({ length: 32 }, (_, i) => 7 + i));
-
-const rooms = {
-  openRoomStore: () =>
-    Promise.resolve({
-      store: createMemoryEventStore(),
-      epoch: crypto.randomUUID(),
-      release: () => undefined,
-    }),
-};
 const storage = () => sqlite({ driver: bunSqliteDriver(":memory:") });
 
-/** One question of a device, as `POST <path>/access` carries it. */
-const ask = (
-  question: AccessQuestion,
-  headers: Readonly<Record<string, string>> = {},
-  url = SYNC,
-) =>
-  new Request(accessPath(url), {
-    method: "POST",
-    headers: { "content-type": "application/json", ...headers },
-    body: JSON.stringify(question),
-  });
-
-const answerOf = z.object({
-  user: z.object({ id: z.string() }).loose(),
-  server: z.string(),
-  active: z.record(z.string(), z.string()),
-  access: z.string().optional(),
-  withdrawn: z.boolean(),
-});
-
-/** The access a server answered with, as a device that believes that server reads it. */
-const read = async (answered: Response) => {
-  const body = answerOf.parse(await answered.json());
-  const registry = createGrantRegistry({
-    // SAFETY: the server's own answer names its device, which is a peer id
-    issuer: body.server as typeof DEVICE.peerId,
-    now: () => Temporal.Now.instant(),
-  });
-  const wire = Uint8Array.from(atob(body.access ?? ""), (char) => char.codePointAt(0) ?? 0);
-  return { body, grant: registry.register(wire).unwrap() };
+/** A request as a mount on this machine hands it on: from a loopback socket. */
+const near = (request: Request): Request => {
+  noteRemoteAddress(request, "127.0.0.1");
+  return request;
 };
 
 /** The sentence something refused with; nothing when it did not refuse. */
@@ -114,9 +72,7 @@ describe("auth, in its three forms", () => {
 
     // enrolment is served under the sync path, by the server itself
     expect(server["~mount"].served).toContainEqual({ method: "POST", path: "/sync/access" });
-    const enrolled = await read(
-      await server.handler(ask({ device: DEVICE.peerId }, { authorization: "Bearer ada" })),
-    );
+    const enrolled = await enrol(server, DEVICE, { authorization: "Bearer ada" });
     expect(enrolled.body).toMatchObject({
       user: { id: "ada", name: "Ada" },
       active: { organizationId: "acme" },
@@ -171,7 +127,7 @@ describe("auth, in its three forms", () => {
         memberships: () => [organization.membership("acme", "member")],
       },
     });
-    const { grant } = await read(await server.handler(ask({ device: DEVICE.peerId })));
+    const { grant } = await enrol(server, DEVICE);
     expect(grant.issuedAt.until(grant.expiresAt).total("hours")).toBe(4);
     await server.close();
   });
@@ -187,7 +143,7 @@ describe("auth, in its three forms", () => {
       // `devAuth()` with no user: the schema declares `name`, and nobody has one
       auth: devAuth(),
     });
-    const refused = await server.handler(ask({ device: DEVICE.peerId }));
+    const refused = await server.handler(near(ask({})));
     expect(refused.status).toBe(500);
     expect(await refused.json()).toMatchObject({ code: "AccessFailed" });
     await server.close();
@@ -207,7 +163,9 @@ describe("auth, in its three forms", () => {
     // it says so at every start
     expect(entries.find((entry) => entry.event === "auth.dev")).toMatchObject({ level: "warn" });
     const working = { device: DEVICE.peerId, working: { organizationId: "acme" } };
-    const { grant } = await read(await server.handler(ask(working)));
+    const { grant } = await read(
+      await prove(server, DEVICE, { working: working.working }, (question) => near(ask(question))),
+    );
     expect(grant).toMatchObject({
       account: "dev",
       // the first role the partition names
@@ -218,11 +176,10 @@ describe("auth, in its three forms", () => {
     const far = ask(working);
     noteRemoteAddress(far, "203.0.113.9");
     expect((await server.handler(far)).status).toBe(401);
-    const near = ask(working);
-    noteRemoteAddress(near, "127.0.0.1");
-    expect((await server.handler(near)).status).toBe(200);
-    // and with no mount to say, one sent to another host is nobody too
-    expect((await server.handler(ask(working, {}, "http://notes.example/sync"))).status).toBe(401);
+    // one sent to another host is nobody too, and so is one no mount said anything about
+    const elsewhere = near(ask(working, {}, "http://notes.example/sync"));
+    expect((await server.handler(elsewhere)).status).toBe(401);
+    expect((await server.handler(ask(working))).status).toBe(401);
     await server.close();
   });
 

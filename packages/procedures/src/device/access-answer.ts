@@ -46,8 +46,10 @@ export const readServer = (answered: Answered): PeerId | undefined => {
 
 /** One answer to `POST <path>/access`, read field by field. */
 export function readAnswer(answered: Answered): AccessAnswered {
-  if (answered.status === 401) return { kind: "signed-out" };
   const body = record(answered.body);
+  // only the server's own word signs a device out: a 401 from something on the way is not it
+  if (answered.status === 401)
+    return body["code"] === "SignedOut" ? { kind: "signed-out" } : { kind: "unreadable" };
   const server = readServer(answered);
   const user = record(body["user"])["id"];
   const access = typeof body["access"] === "string" ? fromBase64(body["access"]) : undefined;

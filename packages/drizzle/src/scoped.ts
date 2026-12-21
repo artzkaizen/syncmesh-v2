@@ -1,22 +1,14 @@
 import { is, Table } from "drizzle-orm";
 
 import { outer, projection } from "./outer.js";
-/**
- * The builder methods that take a source and can therefore introduce an unscoped table. `from`
- * is the first of them rather than a different kind of thing; the lateral joins take a subquery,
- * which was built through a scoped `db` too, and are listed so a table handed to one is caught.
+import { SOURCES } from "./raw-sql.js";
+
+/*
+ * `SOURCES` are the builder methods that take a source and can therefore introduce an unscoped
+ * table. `from` is the first of them rather than a different kind of thing; the lateral joins
+ * take a subquery, which was built through a scoped `db` too, and are listed so a table handed to
+ * one is caught.
  */
-const SOURCES = new Set([
-  "from",
-  "innerJoin",
-  "leftJoin",
-  "rightJoin",
-  "fullJoin",
-  "crossJoin",
-  "innerJoinLateral",
-  "leftJoinLateral",
-  "crossJoinLateral",
-]);
 
 /** The read verbs a query handler keeps; everything absent from this set is a write (§2.4). */
 const READS = new Set(["select", "selectDistinct", "with", "$with", "$count", "$dynamic"]);
@@ -62,7 +54,7 @@ const wrap = <B extends object>(
       const value = Reflect.get(target, property, receiver);
       if (typeof value !== "function") return value;
       const method = value.bind(target);
-      const sources = SOURCES.has(String(property));
+      const sources = SOURCES.has(property);
       return (...args: readonly unknown[]) => {
         const [source, ...rest] = args;
         const result = sources

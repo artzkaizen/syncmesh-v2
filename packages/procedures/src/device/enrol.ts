@@ -2,14 +2,15 @@ import type { Mesh, Trust } from "@syncmesh/client";
 import type { PeerId } from "@syncmesh/kernel";
 import type { SqlDriver } from "@syncmesh/storage";
 
-import { keepDeviceValue, readDeviceValue } from "@syncmesh/client";
 import { parsePeerId } from "@syncmesh/kernel";
 import { Temporal, backoff, durationMs } from "@syncmesh/temporal";
 
-import type { AccessDesk, AccessKeeper, AccessReading, DeviceMemory } from "./access.js";
+import type { AccessDesk, AccessKeeper, AccessReading } from "./access.js";
 import type { ActiveKeep, KeptActive } from "./active.js";
 import type { Carrier } from "./carrier.js";
+import type { DeviceKey } from "./proving.js";
 
+import { openMemory } from "../install-memory.js";
 import { readServer } from "./access-answer.js";
 import { keepAccess } from "./access.js";
 import { memoryKeep, parseKept } from "./active.js";
@@ -41,20 +42,6 @@ const timer: Schedule = (run, after) => {
   return () => clearTimeout(pending);
 };
 
-/** What this install keeps beside its key, or a stand-in for a device with no database. */
-const createMemory = (driver: SqlDriver | undefined): DeviceMemory => {
-  const held = new Map<string, string>();
-  if (driver === undefined)
-    return {
-      read: (key) => Promise.resolve(held.get(key)),
-      keep: (key, value) => Promise.resolve(void held.set(key, value)),
-    };
-  return {
-    read: async (key) => (await readDeviceValue(driver, key)).unwrapOr(undefined),
-    keep: async (key, value) => void (await keepDeviceValue(driver, key, value)),
-  };
-};
-
 /**
  * One device's enrolment, from before its copy opens: which key it believes, then the keeper of
  * its access once there is a mesh to keep it on.
@@ -62,7 +49,7 @@ const createMemory = (driver: SqlDriver | undefined): DeviceMemory => {
 export function enrolling(deps: EnrollingDeps) {
   const { carrier } = deps;
   const schedule = deps.schedule ?? timer;
-  const memory = createMemory(deps.driver);
+  const memory = openMemory(deps.driver);
   const listeners = new Set<() => void>();
   let keeper: AccessKeeper | undefined;
   let stopped = false;
@@ -127,11 +114,12 @@ export function enrolling(deps: EnrollingDeps) {
       return { trust: { issuer: server, authority: server } };
     },
     /** Starts keeping this device's access, on the mesh its copy opened as. */
-    keep: (mesh: Pick<Mesh, "grants" | "auth" | "transports" | "engine">): void => {
+    keep: (mesh: Pick<Mesh, "grants" | "auth" | "transports" | "engine">, key: DeviceKey): void => {
       if (server === undefined || stopped) return;
       keeper = keepAccess({
         mesh,
         carrier,
+        key,
         server,
         kinds: deps.kinds,
         clock: deps.clock ?? (() => Temporal.Now.instant()),

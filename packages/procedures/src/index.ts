@@ -123,7 +123,8 @@ export {
 export { watch } from "./watch.js";
 export type { Write, WriteLedger } from "./write.js";
 export { createWrite } from "./write.js";
-export type { ServedAddress, Server, ServerFetch, ServerOpenApi, ServerOptions } from "./server.js";
+export type { Server, ServerFetch, ServerOpenApi, ServerOptions } from "./server.js";
+export type { Mounted, ServedAddress } from "./mount.js";
 export { createServer } from "./server.js";
 export type { Custody, InlineCustody, Serving, Upgrading } from "./custody.js";
 

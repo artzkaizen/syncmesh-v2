@@ -113,8 +113,9 @@ const call = async (
   path: string,
   role?: string,
   body?: Readonly<Record<string, string>>,
+  origin = BASE,
 ) => {
-  const headers = new Headers({ origin: BASE });
+  const headers = new Headers({ origin });
   if (role !== undefined) headers.set("x-role", role);
   const init = { method, headers };
   if (body !== undefined) {
@@ -195,6 +196,20 @@ describe("syncmesh as an Elysia plugin", () => {
     });
     const elsewhere = await call("POST", "/orgs/globex/notes", "member", { id: "g1", body: "x" });
     expect(elsewhere.status).toBe(403);
+  });
+
+  test("a route the mount runs itself is held to the server's rule about origins", async () => {
+    const forged = { id: "forged", body: "from another site" };
+    const elsewhere = await call(
+      "POST",
+      "/orgs/acme/notes",
+      "member",
+      forged,
+      "https://evil.example",
+    );
+    expect(elsewhere).toMatchObject({ status: 403, body: { code: "OriginNotAllowed" } });
+    const held = (await call("GET", "/orgs/acme/notes", "member")).body;
+    expect(JSON.stringify(held)).not.toContain("forged");
   });
 
   test("the rooms are a socket route: the door is judged once per socket, and a refused request gets none", async () => {

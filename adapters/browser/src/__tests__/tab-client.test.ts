@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 
+import type { MeshLink } from "../link.js";
 import type { MemberPush } from "../member-protocol.js";
 
 import { createAdapterLookup } from "../adapter-lookup.js";
@@ -102,8 +103,9 @@ const copy = () => {
   const file = join(directory, "copy.sqlite");
   /** The device a worker opens: signed in as ada, a member of acme. */
   const hold = async () => {
+    const driver = bunSqliteDriver(file);
     const device = openClient(
-      { ...options, storage: sqlite({ driver: bunSqliteDriver(file) }), clock: () => T0 },
+      { ...options, storage: sqlite({ driver }), clock: () => T0 },
       { vault: createPlaintextVault(), trust: { issuer: issuer.peerId } },
     );
     const mesh = await device["~mesh"].opened;
@@ -124,9 +126,70 @@ const copy = () => {
     const host = serveMesh(mesh, {
       members: { mesh, adapterAt: createAdapterLookup(schema, documents.adapters) },
     });
-    return { device, host };
+    return { device, host, driver };
   };
   return { hold };
+};
+
+/** What a tab posts to its host, as far as a test reads it: which call, and which ask it is. */
+interface Posted {
+  readonly id?: number;
+  readonly kind?: string;
+  readonly span?: number;
+}
+
+/**
+ * A link that loses its host at a moment a test picks: the host has done what `cutAt` matched,
+ * and its answer never arrives. `gone` is the host's tab closing, and once it has the link says
+ * so, as the election does when a tab dies.
+ */
+const cutting = (cutAt: (posted: Posted) => boolean, gone: () => Promise<void>) => {
+  let armed = true;
+  return (link: MeshLink): MeshLink => {
+    const lost = new Set<() => void>();
+    let watched: number | undefined;
+    let cut = false;
+    const port: WirePort = {
+      postMessage: (message) => {
+        // SAFETY: a tab's every post is an ask, read here for its kind and its number only
+        const posted = message as Posted;
+        if (armed && watched === undefined && cutAt(posted)) watched = posted.id;
+        if (!cut) link.port.postMessage(message);
+      },
+      set onmessage(deliver: ((event: MessageEvent) => void) | null) {
+        link.port.onmessage = (event) => {
+          if (cut) return;
+          // SAFETY: a host's every post is a reply or a push, read here for the same two fields
+          const said = event.data as Posted;
+          // what the host pushed about the watched call is lost with it
+          if (watched !== undefined && said.kind === "commit") return;
+          if (watched === undefined || said.kind !== undefined || said.id !== watched)
+            return deliver?.(event);
+          cut = true;
+          armed = false;
+          void gone().then(() => {
+            for (const listener of lost) listener();
+          });
+        };
+      },
+      get onmessage() {
+        return link.port.onmessage;
+      },
+    };
+    return {
+      port,
+      role: link.role,
+      onLost: (listener) => {
+        lost.add(listener);
+        const off = link.onLost(listener);
+        return () => {
+          lost.delete(listener);
+          off();
+        };
+      },
+      close: link.close,
+    };
+  };
 };
 
 /** A tab of the origin: its worker, its place in the election, and the client `createClient` makes. */
@@ -134,6 +197,7 @@ const tabOf = async (
   where: ReturnType<typeof origin>,
   held: ReturnType<typeof copy>,
   id: string,
+  through: (link: MeshLink) => MeshLink = (link) => link,
 ) => {
   let holding: ReturnType<ReturnType<typeof copy>["hold"]> | undefined;
   const tab = await openTab(where, id, true, (port: WirePort) => {
@@ -142,7 +206,7 @@ const tabOf = async (
     void holding.then(({ host }) => host.accept(port));
   });
   const wire = openLastingWire({
-    open: () => Promise.resolve(tab.mesh.open()),
+    open: () => Promise.resolve(tab.mesh.open().map(through)),
     mayLift: (failure) => failure instanceof NoRendezvous,
     afterChange: everyTable(schema),
   });
@@ -156,6 +220,15 @@ const tabOf = async (
       await client.close();
       tab.close();
       await (await holding)?.device.close();
+    },
+    /**
+     * The tab dies: nothing is finished and nothing is said. Its worker's connection to the
+     * database goes with it, and whatever transaction was open on it with that.
+     */
+    die: async () => {
+      const { driver } = (await holding) ?? {};
+      await Promise.resolve(driver?.close?.());
+      tab.close();
     },
   };
 };
@@ -261,6 +334,62 @@ describe("createClient in a tab: the whole client, across the worker link", () =
     expect(values(read.value)).toEqual(["before", "after"]);
     (await read.close()).unwrap();
     await three.close();
+    await two.close();
+  });
+
+  test("the holder dies after a write was kept and before it said so: the write is answered as kept, once", async () => {
+    const where = origin();
+    const held = copy();
+    const one = await tabOf(where, held, "one");
+    // the second tab's write is committed by the first tab's worker, which then dies with the answer
+    const two = await tabOf(
+      where,
+      held,
+      "two",
+      cutting(
+        (posted) => posted.kind === "leave",
+        () => one.die(),
+      ),
+    );
+    (await one.client.api.pages.add({ id: "p1", title: "Plan" })).unwrap();
+    expect((await two.client.api.pages.list()).unwrap().data).toHaveLength(1);
+
+    // a result, never a rejection; and the write it names is the one the copy holds
+    const written = await two.client.api.pages.add({ id: "p2", title: "Kept" });
+    expect(written.isOk()).toBe(true);
+    expect(await until(() => two.wire.role() === "leader")).toBe(true);
+    const rows = (await two.client.api.pages.list()).unwrap().data;
+    expect(rows.map((row) => row.id).sort()).toEqual(["p1", "p2"]);
+    const kept = written.unwrap();
+    expect((await two.client.writes.get(kept.id)).unwrap()?.id).toBe(kept.id);
+    await two.close();
+  });
+
+  test("the holder dies before a write was kept: the write fails as a value, and making it again writes once", async () => {
+    const where = origin();
+    const held = copy();
+    const one = await tabOf(where, held, "one");
+    // the holder dies with the write's statement run and its transaction still open
+    const two = await tabOf(
+      where,
+      held,
+      "two",
+      cutting(
+        (posted) => posted.kind === "sql" && posted.span !== undefined,
+        () => one.die(),
+      ),
+    );
+    (await one.client.api.pages.add({ id: "p1", title: "Plan" })).unwrap();
+    expect((await two.client.api.pages.list()).unwrap().data).toHaveLength(1);
+
+    const written = await two.client.api.pages.add({ id: "p2", title: "Lost" });
+    expect(written.isErr() && written.error._tag).toBe("StoreFailed");
+    expect(await until(() => two.wire.role() === "leader")).toBe(true);
+    expect((await two.client.api.pages.list()).unwrap().data).toEqual([{ id: "p1" }]);
+    // nothing was written, so the same write made again is the first
+    (await two.client.api.pages.add({ id: "p2", title: "Lost" })).unwrap();
+    const rows = (await two.client.api.pages.list()).unwrap().data;
+    expect(rows.map((row) => row.id).sort()).toEqual(["p1", "p2"]);
     await two.close();
   });
 

@@ -41,9 +41,10 @@ beforeAll(async () => {
     hostname: "127.0.0.1",
     fetch: (request, server) => {
       const url = new URL(request.url);
+      const forwardedFor = request.headers.get("x-forwarded-for");
       if (
         url.pathname === "/sync/organization:acme" &&
-        server.upgrade(request, { data: undefined })
+        server.upgrade(request, { data: forwardedFor })
       )
         return undefined;
       return Response.json(
@@ -52,11 +53,17 @@ beforeAll(async () => {
           method: request.method,
           host: request.headers.get("host"),
           cookie: request.headers.get("cookie"),
+          forwardedFor,
         },
         { headers: { "set-cookie": "session=abc; Path=/" } },
       );
     },
-    websocket: { message: (socket, message) => void socket.send(`echo:${String(message)}`) },
+    websocket: {
+      // SAFETY: Bun reads the type of a socket's data off this field, and holds no value of it
+      data: null as string | null,
+      message: (socket, message) =>
+        void socket.send(message === "who" ? `from:${socket.data}` : `echo:${String(message)}`),
+    },
   });
   dev = await createServer({
     root: scratch,
@@ -127,6 +134,7 @@ describe("syncmesh(), the bundler plugin", () => {
       method: "POST",
       host: devUrl,
       cookie: "session=abc",
+      forwardedFor: "127.0.0.1",
     });
     expect(asked.headers.get("set-cookie")).toContain("session=abc");
     const api = await fetch(`http://${devUrl}/api/auth/get-session`);
@@ -139,6 +147,28 @@ describe("syncmesh(), the bundler plugin", () => {
       socket.addEventListener("error", () => reject(new Error("the socket was not forwarded")));
     });
     expect(heard).toBe("echo:hello");
+    socket.close();
+  });
+
+  test("what it forwards says which machine it came from, after whatever that machine said itself", async () => {
+    // the app's server sees this dev server's socket and no other: a sign-in that answers only
+    // this machine (`devAuth()`) reads who is really asking from here
+    const plain = await fetch(`http://${devUrl}/api/rooms`);
+    expect(await plain.json()).toMatchObject({ forwardedFor: "127.0.0.1" });
+    const claimed = await fetch(`http://${devUrl}/api/rooms`, {
+      headers: { "x-forwarded-for": "127.0.0.1" },
+    });
+    // a far end that names itself as this machine is still followed by where it really came from
+    expect(await claimed.json()).toMatchObject({ forwardedFor: "127.0.0.1, 127.0.0.1" });
+    // SAFETY: Bun's WebSocket takes headers, which the DOM's type does not name
+    const claiming = { headers: { "x-forwarded-for": "203.0.113.9" } } as never;
+    const socket = new WebSocket(`ws://${devUrl}/sync/organization:acme`, claiming);
+    const heard = await new Promise<string>((resolve, reject) => {
+      socket.addEventListener("open", () => socket.send("who"));
+      socket.addEventListener("message", (event) => resolve(String(event.data)));
+      socket.addEventListener("error", () => reject(new Error("the socket was not forwarded")));
+    });
+    expect(heard).toBe("from:203.0.113.9, 127.0.0.1");
     socket.close();
   });
 

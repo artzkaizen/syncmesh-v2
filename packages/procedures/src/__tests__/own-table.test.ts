@@ -11,7 +11,7 @@ import { linkTransport, loopbackPair } from "@syncmesh/transport";
 import { issueGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 import { and, eq, gt, sql } from "drizzle-orm";
-import { boolean, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { alias, boolean, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 import { sqliteTable, text as sqliteText } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
 
@@ -77,6 +77,30 @@ const procedures = {
           .where(and(eq(notes.pinned, true), gt(notes.writtenAt, new Date(input.since))))
           .orderBy(notes.id),
       ),
+    // the table joined to itself: every later note by the author of an earlier one
+    laterBySameAuthor: query.partition(organization).handler(({ db }) => {
+      const later = alias(notes, "later");
+      return db
+        .select({ id: notes.id, later: later.id, pinned: later.pinned })
+        .from(notes)
+        .innerJoin(later, and(eq(later.authorId, notes.authorId), gt(later.id, notes.id)))
+        .orderBy(notes.id, later.id);
+    }),
+    // raw SQL that names a table as text: as the source, and inside what is selected
+    rawSource: query
+      .partition(organization)
+      .handler(({ db }) => db.select({ id: sql<string>`id` }).from(sql`notes`)),
+    rawSubquery: query
+      .partition(organization)
+      .handler(({ db }) =>
+        db
+          .select({ id: notes.id, everywhere: sql<number>`(select count(*) from notes)` })
+          .from(notes),
+      ),
+    // raw SQL that names no table: an expression over the columns the builder was given
+    shouted: query
+      .partition(organization)
+      .handler(({ db }) => db.select({ body: sql<string>`upper(${notes.body})` }).from(notes)),
     // the body names no organization: `db` fills the column in
     add: mutation
       .partition(organization)
@@ -290,6 +314,44 @@ for (const dialect of ["sqlite", "postgres"] as const) {
       await server.close();
     });
 
+    test("an alias of the table is its own table in a join: a note beside the same author's later ones", async () => {
+      const { server, as } = await start(dialect);
+      await server.call("notes.add", { organizationId: ACME, ...note("a") }, as("Ada"));
+      await server.call("notes.add", { organizationId: ACME, ...note("b", true) }, as("Ada"));
+      await server.call("notes.add", { organizationId: ACME, ...note("c") }, as("Bo"));
+      await server.call("notes.add", { organizationId: ACME, ...note("d") }, as("Ada"));
+      const joined = await server.call(
+        "notes.laterBySameAuthor",
+        { organizationId: ACME },
+        as("Ada"),
+      );
+      expect(joined).toEqual({
+        outcome: "answered",
+        data: [
+          { id: "a", later: "b", pinned: true },
+          { id: "a", later: "d", pinned: false },
+          { id: "b", later: "d", pinned: false },
+        ],
+      });
+      await server.close();
+    });
+
+    test("raw SQL cannot read past the call's partition: a table named as text is refused", async () => {
+      const { server, as } = await start(dialect);
+      await server.call("notes.add", { organizationId: ACME, ...note("n1") }, as("Ada"));
+      await server.call("notes.add", { organizationId: GLOBEX, ...note("g1") }, as("Bo", GLOBEX));
+      for (const name of ["notes.rawSource", "notes.rawSubquery"]) {
+        const read = await server.call(name, { organizationId: ACME }, as("Ada"));
+        // never an answer: an answer here held globex's row, or counted it
+        expect(read.outcome).toBe("failed");
+        expect(read.outcome === "failed" && read.error.message).toContain("raw SQL");
+      }
+      // an expression that names no table is the builder's own business
+      const shouted = await server.call("notes.shouted", { organizationId: ACME }, as("Ada"));
+      expect(shouted).toEqual({ outcome: "answered", data: [{ body: "BODY OF N1" }] });
+      await server.close();
+    });
+
     test("an insert that names another partition's id is refused", async () => {
       const { server, driver, as } = await start(dialect);
       const named = await server.call(
@@ -393,6 +455,10 @@ for (const dialect of ["sqlite", "postgres"] as const) {
       ]);
       const since = (await phone.client.api.notes.pinnedSince({ since: AT - 1 })).unwrap();
       expect(since.data).toEqual([{ id: "d1", writtenAt: new Date(AT) }]);
+      // the same self-join on the device's SQLite, where the alias is a table of its own too
+      (await tablet.client.api.notes.add(note("d2"))).unwrap();
+      const joined = (await tablet.client.api.notes.laterBySameAuthor()).unwrap();
+      expect(joined.data).toEqual([{ id: "d1", later: "d2", pinned: false }]);
       await tablet.client.close();
       await phone.client.close();
       await server.close();

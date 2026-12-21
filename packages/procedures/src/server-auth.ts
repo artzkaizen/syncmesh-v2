@@ -1,8 +1,10 @@
 import type { Mesh, Trust } from "@syncmesh/client";
 import type { Logger } from "@syncmesh/engine";
+import type { PeerId } from "@syncmesh/kernel";
 import type { SqlDriver } from "@syncmesh/storage";
 import type { Identity } from "@syncmesh/wire";
 
+import { panic } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { AccessSchema } from "./access/choice.js";
@@ -13,6 +15,7 @@ import type { Custody } from "./custody.js";
 import { accessPath, serveAccess } from "./access/http.js";
 import { openAccess } from "./access/server.js";
 import { authHooks } from "./auth.js";
+import { openMemory } from "./install-memory.js";
 import { inProduction, resolveServerKey } from "./server-key.js";
 
 /** How long a device's access lasts when the app says nothing (plan/api-redesign.md, 5.4). */
@@ -58,12 +61,18 @@ export interface ServerAuthDeps {
   readonly access?: AccessOptions | undefined;
   readonly schema: AccessSchema;
   readonly mesh: Pick<Mesh, "grants" | "engine">;
+  /** The key the server signs with: what seals the challenge a device proves itself over. */
+  readonly identity: Identity | undefined;
+  /** The server's own storage: its database is where it keeps which devices it revoked. */
+  readonly storage: { readonly driver?: SqlDriver } | undefined;
   readonly now: () => Temporal.Instant;
   readonly log: Logger;
   /** The sync path: where devices connect and ask for their access. */
   readonly path: string;
   /** Joins the server's own node to a partition's room, once rooms are open. */
   readonly join: (room: string) => Promise<void>;
+  /** Hangs up on one device in the rooms named, once rooms are open. */
+  readonly hangUp: (device: PeerId, rooms: readonly string[]) => Promise<void>;
 }
 
 /** What a server derives from `auth`, in the shape a server with none has too. */
@@ -104,9 +113,19 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
     deps.access?.lifetime === undefined
       ? DEFAULT_LIFETIME
       : Temporal.Duration.from(deps.access.lifetime);
-  const opened = openAccess({ ...deps, auth, lifetime });
+  const memory = openMemory(deps.storage?.driver);
+  const opened = openAccess({ ...deps, auth, lifetime, memory });
   const self = deps.mesh.engine.peerId;
-  const served = serveAccess({ auth, opened, schema: deps.schema, self, join: deps.join });
+  const key = deps.identity ?? panic("a server given `auth` signs with a key, and none was found");
+  const served = serveAccess({
+    auth,
+    opened,
+    schema: deps.schema,
+    self,
+    key,
+    now: deps.now,
+    join: deps.join,
+  });
   const address = accessPath(deps.path);
   let stopListening = (): void => undefined;
   return {
@@ -126,7 +145,8 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
       },
     }),
     start: async () => {
-      stopListening = (await authHooks(auth).listen?.(opened.access, { log })) ?? stopListening;
+      const facts = { log, recheck: opened.recheck };
+      stopListening = (await authHooks(auth).listen?.(opened.access, facts)) ?? stopListening;
     },
     stop: () => stopListening(),
   };

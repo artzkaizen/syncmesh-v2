@@ -23,7 +23,7 @@ import * as z from "zod";
 
 /** The syncmesh server as this integration uses it: what `createServer` answers satisfies it. */
 export interface SyncmeshNode {
-  readonly $grants: Pick<MeshGrants, "issue">;
+  readonly $grants: Pick<MeshGrants, "issue" | "latest">;
   readonly $mesh: { readonly engine: { readonly peerId: PeerId } };
   readonly hold?: ((room: string) => Promise<void>) | undefined;
   readonly custody?: { readonly peerId: PeerId } | undefined;
@@ -211,6 +211,14 @@ export function syncmeshAuth(options: SyncmeshAuthOptions): SyncmeshAuth {
           if (joined === null)
             throw new APIError("FORBIDDEN", { message: "not a member of this organization" });
 
+          // A device's id is public, and this endpoint is given no proof of its key: a device
+          // signed for one account is never signed for another that names it. The server's own
+          // enrolment (`createServer({ auth })`) asks for that proof, and has no such limit.
+          const enrolledAs = server().$grants.latest(device.value)?.account;
+          if (enrolledAs !== undefined && enrolledAs !== user.id)
+            throw new APIError("CONFLICT", {
+              message: "this device is enrolled as somebody else",
+            });
           await hold(organizationId);
           const role = memberRole(joined);
           const grant = server().$grants.issue({
