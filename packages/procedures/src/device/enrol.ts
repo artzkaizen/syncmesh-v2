@@ -6,7 +6,7 @@ import { keepDeviceValue, readDeviceValue } from "@syncmesh/client";
 import { parsePeerId } from "@syncmesh/kernel";
 import { Temporal, backoff, durationMs } from "@syncmesh/temporal";
 
-import type { AccessDesk, AccessReading, DeviceMemory } from "./access.js";
+import type { AccessDesk, AccessKeeper, AccessReading, DeviceMemory } from "./access.js";
 import type { ActiveKeep, KeptActive } from "./active.js";
 import type { Carrier } from "./carrier.js";
 
@@ -33,6 +33,8 @@ const RETRY = {
   most: Temporal.Duration.from({ minutes: 1 }),
 };
 const UNASKED: AccessReading = { state: "unasked" };
+const NEVER_REACHED =
+  "This device has never reached its server, and its copy cannot open until it has once: the server says which key it signs with. It is asking again.";
 
 const timer: Schedule = (run, after) => {
   const pending = setTimeout(run, durationMs(after));
@@ -62,12 +64,12 @@ export function enrolling(deps: EnrollingDeps) {
   const schedule = deps.schedule ?? timer;
   const memory = createMemory(deps.driver);
   const listeners = new Set<() => void>();
-  let keeper: ReturnType<typeof keepAccess> | undefined;
+  let keeper: AccessKeeper | undefined;
   let stopped = false;
   /** Ends a wait between two tries, when the client is closed in the middle of one. */
   let release = (): void => undefined;
-  let resolveKept = (_desk: AccessDesk): void => undefined;
-  const kept = new Promise<AccessDesk>((resolve) => (resolveKept = resolve));
+  let resolveKept = (_keeper: AccessKeeper): void => undefined;
+  const kept = new Promise<AccessKeeper>((resolve) => (resolveKept = resolve));
 
   /**
    * The key this device's server signs with: the one it recorded when it first reached that
@@ -83,6 +85,9 @@ export function enrolling(deps: EnrollingDeps) {
         await memory.keep(SERVER, server);
         return server;
       }
+      // said, and to whoever watches the status: this is why the copy is not open yet
+      unanswered = true;
+      for (const listener of listeners) listener();
       await new Promise<void>((resolve) => {
         const cancel = schedule(resolve, backoff(RETRY, failures));
         release = () => {
@@ -95,6 +100,8 @@ export function enrolling(deps: EnrollingDeps) {
   };
 
   let server: PeerId | undefined;
+  /** The server was asked which key it signs with, and has not answered. */
+  let unanswered = false;
   const inner = memoryKeep();
   const desk: AccessDesk = {
     get: () => keeper?.get() ?? (server === undefined ? UNASKED : { ...UNASKED, server }),
@@ -109,6 +116,11 @@ export function enrolling(deps: EnrollingDeps) {
 
   return {
     desk,
+    /** Why the copy is not open yet, where that is this device waiting on its server. */
+    waitingOn: (): string | undefined =>
+      unanswered && server === undefined ? NEVER_REACHED : undefined,
+    /** Resolves once the open copy acts as whoever this device already held access for. */
+    acting: async (): Promise<void> => (await kept).restored,
     /** The trust this device's copy opens with: its server signs access and writes the corrections. */
     believed: async (): Promise<{ readonly trust: Trust }> => {
       server = await learn();

@@ -45,6 +45,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@syncmesh/client": "workspace:*",
+        "@syncmesh/docs": "workspace:*",
         "@syncmesh/drizzle": "workspace:*",
         "@syncmesh/engine": "workspace:*",
         "@syncmesh/kernel": "workspace:*",
@@ -55,11 +56,11 @@
         "@syncmesh/storage": "workspace:*",
         "@syncmesh/temporal": "workspace:*",
         "@syncmesh/transport": "workspace:*",
+        "@syncmesh/wire": "workspace:*",
       },
       "devDependencies": {
         "@syncmesh/config": "workspace:*",
         "@syncmesh/sqlite-bun": "workspace:*",
-        "@syncmesh/wire": "workspace:*",
         "@types/bun": "catalog:",
         "drizzle-orm": "catalog:",
         "playwright": "^1.62.1",
@@ -384,6 +385,23 @@
         "typescript": "catalog:",
         "vite": "catalog:",
         "vite-plus": "catalog:",
+      },
+    },
+    "adapters/vite": {
+      "name": "@syncmesh/vite",
+      "version": "0.0.0",
+      "dependencies": {
+        "@syncmesh/result": "workspace:*",
+      },
+      "devDependencies": {
+        "@syncmesh/config": "workspace:*",
+        "@types/bun": "catalog:",
+        "typescript": "catalog:",
+        "vite": "catalog:",
+        "vite-plus": "catalog:",
+      },
+      "peerDependencies": {
+        "vite": ">=5",
       },
     },
     "apps/issues": {
@@ -1122,12 +1140,21 @@
         "@syncmesh/sqlite-wasm": "workspace:*",
         "@syncmesh/storage": "workspace:*",
         "@syncmesh/temporal": "workspace:*",
+        "@syncmesh/vite": "workspace:*",
         "@syncmesh/wire": "workspace:*",
       },
       "devDependencies": {
         "@syncmesh/config": "workspace:*",
+        "@syncmesh/docs": "workspace:*",
         "@types/bun": "catalog:",
+        "@types/react": "^19.1.0",
+        "@types/react-dom": "^19.1.0",
+        "elysia": "2.0.0-rc.10",
+        "playwright": "^1.62.1",
+        "react": "^19.1.0",
+        "react-dom": "^19.1.0",
         "typescript": "catalog:",
+        "vite": "catalog:",
         "vite-plus": "catalog:",
         "zod": "catalog:",
       },
@@ -1138,6 +1165,7 @@
         "elysia": ">=2.0.0-rc.10",
         "loro-crdt": "^1.17.1",
         "react": ">=18",
+        "vite": ">=5",
       },
       "optionalPeers": [
         "@opentelemetry/api",
@@ -1145,6 +1173,7 @@
         "elysia",
         "loro-crdt",
         "react",
+        "vite",
       ],
     },
     "packages/tanstack-db": {
@@ -2141,6 +2170,8 @@
     "@syncmesh/transport": ["@syncmesh/transport@workspace:packages/transport"],
 
     "@syncmesh/transports": ["@syncmesh/transports@workspace:packages/transports"],
+
+    "@syncmesh/vite": ["@syncmesh/vite@workspace:adapters/vite"],
 
     "@syncmesh/window": ["@syncmesh/window@workspace:packages/window"],
 

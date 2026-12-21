@@ -65,3 +65,27 @@ export type { ConnectScope } from "./broker.js";
 export { broker } from "./broker.js";
 export type { MeshLinkOptions, MeshTab } from "./tabs.js";
 export { joinMesh, leaveMesh, openMeshLink, rendezvousAvailable } from "./tabs.js";
+
+export type { TabClientOptions } from "./tab-client.js";
+export { createTabClient, everyTable, tabClientOver } from "./tab-client.js";
+export { hostClient } from "./host-client.js";
+export type { WorkerSeat } from "./worker-seat.js";
+export { provideWorker, workerSeat } from "./worker-seat.js";
+export { serveClient } from "./client-worker.js";
+export { clientScope } from "./client-scope.js";
+export type { ServedMembers } from "./host-members.js";
+export type { LastingWire, LastingWireDeps } from "./lasting-wire.js";
+export { openLastingWire } from "./lasting-wire.js";
+export type {
+  DocBody,
+  DocMoved,
+  DocOpened,
+  FileBody,
+  MemberBody,
+  MemberPush,
+  PeerReading,
+  PresenceBody,
+  RecoveryBody,
+  ResultWire,
+} from "./member-protocol.js";
+export type { RecoveryReading } from "./recovery-reading.js";

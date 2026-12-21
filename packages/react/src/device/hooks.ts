@@ -1,6 +1,7 @@
 import type {
   ClientCore,
   ClientStatus,
+  Files,
   ReachedDevice,
   Rehearsal,
   Router,
@@ -9,10 +10,11 @@ import type {
 } from "@syncmesh/procedures/device";
 import type { ReactNode } from "react";
 
-import { useCallback, useSyncExternalStore } from "react";
+import { createElement, useCallback, useSyncExternalStore } from "react";
 
 import { useCan as useRehearsal } from "../use-can.js";
 import { usePresence as useTopic } from "../use-presence.js";
+import { FilesContext } from "./use-file.js";
 
 /**
  * Whether this person may make a write, kept current: asked again when access arrives or the
@@ -74,15 +76,18 @@ const NOBODY_HERE: Topic<never> = { peers: () => NOBODY, subscribe: NOTHING_TO_W
 /**
  * The people here right now.
  *
- * @param topic - `client.presence.cursor(input)`. `undefined`, which is what that hands back
- *   before the device's copy is open, reads as nobody.
+ * @param topic - `client.presence.cursor(input)`, or `undefined` to read nobody.
+ *
+ * @example
+ * const here = usePresence(client.presence.cursor());
  */
 export function usePresence<P>(topic: Topic<P> | undefined): readonly P[] {
   return useTopic<P>(topic ?? NOBODY_HERE);
 }
 
 export interface SyncProviderProps {
-  readonly client: Pick<ClientCore<Router>, "status">;
+  /** The client. Its files are what `useFile` fetches through, under this provider. */
+  readonly client: Pick<ClientCore<Router>, "status"> & { readonly files?: Files };
   /** Drawn until the device's copy is open. */
   readonly fallback?: ReactNode;
   /** Drawn while nobody is signed in. */
@@ -92,7 +97,8 @@ export interface SyncProviderProps {
 
 /**
  * An optional gate: `fallback` until the device's copy is open, `signedOut` while nobody is
- * signed in, the children otherwise. No hook needs it.
+ * signed in, the children otherwise. No hook needs it; on a page with more than one client it
+ * says which one `useFile` fetches through.
  */
 export function SyncProvider(props: SyncProviderProps): ReactNode {
   const { state } = useStatus(props.client);
@@ -105,5 +111,5 @@ export function SyncProvider(props: SyncProviderProps): ReactNode {
           : (props.children ?? null),
     [state, props.fallback, props.signedOut, props.children],
   );
-  return gate();
+  return createElement(FilesContext.Provider, { value: props.client.files }, gate());
 }

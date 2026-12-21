@@ -29,7 +29,7 @@ export interface ConnectClientOptions<
  *
  * `auth`, `active` and `status` are the device's own, read and steered across the port: a tab
  * that calls `client.auth.refresh()` has the one device ask the server again. Presence, files,
- * documents and recovery do not cross the port yet, so they are not on a tab's client.
+ * documents and recovery are on the client `createTabClient` makes, which also finds its own link.
  *
  * @example
  * const client = connectClient({ link, schema, procedures, url: "/sync" });

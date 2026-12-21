@@ -99,6 +99,8 @@ export interface RemoteDevice {
   readonly session: Pick<Mesh["auth"], "status" | "subscribe">;
   /** The first reading has landed. */
   readonly heard: () => Promise<void>;
+  /** Asks the host for the reading again: after the host changed, when the one held is another's. */
+  readonly refresh: () => void;
   readonly close: () => void;
 }
 
@@ -219,6 +221,7 @@ export function remoteDevice(wire: MeshWire): RemoteDevice {
     routes: { all: () => heard().routes, onChange: watch },
     session: { status: () => heard().session, subscribe: watch },
     heard: () => first,
+    refresh: () => void ask().catch(() => undefined),
     close: () => {
       offTopic?.();
       offTopic = undefined;

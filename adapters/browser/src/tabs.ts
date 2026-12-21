@@ -8,6 +8,7 @@ import type { DirectLink, MeshLink } from "./link.js";
 import type { PhaseBody } from "./protocol.js";
 import type { CarrierPort, Rendezvous } from "./rendezvous.js";
 
+import { MESH_LOCK } from "./election.js";
 import { HostWorkerUnavailable, NoElection, NoRendezvous } from "./errors.js";
 import { linkOver } from "./link.js";
 import { pagePhase } from "./phases.js";
@@ -30,7 +31,7 @@ const RENDEZVOUS = "syncmesh-rendezvous";
  * holds, and be refused by its own success. They release together anyway, because they are held
  * by one context and that context is a tab.
  */
-const lockName = (scope: string) => `syncmesh-mesh:${scope}`;
+const lockName = (scope: string) => `${MESH_LOCK}${scope}`;
 
 const NO_SHARED_WORKER =
   "this browser has no SharedWorker, so an origin has no singleton to introduce tabs through " +

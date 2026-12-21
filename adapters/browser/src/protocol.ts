@@ -26,6 +26,15 @@ import {
 } from "@syncmesh/engine";
 import { TaggedError, createTaggedCatalog } from "@syncmesh/result";
 
+import type {
+  DocOpened,
+  MemberBody,
+  MemberPush,
+  PeerReading,
+  ResultWire,
+} from "./member-protocol.js";
+import type { RecoveryReading } from "./recovery-reading.js";
+
 export type { WirePort };
 
 /**
@@ -58,7 +67,9 @@ export type Topic =
   /** One link-level fact as it happens; a sequence rather than a state, so not in the reading. */
   | "links"
   /** What the server last said about the device's access, re-sent whole when it changes. */
-  | "access";
+  | "access"
+  /** What is stuck on the device, re-sent whole when it changes. */
+  | "recovery";
 
 /** The mesh methods a follower asks for by name; each answers with plain data or throws. */
 export type CallPath =
@@ -293,8 +304,21 @@ export type Answered =
   | ProxyResult
   | LedgerAnswer
   | InspectAnswer
+  | MemberAnswer
   | { readonly refused: WireFailure }
   | void;
+
+/** What a {@link MemberBody} answers with: who is at a topic, a file's or a document's outcome, what is stuck. */
+export type MemberAnswer =
+  | readonly PeerReading[]
+  | ResultWire
+  | DocOpened
+  | RecoveryReading
+  | Uint8Array
+  | boolean
+  | string
+  | null
+  | undefined;
 
 export type Ask =
   | CallBody
@@ -304,7 +328,8 @@ export type Ask =
   | LeaveBody
   | TopicBody
   | LedgerBody
-  | InspectBody;
+  | InspectBody
+  | MemberBody;
 
 /**
  * Where a window stands with the person: shown, or put away (D39, U32).
@@ -334,7 +359,8 @@ export type HostMessage =
   | { readonly id: number; readonly ok: true; readonly value: unknown }
   | { readonly id: number; readonly ok: false; readonly error: WireFailure }
   | { readonly kind: "event"; readonly topic: Topic; readonly payload: unknown }
-  | { readonly kind: "commit"; readonly handle: number; readonly payload: unknown };
+  | { readonly kind: "commit"; readonly handle: number; readonly payload: unknown }
+  | MemberPush;
 
 /**
  * The link died with calls still out.

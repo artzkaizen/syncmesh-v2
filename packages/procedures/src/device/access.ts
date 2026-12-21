@@ -69,6 +69,13 @@ export interface KeeperDeps {
   readonly memory: DeviceMemory;
 }
 
+/** A device's access as the thing that keeps it: the desk, and what its host waits on and stops. */
+export interface AccessKeeper extends AccessDesk {
+  readonly stop: () => void;
+  /** Resolves once this device acts as whoever it already held access for, before the server is asked. */
+  readonly restored: Promise<void>;
+}
+
 /** Nobody: what a device acts as once it is signed out. An empty account is no account. */
 const NOBODY = { account: "", claims: {} };
 const ENDED = "access.ended";
@@ -91,7 +98,7 @@ const sameReading = (a: AccessReading, b: AccessReading): boolean =>
  * says nobody is signed in. Nothing here ever stops a write: access that has lapsed with no
  * server in reach is still what this device writes under.
  */
-export function keepAccess(deps: KeeperDeps): AccessDesk & { readonly stop: () => void } {
+export function keepAccess(deps: KeeperDeps): AccessKeeper {
   const { mesh, carrier, clock, schedule, memory } = deps;
   const self = mesh.engine.peerId;
   const listeners = new Set<() => void>();
@@ -224,16 +231,17 @@ export function keepAccess(deps: KeeperDeps): AccessDesk & { readonly stop: () =
     return workingKeys(active, deps.kinds).every((key) => held.some((each) => each === key));
   };
 
-  const started = (async (): Promise<void> => {
+  const restored = (async (): Promise<void> => {
     ended = (await memory.read(ENDED)) === "1";
     if (ended) return leave();
     // what this device already held is what it acts under until the server says otherwise
     const own = mesh.grants.latest(self);
     if (own !== undefined) adopt(own);
-    await ask();
   })();
+  const started = restored.then(() => (ended ? undefined : ask()));
 
   return {
+    restored,
     get: () => reading,
     subscribe: (listener) => {
       listeners.add(listener);

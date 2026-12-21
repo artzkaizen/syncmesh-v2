@@ -5,6 +5,7 @@ import { createPlaintextVault } from "@syncmesh/client";
 import { partition, ranked, sqlite, syncSchema } from "@syncmesh/procedures";
 import { openClient } from "@syncmesh/procedures/device";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
+import { blobHash } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
@@ -17,6 +18,8 @@ import {
   SyncProvider,
   useCan,
   useDevices,
+  useDocument,
+  useFile,
   usePresence,
   useQuery,
   useStatus,
@@ -32,6 +35,8 @@ const notes = sqliteTable("notes", {
 });
 const organization = partition("organization", { roles: ranked("admin", "member") });
 const schema = syncSchema({
+  // the declaration of plan/api-redesign.md 5.8: a Standard Schema for the value
+  presence: { typing: { partition: organization, value: z.object({ on: z.boolean() }) } },
   tables: {
     notes: {
       table: notes,
@@ -196,6 +201,75 @@ describe("hooks over a device's client, with no provider", () => {
     await settle();
     expect(client.auth.user).toBeUndefined();
     expect(container.textContent).toBe("signed out");
+    await act(async () => root.unmount());
+    await client.close();
+  });
+  test("useFile draws a file from its reference: through the page's one client, or the provider's", async () => {
+    const client = await device();
+    const mesh = await client["~mesh"].opened;
+    // the bytes are on this device already, as they are once a file was put or fetched here
+    const bytes = new TextEncoder().encode("a photo");
+    const hash = blobHash(bytes);
+    (await mesh.blobs.put(bytes)).mapError(() => undefined);
+    const drawn: string[] = [];
+    function Photo({ named }: { readonly named: typeof hash | undefined }) {
+      const file = useFile(named === undefined ? undefined : { hash: named });
+      drawn.push(`${file.status}:${file.progress}:${file.url === undefined ? "" : "url"}`);
+      return createElement("a", { href: file.url }, file.error?.message ?? file.status);
+    }
+    // one client on the page: no provider is needed to know which
+    const { container, settle, root } = await mount(createElement(Photo, { named: hash }));
+    await settle();
+    expect(drawn[0]).toBe("not-fetched:0:");
+    expect(drawn).toContain("fetching:0:");
+    expect(drawn.at(-1)).toBe("here:1:url");
+    // an object URL over the bytes; `packages/syncmesh`'s browser test reads them back through it
+    expect(container.querySelector("a")?.getAttribute("href")).toStartWith("blob:");
+    // no reference draws nothing, and a hash nobody in reach has is said, with why
+    await act(async () => root.render(createElement(Photo, { named: undefined })));
+    await settle();
+    expect(drawn.at(-1)).toBe("not-fetched:0:");
+    await act(async () =>
+      root.render(createElement(Photo, { named: blobHash(new Uint8Array([7])) })),
+    );
+    await settle();
+    expect(drawn.at(-1)).toBe("unavailable:0:");
+    expect(container.textContent).toContain("no transport here can fetch");
+
+    // a second client on the page: a reference alone no longer says which, and the hook says so
+    const other = await device();
+    await act(async () => root.render(createElement(Photo, { named: hash })));
+    await settle();
+    expect(container.textContent).toContain("under <SyncProvider client={client}>");
+    await act(async () =>
+      root.render(createElement(SyncProvider, { client }, createElement(Photo, { named: hash }))),
+    );
+    await settle();
+    expect(drawn.at(-1)).toBe("here:1:url");
+    await act(async () => root.unmount());
+    await other.close();
+    await client.close();
+  });
+
+  test("usePresence reads a topic the client hands out at once; useDocument says why none opens", async () => {
+    const client = await device();
+    const drawn: string[] = [];
+    function Here() {
+      const here = usePresence(client.presence.typing());
+      const page = useDocument(client.documents.ref({ table: "notes", key: "n1", column: "body" }));
+      drawn.push(`${here.map((peer) => peer.value.on).join()}/${page.status}`);
+      return createElement("p", null, page.status === "failed" ? page.error.message : "");
+    }
+    const { container, settle, root } = await mount(createElement(Here));
+    await act(async () => client.presence.typing().set({ on: true }));
+    await settle();
+    expect(drawn.at(-1)).toBe("true/failed");
+    expect(container.textContent).toContain("opens no document");
+    // the same topic in another organization is another topic
+    expect(client.presence.typing({ organizationId: "globex" }).peers()).toEqual([]);
+    await act(async () => client.presence.typing().clear());
+    await settle();
+    expect(drawn.at(-1)).toBe("/failed");
     await act(async () => root.unmount());
     await client.close();
   });

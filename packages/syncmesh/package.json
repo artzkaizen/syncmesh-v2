@@ -34,6 +34,16 @@
       "types": "./dist/better-auth.d.ts",
       "default": "./dist/better-auth.js"
     },
+    "./vite": {
+      "@syncmesh/source": "./src/vite.ts",
+      "types": "./dist/vite.d.ts",
+      "default": "./dist/vite.js"
+    },
+    "./worker": {
+      "@syncmesh/source": "./src/worker.ts",
+      "types": "./dist/worker.d.ts",
+      "default": "./dist/worker.js"
+    },
     "./loro": {
       "@syncmesh/source": "./src/loro.ts",
       "types": "./dist/loro.d.ts",
@@ -58,11 +68,6 @@
       "@syncmesh/source": "./src/advanced.ts",
       "types": "./dist/advanced.d.ts",
       "default": "./dist/advanced.js"
-    },
-    "./internal": {
-      "@syncmesh/source": "./src/internal.ts",
-      "types": "./dist/internal.d.ts",
-      "default": "./dist/internal.js"
     }
   },
   "dependencies": {
@@ -84,12 +89,21 @@
     "@syncmesh/sqlite-wasm": "workspace:*",
     "@syncmesh/storage": "workspace:*",
     "@syncmesh/temporal": "workspace:*",
+    "@syncmesh/vite": "workspace:*",
     "@syncmesh/wire": "workspace:*"
   },
   "devDependencies": {
     "@syncmesh/config": "workspace:*",
+    "@syncmesh/docs": "workspace:*",
     "@types/bun": "catalog:",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "elysia": "2.0.0-rc.10",
+    "playwright": "^1.62.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
     "typescript": "catalog:",
+    "vite": "catalog:",
     "vite-plus": "catalog:",
     "zod": "catalog:"
   },
@@ -99,7 +113,8 @@
     "drizzle-orm": "^1.0.0-rc.4",
     "elysia": ">=2.0.0-rc.10",
     "loro-crdt": "^1.17.1",
-    "react": ">=18"
+    "react": ">=18",
+    "vite": ">=5"
   },
   "peerDependenciesMeta": {
     "@opentelemetry/api": {
@@ -115,6 +130,9 @@
       "optional": true
     },
     "react": {
+      "optional": true
+    },
+    "vite": {
       "optional": true
     }
   }

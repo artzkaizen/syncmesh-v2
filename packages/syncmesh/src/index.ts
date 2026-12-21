@@ -15,7 +15,7 @@ export {
   syncSchema,
   unranked,
 } from "@syncmesh/procedures";
-export { createClient } from "@syncmesh/procedures/device";
+export { createClient } from "./client.js";
 export type {
   AccessReading,
   Active,
@@ -28,11 +28,18 @@ export type {
   ClientOptions,
   ClientStatus,
   DeviceId,
+  DocumentAddress,
+  DocumentRef,
+  Documents,
+  FileRef,
+  Files,
+  OpenDocument,
   ReachedDevice,
   Read,
   ReadAnswer,
   ReadError,
   RecordedWrite,
+  Recovery,
   Rehearsal,
   Wait,
   Write,

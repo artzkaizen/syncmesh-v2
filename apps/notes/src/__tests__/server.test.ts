@@ -1,8 +1,8 @@
 import { createPlaintextVault } from "@syncmesh/client";
+import { httpCarrier, openClient } from "@syncmesh/procedures/device";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { sqlite } from "syncmesh/advanced";
-import { httpCarrier, openClient } from "syncmesh/internal";
 import { z } from "zod";
 
 import { notes } from "../db/schema.js";

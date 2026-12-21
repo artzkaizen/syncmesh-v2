@@ -126,7 +126,14 @@ export type {
   TablePartitions,
   UserFields,
 } from "./declared.js";
-export type { PresenceBlock, PresenceEntry, PresenceMap, PresenceTopic } from "./presence.js";
+export type {
+  PresenceBlock,
+  PresenceDeclared,
+  PresenceEntry,
+  PresenceMap,
+  PresenceTopic,
+  PresenceValueEntry,
+} from "./presence.js";
 export {
   RESERVED,
   cdcTable,

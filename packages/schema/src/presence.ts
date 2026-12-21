@@ -1,6 +1,8 @@
 import { panic } from "@syncmesh/result";
+import { Temporal } from "@syncmesh/temporal";
 
 import type { Partition } from "./partition.js";
+import type { StandardSchemaV1 } from "./standard-schema.js";
 import type { Columns } from "./table.js";
 
 import { parseColumnName, parseTableName } from "./names.js";
@@ -20,11 +22,31 @@ export interface PresenceEntry<C extends Columns = Columns> {
   readonly ttlMs?: number;
 }
 
-export type PresenceMap = Readonly<Record<string, Columns>>;
+/**
+ * A presence topic whose value is a Standard Schema: `{ partition, value: z.object({ … }), ttl }`.
+ * The value is an object; each of its fields travels as one cell.
+ */
+export interface PresenceValueEntry<S extends StandardSchemaV1 = StandardSchemaV1> {
+  readonly partition: Partition;
+  /** What a value set here is checked against, when it is set. It must answer at once. */
+  readonly value: S;
+  /** How long a value stays live without being re-sent. Ten seconds unless said. */
+  readonly ttl?: Temporal.DurationLike;
+}
+
+/** A topic's shape as a schema's type carries it: its columns, or the Standard Schema of its value. */
+export type PresenceMap = Readonly<Record<string, Columns | StandardSchemaV1>>;
+
+/** One topic's declaration, by which of the two ways its shape was said. */
+export type PresenceDeclared<T> = T extends StandardSchemaV1
+  ? PresenceValueEntry<T>
+  : T extends Columns
+    ? PresenceEntry<T>
+    : never;
 
 /** What a manifest declares under `presence:` — one entry per topic. */
 export type PresenceBlock<PC extends PresenceMap> = {
-  readonly [K in keyof PC]: PresenceEntry<PC[K]>;
+  readonly [K in keyof PC]: PresenceDeclared<PC[K]>;
 };
 
 /**
@@ -35,9 +57,14 @@ export type PresenceBlock<PC extends PresenceMap> = {
 export interface PresenceTopic {
   readonly name: string;
   readonly partition: string;
+  /** Empty for a topic declared by `value`. */
   readonly columns: Columns;
+  /** The Standard Schema of a topic declared by `value`: what a value set here is checked against. */
+  readonly check?: StandardSchemaV1;
   readonly ttlMs: number;
 }
+
+const DEFAULT_TTL_MS = 10_000;
 
 /** Topic declarations, validated the way tables are: a real kind, a real name, a usable shape. */
 export function presenceTopics<PC extends PresenceMap>(
@@ -45,7 +72,9 @@ export function presenceTopics<PC extends PresenceMap>(
   declare: (value: Partition) => string,
 ): readonly PresenceTopic[] {
   if (block === undefined) return [];
-  return Object.entries(block).map(([name, entry]) => {
+  // SAFETY: each entry of a block is one of the two declarations, whichever its topic's type chose
+  const entries = Object.entries(block) as [string, PresenceEntry | PresenceValueEntry][];
+  return entries.map(([name, entry]): PresenceTopic => {
     if (parseTableName(name).isErr())
       panic(`presence ${name}: a topic name follows the table grammar`);
     // a topic announces *about* an instance, so a kind only presence names is still a kind this
@@ -53,11 +82,18 @@ export function presenceTopics<PC extends PresenceMap>(
     if (!isPartition(entry.partition))
       panic(`presence ${name}: unknown partition kind "${String(entry.partition)}"`);
     const kind = declare(entry.partition);
+    if ("value" in entry) {
+      const ttlMs =
+        entry.ttl === undefined
+          ? DEFAULT_TTL_MS
+          : Temporal.Duration.from(entry.ttl).total("milliseconds");
+      return { name, partition: kind, columns: {}, check: entry.value, ttlMs };
+    }
     const columns = Object.keys(entry.of);
     if (columns.length === 0) panic(`presence ${name}: a topic needs at least one column`);
     for (const column of columns)
       if (parseColumnName(column).isErr())
         panic(`presence ${name}: "${column}" is not a column name`);
-    return { name, partition: kind, columns: entry.of, ttlMs: entry.ttlMs ?? 10_000 };
+    return { name, partition: kind, columns: entry.of, ttlMs: entry.ttlMs ?? DEFAULT_TTL_MS };
   });
 }

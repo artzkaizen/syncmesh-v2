@@ -83,6 +83,10 @@ export interface Seat<PC extends PresenceMap = Record<string, never>> {
   readonly facts: () => SeatFacts | undefined;
   /** Why the copy will never open, once that is known. */
   readonly refused: () => Error | undefined;
+  /** What the copy is waiting on while it is not open, where that is known. */
+  readonly waitingOn?: () => string | undefined;
+  /** Calls back when whether the copy can be reached has changed, on a seat where that moves. */
+  readonly onMoved?: (listener: () => void) => () => void;
   readonly close: () => Promise<void>;
 }
 
@@ -183,6 +187,7 @@ export function assembleClient<
         signedIn: acting() !== undefined,
         expectsServer: deps.expectsServer,
         refused: seat.refused(),
+        waitingOn: seat.waitingOn?.(),
         access: access?.get(),
       });
       if (next.state !== reading.state || next.message !== reading.message) reading = next;
@@ -190,6 +195,7 @@ export function assembleClient<
     },
     subscribe: (listener) => {
       const offAccess = access?.subscribe(listener);
+      const offMoved = seat.onMoved?.(listener);
       const offOpen = whenOpen((facts, changed) => {
         const offStatus = facts.status.subscribe(changed);
         const offSession = facts.auth.subscribe(changed);
@@ -203,6 +209,7 @@ export function assembleClient<
       })(listener);
       return () => {
         offAccess?.();
+        offMoved?.();
         offOpen();
       };
     },

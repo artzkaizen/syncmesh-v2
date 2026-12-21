@@ -81,6 +81,10 @@ const STATES = {
   "local-ready": "up-to-date",
 } as const satisfies Readonly<Record<MeshHealth, keyof typeof READINGS>>;
 
+/** A copy that is not open yet: with what it waits on, where that is known. */
+const unopened = (waitingOn: string | undefined): ClientStatus =>
+  waitingOn === undefined ? READINGS.opening : { state: "opening", message: waitingOn };
+
 /** What the engine's health and the session say together, in the client's words. */
 export const clientStatus = (
   health: MeshHealth | undefined,
@@ -88,6 +92,8 @@ export const clientStatus = (
     readonly signedIn: boolean;
     readonly expectsServer: boolean;
     readonly refused?: Error | undefined;
+    /** What the copy is waiting on while it is not open, where that is known. */
+    readonly waitingOn?: string | undefined;
     /** What the device's own keeper of access says, on a client that keeps its access itself. */
     readonly access?: AccessReading | undefined;
   },
@@ -97,7 +103,7 @@ export const clientStatus = (
       state: "blocked",
       message: `This device's copy could not open: ${facts.refused.message}`,
     };
-  if (health === undefined || health === "opening") return READINGS.opening;
+  if (health === undefined || health === "opening") return unopened(facts.waitingOn);
   if (health === "blocked-recovery") return READINGS.blocked;
   const { access } = facts;
   if (access !== undefined && access.state !== "absent") {

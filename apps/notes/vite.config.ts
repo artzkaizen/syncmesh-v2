@@ -1,22 +1,10 @@
-import viteReact from "@vitejs/plugin-react";
+import react from "@vitejs/plugin-react";
+import { syncmesh } from "syncmesh/vite";
 import { defineConfig } from "vite-plus";
 
-const SERVER = "http://localhost:4320";
-
 export default defineConfig({
-  plugins: [viteReact()],
-  // `@sqlite.org/sqlite-wasm` fetches its `.wasm` beside itself: pre-bundling moves it away.
-  optimizeDeps: { exclude: ["@sqlite.org/sqlite-wasm"] },
-  resolve: { conditions: ["@syncmesh/source", "module", "browser", "development|production"] },
-  worker: { format: "es" },
-  // In development the page comes from Vite and everything else from the one server, under the
-  // page's own origin, so the session cookie reaches the API and the sync socket alike.
-  server: {
-    proxy: {
-      "/api": { target: SERVER },
-      "/sync": { target: SERVER, ws: true },
-    },
-  },
+  plugins: [react(), syncmesh()],
+  // how this workspace builds, checks and tests the app; nothing here is for syncmesh
   run: {
     tasks: {
       build: {

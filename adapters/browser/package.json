@@ -18,10 +18,16 @@
       "@syncmesh/source": "./src/host-worker.ts",
       "types": "./dist/host-worker.d.ts",
       "default": "./dist/host-worker.js"
+    },
+    "./worker": {
+      "@syncmesh/source": "./src/client-worker.ts",
+      "types": "./dist/client-worker.d.ts",
+      "default": "./dist/client-worker.js"
     }
   },
   "dependencies": {
     "@syncmesh/client": "workspace:*",
+    "@syncmesh/docs": "workspace:*",
     "@syncmesh/drizzle": "workspace:*",
     "@syncmesh/engine": "workspace:*",
     "@syncmesh/kernel": "workspace:*",
@@ -31,12 +37,12 @@
     "@syncmesh/sqlite-wasm": "workspace:*",
     "@syncmesh/storage": "workspace:*",
     "@syncmesh/temporal": "workspace:*",
-    "@syncmesh/transport": "workspace:*"
+    "@syncmesh/transport": "workspace:*",
+    "@syncmesh/wire": "workspace:*"
   },
   "devDependencies": {
     "@syncmesh/config": "workspace:*",
     "@syncmesh/sqlite-bun": "workspace:*",
-    "@syncmesh/wire": "workspace:*",
     "@types/bun": "catalog:",
     "drizzle-orm": "catalog:",
     "playwright": "^1.62.1",

@@ -5,7 +5,7 @@
  * @module
  */
 import type { Router } from "@syncmesh/procedures";
-import type { Client } from "@syncmesh/procedures/device";
+import type { DeviceClient } from "@syncmesh/procedures/device";
 import type {
   ColumnsMap,
   Membership,
@@ -61,7 +61,7 @@ export async function createTestServer<
   },
 ): Promise<TestServer<R, C, PC, UserFields<S>>> {
   const members = new Map<string, TestMember<UserFields<S>>>();
-  const devices = new Set<Client<R, PC>>();
+  const devices = new Set<DeviceClient<R, PC>>();
   const token = (request: Request): string =>
     (request.headers.get("authorization") ?? "").replace(/^Bearer /, "");
   // loaded here, so the entry itself imports on a runtime that has no `bun:sqlite`
@@ -116,7 +116,7 @@ export async function createTestDevice<
   C extends ColumnsMap,
   PC extends PresenceMap,
   F,
->(server: TestServer<R, C, PC, F>, member: TestMember<F>): Promise<Client<R, PC>> {
+>(server: TestServer<R, C, PC, F>, member: TestMember<F>): Promise<DeviceClient<R, PC>> {
   const client = openTestDevice(server, member);
   const mesh = await client["~mesh"].opened;
   await client.auth.refresh();

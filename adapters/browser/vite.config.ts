@@ -18,5 +18,17 @@ import { adapter } from "@syncmesh/config/vite";
  * which every bundler resolves against the file that says it. That only works if
  * `dist/rendezvous-worker.js` is actually beside `dist/index.js`, and it only gets there by being
  * packed.
+ *
+ * `src/client-worker.ts` is the `./worker` export, an entry of its own for the reason
+ * `host-worker.ts` is: every tab of an origin loads it and all but one loads nothing more.
+ * `src/client-rendezvous-worker.ts` is reached like `rendezvous-worker.ts`, from
+ * `scoped-rendezvous.ts`.
  */
-export default adapter("browser", { entries: ["src/host-worker.ts", "src/rendezvous-worker.ts"] });
+export default adapter("browser", {
+  entries: [
+    "src/host-worker.ts",
+    "src/rendezvous-worker.ts",
+    "src/client-worker.ts",
+    "src/client-rendezvous-worker.ts",
+  ],
+});

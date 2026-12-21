@@ -1,4 +1,4 @@
-import type { Schedule } from "syncmesh/internal";
+import type { Schedule } from "@syncmesh/procedures/device";
 
 import { Temporal } from "@syncmesh/temporal";
 import { eq } from "drizzle-orm";

@@ -15,6 +15,7 @@ import type { RemoteDevice } from "./device.js";
 import type { RemoteInspect } from "./inspect.js";
 import type { RemoteOperations } from "./ledger.js";
 import type { MeshLink } from "./link.js";
+import type { MeshWire } from "./wire.js";
 
 import { remoteAccess } from "./access.js";
 import { createAsked } from "./asked.js";
@@ -149,7 +150,30 @@ export function followerMesh(
   options: Pick<ConnectOptions<Router>, "link" | "schema">,
 ): FollowerMesh {
   const { link, schema } = options;
-  const wire = openWire(link);
+  let alive = true;
+  link.onLost(() => (alive = false));
+  return followerMeshOver({
+    wire: openWire(link),
+    schema,
+    role: () => link.role,
+    running: () => alive,
+  });
+}
+
+/** What {@link followerMeshOver} is built over: a wire to the host, and what is known of the link under it. */
+export interface FollowerSeat {
+  readonly wire: MeshWire;
+  readonly schema: ConnectOptions<Router>["schema"];
+  readonly role: () => MeshLink["role"];
+  /** Whether this tab reaches a host now. */
+  readonly running: () => boolean;
+  /** On a wire that outlives its host: calls back each time one is reached. */
+  readonly onLinked?: (listener: () => void) => () => void;
+}
+
+/** {@link followerMesh} over a wire that is already open, which may outlive the host it reaches. */
+export function followerMeshOver(seat: FollowerSeat): FollowerMesh {
+  const { wire, schema } = seat;
 
   const grantListeners = new Set<() => void>();
   const fire = (listeners: ReadonlySet<() => void>) => (): void => {
@@ -181,10 +205,12 @@ export function followerMesh(
     // SAFETY: the host sends what its own `auth.principal()` returned, or null for nobody
     acting = (payload ?? undefined) as Principal | undefined;
   });
-  void wire
-    .ask<Principal | null>({ kind: "call", path: "principal", args: [] })
-    .then((answer) => (acting = answer ?? undefined))
-    .catch(() => undefined);
+  const askPrincipal = (): void =>
+    void wire
+      .ask<Principal | null>({ kind: "call", path: "principal", args: [] })
+      .then((answer) => (acting = answer ?? undefined))
+      .catch(() => undefined);
+  askPrincipal();
 
   const source: LiveSource = {
     // SAFETY: the host broadcasts the batch its own engine emitted; `Set` and `Map` cross a
@@ -220,15 +246,29 @@ export function followerMesh(
       return Result.ok(handle);
     });
 
-  let alive = true;
-  link.onLost(() => (alive = false));
+  let stopped = false;
   let desk: AccessDesk | undefined;
 
   // the device's facts, asked once now and pushed on change once something watches
   const device = remoteDevice(wire);
 
+  let reached = 0;
+  seat.onLinked?.(() => {
+    reached += 1;
+    // everything asked of the first host is asked as this is built
+    if (reached === 1) return;
+    // another host: the wire has told it this tab's handles under the numbers they had, and
+    // what it answers for the device is its own reading
+    canAnswers.clear();
+    fire(grantListeners)();
+    askPrincipal();
+    device.refresh();
+  });
+
   return {
-    role: link.role,
+    get role() {
+      return seat.role();
+    },
     engine: source,
     schema,
     on,
@@ -269,10 +309,10 @@ export function followerMesh(
     flush: () => wire.ask({ kind: "call", path: "flush", args: [] }),
     ready: () => wire.ask({ kind: "call", path: "ready", args: [] }),
     settled: () => wire.ask({ kind: "call", path: "settled", args: [] }),
-    running: () => alive,
-    access: () => (desk ??= remoteAccess(wire)),
+    running: () => !stopped && seat.running(),
+    access: () => (desk ??= remoteAccess(wire, seat.onLinked)),
     stop: () => {
-      alive = false;
+      stopped = true;
       handles.clear();
       grantListeners.clear();
       device.close();

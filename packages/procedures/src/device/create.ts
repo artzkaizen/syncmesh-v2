@@ -1,8 +1,6 @@
-import type { Blobs, Mesh, RecoveryView, SessionProvider, Storage } from "@syncmesh/client";
+import type { Mesh, SessionProvider, Storage } from "@syncmesh/client";
 import type { Log } from "@syncmesh/engine";
-import type { Result as ResultType } from "@syncmesh/result";
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
-import type { BlobHash } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
 
 import type { ClientOptions as MeshClientOptions } from "../options.js";
@@ -13,9 +11,9 @@ import type { ActiveMode } from "./api.js";
 import type { Carrier, HttpCarrierOptions } from "./carrier.js";
 import type { ClientCore, SeatFacts } from "./client.js";
 import type { Schedule } from "./enrol.js";
+import type { Members } from "./members.js";
 import type { DeviceId } from "./status.js";
 
-import { partitionField } from "../acting.js";
 import { createClient as openMesh } from "../client.js";
 import { asError } from "../errors.js";
 import { serverLink } from "../link.js";
@@ -23,11 +21,18 @@ import { tabKeep } from "./active.js";
 import { httpCarrier } from "./carrier.js";
 import { assembleClient } from "./client.js";
 import { enrolling } from "./enrol.js";
+import {
+  createPresence,
+  deviceDocuments,
+  deviceFiles,
+  deviceRecovery,
+  rememberFiles,
+} from "./members.js";
 
 /**
  * What a client is made from (plan/api-redesign.md, 5.5).
  *
- * `nearby`, `access`, `files`, `limits` and `name` are in that table and are not options yet.
+ * `nearby`, `access`, `files` and `limits` are in that table and are not options yet.
  */
 export interface ClientOptions<R extends Router, C extends ColumnsMap, PC extends PresenceMap> {
   readonly schema: MeshClientOptions<R, C, PC>["schema"];
@@ -44,8 +49,16 @@ export interface ClientOptions<R extends Router, C extends ColumnsMap, PC extend
    * every call's type.
    */
   readonly active?: "explicit";
-  /** Where this device's copy is kept. */
+  /**
+   * Where this device's copy is kept. Absent in a browser tab, it is SQLite in the origin's
+   * private files, held by one worker every tab of the origin shares.
+   */
   readonly storage?: Storage;
+  /**
+   * Which copy of this origin, in a browser: two clients with different names keep two
+   * independent copies there. A device handed its `storage` is told where its copy is by that.
+   */
+  readonly name?: string;
   readonly documents?: MeshClientOptions<R, C, PC>["documents"];
   readonly log?: Log;
   readonly clock?: () => Temporal.Instant;
@@ -75,41 +88,28 @@ export interface InterimWiring<
   readonly keep?: ActiveKeep;
 }
 
-/** A file's bytes as this device names them: by their hash, with their size. */
-export interface FileRef {
-  readonly hash: BlobHash;
-  readonly size: number;
-}
-
-/** Bytes too large for a row. `fits` and the rest of section 15.4 are not built. */
-export interface Files {
-  readonly put: (source: Uint8Array) => Promise<ResultType<FileRef, Error>>;
-  readonly get: (ref: Pick<FileRef, "hash">) => ReturnType<Blobs["fetch"]>;
-  /** Exempts a file from being dropped to make room. */
-  readonly keep: (ref: Pick<FileRef, "hash">) => void;
-  readonly release: (ref: Pick<FileRef, "hash">) => void;
-}
-
-/** The client a device that holds its own copy gets from `createClient`. */
+/** The client `createClient` returns: the procedures, and the members of section 5.5. */
 export interface Client<
   R extends Router,
   PC extends PresenceMap = Record<string, never>,
   M extends ActiveMode = "ambient",
-> extends ClientCore<R, M> {
-  /** Who is here right now, per topic the schema declared; never stored. */
-  readonly presence: {
-    readonly [K in keyof PC]: (
-      input?: Readonly<Record<string, string>>,
-    ) => ReturnType<Mesh<"sqlite", PC>["presence"]>[K] | undefined;
-  };
-  readonly files: Files;
-  /** The engine's document handle, once this device's copy is open. */
-  readonly documents: Mesh["docs"];
-  /** What is stuck and what can be done about it, once this device's copy is open. */
-  readonly recovery: RecoveryView | undefined;
+>
+  extends ClientCore<R, M>, Members<PC> {}
+
+/** The client of a device that holds its own copy on this thread. */
+export interface DeviceClient<
+  R extends Router,
+  PC extends PresenceMap = Record<string, never>,
+  M extends ActiveMode = "ambient",
+> extends Client<R, PC, M> {
   /** Adapter surface. Not for application code. */
   readonly "~mesh": {
     readonly opened: Promise<Mesh<"sqlite", PC>>;
+    /**
+     * Resolves once the open copy acts as whoever this device already held access for: when a
+     * host may begin to serve it, so no tab is first answered as nobody.
+     */
+    readonly acting: Promise<void>;
     /** The keeper of this device's access, for a host that serves its tabs; none on a device handed its session. */
     readonly access: AccessDesk | undefined;
   };
@@ -132,7 +132,7 @@ const meshOptions = <R extends Router, C extends ColumnsMap, PC extends Presence
 };
 
 /** The headers that carry a token an app holds in place of the browser's cookies. */
-const bearer = (token: (() => string) | undefined): HttpCarrierOptions =>
+export const bearer = (token: (() => string) | undefined): HttpCarrierOptions =>
   token === undefined ? {} : { headers: () => ({ authorization: `Bearer ${token()}` }) };
 
 /** The enrolment of a device that keeps its own access: one given a server and handed no session. */
@@ -206,7 +206,7 @@ export function openClient<
 >(
   options: ClientOptions<R, C, PC> & { readonly active?: M },
   interim: InterimWiring<R, C, PC> = {},
-): Client<R, PC, M> {
+): DeviceClient<R, PC, M> {
   const { session, server, link, windows, carrier: _c, schedule: _s, keep, ...handed } = interim;
   const { url } = options;
   const headers = bearer(options.auth?.token);
@@ -224,6 +224,7 @@ export function openClient<
       lazy: { current: self, ready: opened.then(() => undefined), schema: options.schema },
       facts,
       refused: copy.refused,
+      waitingOn: () => enrolment?.waitingOn(),
       close: copy.close,
     },
     // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
@@ -238,38 +239,39 @@ export function openClient<
     explicit: options.active === "explicit",
     signOut: async () => (await opened).auth.signOut(),
   });
-  /** One topic in the partition a call names or the active one; `undefined` before the copy is open. */
-  const topics = Object.fromEntries(
-    options.schema.presence.map((topic) => [
-      topic.name,
-      (input?: Readonly<Record<string, string>>) => {
-        const field = partitionField(topic.partition);
-        const id = input?.[field] ?? core.active.get()[field];
-        const open = mesh();
-        if (open === undefined || id === undefined) return undefined;
-        // SAFETY: the schema declared this topic under this name, which is a key of its presence map
-        return open.presence(`${topic.partition}:${id}`)[topic.name as keyof PC];
-      },
-    ]),
-  );
+  const reached = opened.then(() => undefined);
+  const acting = reached.then(() => enrolment?.acting());
+  // a copy that never opens is said by `status`: unread here, it must not be an unhandled rejection
+  acting.catch(() => undefined);
+  const files = deviceFiles(opened);
+  const forget = rememberFiles(files);
   return {
     ...core,
-    // SAFETY: one entry per topic the schema declared, which is what the mapped type lists
-    presence: topics as Client<R, PC>["presence"],
-    files: {
-      put: async (source) =>
-        (await (await opened).blobs.put(source)).map((hash) => ({ hash, size: source.byteLength })),
-      get: async (ref) => (await opened).blobs.fetch(ref.hash),
-      keep: (ref) => mesh()?.blobs.retain(ref.hash),
-      release: (ref) => mesh()?.blobs.release(ref.hash),
+    close: () => {
+      forget();
+      return core.close();
     },
-    get documents() {
-      return mesh()?.docs;
-    },
-    get recovery() {
-      return mesh()?.recovery;
-    },
-    "~mesh": { opened, access: enrolment?.desk },
+    presence: createPresence<PC>({
+      topics: options.schema.presence,
+      active: core.active,
+      at: (partition) => mesh()?.presence(partition),
+      whenReached: (listener) => {
+        let waiting = true;
+        void reached.then(
+          () => {
+            if (waiting) listener();
+          },
+          () => undefined,
+        );
+        return () => {
+          waiting = false;
+        };
+      },
+    }),
+    files,
+    documents: deviceDocuments(opened),
+    recovery: deviceRecovery(mesh, opened),
+    "~mesh": { opened, acting, access: enrolment?.desk },
   };
 }
 
@@ -288,4 +290,4 @@ export const createClient = <
   M extends ActiveMode = "ambient",
 >(
   options: ClientOptions<R, C, PC> & { readonly active?: M },
-): Client<R, PC, M> => openClient(options);
+): DeviceClient<R, PC, M> => openClient(options);

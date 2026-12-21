@@ -22,8 +22,21 @@ export type {
 } from "./client.js";
 export type { RecordedWrite, Writes } from "./writes.js";
 export { assembleClient } from "./client.js";
-export type { Client, ClientOptions, FileRef, Files, InterimWiring } from "./create.js";
-export { createClient, openClient } from "./create.js";
+export type { Client, ClientOptions, DeviceClient, InterimWiring } from "./create.js";
+export { bearer, createClient, openClient } from "./create.js";
+export type {
+  DocumentAddress,
+  DocumentRef,
+  Documents,
+  FileRef,
+  Files,
+  Members,
+  OpenDocument,
+  Presence,
+  PresenceDeps,
+  Recovery,
+} from "./members.js";
+export { createPresence, rememberFiles, soleFiles } from "./members.js";
 export type { CallError, Declared, DeclaredFailure, ReadError, WriteError } from "./errors.js";
 export {
   InputInvalid,

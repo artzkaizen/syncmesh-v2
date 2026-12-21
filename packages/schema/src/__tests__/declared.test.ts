@@ -365,4 +365,32 @@ describe("the partition's column is the app's", () => {
     expect(earlier.tables.named.databaseNames).toBeUndefined();
     expect(Object.keys(earlier.tables.named.columns)).toEqual(["id", "org", "authorId", "body"]);
   });
+
+  test("a presence topic is a Standard Schema and a duration, or columns and milliseconds as before", () => {
+    const organization = partition("organization", { roles: ranked("admin", "member") });
+    const cursor = z.object({ x: z.number(), y: z.number() });
+    const declared = syncSchema({
+      tables: {},
+      presence: {
+        cursor: { partition: organization, value: cursor, ttl: { seconds: 3 } },
+        typing: { partition: organization, value: z.object({ on: z.boolean() }) },
+      },
+    });
+    expect(declared.presence).toEqual([
+      { name: "cursor", partition: "organization", columns: {}, check: cursor, ttlMs: 3000 },
+      {
+        name: "typing",
+        partition: "organization",
+        columns: {},
+        check: expect.anything(),
+        ttlMs: 10_000,
+      },
+    ]);
+    // a kind only presence names is still a kind the schema declares
+    expect(declared.kinds).toContain("organization");
+    // the type a client's topic takes is what the schema hands back
+    const value: (typeof declared)["presenceOf"]["cursor"] extends typeof cursor ? true : false =
+      true;
+    expect(value).toBe(true);
+  });
 });

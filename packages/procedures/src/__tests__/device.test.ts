@@ -1,6 +1,7 @@
 import type { Result } from "@syncmesh/result";
 
 import { createPlaintextVault } from "@syncmesh/client";
+import { Result as R } from "@syncmesh/result";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { linkTransport, loopbackPair } from "@syncmesh/transport";
@@ -18,7 +19,7 @@ import type {
 } from "../device/index.js";
 
 import { openClient } from "../device/index.js";
-import { sqlite } from "../index.js";
+import { sqlite, syncSchema } from "../index.js";
 import {
   ACME,
   GLOBEX,
@@ -263,10 +264,98 @@ describe("a procedure's own failures, and the members beside the api", () => {
     await client.close();
   });
 
-  test("files, recovery and documents are today's, reached once the copy is open", async () => {
+  test("a device that has never reached its server: `opening`, with why, and a call waits", async () => {
+    const asked: string[] = [];
+    const client = openClient(
+      {
+        schema,
+        procedures,
+        url: "http://server.invalid/sync",
+        storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
+        clock: () => T0,
+        log: () => undefined,
+      },
+      {
+        vault: createPlaintextVault(),
+        // no network: every question fails, and nothing here asks again by itself
+        carrier: {
+          ask: () => {
+            asked.push("access");
+            return Promise.resolve(R.err(new Error("no network")));
+          },
+          connect: () => Promise.reject(new Error("no network")),
+        },
+        schedule: () => () => undefined,
+      },
+    );
+    client.active.set({ organizationId: ACME });
+    expect(client.status.get()).toEqual({
+      state: "opening",
+      message: "This device's copy is opening.",
+    });
+    await new Promise<void>((changed) => client.status.subscribe(changed));
+    expect(asked).toEqual(["access"]);
+    expect(client.status.get().state).toBe("opening");
+    expect(client.status.get().message).toContain("has never reached its server");
+    // nothing can be read or written until the server has answered once: both wait
+    const waited = (call: PromiseLike<unknown>) =>
+      Promise.race([
+        Promise.resolve(call).then(() => "settled"),
+        new Promise<string>((later) => setTimeout(() => later("waiting"), 30)),
+      ]);
+    expect(await waited(client.api.rooms.list())).toBe("waiting");
+    expect(await waited(client.api.rooms.add({ id: "r1", name: "Attic" }))).toBe("waiting");
+    await client.close();
+  });
+
+  test("presence is there at once: a value set before the copy opens is sent once it has", async () => {
+    const typing = z.object({ on: z.boolean() });
+    const client = openClient(
+      {
+        schema: syncSchema({
+          tables: {},
+          presence: { typing: { partition: organization, value: typing, ttl: { seconds: 5 } } },
+        }),
+        storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
+        clock: () => T0,
+        log: () => undefined,
+      },
+      { vault: createPlaintextVault(), trust: { issuer: issuer.peerId } },
+    );
+    client.active.set({ organizationId: ACME });
+    const topic = client.presence.typing();
+    // the same call answers the same topic, and one that names another organization another
+    expect(client.presence.typing()).toBe(topic);
+    expect(client.presence.typing({ organizationId: "globex" })).not.toBe(topic);
+    const heard: number[] = [];
+    topic.subscribe(() => heard.push(topic.peers().length));
+    // nothing is open yet: the value is kept, the last one only, and nobody is here
+    topic.set({ on: false });
+    topic.set({ on: true });
+    expect(topic.peers()).toEqual([]);
+    await client["~mesh"].opened;
+    await new Promise((turn) => setTimeout(turn, 0));
+    expect(topic.peers().map((peer) => peer.value)).toEqual([{ on: true }]);
+    expect(heard.at(-1)).toBe(1);
+    // a value its schema refuses is a mistake in the code that set it
+    // SAFETY: deliberately the wrong shape, to see it refused
+    expect(() => topic.set({ on: "yes" } as never)).toThrow("presence typing");
+    topic.clear();
+    expect(topic.peers()).toEqual([]);
+    await client.close();
+  });
+
+  test("files, recovery and documents are there at once, and answer once the copy is open", async () => {
     const { client } = await device();
-    expect(client.recovery?.list()).toEqual([]);
-    expect(client.documents).toBeUndefined();
+    expect(client.recovery.list()).toEqual([]);
+    expect(client.recovery.belowFloor()).toEqual([]);
+    expect((await client.recovery.run()).isOk()).toBe(true);
+    // a schema with no document column opens none, and says so as a value
+    const opened = await client.documents.open({ table: "notes", key: "n1", column: "body" });
+    expect(opened.isErr() && opened.error.message).toContain("opens no document");
+    // the same address is the same reference, so a component may ask on every render
+    const address = { table: "notes", key: "n1", column: "body" };
+    expect(client.documents.ref(address)).toBe(client.documents.ref({ ...address }));
     // no connection here carries bytes, and the engine says so by name
     const put = await client.files.put(new Uint8Array([1, 2, 3]));
     expect(put.isOk() ? put.value.size : put.error.message).toBeDefined();

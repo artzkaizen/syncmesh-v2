@@ -1,5 +1,5 @@
 import type { Router, Server, ServerOptions } from "@syncmesh/procedures";
-import type { Client, InterimWiring } from "@syncmesh/procedures/device";
+import type { DeviceClient, InterimWiring } from "@syncmesh/procedures/device";
 import type { ColumnsMap, Membership, PresenceMap } from "@syncmesh/schema";
 import type { SqlDriver } from "@syncmesh/storage";
 
@@ -39,7 +39,7 @@ export type TestServer<
   /** Adapter surface. Not for application code. */
   readonly "~testing": {
     readonly members: Map<string, TestMember<F>>;
-    readonly devices: Set<Client<R, PC>>;
+    readonly devices: Set<DeviceClient<R, PC>>;
     readonly options: TestServerOptions<R, C, PC, F>;
     /** A fresh database in memory, for the server's own copy and for each device's. */
     readonly memory: () => SqlDriver;
@@ -61,7 +61,7 @@ export function openTestDevice<R extends Router, C extends ColumnsMap, PC extend
     /** Whether the server can be reached; a test says no to take the device offline. */
     readonly reachable?: () => boolean;
   } = {},
-): Client<R, PC> {
+): DeviceClient<R, PC> {
   const { members, devices, options, memory } = server["~testing"];
   const token = crypto.randomUUID();
   if (member !== undefined) members.set(token, member);

@@ -45,6 +45,17 @@ const authCall = async (page: Page, path: string, data: Readonly<Record<string, 
   return body;
 };
 
+/** Who holds this origin's copy and who waits for it, as the browser's own lock manager says. */
+const copyLocks = (page: Page) =>
+  page.evaluate(async () => {
+    const all = await navigator.locks.query();
+    const named = (lock: LockInfo) => lock.name === "syncmesh-mesh:/syncmesh";
+    return {
+      held: (all.held ?? []).filter(named).length,
+      waiting: (all.pending ?? []).filter(named).length,
+    };
+  });
+
 describe.if(root !== "")("the notes app in a browser", () => {
   beforeAll(async () => {
     // the client as it ships: built once, served by the server it talks to
@@ -111,6 +122,60 @@ describe.if(root !== "")("the notes app in a browser", () => {
       true,
     );
     expect(await until(async () => (await rows()).length === 2)).toBe(true);
+  }, 120_000);
+
+  test("two tabs of one browser share one copy; a reload keeps it; the tab that held it may close", async () => {
+    const context = await browser.newContext();
+    const open = async (): Promise<Page> => {
+      const page = await context.newPage();
+      page.on("pageerror", (error) => console.error("page error:", error.message));
+      await page.goto(server.base);
+      return page;
+    };
+    const first = await open();
+    await signUp(first, "Tess");
+    await first.getByPlaceholder("New organization").fill("Tabs");
+    await first.getByRole("button", { name: "Create", exact: true }).click();
+    await first.getByPlaceholder("Write a note").fill("from the first tab");
+    await first.getByRole("button", { name: "Add" }).click();
+    expect(await until(async () => (await notesOn(first)).length === 1)).toBe(true);
+
+    // a second tab of the same browser: the same person, the same copy, no second database
+    const second = await open();
+    await second.getByRole("combobox", { name: "Organization" }).selectOption({ label: "Tabs" });
+    expect(await until(async () => (await notesOn(second)).includes("from the first tab"))).toBe(
+      true,
+    );
+    // one worker holds the copy and the other tab's waits its turn
+    expect(await until(async () => (await copyLocks(second)).waiting === 1)).toBe(true);
+    expect(await copyLocks(second)).toEqual({ held: 1, waiting: 1 });
+    // what one tab writes is on the other's screen with nothing reloaded, and reaches the server once
+    await second.getByPlaceholder("Write a note").fill("from the second tab");
+    await second.getByRole("button", { name: "Add" }).click();
+    expect(await until(async () => (await notesOn(first)).includes("from the second tab"))).toBe(
+      true,
+    );
+    const rows = async () =>
+      server.pg`select body from notes where "authorName" = 'Tess' order by body`;
+    expect(await until(async () => (await rows()).length === 2)).toBe(true);
+
+    // a reload keeps the copy and where this tab was working: nothing is chosen again
+    await second.reload();
+    expect(await until(async () => (await notesOn(second)).length === 2)).toBe(true);
+    expect(await second.getByRole("combobox", { name: "Organization" }).inputValue()).not.toBe("");
+
+    // the tab that held the copy closes: the other one's worker takes it over and goes on
+    await first.close();
+    expect(await until(async () => (await copyLocks(second)).held === 1)).toBe(true);
+    expect(await until(async () => (await copyLocks(second)).waiting === 0)).toBe(true);
+    await second.getByPlaceholder("Write a note").fill("after the first tab closed");
+    await second.getByRole("button", { name: "Add" }).click();
+    expect(await until(async () => (await notesOn(second)).length === 3)).toBe(true);
+    expect(await until(async () => (await rows()).length === 3)).toBe(true);
+    // and a tab opened after that finds the same copy, held by the one that stayed
+    const third = await open();
+    expect(await until(async () => (await notesOn(third)).length === 3)).toBe(true);
+    await context.close();
   }, 120_000);
 
   test("a member removed in better-auth: their open tab stops being served within seconds", async () => {

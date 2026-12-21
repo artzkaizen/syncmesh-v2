@@ -1,5 +1,11 @@
 import type { CellValue, ColumnName, PartitionKey, PeerId, Row } from "@syncmesh/kernel";
-import type { Columns, PresenceMap, PresenceTopic, Value } from "@syncmesh/schema";
+import type {
+  Columns,
+  PresenceMap,
+  PresenceTopic,
+  StandardSchemaV1,
+  Value,
+} from "@syncmesh/schema";
 import type { Temporal } from "@syncmesh/temporal";
 import type { PresenceEntry, PresenceStore } from "@syncmesh/transport";
 import type { Identity, Presence } from "@syncmesh/wire";
@@ -9,8 +15,16 @@ import { checkValue } from "@syncmesh/schema";
 import { createPresenceStore } from "@syncmesh/transport";
 import { decodeAndVerifyPresence, signPresence } from "@syncmesh/wire";
 
-/** A topic's value as its columns declare it — the same mapping a row gets. */
-export type ValueOf<C extends Columns> = { readonly [K in keyof C]: Value<C[K]> };
+/**
+ * A topic's value: what its Standard Schema hands back, or, for a topic declared by columns, the
+ * same mapping a row gets.
+ */
+export type ValueOf<C> =
+  C extends StandardSchemaV1<unknown, infer O>
+    ? O
+    : C extends Columns
+      ? { readonly [K in keyof C]: Value<C[K]> }
+      : never;
 
 /** The topics of one instance, each typed by what its manifest entry declared. */
 export type Topics<PC extends PresenceMap> = { readonly [K in keyof PC]: Topic<ValueOf<PC[K]>> };
@@ -50,8 +64,31 @@ export interface PresenceDeps {
   readonly now: () => Temporal.Instant;
 }
 
+/**
+ * A value as its topic's Standard Schema hands it back, one cell per field. A value the schema
+ * refuses, or a schema that does not answer at once, is a definition mistake and panics.
+ */
+function validatedRow(
+  topic: PresenceTopic,
+  check: StandardSchemaV1,
+  value: Readonly<Record<string, CellValue>>,
+): Row {
+  const judged = check["~standard"].validate(value);
+  if (judged instanceof Promise)
+    return panic(`presence ${topic.name}: its value schema must validate at once, not later`);
+  if (judged.issues !== undefined)
+    return panic(
+      `presence ${topic.name}: ${judged.issues.map((issue) => issue.message).join("; ")}`,
+    );
+  // SAFETY: a topic's value is an object of cells, which the schema just accepted as its own output
+  const fields = Object.entries(judged.value as Readonly<Record<string, CellValue>>);
+  // SAFETY: a field of the app's own schema is carried under its own name, as a column's is
+  return new Map(fields.map(([key, cell]) => [key as ColumnName, cell]));
+}
+
 /** A value as its topic declares it, checked column by column — the same check a row gets. */
 function checkedRow(topic: PresenceTopic, value: Readonly<Record<string, CellValue>>): Row {
+  if (topic.check !== undefined) return validatedRow(topic, topic.check, value);
   const row = new Map<ColumnName, CellValue>();
   for (const [key, column] of Object.entries(topic.columns)) {
     const cell = value[key] ?? null;
