@@ -236,6 +236,27 @@ export const standingDocs = (
   };
 };
 
+/**
+ * A one-copy server's options as given, once it is known they ask for no link of its own.
+ *
+ * Its devices reach it through its own rooms, whose seats carry events, access and answers and
+ * no snapshot or digest. A transport of its own (a LAN, a radio, another relay) is a bridge to a
+ * device: it would be asked for a snapshot and a digest of the whole state, which this server
+ * does not hold in memory, and it would serve its one log across every organization.
+ *
+ * @throws {Panic} When `transports` names any: the configuration is refused before anything opens.
+ */
+export const withoutOwnLinks = <
+  O extends { readonly storage?: Storage | undefined; readonly transports?: readonly unknown[] },
+>(
+  options: O,
+): O =>
+  options.storage?.oneCopy === true && (options.transports?.length ?? 0) > 0
+    ? panic(
+        "a server whose database is its only store takes no `transports`: its devices reach it through its own rooms. A link of its own to a device would be asked for a snapshot and a digest of its whole state, which it does not hold in memory, and would serve its one log across every organization",
+      )
+    : options;
+
 /** Where answers to retried calls are kept when the server was told nothing. */
 export const keptAnswers = (storage: Storage | undefined): IdempotencyStore => {
   const driver = oneCopyDriver(storage);

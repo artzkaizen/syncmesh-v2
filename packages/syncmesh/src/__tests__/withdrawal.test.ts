@@ -55,6 +55,17 @@ describe("a member who is withdrawn", () => {
       expect(late.recovery.list()).toEqual([]);
       // and Bob, who had it, still does
       expect((await bodies(his)).ids).toEqual(["n1"]);
+      // the server's own node narrowed nothing: it keeps the row of a member whose access ended,
+      // and its own access, which only ever grows, still names the organization
+      expect(await server.$mesh.query?.("SELECT id FROM notes")).toEqual([["n1"]]);
+      const own = server.$mesh.grants.latest(server.$mesh.engine.peerId);
+      expect(own?.partitions.map(String)).toContain("organization:acme");
+      // not even when the app names the server's own account: that ends no access of its node
+      await server.access.revoke("server");
+      expect(server.$mesh.grants.latest(server.$mesh.engine.peerId)?.partitions).toEqual(
+        own?.partitions,
+      );
+      expect(await server.$mesh.query?.("SELECT id FROM notes")).toEqual([["n1"]]);
 
       // what Ada writes after the withdrawal is not taken by anybody
       const after = await hers.api.notes.add({ organizationId: "acme", id: "n2", body: "late" });

@@ -12,7 +12,7 @@ import type { Coverage, Cursors } from "./sync.js";
 import { higherFloor } from "./coverage.js";
 import { createMemoryDocStore } from "./doc-log-memory.js";
 import { docAppends } from "./doc-log.js";
-import { CompactionRefused } from "./errors.js";
+import { CompactionRefused, type HoldsNoTable } from "./errors.js";
 import { EMPTY_COVERAGE } from "./sync.js";
 
 /** What a peer last told us it holds, and when. */
@@ -70,7 +70,7 @@ export interface Compaction {
   readonly floor: Coverage;
 }
 
-export type CompactError = CompactionRefused | StoreFailure | StateCorrupt;
+export type CompactError = CompactionRefused | StoreFailure | StateCorrupt | HoldsNoTable;
 
 interface CompactDeps {
   readonly store: EventStore;

@@ -111,7 +111,7 @@ describe("change capture on a one-copy server", () => {
     expect(await second.rooms()).toEqual(["org:acme", "org:acme"]);
   });
 
-  test("a truncate, which names every row of a table, ends the capture with a failure it can report", async () => {
+  test("a truncate, which names every row of a table, is refused by name and nothing is written", async () => {
     const server = await serverOver(await openPair());
     const source = manualChangeSource({ name: "app" });
     const running = (
@@ -119,8 +119,9 @@ describe("change capture on a one-copy server", () => {
     ).unwrap();
     source.commit((tx) => tx.truncate("tasks"));
     const ended = await running.done;
-    // no row of a table is in memory to list: the loop stops unacknowledged, and says why
-    expect(ended.isErr() && ended.error._tag).toBe("SourceFailed");
+    // no table is in memory to list: the loop stops unacknowledged, and the refusal says what to do
+    expect(ended.isErr() && ended.error._tag).toBe("TruncateRefused");
+    expect(ended.isErr() && ended.error.message).toContain("loads rows on demand");
     expect(source.pending()).toBe(1);
     expect(await server.rooms()).toEqual([]);
   });

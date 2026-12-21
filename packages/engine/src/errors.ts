@@ -21,6 +21,16 @@ export class CannotRevert extends TaggedError("CannotRevert")<{
 /** Nothing persists state, so the log is its only copy and nothing may be removed from it. */
 export class CompactionRefused extends TaggedError("CompactionRefused")<{ message: string }> {}
 
+/**
+ * Work that reads every row an engine keeps, or its whole log, was asked of one that loads rows
+ * on demand (`EngineOptions.rows`): a server whose database is its only store. It holds neither
+ * in memory, and there is no honest short answer. Nothing was read and nothing was changed.
+ */
+export class HoldsNoTable extends TaggedError("HoldsNoTable")<{
+  work: "purge" | "compact";
+  message: string;
+}> {}
+
 export class ListenerFailure extends TaggedError("ListenerFailure")<{
   hook: "onFoldBatch" | "onOutbound" | "onAcknowledge" | "onAdopt" | "onStored" | "onDisplaced";
   message: string;

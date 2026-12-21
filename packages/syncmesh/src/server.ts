@@ -50,7 +50,9 @@ export type ServerLimits = Partial<RelayLimits>;
 /**
  * How long the server keeps what it has taken in (plan/api-redesign.md, 5.12, 15.1 part 8).
  * Below `history` the rows are the record: a device that was away for longer, and a new one, is
- * sent the rows as they stand and then the events after them.
+ * sent the rows as they stand and then the events after them. Sealed rooms retain their
+ * history. A document update stays in the log until a snapshot covers it, and an oversized
+ * snapshot prevents further trimming of its room.
  */
 export interface ServerRetention extends Omit<RelayRetention, "keepEventsFor"> {
   /**
@@ -76,7 +78,8 @@ const roomRetention = ({ history, ...rest }: ServerRetention = {}): RelayRetenti
  * a request is from. `database` is the Drizzle database the app already has, Postgres or SQLite,
  * and it is the server's only store: its log, its rows, what it remembers of answered calls and
  * the files it keeps are all there, and it writes no file of its own. The engine's own options
- * are under the names of section 5.12: `clock`, `limits`, `retention`.
+ * are under the names of section 5.12: `clock`, `limits`, `retention`. When given a database,
+ * the server accepts device connections through its rooms and rejects direct `transports`.
  *
  * `address` and `fileStore` are in that table and are not options yet.
  */

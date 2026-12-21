@@ -1,3 +1,4 @@
+import { relayTransport } from "@syncmesh/relay";
 import { openStores } from "@syncmesh/storage";
 import { CRASH_AUTHOR, entry } from "@syncmesh/storage/driver-tests";
 import { SQL } from "bun";
@@ -113,6 +114,29 @@ describe("createServer({ database }) on SQLite", () => {
     });
     expect(started).rejects.toThrow(/written before the server kept one copy/);
     await started.catch(quiet);
+    client.close();
+  });
+
+  test("a transport of the server's own is refused at start, in a sentence", async () => {
+    const client = new Database(":memory:");
+    const started = createServer({
+      schema: plain,
+      procedures: plainProcedures,
+      database: overSqlite({ client }),
+      auth: plainAuth,
+      secret: SECRET,
+      log: quiet,
+      // a link of its own to a device: a LAN, a radio, another relay
+      transports: [relayTransport({ dial: () => Promise.reject(new Error("never dialled")) })],
+    });
+    expect(started).rejects.toThrow(
+      /takes no `transports`: its devices reach it through its own rooms/,
+    );
+    await started.catch(quiet);
+    // refused before anything opened: the database holds no table of the server's
+    expect(
+      client.query("SELECT name FROM sqlite_master WHERE name LIKE 'syncmesh%'").values(),
+    ).toEqual([]);
     client.close();
   });
 

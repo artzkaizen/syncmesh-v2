@@ -511,3 +511,54 @@ test("two handles use one column listener, route keyed derived updates and free 
   second.release();
   expect(listeners.size).toBe(0);
 });
+
+test("on an engine that loads rows on demand a selective view holds no index: every fold wakes it", async () => {
+  const base = await open();
+  await base.db.insert(jobs).values({ id: "a", title: "A", status: "open", rank: 1 });
+  const listeners = new Set<(batch: FoldBatch) => void>();
+  // a server whose database is its only store: no table can be walked, and none is
+  const engine = {
+    ...base.engine,
+    "~rows": { misses: () => 0, held: () => 0 },
+    state: (): never => {
+      throw new Error("the state was walked to index a column");
+    },
+    onFoldBatch(listener: (batch: FoldBatch) => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  };
+  const handle = meshDrizzle({
+    driver: base.driver,
+    schema,
+    partition: ACME,
+    engine,
+    selective: true,
+    validate: createValidator({ schema, getGrant: null }),
+  });
+  const openJobs = handle.live(() =>
+    handle.db.select().from(jobs).where(eq(jobs.status, "open")).orderBy(jobs.id),
+  );
+  const closed = handle.live(() =>
+    handle.db.select().from(jobs).where(eq(jobs.status, "closed")).orderBy(jobs.id),
+  );
+  await Promise.all([openJobs.ready, closed.ready]);
+  // each view listens for itself: there is no shared index to route by
+  expect(listeners.size).toBe(2);
+  expect(openJobs.data()).toHaveLength(1);
+  base.clear();
+  const table = schema.tables.jobs.name;
+  for (const send of listeners)
+    send({
+      source: "remote",
+      eventCount: 1,
+      writeTables: new Set([table]),
+      writeKeys: new Map([[table, new Set()]]),
+    });
+  await settle();
+  // both ran again, the one whose rows did not change included
+  expect(base.reads.filter((statement) => statement.includes('from "jobs"'))).toHaveLength(2);
+  openJobs.release();
+  closed.release();
+  expect(listeners.size).toBe(0);
+});

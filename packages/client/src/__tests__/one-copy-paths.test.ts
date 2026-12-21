@@ -218,11 +218,29 @@ describe("what reads the whole state on a one-copy node", () => {
     await stop();
   });
 
-  test("a purge, which reads every row, is refused as a value and removes nothing", async () => {
+  test("a purge, which reads every row and the whole log, is refused by name before anything is read", async () => {
     const { server, stop } = await pair();
     const purged = await server.engine.purge({ events: () => true, rows: () => true });
-    expect(purged.isErr() && purged.error._tag).toBe("StoreFailure");
+    expect(purged.isErr() && purged.error._tag).toBe("HoldsNoTable");
+    expect(purged.isErr() && purged.error.message).toContain("nothing was removed");
     expect(await server.query?.("SELECT id FROM notes")).toEqual([["n1"]]);
+    expect(await server.query?.("SELECT COUNT(*) FROM syncmesh.events")).toEqual([[1]]);
+    await stop();
+  });
+
+  test("compact, which would cut the one log under every room, is refused by name", async () => {
+    const { server, stop } = await pair();
+    const compacted = await server.engine.compact({ now: T0 });
+    expect(compacted.isErr() && compacted.error._tag).toBe("HoldsNoTable");
+    expect(compacted.isErr() && compacted.error.message).toContain("trimmed by its rooms");
+    expect(await server.query?.("SELECT COUNT(*) FROM syncmesh.events")).toEqual([[1]]);
+    await stop();
+  });
+
+  test("a workspace, which reads its rows from memory, is refused as a value", async () => {
+    const { server, stop } = await pair();
+    const opened = server.workspace({ account: "one", partition: W1 });
+    expect(opened.isErr() && opened.error.message).toContain("opens no workspace");
     await stop();
   });
 

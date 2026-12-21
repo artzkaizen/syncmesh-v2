@@ -220,7 +220,7 @@ export function createEngine(options: EngineOptions): Engine {
     onDemand: options.rows === "on-demand",
   });
   const { setState, persist, persistCoverage, notify } = foldPath;
-  const { onDemand, getState, surface, writing } = residency(options, foldPath);
+  const { onDemand, getState, surface, writing, refusing } = residency(options, foldPath);
   const fold: typeof foldPath.fold = (entries, source) => {
     for (const { event } of entries) fleet.note(event);
     return foldPath.fold(entries, source);
@@ -244,7 +244,7 @@ export function createEngine(options: EngineOptions): Engine {
   const collected = { ...foldPath, getState, store, exclusive, docs: options.docs, authors, merge };
   const collect = () => collectTombstones(collected);
   const compactDeps = { store, stateStore, acks: fleet.acks, ...docPath.compaction, collect };
-  const compaction = createCompaction(compactDeps, coverage, boot?.compacted);
+  const compaction = refusing.compact(createCompaction(compactDeps, coverage, boot?.compacted));
   const snapshots = createSnapshotPath(options, {
     ...held,
     adopt: covered.adoptUnheld,
@@ -343,7 +343,7 @@ export function createEngine(options: EngineOptions): Engine {
     ...createRetries(parked, blanking.receiveJudged),
     onQuarantine: quarantine.subscribe,
     stranded: () => strandedWrites(store, peerId),
-    purge: createPurge({ ...purging, exclusive }),
+    purge: refusing.purge(createPurge({ ...purging, exclusive })),
     onTelemetry: telemetry.subscribe,
     log,
     ...docPath.api,

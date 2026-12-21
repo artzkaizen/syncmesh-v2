@@ -1,6 +1,6 @@
 import type { TableName } from "@syncmesh/kernel";
 
-import { panic } from "@syncmesh/result";
+import { Result, panic } from "@syncmesh/result";
 import { RESERVED } from "@syncmesh/schema";
 
 import type { CoverageTracker } from "./coverage.js";
@@ -8,6 +8,7 @@ import type { Engine, EngineOptions } from "./engine.js";
 import type { FoldPath } from "./fold.js";
 import type { StoredEvent } from "./store.js";
 
+import { HoldsNoTable } from "./errors.js";
 import { createOnDemandRows, type OnDemandRows } from "./on-demand.js";
 
 /**
@@ -51,6 +52,33 @@ export function residency(
     writing: { getState, rows: onDemand, sign: options.sign },
     surface: (replay: NonNullable<Engine["~replay"]>) =>
       onDemand === undefined ? {} : { "~replay": replay, "~rows": onDemand },
+    refusing: refusals(onDemand !== undefined),
+  };
+}
+
+const REFUSALS = {
+  purge:
+    "this engine loads rows on demand, and a purge reads every row and the whole log. A server whose database is its only store keeps every partition, the rows of a member whose access ended among them: nothing was removed",
+  compact:
+    "this engine loads rows on demand, and its log is trimmed by its rooms after `retention.history`, each room up to the rows it can stand for. `compact` would cut the one log by acknowledgements, under every room at once: nothing was removed",
+} as const satisfies Record<HoldsNoTable["work"], string>;
+
+interface Compacting {
+  readonly compact: Engine["compact"];
+}
+
+/**
+ * The work an engine refuses where it holds no table whole ({@link HoldsNoTable}): the refusal
+ * is a value, said before anything is read. An engine that holds every row is handed its own
+ * functions back.
+ */
+function refusals(onDemand: boolean) {
+  const refused = (work: HoldsNoTable["work"]) =>
+    Promise.resolve(Result.err(new HoldsNoTable({ work, message: REFUSALS[work] })));
+  return {
+    purge: (purge: Engine["purge"]): Engine["purge"] => (onDemand ? () => refused("purge") : purge),
+    compact: <C extends Compacting>(compaction: C): C =>
+      onDemand ? { ...compaction, compact: () => refused("compact") } : compaction,
   };
 }
 

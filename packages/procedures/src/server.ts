@@ -29,7 +29,7 @@ import { contractJson, openApi } from "./contract.js";
 import { openCustody } from "./custody.js";
 import { createHandler } from "./http.js";
 import { mounted } from "./mount.js";
-import { keptAnswers, oneCopyRooms, withRoomOptions } from "./one-copy.js";
+import { keptAnswers, oneCopyRooms, withRoomOptions, withoutOwnLinks } from "./one-copy.js";
 import { openRequestDoor } from "./origin.js";
 import { leaves, resolveRoutes } from "./routes.js";
 import { serveDocuments } from "./served-face.js";
@@ -272,7 +272,7 @@ export async function createServer<
   // a server given `auth` signs with one key it finds itself; any other is built as it was
   const clientOptions = await keyed(meshOptions, { secret, log, signs: auth !== undefined });
   // the same construction a device makes: a server is a node with extra duties (ch. 19)
-  const client = createClient(clientOptions);
+  const client = createClient(withoutOwnLinks(clientOptions));
   await client.$ready;
   for (const name of unserved)
     log.warn(

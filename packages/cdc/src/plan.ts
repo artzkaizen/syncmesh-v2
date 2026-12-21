@@ -22,8 +22,8 @@ export interface HeldRows {
    * columns it changed, so for both the instance the engine holds is the answer.
    */
   readonly partition: (table: TableName, key: RowKey) => PartitionKey | undefined;
-  /** Every live key of a collection, for the one message that is table-wide: `truncate`. */
-  readonly liveKeys: (table: TableName) => readonly RowKey[];
+  /** Every live row of a table; `undefined` where the engine holds no table whole to list. */
+  readonly liveKeys: (table: TableName) => readonly RowKey[] | undefined;
 }
 
 export interface PlanDeps {
@@ -233,7 +233,17 @@ function plannedTruncates(
     const mapping = deps.mappings[table];
     if (mapping === undefined) continue;
     const name = mapping.collection.name;
-    const keys = deps.held.liveKeys(name).filter((key) => !touched.has(`${table} ${String(key)}`));
+    const live = deps.held.liveKeys(name);
+    if (live === undefined)
+      return Result.err(
+        new TruncateRefused({
+          table,
+          rows: 0,
+          limit: deps.truncateLimit ?? 0,
+          message: `${table} was truncated, and this engine loads rows on demand: it holds no table whole to name each row of. Delete the rows in the database instead, so each delete is captured`,
+        }),
+      );
+    const keys = live.filter((key) => !touched.has(`${table} ${String(key)}`));
     const limit = deps.truncateLimit ?? 0;
     if (keys.length > limit) {
       return Result.err(

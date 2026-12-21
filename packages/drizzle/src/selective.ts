@@ -81,8 +81,12 @@ function indexColumn(engine: Engine, table: TableName, column: ColumnName) {
 
 // Only routing keys are shared. Each listener executes its own authorized SQL.
 const routing = new WeakMap<Engine, Map<string, ReturnType<typeof indexColumn>>>();
-/** Shares one scan per engine and column until the last interested view leaves. */
+/**
+ * Shares one scan per engine and column until the last interested view leaves. `undefined` on an
+ * engine that loads rows on demand: it holds no table to index, so every fold wakes each view.
+ */
 export function selectiveFolds(deps: FaceDeps) {
+  if (deps.engine["~rows"] !== undefined) return undefined;
   const indexes = routing.get(deps.engine) ?? new Map<string, ReturnType<typeof indexColumn>>();
   routing.set(deps.engine, indexes);
   return (query: SQLWrapper, table: string | undefined, listen: Listener) => {

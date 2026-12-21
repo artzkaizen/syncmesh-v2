@@ -118,8 +118,10 @@ export const heldRows = (engine: Engine): HeldRows => ({
     const record = getRecord(engine.state(), table, key);
     return record !== undefined && isVisible(record) ? record.partition : undefined;
   },
-  liveKeys: (table: TableName): readonly RowKey[] =>
-    [...(engine.state().get(table) ?? [])]
-      .filter(([, record]) => isVisible(record))
-      .map(([key]) => key),
+  liveKeys: (table: TableName): readonly RowKey[] | undefined =>
+    engine["~rows"] === undefined
+      ? [...(engine.state().get(table) ?? [])]
+          .filter(([, record]) => isVisible(record))
+          .map(([key]) => key)
+      : undefined,
 });

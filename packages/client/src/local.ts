@@ -30,6 +30,12 @@ export function openProtectedWorkspace<
   return Result.try({
     try: () => {
       const { trust, schema } = options;
+      // a workspace reads its rows from memory, from code that cannot wait for a read
+      if (mesh.engine["~rows"] !== undefined)
+        throw new WorkspaceUnavailable({
+          message:
+            "A server whose database is its only store opens no workspace: it holds no row in memory between batches. Read and write through its procedures",
+        });
       if (!trust?.authority || !trust.issuer)
         throw new WorkspaceUnavailable({
           message: "Protected workspaces need an authority and issuer",

@@ -14,6 +14,7 @@ import { applyChange, docLineage, getRecord, eventStamp, withoutEntries } from "
 import { Result } from "@syncmesh/result";
 
 import type { CoverageTracker } from "./coverage.js";
+import type { HoldsNoTable } from "./errors.js";
 import type { FoldBatch } from "./fold.js";
 import type { Hub } from "./listeners.js";
 import type { AtomicStores } from "./options.js";
@@ -85,7 +86,7 @@ export interface PurgeApi {
    * });
    * ```
    */
-  readonly purge: (scope: PurgeScope) => Promise<Result<Purged, StoreFailure>>;
+  readonly purge: (scope: PurgeScope) => Promise<Result<Purged, StoreFailure | HoldsNoTable>>;
 }
 
 export interface PurgeDeps {
