@@ -27,6 +27,7 @@ export const positionCase = (
     for (const n of [1, 2, 3])
       (await room.append(entry(A, n, n * 10, { partition: ACME }))).unwrap();
     const reached = room.shared?.position() ?? 0;
+    equal(room.shared?.count?.([ACME]), 3, "the reader sees the three committed writes");
     check(reached >= 3, "the position counts every event stored");
     const arrivals = async (stores: Stores) =>
       (
@@ -48,6 +49,7 @@ export const positionCase = (
       "the position did not go back across the restart",
     );
     (await again.append(entry(A, 4, 40, { partition: ACME }))).unwrap();
+    equal(again.shared?.count?.([ACME]), 4, "the reader counts across trim and restart");
     const [next] = await arrivals(after.stores);
     check(
       next !== undefined && newest !== undefined && next > newest,

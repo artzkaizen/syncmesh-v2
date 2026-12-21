@@ -251,7 +251,8 @@ function answerHeld(conversation: Conversation, taken: Taken): boolean {
       // the log holds neither this write nor a blank of it: below its floor, or another write
       // under the same id. Nothing is acknowledged, and nothing is said that it cannot know
       if (answer === undefined) return;
-      if (answer.blank === undefined) sender.send(ackFrame(id, room.offset()));
+      // A duplicate confirms durability only. The tail can include a queued repair.
+      if (answer.blank === undefined) sender.send(ackFrame(id, 0));
       await answerOffered(room, sender, held, answer);
     }),
   );
@@ -300,7 +301,7 @@ function answer(
       omitUndefined({ socket: conversation.socket, event: id }),
     );
   }
-  conversation.sender.send(ackFrame(id, room.offset()));
+  conversation.sender.send(ackFrame(id, room.store.shared === undefined ? room.offset() : 0));
 }
 
 /** A frame that puts or asks for bytes by name (D18). */

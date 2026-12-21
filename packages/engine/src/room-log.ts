@@ -116,6 +116,8 @@ export interface SharedLog {
   readonly partitionRun?: (author: PeerId, partition: PartitionKey) => SeqNum | undefined;
   /** How many events the log has taken: a number that only grows, across restarts too. */
   readonly position: () => number;
+  /** Sum of committed events, including trimmed ones, in distinct top-level rooms. */
+  readonly count?: (rooms: readonly string[]) => number;
   /**
    * Calls back with each event the log stored, once its transaction has committed, in the order
    * they were stored: one that came in through this room's own `append`, the holder's own

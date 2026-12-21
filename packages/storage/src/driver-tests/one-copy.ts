@@ -76,6 +76,13 @@ const layoutCase = (openDriver: OpenDriver): SuiteCase => ({
     const whole = (await stores.events.allSince(new Map())).unwrap();
     equal(ids2(whole), ids2(written), "the whole tail");
     await stores.close();
+    // Upgrade an existing log before the server has installed its per-room counters.
+    const upgraded = await openServer(await openDriver("one-copy-layout"));
+    const room = upgraded.rooms.open(String(ACME));
+    equal(room.shared?.count?.([ACME, ""]), 2, "one Acme write and one public write");
+    equal(room.shared?.count?.([ACME, GLOBEX, ""]), 3, "the public write counts once");
+    upgraded.rooms.close();
+    await upgraded.stores.close();
   },
 });
 
@@ -108,6 +115,7 @@ const roomCase = (openDriver: OpenDriver): SuiteCase => ({
     globex.shared?.onStored((stored) => void heard.push(stored.event.id));
     equal((await acme.append(first)).unwrap() ?? "", "stored", "the engine took it");
     equal((await acme.append(first)).unwrap() ?? "", "held", "a second copy is not stored");
+    equal(acme.shared?.count?.([ACME]), 1, "a duplicate does not move the reader");
     // an event of another room, pushed through this one, is filed under its own
     equal((await acme.append(elsewhere)).unwrap() ?? "", "stored", "another room's event");
     equal((await acme.append(third)).unwrap() ?? "", "stored", "the third");

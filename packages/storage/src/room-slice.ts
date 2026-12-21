@@ -68,6 +68,7 @@ export interface RoomsHub {
   /** The tables whose visibility the server decides row by row: never sent with a blank. */
   readonly withheld?: ReadonlySet<string> | undefined;
   readonly position: () => number;
+  readonly count: (rooms: readonly string[]) => number;
   /** One event through its lane's turn, charged to the seat that brought it while it waits. */
   readonly inTurns: (
     lane: string,
@@ -209,6 +210,7 @@ export function createRoomSlice(hub: RoomsHub, room: string | undefined): Opened
       },
       partitionRun: (author, partition) => hub.run(new Set(["", eventRoom(partition)]), author),
       position: hub.position,
+      count: hub.count,
       onStored: (listener) => listeners.stored.subscribe(([entry, at]) => listener(entry, at)),
       onRun: listeners.run.subscribe,
       onAnswer: listeners.answers.subscribe,

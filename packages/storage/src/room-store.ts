@@ -23,6 +23,7 @@ import type { WaitingBudget, WaitingStore } from "./waiting-store.js";
 
 import { createBlankLog } from "./blank-log.js";
 import { openCarrierLog } from "./carrier-log.js";
+import { roomCounts } from "./room-counts.js";
 import { type Arriving, createJudge } from "./room-judge.js";
 import { createStanding } from "./room-rows.js";
 import { createRoomSlice, sliceRuns } from "./room-slice.js";
@@ -168,8 +169,9 @@ export async function openServerRooms(
   const authors = new Map([...read.value].map(([room, set]) => [room, new Set(set)]));
   let position = Number(first.value[0]?.[0] ?? 0);
   const open = new Set<Listeners>();
-  /** Per room, how many events of it this run has stored: what a signed statement is kept by. */
-  const stamps = new Map<string, number>();
+  const totals = await roomCounts(driver);
+  if (totals.isErr()) return Result.err(totals.error);
+  const stamps = totals.value;
   /**
    * What the log holds, as of the last transaction that committed: the engine's own coverage
    * counts an event from the moment it is folded, which is before its transaction commits.
@@ -300,6 +302,7 @@ export async function openServerRooms(
       sealed: options.sealed,
     }),
     position: () => position,
+    count: (rooms) => rooms.reduce((sum, room) => sum + (stamps.get(room) ?? 0), 0),
     inTurns,
     failed,
     hear: (listeners) => {

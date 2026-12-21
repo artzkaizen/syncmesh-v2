@@ -10,15 +10,9 @@ import type { Sender } from "./sender.js";
 import type { Client, RoomState } from "./state.js";
 
 import { liveRepair, sendBlank } from "./blank-offer.js";
-import {
-  ackFrame,
-  helloFrame,
-  pageFrame,
-  relayedFrame,
-  roomAnswerFrame,
-  seatedFrame,
-} from "./frames.js";
+import { ackFrame, helloFrame, pageFrame, roomAnswerFrame, seatedFrame } from "./frames.js";
 import { partitionProgress, sentRun } from "./partition-ready.js";
+import { committedOffsets, offerCommitted, readerEpoch } from "./reader-position.js";
 
 /**
  * A room over a slice of a log its holder keeps (`RoomEventLog.shared`; plan/api-redesign.md, 15.1):
@@ -49,6 +43,7 @@ export function hearSharedLog(room: RoomState): () => void {
   const offStored = shared.onStored((entry, position) => {
     if (!offeredHere(room, shared, entry.event)) return;
     const { id, peerId: author, seqNum } = entry.event;
+    const offset = committedOffsets(room, position);
     // counted from the commit until it has gone out: a run said meanwhile stops below it
     room.unsent.set(author, (room.unsent.get(author) ?? new Set()).add(seqNum));
     room.enqueue(async () => {
@@ -61,15 +56,7 @@ export function hearSharedLog(room: RoomState): () => void {
       const { blank } = entry.event;
       const repair =
         blank === undefined ? undefined : await liveRepair(room, entry.event, position);
-      const frame = relayedFrame(wire, repair === undefined ? position : 0);
-      // the author already holds what it wrote, on whichever socket it is here with; a blank is
-      // the key holder's, and its author is sent it like everyone else
-      const fanned = room.toInterested(
-        frame,
-        entry.event,
-        blank === undefined ? author : undefined,
-        repair,
-      );
+      const fanned = offerCommitted(room, wire, entry.event, offset, repair);
       // the sender pays for the sends it caused, and the room does too (gap audit №7)
       room.clients.get(author)?.charge?.(fanned.frames);
       room.budget.charge("fanout", fanned.frames);
@@ -79,8 +66,9 @@ export function hearSharedLog(room: RoomState): () => void {
         duration: ZERO,
       });
       // the author's answer: its `append` said nothing of an event the log stored
-      if (author !== shared.holder && blank === undefined)
-        room.clients.get(author)?.sender.send(ackFrame(id, position));
+      const sender = room.clients.get(author)?.sender;
+      if (sender && author !== shared.holder && blank === undefined)
+        sender.send(ackFrame(id, offset(sender)));
     });
   });
   const offAnswer = shared.onAnswer?.((answer) =>
@@ -188,7 +176,7 @@ export function sharedSeat(room: RoomState, peer: PeerId, grant: Grant | undefin
   for (const partition of grant?.partitions ?? [])
     room.entitled.add(String(topPartition(partition)));
   const cursors = shared?.runs(grant?.partitions) ?? room.cursors();
-  const { keepaliveMs, epoch, durable } = room;
+  const { keepaliveMs, durable } = room;
   const answers = shared?.onAnswer !== undefined;
   return {
     holds: shared?.holder === peer,
@@ -198,6 +186,7 @@ export function sharedSeat(room: RoomState, peer: PeerId, grant: Grant | undefin
      * answers it is owed for writes it brought for others, said again at each seating.
      */
     greet: (sender: Sender, version: number): void => {
+      const epoch = readerEpoch(room, sender, peer, grant);
       sender.send(helloFrame(version, keepaliveMs, epoch, cursors, room.floor(), durable, answers));
       if (shared?.holder !== peer) sayOwed(room, sender, peer);
     },

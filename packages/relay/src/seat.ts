@@ -59,7 +59,7 @@ export interface Seat {
    */
   readonly note: (frame: RelayFrame) => boolean;
   /** The position the socket said it was last told, for the join it came behind; 0 when it said none. */
-  readonly heard: () => number;
+  readonly heard: ReturnType<typeof heardMark>["at"];
   readonly close: () => void;
 }
 

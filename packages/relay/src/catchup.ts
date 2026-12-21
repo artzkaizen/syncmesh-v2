@@ -5,10 +5,12 @@ import { timed, trackCoverage } from "@syncmesh/engine";
 import { isRelayable, relayEnvelope } from "@syncmesh/wire";
 
 import type { AccessView } from "./access-view.js";
+import type { Sender } from "./sender.js";
 import type { Conversation } from "./state.js";
 
 import { sendBlanks } from "./blank-offer.js";
 import { pageFrame } from "./frames.js";
+import { readerCaughtUp, readerOffset } from "./reader-position.js";
 import { refusedBelowFloor } from "./retention.js";
 import { claimedCoverage, servesStanding } from "./shared-log.js";
 import { sendStanding } from "./standing-send.js";
@@ -146,7 +148,7 @@ export function sendCatchUp(
   viewer: CatchUpViewer,
   seat: {
     /** The position of this room's log the socket said it was last told. */
-    readonly heard?: () => number;
+    readonly heard?: (sender: Sender) => number;
     /** Which access records the socket is handed; absent, every one the room holds. */
     readonly access?: AccessView | undefined;
   } = {},
@@ -171,7 +173,7 @@ export function sendCatchUp(
       // a shared log answers the reader's own slice, and how far each author's run went as of it
       // Another room can commit while this scan awaits the database. Only advertise a
       // position the scan and the blank lookup below are both certain to cover.
-      const offset = room.offset();
+      const offset = readerOffset(room, sender);
       const scanned =
         shared === undefined
           ? (await room.store.allSince(theirs)).map((entries) => ({ entries, runs: undefined }))
@@ -203,7 +205,7 @@ export function sendCatchUp(
       const { partitions, wants } = viewer;
       const repaired = await sendBlanks(room, sender, {
         theirs,
-        heard: seat.heard?.() ?? 0,
+        heard: seat.heard?.(sender) ?? 0,
         partitions,
         wants,
       });
@@ -221,6 +223,7 @@ export function sendCatchUp(
         scoped,
       );
       for (const page of pages) sender.send(page);
+      readerCaughtUp(sender);
       viewer.paged(scoped, admitted);
       return { found: found.length, admitted: admitted.length, unsendable, pages: pages.length };
     });

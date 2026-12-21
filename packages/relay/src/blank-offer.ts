@@ -9,6 +9,7 @@ import type { Sender } from "./sender.js";
 import type { Repair, RoomState } from "./state.js";
 
 import { relayedFrame, rowsFrame } from "./frames.js";
+import { heardPosition } from "./reader-position.js";
 
 /** When a blank needs repair, the position follows the repair on the same socket. */
 export async function liveRepair(
@@ -87,16 +88,17 @@ export async function sendBlanks(
  * catch-up hands blanks over. All it can do is spare this same socket blanks it says it was
  * already offered; another lineage's position counts for nothing.
  */
-export function heardMark(room: Pick<RoomState, "epoch">) {
-  let at = 0;
+export function heardMark(room: RoomState) {
+  let mark: Extract<RelayFrame, { kind: "heard" }> | undefined;
   return {
     /** Takes a `heard` frame, and forgets the last one at each join. Answers whether it took the frame. */
     note: (frame: RelayFrame): boolean => {
-      if (frame.kind === "join") at = 0;
+      if (frame.kind === "join") mark = undefined;
       if (frame.kind !== "heard") return false;
-      at = frame.epoch === room.epoch ? frame.offset : 0;
+      mark = frame;
       return true;
     },
-    at: (): number => at,
+    at: (sender: Sender) =>
+      mark === undefined ? 0 : heardPosition(room, sender, mark.epoch, mark.offset),
   };
 }
