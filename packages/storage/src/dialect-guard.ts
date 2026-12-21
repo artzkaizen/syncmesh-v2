@@ -6,7 +6,15 @@ import { bytesToHex } from "@syncmesh/wire";
 
 import type { CaptureSql, StagedSql } from "./dialect.js";
 
-import { pgRelation, literal, quote, tableColumns, type TableColumns } from "./identifiers.js";
+import {
+  columnSql,
+  literal,
+  partitionPlace,
+  pgRelation,
+  quote,
+  tableColumns,
+  type TableColumns,
+} from "./identifiers.js";
 
 /*
  * The strict-capture guard in each dialect (gaps U5): triggers that refuse a write to a synced
@@ -75,13 +83,15 @@ const sqliteStaging = (table: Table, image: Image): readonly string[] => {
   const pk = table.columnNames[table.primaryKey];
   if (pk === undefined) return [];
   const columns = tableColumns(table);
-  const key = (alias: "NEW" | "OLD") => `CAST(${alias}.${quote(pk)} AS TEXT)`;
+  const named = columnSql(table, pk);
+  const key = (alias: "NEW" | "OLD") => `CAST(${alias}.${named} AS TEXT)`;
+  const part = (alias: "NEW" | "OLD") => partitionPlace(table)?.key(alias) ?? "NULL";
   const rows = {
-    insert: `'insert', ${key("NEW")}, NEW."_partition", NULL, ${image(columns, "NEW")}`,
-    update: `'update', ${key("NEW")}, NEW."_partition", ${image(columns, "OLD")}, ${image(columns, "NEW")}`,
-    delete: `'delete', ${key("OLD")}, OLD."_partition", ${image(columns, "OLD")}, NULL`,
+    insert: `'insert', ${key("NEW")}, ${part("NEW")}, NULL, ${image(columns, "NEW")}`,
+    update: `'update', ${key("NEW")}, ${part("NEW")}, ${image(columns, "OLD")}, ${image(columns, "NEW")}`,
+    delete: `'delete', ${key("OLD")}, ${part("OLD")}, ${image(columns, "OLD")}, NULL`,
   };
-  const same = `OLD.${quote(pk)} IS NEW.${quote(pk)}`;
+  const same = `OLD.${named} IS NEW.${named}`;
   const triggers = {
     INSERT: ["INSERT", AT_REST, [rows.insert]],
     UPDATE: ["UPDATE", `${AT_REST} AND ${same}`, [rows.update]],
@@ -216,8 +226,10 @@ const pgTruncateGuard = (on: string) => [
  * `syncmesh` schema, its queue or the queue's sequence.
  */
 const pgStaging = (table: Table, image: Image): readonly string[] => {
-  const pk = table.columnNames[table.primaryKey];
-  if (pk === undefined) return [];
+  const named = table.columnNames[table.primaryKey];
+  if (named === undefined) return [];
+  const pk = columnSql(table, named);
+  const part = (alias: "NEW" | "OLD") => partitionPlace(table)?.key(alias) ?? "NULL";
   const on = pgRelation(table);
   const columns = tableColumns(table);
   const file = (values: string) =>
@@ -228,14 +240,14 @@ const pgStaging = (table: Table, image: Image): readonly string[] => {
     BEGIN
       IF ${PG_ARMED} = '0' THEN
         IF TG_OP = 'INSERT' THEN
-          ${file(`'insert', NEW.${quote(pk)}::text, NEW."_partition", NULL, ${image(columns, "NEW")}`)}
-        ELSIF TG_OP = 'UPDATE' AND NEW.${quote(pk)} IS DISTINCT FROM OLD.${quote(pk)} THEN
-          ${file(`'delete', OLD.${quote(pk)}::text, OLD."_partition", ${image(columns, "OLD")}, NULL`)}
-          ${file(`'insert', NEW.${quote(pk)}::text, NEW."_partition", NULL, ${image(columns, "NEW")}`)}
+          ${file(`'insert', NEW.${pk}::text, ${part("NEW")}, NULL, ${image(columns, "NEW")}`)}
+        ELSIF TG_OP = 'UPDATE' AND NEW.${pk} IS DISTINCT FROM OLD.${pk} THEN
+          ${file(`'delete', OLD.${pk}::text, ${part("OLD")}, ${image(columns, "OLD")}, NULL`)}
+          ${file(`'insert', NEW.${pk}::text, ${part("NEW")}, NULL, ${image(columns, "NEW")}`)}
         ELSIF TG_OP = 'UPDATE' THEN
-          ${file(`'update', NEW.${quote(pk)}::text, NEW."_partition", ${image(columns, "OLD")}, ${image(columns, "NEW")}`)}
+          ${file(`'update', NEW.${pk}::text, ${part("NEW")}, ${image(columns, "OLD")}, ${image(columns, "NEW")}`)}
         ELSE
-          ${file(`'delete', OLD.${quote(pk)}::text, OLD."_partition", ${image(columns, "OLD")}, NULL`)}
+          ${file(`'delete', OLD.${pk}::text, ${part("OLD")}, ${image(columns, "OLD")}, NULL`)}
         END IF;
       END IF;
       RETURN NULL;

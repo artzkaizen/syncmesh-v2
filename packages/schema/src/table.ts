@@ -21,7 +21,27 @@ export interface Table<
   readonly primaryKey: PK;
   /** `ColumnName` for every key of `columns`, validated once at definition time. */
   readonly columnNames: Readonly<Record<keyof C & string, ColumnName>>;
+  /**
+   * The SQL name of each column whose name in the database is not its key, as the Drizzle table
+   * declares it (`authorId: text("author_id")`). Absent when every column is stored under its key.
+   */
+  readonly databaseNames?: Readonly<Record<string, string>>;
+  /**
+   * The app's own column that holds the id of the partition a row is in, or `false` for a table
+   * with no such column, whose partition has one instance (`everyone`, `deviceOnly`). Absent, the
+   * table keeps the whole partition key in a hidden `_partition` column.
+   */
+  readonly partitionColumn?: PartitionColumn | false;
 }
+
+/** A table's partition column: the kind of partition its rows are in, and the SQL name of the column that holds the id. */
+export interface PartitionColumn {
+  readonly kind: string;
+  readonly name: string;
+}
+
+/** Where a table's rows are stored, beside what its columns are: the two facts of {@link Table} only storage reads. */
+export type TableStorage = Pick<Table, "databaseNames" | "partitionColumn">;
 
 type IsPrimaryKey<Col> = Col extends { readonly __primaryKey?: infer P }
   ? unknown extends P

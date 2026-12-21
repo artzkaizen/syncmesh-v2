@@ -25,7 +25,11 @@ import {
 } from "../device/index.js";
 import { mount } from "./mount.js";
 
-const notes = sqliteTable("notes", { id: text().primaryKey(), body: text().notNull() });
+const notes = sqliteTable("notes", {
+  id: text().primaryKey(),
+  organizationId: text().notNull(),
+  body: text().notNull(),
+});
 const organization = partition("organization", { roles: ranked("admin", "member") });
 const schema = syncSchema({
   tables: {

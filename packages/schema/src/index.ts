@@ -36,7 +36,17 @@ export {
   parseTableName,
   reservedTableName,
 } from "./names.js";
-export type { Columns, InsertRow, PrimaryKey, RowError, Row, Table, WireRow } from "./table.js";
+export type {
+  Columns,
+  InsertRow,
+  PartitionColumn,
+  PrimaryKey,
+  RowError,
+  Row,
+  Table,
+  TableStorage,
+  WireRow,
+} from "./table.js";
 export {
   ColumnCheckFailed,
   InvalidTableDefinition,
@@ -70,7 +80,13 @@ export type { GroupedSchema, Groups, GroupManifest } from "./relations.js";
 export { databaseName, postgresSource, relationId } from "./relations.js";
 export { authorityTables, servedTables, syncSchema, syncedTables } from "./manifest.js";
 export type { RoleSet } from "@syncmesh/policy";
-export type { Partition, ReservedPartition, RolesOf } from "./partition.js";
+export type {
+  DeclaredPartition,
+  Partition,
+  PlacedPartition,
+  ReservedPartition,
+  RolesOf,
+} from "./partition.js";
 export {
   deviceOnly,
   everyone,
@@ -99,8 +115,10 @@ export type {
 } from "./rules.js";
 export { ruleWords } from "./rules.js";
 export type {
+  DeclaredColumns,
   DeclaredSchema,
   DeclaredTable,
+  PartitionKeyOf,
   DrizzleTables,
   SchemaDeclaration,
   TablePartitions,

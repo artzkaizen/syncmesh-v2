@@ -3,6 +3,8 @@ import type { RoleSet } from "@syncmesh/policy";
 import { NO_ROLES } from "@syncmesh/policy";
 import { panic } from "@syncmesh/result";
 
+import type { DrizzleColumnLike } from "./drizzle-source.js";
+
 import { parseTableName } from "./names.js";
 
 /** The three kinds every manifest has without declaring them; a kind may not take one of these names. */
@@ -42,6 +44,35 @@ export interface Partition<N extends string = string, R extends string = string>
   readonly roles: RoleSet<R>;
 }
 
+/**
+ * A declared partition, for one table whose column for it is not named `<partition>Id`: what
+ * `organization.column(notes.org)` returns.
+ */
+export interface PlacedPartition<
+  N extends string = string,
+  R extends string = string,
+> extends Partition<N, R> {
+  /** The partition this is, and the table's own column that holds its id. */
+  readonly placed: {
+    readonly partition: Partition<N, R>;
+    readonly column: DrizzleColumnLike;
+  };
+}
+
+/** What {@link partition} returns: the partition, and a way to name the column a table keeps its id in. */
+export interface DeclaredPartition<
+  N extends string = string,
+  R extends string = string,
+> extends Partition<N, R> {
+  /**
+   * The same partition, for a table whose column for it has another name than `<partition>Id`.
+   *
+   * @example
+   * notes: { table: notes, partition: organization.column(notes.org), allow: … }
+   */
+  readonly column: (column: DrizzleColumnLike) => PlacedPartition<N, R>;
+}
+
 /** The role names a table in this kind may write in `role(...)`. */
 export type RolesOf<P> = P extends Partition<string, infer R> ? R : never;
 
@@ -59,17 +90,25 @@ export function partition<const N extends string, const R extends string = never
     readonly sealed?: boolean;
     readonly roles?: RoleSet<R>;
   } = {},
-): Partition<N, R> {
+): DeclaredPartition<N, R> {
   if (RESERVED.has(name)) panic(`partition kind "${name}" is reserved`);
   if (parseTableName(name).isErr())
     panic(`partition kind "${name}": a kind name follows the table grammar`);
-  return {
+  const kind = {
     declared: true,
     name,
     sealed: options.sealed ?? false,
     roles: options.roles ?? NO_ROLES,
+  } as const;
+  const declared: DeclaredPartition<N, R> = {
+    ...kind,
+    column: (column) => ({ ...kind, placed: { partition: declared, column } }),
   };
+  return declared;
 }
+
+/** Whether a table entry's partition names the column that holds its id. */
+export const isPlaced = (value: Partition): value is PlacedPartition => "placed" in value;
 
 /** One {@link RoleSet}; a name declared twice would make its position ambiguous, so it throws. */
 const roleSet = <const N extends readonly string[]>(

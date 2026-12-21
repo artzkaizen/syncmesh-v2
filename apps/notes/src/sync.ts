@@ -1,10 +1,9 @@
 // What syncs, who may do what, and every read and write. Imported by the server and by the client.
 import { eq } from "drizzle-orm";
 import { partition, ranked, syncSchema } from "syncmesh";
-import { sqliteReplica } from "syncmesh/advanced";
 import { z } from "zod";
 
-import { notes as notesTable } from "./db/schema.js";
+import { notes } from "./db/schema.js";
 
 /**
  * The roles are better-auth's own, most senior first. Above them is the server's own node, which
@@ -20,7 +19,7 @@ export const schema = syncSchema({
   user: z.object({ name: z.string() }),
   tables: {
     notes: {
-      table: notesTable,
+      table: notes,
       partition: organization,
       allow: ({ user, row, and, or, eq, changesOnly }) => ({
         read: user.role("member"),
@@ -38,9 +37,6 @@ export const schema = syncSchema({
 });
 
 const { query, mutation } = schema;
-
-/** The same table as a device holds it, which is what a body reads and writes through. */
-const notes = sqliteReplica(schema.tables.notes);
 
 export const procedures = {
   notes: {

@@ -2,7 +2,7 @@ import { createPlaintextVault } from "@syncmesh/client";
 import { NeedsAuth } from "@syncmesh/procedures";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { sqlite, sqliteReplica } from "syncmesh/advanced";
+import { sqlite } from "syncmesh/advanced";
 import {
   enrolDevice,
   fetchSyncConfig,
@@ -12,10 +12,19 @@ import {
 } from "syncmesh/internal";
 import { z } from "zod";
 
-import { procedures, schema } from "../sync.js";
+import { notes } from "../db/schema.js";
+import { organization, procedures, schema } from "../sync.js";
 import { root, startServer, until } from "./fixtures.js";
 
-const notesTable = sqliteReplica(schema.tables.notes);
+/** The app's procedures, and one no app would write: a note in another member's name. */
+const forging = {
+  ...procedures,
+  forge: schema.mutation.partition(organization).handler(async ({ db }) => {
+    await db
+      .insert(notes)
+      .values({ id: "f1", body: "not mine", authorId: "someone-else", authorName: "Ada" });
+  }),
+};
 
 const PORT = 4391;
 const BASE = `http://localhost:${String(PORT)}`;
@@ -52,7 +61,7 @@ const device = async (who: Awaited<ReturnType<typeof person>>, organizationId: s
   const client = openClient(
     {
       schema,
-      procedures,
+      procedures: forging,
       storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
       log: () => undefined,
     },
@@ -130,14 +139,11 @@ describe.if(root !== "")("the notes server, end to end", () => {
     // the server's copy is the app's own table, migrated by drizzle-kit
     const { pg } = server;
     const rows = async () =>
-      pg`select id, "authorId", "authorName", "_partition" from notes order by id`;
+      pg`select id, "authorId", "authorName", "organizationId" from notes order by id`;
     expect(await until(async () => (await rows()).length === 1)).toBe(true);
-    // written under the member the device was enrolled as: the call named no author
-    expect((await rows())[0]).toMatchObject({
-      id: "n1",
-      authorName: "Ada",
-      _partition: `organization:${organizationId}`,
-    });
+    // written under the member the device was enrolled as, in the organization the call was about:
+    // the call named neither, and the column is the app's own, a foreign key to better-auth's row
+    expect((await rows())[0]).toMatchObject({ id: "n1", authorName: "Ada", organizationId });
 
     // a browser with no replica calls the same procedure as a route, as the signed-in member
     const routes = `/api/organizations/${organizationId}/notes`;
@@ -182,15 +188,8 @@ describe.if(root !== "")("the notes server, end to end", () => {
     expect((await laptop.api.notes.list({ organizationId })).unwrap().data).toEqual([]);
 
     // nobody writes in another member's name: the schema refuses it on the device itself
-    const forged = phone.mesh.on(`organization:${organizationId}`).unwrap();
-    const refusal = await forged.db
-      .insert(notesTable)
-      .values({ id: "f1", body: "not mine", authorId: "someone-else", authorName: "Ada" })
-      .then(
-        () => undefined,
-        (error: Error) => error,
-      );
-    expect(refusal).toMatchObject({ cause: { _tag: "PolicyDenied", op: "insert" } });
+    const forged = await phone.api.forge();
+    expect(forged.isErr() && forged.error).toMatchObject({ _tag: "NotAllowed" });
 
     // the same refusal through the app's own procedure is a value, with a sentence
     const removed = await phone.api.notes.remove({ id: "never-there" });

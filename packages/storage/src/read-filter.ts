@@ -8,7 +8,7 @@ import { claimAt, resolveAllow, roleAtLeast, scalarKind } from "@syncmesh/policy
 import type { SqlDialect, SqlValue } from "./driver.js";
 
 import { POSTGRES, SQLITE } from "./dialect.js";
-import { tableColumns, quote } from "./identifiers.js";
+import { tableColumns } from "./identifiers.js";
 
 /**
  * A `read` rule compiled to a SQL predicate over the table's own columns (D20 §2): what
@@ -97,17 +97,17 @@ function compileRule(
   const ALWAYS = always(options);
   const NEVER: Compiled = { sql: dialect.name === "postgres" ? "FALSE" : "0", params: [] };
   const columns = new Map(
-    tableColumns(table).map(([key, name, column]) => [key, { name, column }]),
+    tableColumns(table).map(([key, , column, sql]) => [key, { name: sql, column }]),
   );
 
   /** `column = value` as evaluate() would compare it, or a constant when it never could. */
   const equals = (key: string, value: JsonValue | CellValue | undefined): Compiled => {
     const found = columns.get(key);
     if (found === undefined || !comparable(found.column.def.kind, value)) return NEVER;
-    if (value === null) return { sql: `${quote(found.name)} IS NULL`, params: [] };
+    if (value === null) return { sql: `${found.name} IS NULL`, params: [] };
     // SAFETY: comparable() proved value a scalar of the column's own kind, which is a CellValue
     return {
-      sql: `${quote(found.name)} = ?`,
+      sql: `${found.name} = ?`,
       params: [dialect.cell(found.column.def.kind, value as CellValue)],
     };
   };
@@ -128,7 +128,7 @@ function compileRule(
       const items = list.filter((item) => comparable(found.column.def.kind, item) && item !== null);
       if (items.length === 0) return NEVER;
       return {
-        sql: `${quote(found.name)} IN (${items.map(() => "?").join(", ")})`,
+        sql: `${found.name} IN (${items.map(() => "?").join(", ")})`,
         // SAFETY: each item passed comparable() for this column's kind, so it is a CellValue of that kind
         params: items.map((item) => dialect.cell(found.column.def.kind, item as CellValue)),
       };
@@ -149,7 +149,7 @@ function compileRule(
       // an ordered comparison holds between two scalars of one orderable kind, and nowhere else
       if (node.op !== "ne" && (kind === undefined || kind === "boolean")) return NEVER;
       if (node.value === null) return NEVER; // null orders against nothing, and `ne null` is `IS NOT NULL`
-      const sql = `${quote(found.name)} ${OPERATORS[node.op]} ?`;
+      const sql = `${found.name} ${OPERATORS[node.op]} ?`;
       return { sql, params: [dialect.cell(found.column.def.kind, node.value)] };
     },
     isIn: (node) => {
@@ -160,7 +160,7 @@ function compileRule(
       );
       if (items.length === 0) return NEVER;
       return {
-        sql: `${quote(found.name)} IN (${items.map(() => "?").join(", ")})`,
+        sql: `${found.name} IN (${items.map(() => "?").join(", ")})`,
         params: items.map((item) => dialect.cell(found.column.def.kind, item)),
       };
     },

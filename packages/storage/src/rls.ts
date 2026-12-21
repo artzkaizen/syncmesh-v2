@@ -9,7 +9,7 @@ import { resolveAllow, scalarKind } from "@syncmesh/policy";
 
 import type { SqlDriver, SqlValue } from "./driver.js";
 
-import { pgRelation, tableColumns, quote } from "./identifiers.js";
+import { partitionPlace, pgRelation, tableColumns } from "./identifiers.js";
 import { columnScalarKind } from "./read-filter.js";
 import { attempt } from "./sql.js";
 
@@ -120,7 +120,7 @@ export function rulePredicate(
   from: PrincipalSource = SETTINGS,
 ): string {
   const columns = new Map(
-    tableColumns(table).map(([key, name, column]) => [key, { name: quote(name), column }]),
+    tableColumns(table).map(([key, , column, sql]) => [key, { name: sql, column }]),
   );
 
   const equalsLiteral = (key: string, expected: JsonValue | CellValue | undefined): string => {
@@ -248,14 +248,14 @@ export function rlsDdl(
   options: RlsOptions = {},
 ): readonly string[] {
   const name = pgRelation(table);
-  const partitionColumn = options.partitionColumn ?? "_partition";
+  const place = partitionPlace(table, options.partitionColumn);
   const filters: string[] = [];
   // a table with no rules is readable by anyone who holds it — what can() says for "read"
   if (allow !== undefined) filters.push(policyPredicate(table, roles, allow));
-  if (partitionColumn !== false) {
-    const column = `"${partitionColumn.replaceAll('"', '""')}"`;
-    filters.push(`(${setting(GUC.partition)} IS NULL OR ${column} = ${setting(GUC.partition)})`);
-  }
+  if (place !== undefined)
+    filters.push(
+      `(${setting(GUC.partition)} IS NULL OR ${place.key()} = ${setting(GUC.partition)})`,
+    );
   const predicate = filters.length === 0 ? "TRUE" : filters.map((f) => `(${f})`).join(" AND ");
   return [
     `ALTER TABLE ${name} ENABLE ROW LEVEL SECURITY`,

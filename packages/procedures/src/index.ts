@@ -4,6 +4,7 @@ export type { HttpLinkOptions } from "./link.js";
 export { httpLink, serverLink } from "./link.js";
 // the shared file's words, in one place: what `syncmesh` will export
 export { syncSchema } from "./schema.js";
+export type { SchemaDb } from "./schema.js";
 export { deviceOnly, everyone, partition, personal, ranked, unranked } from "@syncmesh/schema";
 export type {
   BodyInput,

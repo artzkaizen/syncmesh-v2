@@ -89,7 +89,13 @@ describe("const { query, mutation } = schema", () => {
     assertType<
       Equal<
         ReturnType<typeof listed.run>,
-        Runnable<{ id: string; name: string; bookedBy: string; bookedByName: string }>
+        Runnable<{
+          id: string;
+          organizationId: string;
+          name: string;
+          bookedBy: string;
+          bookedByName: string;
+        }>
       >
     >();
     assertType<Equal<Awaited<ReturnType<typeof procedures.rooms.add.run>>, { id: string }>>();

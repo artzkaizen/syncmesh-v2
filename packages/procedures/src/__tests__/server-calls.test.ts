@@ -47,13 +47,21 @@ const device = (server: Server | undefined, as?: string) => {
 
 const seed = async (server: Server) => {
   const acme = server.mesh.on(`organization:${ACME}`).unwrap();
-  await acme.db
-    .insert(rooms)
-    .values({ id: "a1", name: "Atrium", bookedBy: "ada", bookedByName: "Ada" });
+  await acme.db.insert(rooms).values({
+    id: "a1",
+    organizationId: ACME,
+    name: "Atrium",
+    bookedBy: "ada",
+    bookedByName: "Ada",
+  });
   const globex = server.mesh.on(`organization:${GLOBEX}`).unwrap();
-  await globex.db
-    .insert(rooms)
-    .values({ id: "g1", name: "Roof", bookedBy: "bo", bookedByName: "Bo" });
+  await globex.db.insert(rooms).values({
+    id: "g1",
+    organizationId: GLOBEX,
+    name: "Roof",
+    bookedBy: "bo",
+    bookedByName: "Bo",
+  });
 };
 
 describe("a `.server()` call reaches the server with no route declared", () => {

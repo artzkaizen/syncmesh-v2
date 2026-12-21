@@ -65,13 +65,13 @@ describe.if(root !== "")("the notes app in a browser", () => {
     ).toBe(true);
 
     // the server's copy is a row in the app's own table, under the organization better-auth made
-    const rows = async () => server.pg`select body, "authorName", "_partition" from notes`;
+    const rows = async () => server.pg`select body, "authorName", "organizationId" from notes`;
     expect(await until(async () => (await rows()).length === 1)).toBe(true);
     const [organization] = await server.pg`select id from organization`;
     expect((await rows())[0]).toEqual({
       body: "written on the laptop",
       authorName: "Ada",
-      _partition: `organization:${String(organization?.id)}`,
+      organizationId: organization?.id,
     });
 
     // a second device of the same person: signs in, chooses the organization, receives the note

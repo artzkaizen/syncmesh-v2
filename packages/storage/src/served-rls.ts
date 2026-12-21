@@ -6,6 +6,7 @@ import { Temporal, durationMs } from "@syncmesh/temporal";
 
 import type { PrincipalSource, PrincipalStatement } from "./rls.js";
 
+import { storedName } from "./identifiers.js";
 import { SERVED_OPEN_POLICY, policyPredicate, rulePredicate, str } from "./rls.js";
 import {
   SERVED,
@@ -223,7 +224,7 @@ export function servedReadDdl(
     if (view === undefined) continue;
     const hidden = Object.fromEntries(
       Object.entries(entry.fields ?? {}).map(([key, field]) => [
-        String(entry.table.columnNames[key] ?? key),
+        storedName(entry.table, entry.table.columnNames[key] ?? key),
         rulePredicate(entry.table, roles, field, SERVED_PRINCIPAL),
       ]),
     );

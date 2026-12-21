@@ -1,6 +1,8 @@
+import type { HandlerDb } from "@syncmesh/drizzle";
 import type {
   DeclaredSchema,
   DrizzleTables,
+  PartitionKeyOf,
   PresenceMap,
   SchemaDeclaration,
   StandardSchemaV1,
@@ -13,6 +15,15 @@ import { syncSchema as declareSchema } from "@syncmesh/schema";
 import type { ProcedureHeads } from "./lines.js";
 
 import { procedureHeads } from "./heads.js";
+
+/**
+ * `db` in a body of this schema: Drizzle for the dialect its tables are declared in, with each
+ * table's partition column left to syncmesh on insert.
+ */
+export type SchemaDb<D extends DrizzleTables, P extends TablePartitions> = HandlerDb<
+  D[keyof D],
+  { [K in keyof D]: readonly [D[K], PartitionKeyOf<K extends keyof P ? P[K] : never>] }[keyof D]
+>;
 
 /**
  * The tables that sync, their rules, and what is known about a user, with `query` and `mutation`
@@ -32,7 +43,7 @@ export function syncSchema<
   const PC extends PresenceMap = Record<string, never>,
 >(
   manifest: SchemaDeclaration<D, P, U, PC>,
-): DeclaredSchema<D, U, PC> & ProcedureHeads<UserFields<U>> {
+): DeclaredSchema<D, P, U, PC> & ProcedureHeads<UserFields<U>, SchemaDb<D, P>> {
   const schema = declareSchema(manifest);
-  return Object.assign(schema, procedureHeads<UserFields<U>>(schema.user));
+  return Object.assign(schema, procedureHeads<UserFields<U>, SchemaDb<D, P>>(schema.user));
 }

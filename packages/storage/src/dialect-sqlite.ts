@@ -7,7 +7,16 @@ import { sqliteGapTables, sqliteGaps } from "./dialect-gaps.js";
 import { SQLITE_GUARD_ROW, SQLITE_ROW as GUARD, sqliteGuard } from "./dialect-guard.js";
 import { sqliteOperations } from "./dialect-operations.js";
 import { sqliteCell, sqlType } from "./dialect-sqlite-cells.js";
-import { tableColumns, literal, quote, type TableColumns } from "./identifiers.js";
+import {
+  columnSql,
+  literal,
+  partitionPlace,
+  placedImage,
+  quote,
+  sqlIdentifier,
+  tableColumns,
+  type TableColumns,
+} from "./identifiers.js";
 import { JOURNAL_DDL } from "./journal.js";
 import { ladder } from "./ladder.js";
 import { logTable, sqliteLogIndex } from "./namespace.js";
@@ -18,27 +27,30 @@ const CHANGES = "syncmesh_changes";
  * The logged image of a row as one JSON object. Bytes travel as hex, since JSON cannot hold a
  * BLOB; a NULL stays NULL rather than becoming `hex(NULL)`, the empty string.
  */
-const image = (columns: TableColumns, alias: string): string =>
-  `json_object(${columns
-    .map(([, name, column]) => {
-      const cell = `${alias}.${quote(name)}`;
+const image = (columns: TableColumns, alias: string, also: readonly string[] = []): string =>
+  `json_object(${[
+    ...columns.map(([, name, column, sql]) => {
+      const cell = `${alias}.${sql}`;
       // lower(): SQLite's hex() is uppercase and the wire's hex codec is lowercase-only
       const logged =
         column.def.kind === "blob"
           ? `CASE WHEN ${cell} IS NULL THEN NULL ELSE lower(hex(${cell})) END`
           : cell;
       return `'${String(name)}', ${logged}`;
-    })
-    .join(", ")})`;
+    }),
+    ...also,
+  ].join(", ")})`;
 
 /** Triggers fire only while a guard row is armed, so the fold's own UPSERTs are never re-captured. */
 const capture: CaptureSql = {
   tableDdl: (table) => {
-    const columns = tableColumns(table).map(([key, name, column]) => {
+    const columns = tableColumns(table).map(([key, , column, sql]) => {
       const constraint = key === table.primaryKey ? " PRIMARY KEY" : "";
-      return `${quote(name)} ${sqlType(column.def.kind)}${constraint}`;
+      return `${sql} ${sqlType(column.def.kind)}${constraint}`;
     });
-    return `CREATE TABLE IF NOT EXISTS ${quote(table.name)} (${[...columns, '"_partition" TEXT'].join(", ")})`;
+    const place = partitionPlace(table);
+    if (place !== undefined) columns.push(`${place.column} TEXT`);
+    return `CREATE TABLE IF NOT EXISTS ${quote(table.name)} (${columns.join(", ")})`;
   },
   captureDdl: (tables) => {
     const armed = `(SELECT armed FROM ${GUARD} WHERE id = 1) = 1`;
@@ -50,21 +62,21 @@ const capture: CaptureSql = {
       const name = literal(table.name);
       const pk = table.columnNames[table.primaryKey];
       if (pk === undefined) continue;
-      const key = (alias: "NEW" | "OLD") => `CAST(${alias}.${quote(pk)} AS TEXT)`;
+      const key = (alias: "NEW" | "OLD") => `CAST(${alias}.${columnSql(table, pk)} AS TEXT)`;
       const trigger = (op: "insert" | "update" | "delete", body: string) =>
         `CREATE TRIGGER IF NOT EXISTS "_syncmesh_${String(table.name)}_${op}" AFTER ${op.toUpperCase()} ON ${quote(table.name)} WHEN ${armed} BEGIN INSERT INTO ${CHANGES} (tbl, key, op, old, new) VALUES (${body}); END`;
       statements.push(
         trigger(
           "insert",
-          `${name}, ${key("NEW")}, 'insert', NULL, ${image(tableColumns(table), "NEW")}`,
+          `${name}, ${key("NEW")}, 'insert', NULL, ${placedImage(image, table, "NEW")}`,
         ),
         trigger(
           "update",
-          `${name}, ${key("NEW")}, 'update', ${image(tableColumns(table), "OLD")}, ${image(tableColumns(table), "NEW")}`,
+          `${name}, ${key("NEW")}, 'update', ${placedImage(image, table, "OLD")}, ${placedImage(image, table, "NEW")}`,
         ),
         trigger(
           "delete",
-          `${name}, ${key("OLD")}, 'delete', ${image(tableColumns(table), "OLD")}, NULL`,
+          `${name}, ${key("OLD")}, 'delete', ${placedImage(image, table, "OLD")}, NULL`,
         ),
       );
     }
@@ -76,11 +88,11 @@ const capture: CaptureSql = {
   selectLog: `SELECT tbl, key, op, old, new FROM ${CHANGES} ORDER BY seq`,
   clearLog: `DELETE FROM ${CHANGES}`,
   stampPartition: (table, pk, partitionColumn) =>
-    `UPDATE ${quote(table.name)} SET "${partitionColumn.replaceAll('"', '""')}" = ? WHERE ${quote(pk)} = ?`,
+    `UPDATE ${quote(table.name)} SET ${sqlIdentifier(partitionColumn)} = ? WHERE ${columnSql(table, pk)} = ?`,
   selectDefaults: "SELECT name, dflt_value FROM pragma_table_info(?) WHERE dflt_value IS NOT NULL",
   defaultImage: (columns, defaults) =>
     `SELECT ${image(columns, "d")} FROM (SELECT ${columns
-      .map(([, name]) => `${defaults.get(name) ?? "NULL"} AS ${quote(name)}`)
+      .map(([, name, , sql]) => `${defaults.get(name) ?? "NULL"} AS ${sql}`)
       .join(", ")}) AS d`,
 };
 

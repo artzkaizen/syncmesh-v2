@@ -73,6 +73,7 @@ export type { PartitionKey } from "./partition.js";
 export {
   InvalidPartitionKey,
   PARTITION_KEY,
+  partitionId,
   partitionKind,
   parsePartitionKey,
 } from "./partition.js";

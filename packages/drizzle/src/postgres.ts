@@ -12,6 +12,7 @@ import type { FaceDeps, Span } from "./face.js";
 
 import { commitHub } from "./face.js";
 import { createLive } from "./live.js";
+import { placement } from "./placed.js";
 import { createProxy } from "./proxy.js";
 import { readColumns, readPredicate, readScope } from "./read.js";
 import { readSource, selectiveFolds } from "./selective.js";
@@ -84,11 +85,18 @@ export function postgresFace(deps: FaceDeps) {
   const over = (sink: RemoteCallback): PostgresMeshDb =>
     // EmptyRelations: the mesh does not take defineRelations, so the relational API stays empty
     new PgRemoteDatabase(dialect, new CapturingSession(sink, dialect), {});
-  const db = over(remote);
+  const plain = over(remote);
+  // for a schema of the app's own Drizzle tables: an insert is given its partition's id
+  const placed = placement({ schema: deps.schema, dialect: "postgres", partition });
+  const db = placed?.db(plain) ?? plain;
 
-  const newSpan = (): Span<PostgresMeshDb> => {
+  const plainSpan = (): Span<PostgresMeshDb> => {
     const sql = mintSink();
     return { sql, db: over((statement, params, method) => sql(statement, params, method)) };
+  };
+  const newSpan = (): Span<PostgresMeshDb> => {
+    const span = plainSpan();
+    return placed === undefined ? span : { sql: span.sql, db: placed.db(span.db) };
   };
 
   /**
@@ -99,8 +107,8 @@ export function postgresFace(deps: FaceDeps) {
    * running beside its own transaction, and will wait for itself.
    */
   const transaction: PostgresMeshDb["transaction"] = (body, config) =>
-    newSpan().db.transaction(body, config);
-  Object.assign(db, { transaction });
+    plainSpan().db.transaction(body, config);
+  Object.assign(plain, { transaction });
 
   const scope = readScope("postgres", deps);
   /** The table as this principal may read it: a subquery with the `read` rule (and the pin) compiled in. */
@@ -113,7 +121,7 @@ export function postgresFace(deps: FaceDeps) {
     const columns = readColumns(name, source, scope);
     // SAFETY: `columns` is the table's own column map with ruled entries swapped for aliased
     // expressions of the same name and decoder, which is a selection Drizzle accepts as-is
-    const selecting = columns === undefined ? db.select() : db.select(columns as never);
+    const selecting = columns === undefined ? plain.select() : plain.select(columns as never);
     const aliased = selecting.from(source).where(rule).as(getTableName(table));
     // SAFETY: the alias wraps exactly the table's columns — what `.as()` would have typed had `from` taken T
     return readSource(aliased) as Source<T>;

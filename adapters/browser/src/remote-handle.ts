@@ -5,7 +5,7 @@ import type { PartitionKey } from "@syncmesh/kernel";
 import type { SqlWriteError } from "@syncmesh/storage";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 
-import { createLive, readPredicate, readScope } from "@syncmesh/drizzle";
+import { createLive, placement, readPredicate, readScope } from "@syncmesh/drizzle";
 import { Result, omitUndefined } from "@syncmesh/result";
 import { getTableName } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/sqlite-proxy";
@@ -98,14 +98,18 @@ export function remoteHandle(deps: RemoteHandleDeps): Handle {
     method: ProxyMethod,
   ): Promise<ProxyResult> => send(statement, params, method);
 
-  const db = drizzle((statement, params, method) => sql(statement, params, method));
+  const plain = drizzle((statement, params, method) => sql(statement, params, method));
+  // for a schema of the app's own Drizzle tables: inserts filled, and a `pgTable` read as SQLite holds it
+  const placed = placement({ schema, dialect: "sqlite", partition });
+  const db = placed?.db(plain) ?? plain;
   const scoping = { schema };
   if (partition !== undefined) Object.assign(scoping, { partition });
   if (actor !== undefined) Object.assign(scoping, { actor });
   const scope = readScope("sqlite", scoping);
-  const read = <T extends SQLiteTable>(table: T) => {
+  const read = <T extends SQLiteTable>(source: T) => {
+    const table = placed?.table(source) ?? source;
     const name = getTableName(table);
-    return db.select().from(table).where(readPredicate(name, scope)).as(name);
+    return plain.select().from(table).where(readPredicate(name, scope)).as(name);
   };
 
   /** This tab's spans on this handle, queued: see {@link scoped} for why there is a queue. */
@@ -182,10 +186,8 @@ export function remoteHandle(deps: RemoteHandleDeps): Handle {
     if (token === undefined) return { db, sql };
     const into = (statement: string, params: readonly unknown[], method: ProxyMethod) =>
       send(statement, params, method, token);
-    return {
-      db: drizzle((statement, params, method) => into(statement, params, method)),
-      sql: into,
-    };
+    const within = drizzle((statement, params, method) => into(statement, params, method));
+    return { db: placed?.db(within) ?? within, sql: into };
   };
 
   const rehearse = async (

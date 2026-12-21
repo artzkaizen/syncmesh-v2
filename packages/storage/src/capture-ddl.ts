@@ -14,7 +14,11 @@ const unreachable = (): never => {
  * different columns of one row both survive the merge.
  */
 
-/** `CREATE TABLE` for a synced table in the driver's dialect: one column per schema column, plus `_partition`, only the key constrained (D19 — absence reads as `null`). */
+/**
+ * `CREATE TABLE` for a synced table in the driver's dialect: one column per schema column under
+ * its database name, plus the column that holds each row's partition (the hidden `_partition`,
+ * or the app's own for the id), only the key constrained (D19 — absence reads as `null`).
+ */
 export const tableDdl = (
   table: Table,
   driver: SqlDriver = { dialect: "sqlite", run: unreachable, all: unreachable },

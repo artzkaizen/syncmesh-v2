@@ -29,3 +29,7 @@ export function parsePartitionKey(input: string): Result<PartitionKey, InvalidPa
  */
 export const partitionKind = (partition: PartitionKey): string =>
   partition.slice(0, partition.indexOf(":"));
+
+/** The id half of a partition key: `ward-3` out of `clinic:ward-3`. */
+export const partitionId = (partition: PartitionKey): string =>
+  partition.slice(partition.indexOf(":") + 1);

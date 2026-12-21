@@ -39,12 +39,19 @@ const notAllowed = (denied: PolicyDenied): NotAllowed => {
 
 /**
  * A failure under the tag an app is told about (section 5.7 of `plan/api-redesign.md`): a rule's
- * refusal is `NotAllowed` and a failed database `StoreFailed`. Anything else is already itself.
+ * refusal is `NotAllowed`, as is a row written for another partition than the call's, and a
+ * failed database is `StoreFailed`. Anything else is already itself.
  */
 export const appError = (error: Error): Error => {
   const denied = policyRefusal(error);
   if (denied !== undefined) return notAllowed(denied);
   const own = tagged(error);
+  // a row belongs to the partition its call is about: the app neither names another nor moves it
+  if (isTaggedError(own) && own._tag === "WrongPartition")
+    return new NotAllowed({
+      rule: "a row is in the partition its call is about",
+      message: own.message,
+    });
   if (isTaggedError(own) && own._tag === "StoreFailure")
     return new StoreFailed({ message: own.message, cause: own });
   return own;

@@ -225,7 +225,7 @@ export interface StagedSql {
 }
 
 export interface CaptureSql {
-  /** `CREATE TABLE IF NOT EXISTS` for a synced table: its columns plus `_partition`, only the key constrained. */
+  /** `CREATE TABLE IF NOT EXISTS` for a synced table: its columns plus the one that holds a row's partition, only the key constrained. */
   readonly tableDdl: (table: Table) => string;
   /** The log and one trigger set per table; idempotent, so installing twice is installing once. */
   readonly captureDdl: (tables: readonly Table[]) => readonly string[];

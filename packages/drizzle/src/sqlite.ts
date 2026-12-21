@@ -9,6 +9,7 @@ import type { FaceDeps, Span } from "./face.js";
 
 import { commitHub } from "./face.js";
 import { createLive } from "./live.js";
+import { placement } from "./placed.js";
 import { createProxy } from "./proxy.js";
 import { readColumns, readPredicate, readScope } from "./read.js";
 import { readSource, selectiveFolds } from "./selective.js";
@@ -23,13 +24,20 @@ export function sqliteFace(deps: FaceDeps) {
   const proxyDeps = { check: deps.check, driver, writer, onCommit: hub.emit };
   if (partition !== undefined) Object.assign(proxyDeps, { partition });
   const { callback, scope: mintSink, rehearse: rehearseOn, under } = createProxy(proxyDeps);
-  const db: SqliteMeshDb = drizzle((statement, params, method) =>
+  const plain: SqliteMeshDb = drizzle((statement, params, method) =>
     callback(statement, params, method),
   );
+  // for a schema of the app's own Drizzle tables: inserts filled, and a `pgTable` read as SQLite holds it
+  const placed = placement({ schema: deps.schema, dialect: "sqlite", partition });
+  const db = placed?.db(plain) ?? plain;
 
-  const newSpan = (): Span<SqliteMeshDb> => {
+  const plainSpan = (): Span<SqliteMeshDb> => {
     const sql = mintSink();
     return { sql, db: drizzle((statement, params, method) => sql(statement, params, method)) };
+  };
+  const newSpan = (): Span<SqliteMeshDb> => {
+    const span = plainSpan();
+    return placed === undefined ? span : { sql: span.sql, db: placed.db(span.db) };
   };
 
   /**
@@ -40,18 +48,19 @@ export function sqliteFace(deps: FaceDeps) {
    * running beside its own transaction, and will wait for itself.
    */
   const transaction: SqliteMeshDb["transaction"] = (body, config) =>
-    newSpan().db.transaction(body, config);
-  Object.assign(db, { transaction });
+    plainSpan().db.transaction(body, config);
+  Object.assign(plain, { transaction });
 
   const reading = readScope("sqlite", deps);
   /** The table as this principal may read it: a subquery with the `read` rule (and the pin) compiled in. */
-  const read = <T extends SQLiteTable>(table: T) => {
+  const read = <T extends SQLiteTable>(source: T) => {
+    const table = placed?.table(source) ?? source;
     // the rule is the table's own, an alias of it included; the subquery keeps the name the query calls it by
     const name = tableIdentity(table);
     const columns = readColumns(name, table, reading);
     // SAFETY: `columns` is the table's own column map with ruled entries swapped for aliased
     // expressions of the same name and decoder, which is a selection Drizzle accepts as-is
-    const selecting = columns === undefined ? db.select() : db.select(columns as never);
+    const selecting = columns === undefined ? plain.select() : plain.select(columns as never);
     return readSource(
       selecting.from(table).where(readPredicate(name, reading)).as(getTableName(table)),
     );

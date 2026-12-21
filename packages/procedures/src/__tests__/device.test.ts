@@ -78,6 +78,7 @@ describe("what a call returns, as types", () => {
           {
             readonly data: readonly {
               id: string;
+              organizationId: string;
               name: string;
               bookedBy: string;
               bookedByName: string;

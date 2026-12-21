@@ -2,15 +2,38 @@ import { panic } from "@syncmesh/result";
 
 import type { ColumnsFromDrizzle, DrizzleTableLike, FromDrizzleOptions } from "./from-drizzle.js";
 import type { TableEntry } from "./manifest.js";
-import type { Partition, ReservedPartition, RolesOf } from "./partition.js";
+import type { Partition, PlacedPartition, ReservedPartition, RolesOf } from "./partition.js";
 import type { PresenceBlock, PresenceMap } from "./presence.js";
 import type { GroupedSchema } from "./relations.js";
 import type { AllowRules, FieldRules, Rule, Rules } from "./rules.js";
 import type { Output, StandardSchemaV1 } from "./standard-schema.js";
+import type { Columns, TableStorage } from "./table.js";
 
 import { fromDrizzle } from "./from-drizzle.js";
-import { everyone, isReserved } from "./partition.js";
+import { everyone, isReserved, type deviceOnly } from "./partition.js";
+import { entryPartition, placeTable } from "./placement.js";
 import { allowBlock, ruleHandles } from "./rules.js";
+
+/**
+ * The key of the column that holds a table's partition id, where the types can name it:
+ * `organizationId` for `organization`, `userId` for `personal`. `never` for `everyone` and
+ * `deviceOnly`, which have no id, and for `.column(…)`, whose column Drizzle types without its key.
+ */
+export type PartitionKeyOf<P> = P extends PlacedPartition
+  ? never
+  : P extends typeof everyone | typeof deviceOnly
+    ? never
+    : P extends Partition<infer N, string>
+      ? `${N}Id`
+      : never;
+
+/**
+ * The columns of a declared table that sync: every column of the Drizzle table but the one that
+ * holds its partition's id, which syncmesh fills and no rule or write names.
+ */
+export type DeclaredColumns<D extends DrizzleTableLike, P> = [PartitionKeyOf<P>] extends [never]
+  ? ColumnsFromDrizzle<D>
+  : Omit<ColumnsFromDrizzle<D>, PartitionKeyOf<P>>;
 
 /** What every table entry may say, whatever partition it is in. */
 interface DeclaredBase<D extends DrizzleTableLike> {
@@ -25,10 +48,10 @@ interface DeclaredBase<D extends DrizzleTableLike> {
 }
 
 /** The rules of a table in a declared partition: required, and typed to its roles and columns. */
-interface DeclaredRules<D extends DrizzleTableLike, R extends string, U> {
-  readonly allow: AllowRules<ColumnsFromDrizzle<D>, R, U>;
+interface DeclaredRules<C extends Columns, R extends string, U> {
+  readonly allow: AllowRules<C, R, U>;
   /** Per column, who may read its value where the server serves rows. */
-  readonly fields?: FieldRules<ColumnsFromDrizzle<D>, R, U>;
+  readonly fields?: FieldRules<C, R, U>;
   readonly visibility?: undefined;
 }
 
@@ -42,6 +65,8 @@ interface ReservedRules {
 
 /**
  * One table of a schema: the Drizzle table, the partition its rows live in, and who may do what.
+ * The table has a column named `<partition>Id` that holds the partition's id, or says which
+ * column does with `partition: organization.column(notes.org)`.
  *
  * @example
  * notes: {
@@ -55,7 +80,9 @@ interface ReservedRules {
  */
 export type DeclaredTable<D extends DrizzleTableLike, P extends Partition, U> = DeclaredBase<D> & {
   readonly partition: P;
-} & (P extends ReservedPartition ? ReservedRules : DeclaredRules<D, RolesOf<P>, U>);
+} & (P extends ReservedPartition
+    ? ReservedRules
+    : DeclaredRules<DeclaredColumns<D, P>, RolesOf<P>, U>);
 
 export type DrizzleTables = Readonly<Record<string, DrizzleTableLike>>;
 export type TablePartitions = Readonly<Record<string, Partition>>;
@@ -89,9 +116,14 @@ export interface SchemaDeclaration<
 /** What {@link SchemaDeclaration} builds: the schema, carrying what it declared about a user. */
 export type DeclaredSchema<
   D extends DrizzleTables,
+  P extends TablePartitions,
   U extends StandardSchemaV1 | undefined,
   PC extends PresenceMap,
-> = GroupedSchema<{ readonly [K in keyof D]: ColumnsFromDrizzle<D[K]> }, {}, PC> & {
+> = GroupedSchema<
+  { readonly [K in keyof D]: DeclaredColumns<D[K], K extends keyof P ? P[K] : never> },
+  {},
+  PC
+> & {
   readonly user: U;
 };
 
@@ -111,33 +143,52 @@ export interface AnyDeclaredTable {
 export const isDeclaredTable = (entry: TableEntry | AnyDeclaredTable): entry is AnyDeclaredTable =>
   "table" in entry;
 
+/** A declared entry as the manifest reads it, and where its table's rows are stored. */
+export interface ManifestTable {
+  readonly entry: TableEntry;
+  readonly storage: TableStorage;
+}
+
 /**
- * A declared entry as the manifest's own entry: the table's columns by the frozen mapping, and
- * its rules as the data the engine evaluates.
+ * A declared entry as the manifest's own entry: the table's columns by the frozen mapping, less
+ * the one that holds its partition's id, and its rules as the data the engine evaluates.
  */
-export function manifestEntry(name: string, declared: AnyDeclaredTable): TableEntry {
+export function manifestEntry(name: string, declared: AnyDeclaredTable): ManifestTable {
   const mapping = {};
   if (declared.merge !== undefined) Object.assign(mapping, { merge: declared.merge });
   // `merge` was typed against this table's columns by the overload that accepted it
-  const columns = fromDrizzle(declared.table, mapping);
+  const every = fromDrizzle(declared.table, mapping);
+  const partition = entryPartition(declared.partition);
+  if (declared.visibility === "server" && partition !== everyone)
+    panic(`${name}: visibility "server" is for a table in the partition \`everyone\``);
+  const placed = placeTable(name, declared.table, declared.partition, every);
+  const { columns, storage } = placed;
   const served = declared.window === true ? ({ sync: "window" } as const) : {};
   const retired = declared.retired === true ? ({ retired: true } as const) : {};
-  if (declared.visibility === "server") {
-    if (declared.partition !== everyone)
-      panic(`${name}: visibility "server" is for a table in the partition \`everyone\``);
-    return { columns, visibility: "authority", ...retired };
-  }
-  const { allow, fields, partition } = declared;
+  if (declared.visibility === "server")
+    return { entry: { columns, visibility: "authority", ...retired }, storage };
+  const { allow, fields } = declared;
   const options = { ...served, ...retired };
   if (isReserved(partition)) {
     if (allow !== undefined) panic(`${name}: a table in a reserved partition takes no allow rule`);
-    return { columns, partition, ...options };
+    return { entry: { columns, partition, ...options }, storage };
   }
   if (allow === undefined) panic(`${name}: a table in a declared partition needs an allow rule`);
   const handles = ruleHandles(Object.keys(columns));
+  const held = placed.partitionKey;
+  if (held !== undefined)
+    Object.defineProperty(handles.row, held, {
+      get: () =>
+        panic(
+          `${name}: row.${held} holds the partition's id, which no rule reads: user.role(…) is already about the row's partition`,
+        ),
+    });
   // SAFETY: the handles carry every column and answer every user field by name; the entry's own
   // type parameters, checked where it was written, are what the callbacks were typed against
   const judged = handles as never;
   const ruled = { columns, partition, ...options, allow: () => allowBlock(allow(judged)) };
-  return fields === undefined ? ruled : { ...ruled, fields: () => fields(judged) };
+  return {
+    entry: fields === undefined ? ruled : { ...ruled, fields: () => fields(judged) },
+    storage,
+  };
 }

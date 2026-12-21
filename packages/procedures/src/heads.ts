@@ -1,3 +1,4 @@
+import type { Handle } from "@syncmesh/client";
 import type { Principal } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 import type { Partition, StandardSchemaV1 } from "@syncmesh/schema";
@@ -122,12 +123,14 @@ const lines = (draft: Draft) => ({
  *
  * @param user `schema.user`, which types a handler's `user` and parses it out of the access.
  */
-export function procedureHeads<U>(user: StandardSchemaV1 | undefined): ProcedureHeads<U> {
+export function procedureHeads<U, Db = Handle["db"]>(
+  user: StandardSchemaV1 | undefined,
+): ProcedureHeads<U, Db> {
   // SAFETY: `lines` accepts each line `ProcedureLines` names and builds the procedure its ending
   // promises; the chain's type parameters are what tie a body to its input, user and output
   // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- the runtime chain is one untyped builder for every procedure, and the typestate it stands behind has no runtime shape to narrow to
   return {
     query: lines({ kind: "query", user }),
     mutation: lines({ kind: "mutation", user }),
-  } as unknown as ProcedureHeads<U>;
+  } as unknown as ProcedureHeads<U, Db>;
 }

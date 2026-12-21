@@ -4,9 +4,9 @@ import type { Compiled, SqlDialect } from "@syncmesh/storage";
 import type { SQL } from "drizzle-orm";
 
 import { syncedRules, type Engine } from "@syncmesh/engine";
-import { partitionKind } from "@syncmesh/kernel";
-import { databaseName } from "@syncmesh/schema";
-import { compileField, compileRead } from "@syncmesh/storage";
+import { partitionId, partitionKind } from "@syncmesh/kernel";
+import { databaseName, type Table as SchemaTable } from "@syncmesh/schema";
+import { compileField, compileRead, sqlIdentifier } from "@syncmesh/storage";
 import { getColumns, sql, type Column, type Table } from "drizzle-orm";
 
 /** A compiled predicate as a Drizzle fragment: raw text between the `?`s, each param bound by Drizzle for its dialect. */
@@ -71,6 +71,22 @@ export const readScope = (
   return scope;
 };
 
+/**
+ * A table's rows of one partition: the hidden column holds the whole key, the app's own column
+ * the id. A table whose own column is about another kind of partition has no row of this one,
+ * and a table with no partition column has one instance, so nothing to pin.
+ */
+const partitionPin = (
+  table: Pick<SchemaTable, "partitionColumn"> | undefined,
+  partition: PartitionKey,
+): SQL | undefined => {
+  const own = table?.partitionColumn;
+  if (own === undefined) return sql`"_partition" = ${String(partition)}`;
+  if (own === false) return undefined;
+  if (own.kind !== partitionKind(partition)) return sql`1 = 0`;
+  return sql`${sql.raw(sqlIdentifier(own.name))} = ${partitionId(partition)}`;
+};
+
 /** The `WHERE` a source carries: the actor's `read` rule and the pin, or nothing to filter. */
 export const readPredicate = (name: string, scope: ReadScope): SQL => {
   const { schema, dialect, partition, actor } = scope;
@@ -84,7 +100,10 @@ export const readPredicate = (name: string, scope: ReadScope): SQL => {
     const roles = schema.kindRoles(entry.partition as never);
     filters.push(fragment(compileRead(entry.table, roles, entry.allow, actor, { dialect })));
   }
-  if (partition !== undefined) filters.push(sql`"_partition" = ${String(partition)}`);
+  if (partition !== undefined) {
+    const pin = partitionPin(entry?.table, partition);
+    if (pin !== undefined) filters.push(pin);
+  }
   if (filters.length === 0) return dialect === "postgres" ? sql`TRUE` : sql`1`;
   return sql.join(
     filters.map((f) => sql`(${f})`),

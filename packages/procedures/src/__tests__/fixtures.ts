@@ -18,6 +18,7 @@ export const assertType = <_T extends true>() => undefined;
 
 export const rooms = sqliteTable("rooms", {
   id: text().primaryKey(),
+  organizationId: text().notNull(),
   name: text().notNull(),
   bookedBy: text().notNull(),
   bookedByName: text().notNull(),

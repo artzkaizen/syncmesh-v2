@@ -64,15 +64,15 @@ export interface HandlerFields<I, Db, U, P, E extends DeclaredErrors> {
 }
 
 /** What the body of a `.server()` procedure is handed: the same, and the whole database apart. */
-export interface ServerFields<I, U, P, E extends DeclaredErrors> extends HandlerFields<
+export interface ServerFields<
   I,
-  Handle["db"],
   U,
   P,
-  E
-> {
+  E extends DeclaredErrors,
+  Db = Handle["db"],
+> extends HandlerFields<I, Db, U, P, E> {
   /** The whole database, not limited to the call's partition or to what `user` may read. */
-  readonly database: Handle["db"];
+  readonly database: Db;
 }
 
 /** The `.http(…)` line: a read is served over `GET`, a write over the methods that change. */
@@ -86,30 +86,32 @@ export interface HttpLine<V extends "query" | "mutation"> {
   readonly until?: number;
 }
 
-type ReadFields<U, P, I, E extends DeclaredErrors> = HandlerFields<
+type ReadFields<U, P, I, E extends DeclaredErrors, Db> = HandlerFields<
   BodyInput<P, I>,
-  ReadOnlyDb<Handle["db"]>,
+  ReadOnlyDb<Db>,
   U,
   P,
   E
 >;
-type WriteFields<U, P, I, E extends DeclaredErrors> = HandlerFields<
+type WriteFields<U, P, I, E extends DeclaredErrors, Db> = HandlerFields<
   BodyInput<P, I>,
-  Handle["db"],
+  Db,
   U,
   P,
   E
 >;
 
 /** `.handler(fn)`: a read returns its Drizzle query un-run; a write returns what `.output` declared. */
-type HandlerEnding<V, U, P, A, I, O, E extends DeclaredErrors> = V extends "query"
-  ? <T>(body: (fields: ReadFields<U, P, I, E>) => Runnable<T>) => QueryDef<CallInput<P, A>, T, E>
+type HandlerEnding<V, U, P, A, I, O, E extends DeclaredErrors, Db> = V extends "query"
+  ? <T>(
+      body: (fields: ReadFields<U, P, I, E, Db>) => Runnable<T>,
+    ) => QueryDef<CallInput<P, A>, T, E>
   : [O] extends [Unset]
     ? <T>(
-        body: (fields: WriteFields<U, P, I, E>) => Promise<T> | T,
+        body: (fields: WriteFields<U, P, I, E, Db>) => Promise<T> | T,
       ) => MutationDef<CallInput<P, A>, T, E>
     : (
-        body: (fields: WriteFields<U, P, I, E>) => Promise<O> | O,
+        body: (fields: WriteFields<U, P, I, E, Db>) => Promise<O> | O,
       ) => MutationDef<CallInput<P, A>, O, E>;
 
 /**
@@ -133,33 +135,45 @@ export interface ProcedureLines<
   I,
   O,
   E extends DeclaredErrors,
+  Db = Handle["db"],
 > {
   /** Which kind of partition a call is about: the active one unless the caller passes an id. */
-  readonly partition: <Q extends Partition>(partition: Q) => Lines<V, U, Q, A, I, O, E>;
+  readonly partition: <Q extends Partition>(partition: Q) => Lines<V, U, Q, A, I, O, E, Db>;
   /** What the caller passes beside the partition's id. */
   readonly input: <S extends StandardSchemaV1>(
     schema: S,
-  ) => Lines<V, U, P, Accepted<S>, Output<S>, O, E>;
+  ) => Lines<V, U, P, Accepted<S>, Output<S>, O, E, Db>;
   /** What comes back. Required before `.server()`, where no body is in reach to infer it from. */
-  readonly output: <S extends StandardSchemaV1>(schema: S) => Lines<V, U, P, A, I, Output<S>, E>;
+  readonly output: <S extends StandardSchemaV1>(
+    schema: S,
+  ) => Lines<V, U, P, A, I, Output<S>, E, Db>;
   /** Failures the body may raise by name, typed in the caller's result. */
-  readonly errors: <const D extends DeclaredErrors>(errors: D) => Lines<V, U, P, A, I, O, D>;
+  readonly errors: <const D extends DeclaredErrors>(errors: D) => Lines<V, U, P, A, I, O, D, Db>;
   /** Also reachable over plain HTTP, for a caller without the client, and listed in OpenAPI. */
-  readonly http: (route: HttpLine<V>) => Lines<V, U, P, A, I, O, E>;
+  readonly http: (route: HttpLine<V>) => Lines<V, U, P, A, I, O, E, Db>;
   /** A `.server()` procedure in no partition with roles answers a caller with no user too. */
-  readonly public: () => Lines<V, U, P, A, I, O, E>;
+  readonly public: () => Lines<V, U, P, A, I, O, E, Db>;
   /** The body, which runs where the call is made. */
-  readonly handler: HandlerEnding<V, U, P, A, I, O, E>;
+  readonly handler: HandlerEnding<V, U, P, A, I, O, E, Db>;
 }
 
 /** `.server()`, present once `.output(…)` has said what the server answers. */
-interface ServerEnding<V extends "query" | "mutation", U, P, A, I, O, E extends DeclaredErrors> {
+interface ServerEnding<
+  V extends "query" | "mutation",
+  U,
+  P,
+  A,
+  I,
+  O,
+  E extends DeclaredErrors,
+  Db,
+> {
   /** The body lives on the server. Offline, the call fails at once, like `fetch`. */
   readonly server: () => AuthorityDef<
     CallInput<P, A>,
     O,
     E,
-    ServerFields<BodyInput<P, I>, U, P, E>
+    ServerFields<BodyInput<P, I>, U, P, E, Db>
   > & { readonly via: V };
 }
 
@@ -171,13 +185,17 @@ export type Lines<
   I,
   O,
   E extends DeclaredErrors,
-> = ProcedureLines<V, U, P, A, I, O, E> &
-  ([O] extends [Unset] ? unknown : ServerEnding<V, U, P, A, I, O, E>);
+  Db = Handle["db"],
+> = ProcedureLines<V, U, P, A, I, O, E, Db> &
+  ([O] extends [Unset] ? unknown : ServerEnding<V, U, P, A, I, O, E, Db>);
 
-/** `query` and `mutation`, typed for one schema: a handler's `user` carries what it declared. */
-export interface ProcedureHeads<U> {
+/**
+ * `query` and `mutation`, typed for one schema: a handler's `user` carries what it declared, and
+ * its `db` is Drizzle for the dialect the schema's tables are declared in.
+ */
+export interface ProcedureHeads<U, Db = Handle["db"]> {
   /** A read. */
-  readonly query: Lines<"query", U, undefined, Unset, Unset, Unset, Record<never, never>>;
+  readonly query: Lines<"query", U, undefined, Unset, Unset, Unset, Record<never, never>, Db>;
   /** A write. */
-  readonly mutation: Lines<"mutation", U, undefined, Unset, Unset, Unset, Record<never, never>>;
+  readonly mutation: Lines<"mutation", U, undefined, Unset, Unset, Unset, Record<never, never>, Db>;
 }

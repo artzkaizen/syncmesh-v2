@@ -102,6 +102,7 @@ export {
 } from "./blob.js";
 export type { Compiled, CompileOptions } from "./read-filter.js";
 export { columnScalarKind } from "./read-filter.js";
+export { sqlIdentifier } from "./identifiers.js";
 export type { PrincipalStatement, RlsOptions } from "./rls.js";
 export { installRls, principalSettings, rlsDdl } from "./rls.js";
 export type { ServedManifest, ServedReadDdlOptions } from "./served-rls.js";

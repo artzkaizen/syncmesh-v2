@@ -40,7 +40,7 @@ import {
   type Groups,
 } from "./relations.js";
 import { reservedTables } from "./reserved.js";
-import { table, type Columns, type PrimaryKey, type Table } from "./table.js";
+import { table, type Columns, type PrimaryKey, type Table, type TableStorage } from "./table.js";
 
 /** Every table is written the same way: its columns, where its rows live, and who may do what. */
 export type TableEntry<C extends Columns = Columns> =
@@ -240,7 +240,7 @@ export function syncSchema<
   const P extends TablePartitions,
   U extends StandardSchemaV1 | undefined = undefined,
   const PC extends PresenceMap = Record<string, never>,
->(manifest: SchemaDeclaration<D, P, U, PC>): DeclaredSchema<D, U, PC>;
+>(manifest: SchemaDeclaration<D, P, U, PC>): DeclaredSchema<D, P, U, PC>;
 /** One manifest for the data model (D06-A), with each table's columns written out. */
 export function syncSchema<
   const C extends ColumnsMap = {},
@@ -261,7 +261,8 @@ export function syncSchema<C extends ColumnsMap, PC extends PresenceMap>(
   const merge = new Map<TableName, Map<ColumnName, StrategyName>>();
   const docs = new Map<TableName, readonly DocColumnEntry[]>();
   const declaredGroups = manifest.schemas ?? {};
-  const { tables, bindings } = declarations(writtenEntries(manifest.tables), declaredGroups);
+  const stated = writtenEntries(manifest.tables);
+  const { tables, bindings } = declarations(stated.entries, declaredGroups);
   const groups: Record<string, Record<string, Table>> = Object.fromEntries(
     Object.keys(declaredGroups).map((key) => [key, {}]),
   );
@@ -293,6 +294,8 @@ export function syncSchema<C extends ColumnsMap, PC extends PresenceMap>(
         : table(name, derivedColumns(entry.columns, entry.derive));
     const partition = declarePartition(name, entry, declare);
     if (binding.relation) Object.assign(tbl, { relation: binding.relation });
+    // where a declared table's rows are stored: its columns' database names, its partition's column
+    Object.assign(tbl, stated.storage.get(name));
     if (Object.hasOwn(built, binding.key)) panic("Conflicting table key " + binding.key);
     built[binding.key] = tbl;
     if (binding.group) (groups[binding.group] ??= {})[binding.bare] = tbl;
@@ -336,14 +339,24 @@ interface WrittenManifest<PC extends PresenceMap> {
   readonly user?: StandardSchemaV1 | undefined;
 }
 
-/** Each entry as the manifest's own: one written as `{ table, partition, allow }` is converted. */
-const writtenEntries = (tables: WrittenTables = {}): Record<string, TableEntry> =>
-  Object.fromEntries(
-    Object.entries(tables).map(([name, entry]) => [
-      name,
-      isDeclaredTable(entry) ? manifestEntry(name, entry) : entry,
-    ]),
-  );
+/**
+ * Each entry as the manifest's own, and for one written as `{ table, partition, allow }`, where
+ * its table's rows are stored.
+ */
+function writtenEntries(tables: WrittenTables = {}) {
+  const entries: Record<string, TableEntry> = {};
+  const storage = new Map<string, TableStorage>();
+  for (const [name, entry] of Object.entries(tables)) {
+    if (!isDeclaredTable(entry)) {
+      entries[name] = entry;
+      continue;
+    }
+    const declared = manifestEntry(name, entry);
+    entries[name] = declared.entry;
+    storage.set(name, declared.storage);
+  }
+  return { entries, storage };
+}
 
 /**
  * The version a manifest declares and what it says about a user, each present only where it was

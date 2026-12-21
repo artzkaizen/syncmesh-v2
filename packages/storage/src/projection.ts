@@ -2,13 +2,21 @@ import type { DerivedRow, DocColumnBytes, RowWrite, WriteKeys } from "@syncmesh/
 import type { Table } from "@syncmesh/schema";
 
 import { counterValue, isVisible } from "@syncmesh/kernel";
+import { PARTITION_COLUMN } from "@syncmesh/schema";
 
 import type { SqlDriver, SqlValue } from "./driver.js";
 import type { RowSync } from "./row-sync.js";
 
 import { driverDialect } from "./dialect.js";
 import { folding } from "./guard.js";
-import { pgRelation, tableColumns, quote, valueColumns } from "./identifiers.js";
+import {
+  columnSql,
+  partitionPlace,
+  pgRelation,
+  tableColumns,
+  quote,
+  valueColumns,
+} from "./identifiers.js";
 import { insertRows } from "./many-rows.js";
 
 /** A cell in the form the column's SQL type holds it on SQLite — what the fold writes and what a compiled rule compares against. */
@@ -43,9 +51,10 @@ export interface ProjectionOptions {
    */
   readonly rowSync?: RowSync;
   /**
-   * The column that receives each row's partition key. Default `_partition` — what `tableDdl`
-   * creates on a device. `false` when your table has no such column: the key is then only in
-   * the sidecar, and reads cannot be pinned to an instance.
+   * The hidden column that receives each row's partition key, for a table that keeps none of its
+   * own. Default `_partition` — what `tableDdl` creates on a device. `false` when your table has
+   * no such column: the key is then only in the sidecar, and reads cannot be pinned to an
+   * instance. A table declared with its own column for the partition's id is written there.
    */
   readonly partitionColumn?: string | false;
 }
@@ -63,18 +72,19 @@ export function tablesProjection(
   options: ProjectionOptions = {},
 ): Projection {
   const dialect = driverDialect(driver);
-  const partitionColumn = options.partitionColumn ?? "_partition";
+  const hidden = options.partitionColumn ?? PARTITION_COLUMN;
   const byName = new Map(tables.map((t) => [String(t.name), t]));
   const relation = (table: Table) =>
     dialect.name === "postgres" ? pgRelation(table) : quote(table.name);
   const statements = new Map(
     tables.map((table) => {
       const columns = valueColumns(table);
-      const names = columns.map(([, name]) => quote(name));
-      // the partition column is the mesh's own, never a schema column: quoted like one
-      if (partitionColumn !== false) names.push(`"${partitionColumn.replaceAll('"', '""')}"`);
+      const names = columns.map(([, , , sql]) => sql);
+      // the partition column is never a schema column: the hidden one, or the app's own for the id
+      const place = partitionPlace(table, hidden);
+      if (place !== undefined) names.push(place.column);
       const pk = table.columnNames[table.primaryKey];
-      const key = pk === undefined ? '"id"' : quote(pk);
+      const key = pk === undefined ? '"id"' : columnSql(table, pk);
       const updates = names.map((n) => `${n} = excluded.${n}`).join(", ");
       const marks = names
         .map((_, i) => dialect.placeholder(i + 1, columns[i]?.[2].def.kind))
@@ -89,14 +99,25 @@ export function tablesProjection(
       const documents = new Map(
         tableColumns(table)
           .filter(([, , column]) => column.def.doc !== undefined)
-          .map(([, name, column]) => [
+          .map(([, name, column, sql]) => [
             name,
-            `UPDATE ${relation(table)} SET ${quote(name)} = ${dialect.placeholder(1, column.def.kind)} WHERE ${key} = ${dialect.placeholder(2)}`,
+            `UPDATE ${relation(table)} SET ${sql} = ${dialect.placeholder(1, column.def.kind)} WHERE ${key} = ${dialect.placeholder(2)}`,
           ]),
       );
       return [
         String(table.name),
-        { columns, upsert, remove, key, pk, derived, documents, target: relation(table) },
+        {
+          table,
+          columns,
+          upsert,
+          remove,
+          key,
+          pk,
+          place,
+          derived,
+          documents,
+          target: relation(table),
+        },
       ] as const;
     }),
   );
@@ -123,7 +144,7 @@ export function tablesProjection(
           const value = column.def.merge === "counter" && held !== null ? counterValue(held) : held;
           return dialect.cell(column.def.kind, value);
         });
-        if (partitionColumn !== false) values.push(record.partition ?? null);
+        if (plan.place !== undefined) values.push(plan.place.held(record.partition));
         const held = upserts.get(plan.upsert);
         if (held === undefined) upserts.set(plan.upsert, [values]);
         else held.push(values);
@@ -141,7 +162,7 @@ export function tablesProjection(
         const assignments = set
           .map(
             ([name, column], i) =>
-              `${quote(name)} = ${dialect.placeholder(i + 1, column.def.kind)}`,
+              `${columnSql(plan.table, name)} = ${dialect.placeholder(i + 1, column.def.kind)}`,
           )
           .join(", ");
         await driver.run(

@@ -6,7 +6,16 @@ import { POSTGRES_GAPS, POSTGRES_GAP_TABLES } from "./dialect-gaps.js";
 import { PG_ARMED, postgresGuard } from "./dialect-guard.js";
 import { POSTGRES_OPERATIONS } from "./dialect-operations.js";
 import { postgresCell, sqlType } from "./dialect-postgres-cells.js";
-import { pgRelation, tableColumns, literal, quote, type TableColumns } from "./identifiers.js";
+import {
+  columnSql,
+  literal,
+  partitionPlace,
+  pgRelation,
+  placedImage,
+  sqlIdentifier,
+  tableColumns,
+  type TableColumns,
+} from "./identifiers.js";
 import { ladder } from "./ladder.js";
 import { namespaceDdl } from "./namespace.js";
 
@@ -33,10 +42,10 @@ const VERSION: Rung = {
 };
 
 /** The logged image in the shared shape: hex bytes, epoch-millisecond timestamps, JSON as text. */
-const image = (columns: TableColumns, alias: string): string =>
-  `json_build_object(${columns
-    .map(([, name, column]) => {
-      const cell = `${alias}.${quote(name)}`;
+const image = (columns: TableColumns, alias: string, also: readonly string[] = []): string =>
+  `json_build_object(${[
+    ...columns.map(([, name, column, sql]) => {
+      const cell = `${alias}.${sql}`;
       const logged =
         column.def.kind === "blob"
           ? `encode(${cell}, 'hex')`
@@ -46,19 +55,22 @@ const image = (columns: TableColumns, alias: string): string =>
               ? `${cell}::text`
               : cell;
       return `'${String(name)}', ${logged}`;
-    })
-    .join(", ")})::text`;
+    }),
+    ...also,
+  ].join(", ")})::text`;
 
 /** A transaction-local setting is the guard: `SET LOCAL` dies with the transaction and locks no row across the pool. */
 const ARMED = `${PG_ARMED} = '1'`;
 
 const capture: CaptureSql = {
   tableDdl: (table) => {
-    const columns = tableColumns(table).map(([key, name, column]) => {
+    const columns = tableColumns(table).map(([key, , column, sql]) => {
       const constraint = key === table.primaryKey ? " PRIMARY KEY" : "";
-      return `${quote(name)} ${sqlType(column.def.kind)}${constraint}`;
+      return `${sql} ${sqlType(column.def.kind)}${constraint}`;
     });
-    return `CREATE TABLE IF NOT EXISTS ${pgRelation(table)} (${[...columns, '"_partition" TEXT'].join(", ")})`;
+    const place = partitionPlace(table);
+    if (place !== undefined) columns.push(`${place.column} TEXT`);
+    return `CREATE TABLE IF NOT EXISTS ${pgRelation(table)} (${columns.join(", ")})`;
   },
   captureDdl: (tables) => {
     const statements = [
@@ -66,8 +78,9 @@ const capture: CaptureSql = {
     ];
     for (const table of tables) {
       const name = literal(table.name);
-      const pk = table.columnNames[table.primaryKey];
-      if (pk === undefined) continue;
+      const named = table.columnNames[table.primaryKey];
+      if (named === undefined) continue;
+      const pk = columnSql(table, named);
       const fn = `syncmesh."capture_${String(table.name)}"`;
       const log = (values: string) =>
         `INSERT INTO ${CHANGES} (tbl, key, op, old, new) VALUES (${name}, ${values});`;
@@ -76,11 +89,11 @@ const capture: CaptureSql = {
         BEGIN
           IF ${ARMED} THEN
             IF TG_OP = 'INSERT' THEN
-              ${log(`NEW.${quote(pk)}::text, 'insert', NULL, ${image(tableColumns(table), "NEW")}`)}
+              ${log(`NEW.${pk}::text, 'insert', NULL, ${placedImage(image, table, "NEW")}`)}
             ELSIF TG_OP = 'UPDATE' THEN
-              ${log(`NEW.${quote(pk)}::text, 'update', ${image(tableColumns(table), "OLD")}, ${image(tableColumns(table), "NEW")}`)}
+              ${log(`NEW.${pk}::text, 'update', ${placedImage(image, table, "OLD")}, ${placedImage(image, table, "NEW")}`)}
             ELSE
-              ${log(`OLD.${quote(pk)}::text, 'delete', ${image(tableColumns(table), "OLD")}, NULL`)}
+              ${log(`OLD.${pk}::text, 'delete', ${placedImage(image, table, "OLD")}, NULL`)}
             END IF;
           END IF;
           RETURN NULL;
@@ -96,12 +109,12 @@ const capture: CaptureSql = {
   selectLog: `SELECT tbl, key, op, old, new FROM ${CHANGES} ORDER BY seq`,
   clearLog: `DELETE FROM ${CHANGES}`,
   stampPartition: (table, pk, partitionColumn) =>
-    `UPDATE ${pgRelation(table)} SET "${partitionColumn.replaceAll('"', '""')}" = $1 WHERE ${quote(pk)} = $2`,
+    `UPDATE ${pgRelation(table)} SET ${sqlIdentifier(partitionColumn)} = $1 WHERE ${columnSql(table, pk)} = $2`,
   selectDefaults:
     "SELECT a.attname, pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = to_regclass($1) AND a.attgenerated = ''",
   defaultImage: (columns, defaults) =>
     `SELECT ${image(columns, "d")} FROM (SELECT ${columns
-      .map(([, name]) => `${defaults.get(name) ?? "NULL"} AS ${quote(name)}`)
+      .map(([, name, , sql]) => `${defaults.get(name) ?? "NULL"} AS ${sql}`)
       .join(", ")}) AS d`,
 };
 

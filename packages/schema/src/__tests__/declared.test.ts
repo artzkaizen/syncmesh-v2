@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import {
   deviceOnly,
+  drizzleTable,
   everyone,
   partition,
   personal,
@@ -15,6 +16,7 @@ import {
 
 const notes = pgTable("notes", {
   id: text().primaryKey(),
+  organizationId: text().notNull(),
   body: text().notNull(),
   authorId: text().notNull(),
   authorName: text().notNull(),
@@ -23,8 +25,16 @@ const notes = pgTable("notes", {
 });
 const countries = pgTable("countries", { id: text().primaryKey(), name: text().notNull() });
 const drafts = pgTable("drafts", { id: text().primaryKey(), body: text().notNull() });
-const settings = pgTable("settings", { id: text().primaryKey(), theme: text().notNull() });
-const audits = pgTable("audits", { id: text().primaryKey(), line: text().notNull() });
+const settings = pgTable("settings", {
+  id: text().primaryKey(),
+  userId: text().notNull(),
+  theme: text().notNull(),
+});
+const audits = pgTable("audits", {
+  id: text().primaryKey(),
+  bureauId: text().notNull(),
+  line: text().notNull(),
+});
 
 const organization = partition("organization", { roles: ranked("owner", "admin", "member") });
 const bureau = partition("bureau", { roles: unranked("auditor", "billing") });
@@ -212,5 +222,147 @@ describe("a schema declared with { table, partition, allow }", () => {
         },
       }));
     expect(true).toBe(true);
+  });
+});
+
+describe("the partition's column is the app's", () => {
+  const named = pgTable("named", {
+    id: text().primaryKey(),
+    org: text("org_id").notNull(),
+    authorId: text("author_id").notNull(),
+    body: text().notNull(),
+  });
+  const member = { read: { kind: "role", role: "member" } } as const;
+
+  test("`<partition>Id` holds the id: it is stored by its database name and is no column of the schema", () => {
+    expect(Object.keys(schema.tables.notes.columns)).toEqual([
+      "id",
+      "body",
+      "authorId",
+      "authorName",
+      "teamId",
+      "stars",
+    ]);
+    expect(schema.tables.notes.partitionColumn).toEqual({
+      kind: "organization",
+      name: "organizationId",
+    });
+    expect(schema.tables.audits.partitionColumn).toEqual({ kind: "bureau", name: "bureauId" });
+    // `personal` is `user` on the wire, and its tables keep the user's id
+    expect(schema.tables.settings.partitionColumn).toEqual({ kind: "user", name: "userId" });
+    // one instance, so no id to keep
+    expect(schema.tables.countries.partitionColumn).toBe(false);
+    expect(schema.tables.drafts.partitionColumn).toBe(false);
+    // every column is stored under its key, so there is nothing to rename
+    expect(schema.tables.notes.databaseNames).toBeUndefined();
+  });
+
+  test("`.column(…)` names another column, and columns keep the database names Drizzle gives them", () => {
+    const placed = syncSchema({
+      tables: {
+        named: {
+          table: named,
+          partition: organization.column(named.org),
+          allow: ({ user, row, and, eq }) => ({
+            read: user.role("member"),
+            write: and(user.role("member"), eq(row.authorId, user.id)),
+          }),
+        },
+      },
+    });
+    const [held] = placed.entries;
+    // the same partition as every other table of `organization`, and the rule in the column's own name
+    expect(held?.partition).toBe("organization");
+    expect(held?.allow).toMatchObject({
+      ...member,
+      write: {
+        kind: "all",
+        of: [
+          { kind: "role", role: "member" },
+          { kind: "owner", column: "authorId" },
+        ],
+      },
+    });
+    expect(Object.keys(placed.tables.named.columns)).toEqual(["id", "authorId", "body"]);
+    expect(placed.tables.named.partitionColumn).toEqual({ kind: "organization", name: "org_id" });
+    expect(placed.tables.named.databaseNames).toEqual({ authorId: "author_id" });
+  });
+
+  test("a table with no column for its partition is refused, by name", () => {
+    const bare = pgTable("bare", { id: text().primaryKey(), body: text().notNull() });
+    const allow = () => ({ read: member.read, write: member.read });
+    expect(() =>
+      syncSchema({ tables: { bare: { table: bare, partition: organization, allow } } }),
+    ).toThrow(
+      'bare: a table in the partition "organization" keeps that partition\'s id in a column named organizationId, and this table has none',
+    );
+    expect(() => syncSchema({ tables: { bare: { table: bare, partition: personal } } })).toThrow(
+      "bare: a table in `personal` keeps its user's id in a column named userId",
+    );
+    expect(() =>
+      syncSchema({
+        tables: { bare: { table: bare, partition: organization.column(named.org), allow } },
+      }),
+    ).toThrow("bare: organization.column(…) names a column of another table");
+  });
+
+  test("the column holds text and is not the key", () => {
+    const counted = pgTable("counted", {
+      id: text().primaryKey(),
+      organizationId: integer().notNull(),
+    });
+    const keyed = pgTable("keyed", { organizationId: text().primaryKey() });
+    const allow = () => ({ read: member.read, write: member.read });
+    expect(() =>
+      syncSchema({ tables: { counted: { table: counted, partition: organization, allow } } }),
+    ).toThrow("the column that holds the partition's id is text or uuid, not integer");
+    expect(() =>
+      syncSchema({ tables: { keyed: { table: keyed, partition: organization, allow } } }),
+    ).toThrow("the primary key cannot also hold the partition's id");
+  });
+
+  test("no rule reads the column: the types refuse `<partition>Id`, and `.column(…)` refuses at load", () => {
+    void (() =>
+      syncSchema({
+        tables: {
+          notes: {
+            table: notes,
+            partition: organization,
+            allow: ({ user, row, eq }) => ({
+              read: user.role("member"),
+              // @ts-expect-error the partition's column is filled by syncmesh and is no column of a rule
+              write: eq(row.organizationId, "acme"),
+            }),
+          },
+        },
+      }));
+    expect(() =>
+      syncSchema({
+        tables: {
+          named: {
+            table: named,
+            partition: organization.column(named.org),
+            allow: ({ user, row, eq }) => ({
+              read: user.role("member"),
+              write: eq(row.org, "acme"),
+            }),
+          },
+        },
+      }),
+    ).toThrow("named: row.org holds the partition's id, which no rule reads");
+  });
+
+  test("a table declared the earlier way keeps the hidden column, and its keys as names", () => {
+    const earlier = syncSchema({
+      tables: {
+        named: drizzleTable(named, {
+          partition: organization,
+          allow: ({ role }) => ({ $default: role("member") }),
+        }),
+      },
+    });
+    expect(earlier.tables.named.partitionColumn).toBeUndefined();
+    expect(earlier.tables.named.databaseNames).toBeUndefined();
+    expect(Object.keys(earlier.tables.named.columns)).toEqual(["id", "org", "authorId", "body"]);
   });
 });

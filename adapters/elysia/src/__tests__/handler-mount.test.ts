@@ -20,7 +20,11 @@ import { z } from "zod";
 
 import { syncmesh } from "../index.js";
 
-const notes = sqliteTable("notes", { id: text().primaryKey(), body: text().notNull() });
+const notes = sqliteTable("notes", {
+  id: text().primaryKey(),
+  organizationId: text().notNull(),
+  body: text().notNull(),
+});
 const organization = partition("organization", { roles: ranked("server", "member") });
 const schema = syncSchema({
   tables: {
@@ -147,7 +151,8 @@ describe("syncmesh(server): one mount line, and the server says who is calling",
     expect(added).toEqual({ status: 200, body: { id: "n1" } });
     expect(await call("GET", "/api/organizations/acme/notes", "ada")).toEqual({
       status: 200,
-      body: [{ id: "n1", body: "first" }],
+      // the body never named the organization: its id was filled in from the path
+      body: [{ id: "n1", organizationId: "acme", body: "first" }],
     });
     // nobody reads no rows and writes nothing; an input the schema refuses is a 400
     expect((await call("GET", "/api/organizations/acme/notes")).body).toEqual([]);
