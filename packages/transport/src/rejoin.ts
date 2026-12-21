@@ -17,6 +17,10 @@ import {
   RETENTION,
   REBUILT,
   belowPeerFloor,
+  offeredPositions,
+  adoptionCap,
+  floorKey,
+  approvals,
   outstanding,
   refreshStopped,
 } from "./below-floor.js";
@@ -66,9 +70,10 @@ export interface Rejoins {
    * `trust` a peer that lies about its floor and its rows could otherwise make this device stop
    * fetching an author's real events. Applies to the floor named in the issue only; a peer that
    * moves its floor raises a new issue. Works in a mesh with `trust` too, on an `unvouched` issue:
-   * the same override, the same cap. The issue stays raised until an install answers it.
+   * the same override, the same cap. Pass the exact offered positions to approve retiring
+   * the recoverable history up to those positions too. A stale offer sends no request.
    */
-  readonly accept: (peer: PeerId) => Accepted;
+  readonly accept: (peer: PeerId, through?: Cursors) => Accepted;
   /** One session's view of the same record; the bridge builds one per link. */
   readonly session: (deps: RejoinSessionDeps) => RejoinSession;
   /**
@@ -126,22 +131,19 @@ interface Raised<Issue extends BelowFloor> {
 /** Sessions asked per (peer, floor) before the issue is raised instead of a fourth request. */
 const ASKS_PER_FLOOR = 3;
 
-const floorKey = (peer: PeerId, floor: Cursors): string =>
-  `${peer}|${[...floor]
-    .map(([author, seq]) => `${author}:${seq}`)
-    .sort()
-    .join(",")}`;
-
 /** What {@link relayedFloorRule} reads and writes of the mesh's record. */
+type Raise = (
+  peer: PeerId,
+  floor: Cursors,
+  reason: BelowFloorReason,
+  ours: () => Cursors,
+  offered?: Cursors,
+) => void;
+
 interface RelayedFloorDeps {
   readonly raised: ReadonlyMap<PeerId, Raised<BelowPeerFloor>>;
   readonly live: ReadonlyMap<PeerId, unknown>;
-  readonly raise: (
-    peer: PeerId,
-    floor: Cursors,
-    reason: BelowFloorReason,
-    ours: () => Cursors,
-  ) => void;
+  readonly raise: Raise;
   readonly sweep: () => boolean;
   readonly changes: { readonly emit: () => void };
 }
@@ -201,33 +203,27 @@ export function createRejoins(): Rejoins {
   const inflight = new Map<string, boolean>();
   /** (peer, floor) pairs an install left below: no later session asks again on its own. */
   const halted = new Set<string>();
-  /**
-   * Floors the app accepted unvouched, per peer. A floor some of whose authors have since caught
-   * up some other way is still the floor accepted for the rest, so it is matched per author.
-   */
-  const accepted = new Map<PeerId, Cursors>();
-  /** Whether the app accepted every author of `below` at the floor it names. */
-  const consented = (peer: PeerId, below: Cursors): boolean => {
-    const floor = accepted.get(peer);
-    return floor !== undefined && [...below].every(([author, seq]) => floor.get(author) === seq);
-  };
-  /** Open sessions per peer, each able to send an accepted request now. */
-  const live = new Map<PeerId, Set<(floor: Cursors) => void>>();
+  const { accepted, consented, live, accept } = approvals(raised, inflight, clear);
 
-  const raise = (peer: PeerId, floor: Cursors, reason: BelowFloorReason, ours: () => Cursors) => {
-    raised.set(peer, { issue: { peer, floor, reason, message: MESSAGES[reason] }, ours });
+  const raise: Raise = (peer, floor, reason, ours, offered) => {
+    const issue = { peer, floor, reason, message: MESSAGES[reason] };
+    raised.set(peer, { issue: offered === undefined ? issue : { ...issue, offered }, ours });
     changes.emit();
   };
 
-  const clear = (peer: PeerId): void => {
+  function clear(peer: PeerId): void {
+    accepted.delete(peer);
     if (raised.delete(peer)) changes.emit();
-  };
+  }
 
   /** Drops every issue whose authors caught up; whether any went. */
   const sweep = (): boolean => {
     let dropped = false;
     for (const [peer, held] of raised)
-      if (!stillBelow(held)) dropped = raised.delete(peer) || dropped;
+      if (!stillBelow(held)) {
+        accepted.delete(peer);
+        dropped = raised.delete(peer) || dropped;
+      }
     for (const [relay, held] of relays)
       if (!stillBelow(held)) dropped = relays.delete(relay) || dropped;
     if (lost !== undefined && !stillBelow(lost)) [lost, dropped] = [undefined, true];
@@ -267,9 +263,12 @@ export function createRejoins(): Rejoins {
         stopped.add(peer);
         halted.add(key);
         const reason = outcome.vouched || adoptUnvouched ? "incomplete" : "unvouched";
-        raise(peer, left, reason, ours);
+        const offered = offeredPositions(self, ours(), left, outcome.offered);
+        raise(peer, left, reason, ours, offered);
       };
-      request(interest, { adoptUnvouched, floor: below, settled });
+      // A retry may be missing fewer authors. Keep the original bounds.
+      const floor = adoptionCap(below, adoptUnvouched ? approval : undefined);
+      request(interest, { adoptUnvouched, floor, settled });
     };
 
     /** Makes this session one `accept` can send an accepted request over now. */
@@ -335,24 +334,14 @@ export function createRejoins(): Rejoins {
       // read from a getter a renderer calls: the change is told after it, never inside it
       if (sweep()) queueMicrotask(() => changes.emit());
       const own = lost === undefined ? [] : [lost];
-      return [...raised.values(), ...relays.values(), ...own].map(({ issue }) => issue);
+      return [...raised.values(), ...relays.values(), ...own].map(({ issue }) => ({
+        ...issue,
+        floor: new Map(issue.floor),
+        ...("offered" in issue && { offered: new Map(issue.offered) }),
+      }));
     },
     onChange: (listener) => changes.subscribe(() => listener()),
-    accept: (peer) => {
-      const held = raised.get(peer);
-      if (held === undefined || !stillBelow(held)) {
-        clear(peer);
-        return "nothing-to-accept";
-      }
-      const { floor } = held.issue;
-      accepted.set(peer, floor);
-      // the issue stays until an install answers it: accepting is not yet being caught up
-      const sessions = live.get(peer);
-      const first = sessions === undefined ? undefined : [...sessions][0];
-      if (first === undefined) return "deferred";
-      first(floor);
-      return "requested";
-    },
+    accept,
     session,
     relayRefused: (relay, floor, ours) => {
       relays.set(relay, { issue: { relay, floor, reason: "retention", message: RETENTION }, ours });

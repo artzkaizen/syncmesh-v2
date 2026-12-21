@@ -130,8 +130,8 @@ export function remoteRecovery(
     return () => void listeners.delete(listener);
   };
   /** One ask the device answers plainly; what is stuck is read again after it. */
-  const act = async <T>(verb: "export" | "acceptState" | "acceptTorn", arg: unknown) => {
-    const answered = await wire.ask<T>({ kind: "recovery", verb, args: [arg] });
+  const act = async <T>(verb: "export" | "acceptState" | "acceptTorn", ...args: unknown[]) => {
+    const answered = await wire.ask<T>({ kind: "recovery", verb, args });
     read();
     return answered;
   };
@@ -167,7 +167,7 @@ export function remoteRecovery(
       return reading.belowFloor;
     },
     onBelowFloor: subscribe,
-    acceptState: (device) => act("acceptState", device),
+    acceptState: (...args) => act("acceptState", ...args),
     torn: () => {
       watch();
       return reading.torn;

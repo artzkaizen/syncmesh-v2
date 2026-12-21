@@ -190,6 +190,35 @@ describe("a session below a peer's floor", () => {
     second.close();
   });
 
+  test("a deferred offer is bound to the missing authors and the floor that raised it", () => {
+    const rejoins = createRejoins();
+    const asked: Parameters<typeof sessionWith>[2] = [];
+    const first = sessionWith(rejoins, true, asked);
+    first.onCursors(far, theirs, floor);
+    asked[0]?.policy.settled?.({
+      kind: "installed",
+      installed: { rows: 1, provisional: true },
+      vouched: false,
+      offered: cursors([author, 9], [self, 80], [far, 7]),
+    });
+    first.close();
+    const issue = rejoins.issues()[0];
+    if (issue === undefined || !("offered" in issue)) throw new Error("expected positions");
+    expect(issue.offered).toEqual(cursors([author, 9], [far, 7]));
+    const changed = new Map(issue.offered);
+    changed.clear();
+    expect(rejoins.accept(far, changed)).toBe("nothing-to-accept");
+    expect(rejoins.accept(far, issue.offered)).toBe("deferred");
+
+    const next = sessionWith(rejoins, true, asked);
+    next.onCursors(far, theirs, floor);
+    expect(asked[1]?.policy.floor).toEqual(issue.offered);
+    expect(asked[1]?.policy.adoptUnvouched).toBe(true);
+    next.onCursors(far, theirs, cursors([author, 6]));
+    expect(asked[2]?.policy.adoptUnvouched).toBe(false);
+    next.close();
+  });
+
   test("a second accept while the accepted request is open puts nothing more on the wire", () => {
     const rejoins = createRejoins();
     const asked: Parameters<typeof sessionWith>[2] = [];

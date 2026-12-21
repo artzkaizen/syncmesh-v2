@@ -828,10 +828,30 @@ impl PeerSession {
     /// (`$recovery.accept`, D46): [`Rejoins::accept`] for the proved peer, and the request it
     /// decided sent down this link at once.
     pub fn accept_floor(&mut self, engine: &Engine) -> (Accepted, Vec<PeerAction>) {
+        self.approve(engine, None)
+    }
+
+    /// Accept the snapshot through the positions named by the current recovery issue.
+    pub fn accept_offer(
+        &mut self,
+        engine: &Engine,
+        through: &crate::store::Cursors,
+    ) -> (Accepted, Vec<PeerAction>) {
+        self.approve(engine, Some(through))
+    }
+
+    fn approve(
+        &mut self,
+        engine: &Engine,
+        through: Option<&crate::store::Cursors>,
+    ) -> (Accepted, Vec<PeerAction>) {
         let ours = engine.coverage().synced;
         let mut changed = Vec::new();
         let (accepted, asks) = on_record(&self.rejoins, &mut changed, |rejoins| {
-            let accepted = rejoins.accept(&self.peer, &ours);
+            let accepted = match through {
+                None => rejoins.accept(&self.peer, &ours),
+                Some(at) => rejoins.accept_offer(&self.peer, &ours, at),
+            };
             let asks = self
                 .join
                 .as_mut()

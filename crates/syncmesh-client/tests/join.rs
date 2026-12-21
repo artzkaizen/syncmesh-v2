@@ -528,6 +528,60 @@ fn trust_and_no_certificate_merges_the_rows_and_raises_unvouched_once() {
 }
 
 #[test]
+fn approving_a_provisional_offer_is_capped_even_when_the_next_manifest_has_advanced() {
+    let mut holder = side(engine(1), JoinOptions::new("holder"));
+    for k in ["a", "b"] {
+        write(&mut holder.engine, k, None);
+    }
+    let mut other = engine(5);
+    write(&mut other, "outside-floor", None);
+    holder
+        .engine
+        .receive_batch(other.events_since(&Cursors::new(), None).unwrap())
+        .unwrap();
+    let mut rejoins = Rejoins::new();
+    let mut reader = engine(2);
+    let (peer, theirs, floor) = claim(&holder.engine, 1);
+    let mut options = JoinOptions::new("x");
+    options.trust = Some(identity(9).peer_id().clone());
+    let mut x = PeerJoin::open(&mut rejoins, JoinExchange::new(options), None);
+    let mut asks = x.on_cursors(&mut rejoins, &reader, &peer, &theirs, Some(&floor));
+    for round in 0..2 {
+        assert_eq!(asks.len(), 1);
+        for bytes in asks.drain(..) {
+            let back = holder
+                .join
+                .dispatch(&mut holder.engine, snapshot_frame(&bytes))
+                .unwrap();
+            for frame in back.send {
+                x.on_snapshot(&mut rejoins, &mut reader, snapshot_frame(&frame))
+                    .unwrap();
+            }
+        }
+        if round == 0 {
+            let ours = reader.coverage().synced;
+            assert_eq!(rejoins.issues(&ours)[0].offered.as_ref(), Some(&theirs));
+            let mut changed = theirs.clone();
+            changed.insert(peer.clone(), seq(3));
+            assert_eq!(
+                rejoins.accept_offer(&peer, &ours, &changed),
+                Accepted::NothingToAccept
+            );
+            assert_eq!(
+                rejoins.accept_offer(&peer, &ours, &theirs),
+                Accepted::Requested
+            );
+            write(&mut holder.engine, "c", None);
+            asks = x.flush(&mut rejoins);
+        }
+    }
+    assert_eq!(at(&peer)(&reader), 2);
+    assert_eq!(at(other.peer_id())(&reader), 1);
+    assert!(rejoins.issues(&reader.coverage().synced).is_empty());
+    x.close(&mut rejoins);
+}
+
+#[test]
 fn a_stopped_session_reports_a_new_floor_and_waits_for_fresh_consent() {
     let mut holder = side(engine(1), JoinOptions::new("holder"));
     for k in ["a", "b", "c"] {
@@ -878,6 +932,7 @@ fn a_relays_refusal_is_listed_beside_the_peers_and_cleared_by_the_link() {
     let issue = BelowFloor {
         source: FloorSource::Relay("relay".to_owned()),
         floor: floor.clone(),
+        offered: None,
         reason: BelowFloorReason::Retention,
     };
     assert_eq!(rejoins.issues(&Cursors::new()), vec![issue.clone()]);
@@ -914,6 +969,7 @@ fn a_floor_heard_through_a_relay_raises_a_relayed_issue() {
         vec![BelowFloor {
             source: FloorSource::Peer(peer.clone()),
             floor: floor.clone(),
+            offered: None,
             reason: BelowFloorReason::Relayed,
         }]
     );

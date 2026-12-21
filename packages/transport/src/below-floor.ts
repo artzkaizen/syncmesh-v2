@@ -3,6 +3,8 @@ import type { PeerId, SeqNum } from "@syncmesh/kernel";
 
 import { belowFloor, higherFloor } from "@syncmesh/engine";
 
+import type { Rejoins } from "./rejoin.js";
+
 /**
  * Per author, the sender's floor this device is below: its contiguous cursor `c` is under the
  * floor `f` the sender claims (at `c = f` it already holds everything removed).
@@ -63,6 +65,8 @@ export interface BelowPeerFloor {
   readonly peer: PeerId;
   /** Per author this device is below, the floor the peer claimed. */
   readonly floor: Cursors;
+  /** A provisional snapshot's missing positions, including any other authors, requiring separate consent. */
+  readonly offered?: Cursors;
   readonly reason: BelowFloorReason;
   readonly message: string;
 }
@@ -109,6 +113,18 @@ export interface BelowInstalledFloor {
  */
 export type BelowFloor = BelowPeerFloor | BelowRelayFloor | BelowInstalledFloor;
 
+/** Exclude this device's own run, including when a peer claims to hold a later position. */
+export function offeredPositions(
+  self: PeerId,
+  ours: Cursors,
+  floor: Cursors,
+  at?: Cursors,
+): Cursors | undefined {
+  if (at === undefined || belowFloor(at, floor).size > 0) return undefined;
+  const offered = belowPeerFloor(self, ours, at, at);
+  return belowFloor(floor, offered).size > 0 ? offered : undefined;
+}
+
 /** A late answer may cover an earlier floor. Keep any newer claim visible for fresh consent. */
 export const outstanding = (ours: Cursors, floor: Cursors, prior?: BelowPeerFloor) =>
   belowFloor(ours, prior === undefined ? floor : higherFloor(prior.floor, floor));
@@ -140,3 +156,70 @@ export const MESSAGES = {
 
 export const RETENTION =
   "the relay has trimmed its history below these cursors and refused the join: take state from a peer that folds (a peer link, or $recovery.rebuild); the link dials that room again once this device holds the floor, or when it is woken";
+
+interface Approval {
+  readonly floor: Cursors;
+  readonly through: Cursors;
+}
+
+export const floorKey = (peer: PeerId, floor: Cursors): string =>
+  `${peer}|${[...floor]
+    .map(([author, seq]) => `${author}:${seq}`)
+    .sort()
+    .join(",")}`;
+
+/** Floor-only consent follows the remaining gaps. Extra positions require an explicit offer. */
+export function adoptionCap(below: Cursors, approval?: Approval): Cursors {
+  if (approval === undefined) return below;
+  const cap = new Map(approval.through);
+  for (const author of approval.floor.keys()) if (!below.has(author)) cap.delete(author);
+  return cap;
+}
+
+/** One operator decision survives reconnection until the approved request is answered. */
+export function approvals(
+  raised: ReadonlyMap<PeerId, { issue: BelowPeerFloor; ours: () => Cursors }>,
+  inflight: ReadonlyMap<string, boolean>,
+  clear: (peer: PeerId) => void,
+) {
+  /**
+   * Floors the app accepted unvouched, per peer. A floor some of whose authors have since caught
+   * up some other way is still the floor accepted for the rest, so it is matched per author.
+   */
+  const accepted = new Map<PeerId, Approval>();
+  /** Whether the app accepted every author of `below` at the floor it names. */
+  const consented = (peer: PeerId, below: Cursors): boolean => {
+    const floor = accepted.get(peer)?.floor;
+    return floor !== undefined && [...below].every(([author, seq]) => floor.get(author) === seq);
+  };
+  /** Open sessions per peer, each able to send an accepted request now. */
+  const live = new Map<PeerId, Set<(floor: Cursors) => void>>();
+
+  const accept: Rejoins["accept"] = (peer, through) => {
+    const held = raised.get(peer);
+    if (held === undefined || belowFloor(held.ours(), held.issue.floor).size === 0) {
+      clear(peer);
+      return "nothing-to-accept";
+    }
+    const { floor, offered } = held.issue;
+    if (
+      through !== undefined &&
+      (offered === undefined ||
+        through.size !== offered.size ||
+        [...offered].some(([author, seq]) => through.get(author) !== seq))
+    )
+      return "nothing-to-accept";
+    if (inflight.get(floorKey(peer, floor)) === true) return "requested";
+    accepted.set(peer, {
+      floor: new Map(floor),
+      through: new Map(through === undefined ? floor : offered),
+    });
+    // the issue stays until an install answers it: accepting is not yet being caught up
+    const sessions = live.get(peer);
+    const first = sessions === undefined ? undefined : [...sessions][0];
+    if (first === undefined) return "deferred";
+    first(floor);
+    return "requested";
+  };
+  return { accepted, consented, live, accept };
+}

@@ -106,6 +106,8 @@ pub struct SnapshotInstalled {
     /// No certificate from `trust` matched the rows.
     pub provisional: bool,
     pub batch: FoldBatch,
+    /// Positions the provisional manifest claimed, before any cap the receiver imposed.
+    pub offered: Option<Cursors>,
 }
 
 /// How one requested install ended.
@@ -387,6 +389,7 @@ impl JoinExchange {
                     scope: held.scope,
                     provisional: !vouched,
                     batch: installed.batch,
+                    offered: (!vouched).then_some(held.at),
                 },
                 vouched,
             },

@@ -247,7 +247,7 @@ export function deviceRecovery<PC extends PresenceMap>(
     run: async () => (await view()).run(),
     belowFloor: () => mesh()?.recovery.belowFloor() ?? NOBODY,
     onBelowFloor: later((recovery, listener) => recovery.onBelowFloor(listener)),
-    acceptState: async (device) => (await view()).acceptState(device),
+    acceptState: async (...args) => (await view()).acceptState(...args),
     torn: () => mesh()?.recovery.torn() ?? NOBODY,
     onTorn: later((recovery, listener) => recovery.onTorn(listener)),
     acceptTorn: async (run) => (await view()).acceptTorn(run),

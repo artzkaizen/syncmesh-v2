@@ -3,6 +3,7 @@ import type { WirePort } from "@syncmesh/sqlite-wasm";
 
 import { NoSuchCapability, createPlaintextVault } from "@syncmesh/client";
 import { append, oplog, values, type OpLog } from "@syncmesh/docs/testing";
+import { parseSeqNum } from "@syncmesh/kernel";
 import { partition, ranked, sqlite, syncSchema } from "@syncmesh/procedures";
 import { openClient } from "@syncmesh/procedures/device";
 import { Result } from "@syncmesh/result";
@@ -11,7 +12,7 @@ import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { blobHash } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant } from "@syncmesh/wire";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { blob, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -293,6 +294,26 @@ describe("createClient in a tab: the whole client, across the worker link", () =
 
     await two.close();
     await one.close();
+  });
+
+  test("device and browser clients pass the exact approved positions to the recovery view", async () => {
+    const held = await copy().hold();
+    const mesh = await held.device["~mesh"].opened;
+    const accept = spyOn(mesh.recovery, "acceptState");
+    const tab = await tabOf(origin(), { hold: async () => held }, "one");
+    const peer = issuer.peerId;
+    const through = new Map([[peer, parseSeqNum(7).unwrap()]]);
+    try {
+      expect(await held.device.recovery.acceptState(peer, through)).toBe("nothing-to-accept");
+      expect(await tab.client.recovery.acceptState(peer, through)).toBe("nothing-to-accept");
+      expect(accept.mock.calls).toEqual([
+        [peer, through],
+        [peer, through],
+      ]);
+    } finally {
+      accept.mockRestore();
+      await tab.close();
+    }
   });
 
   test("the tab holding the copy closes: another is elected and the client goes on by itself", async () => {

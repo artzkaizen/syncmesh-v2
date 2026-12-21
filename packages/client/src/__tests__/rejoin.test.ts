@@ -42,79 +42,110 @@ const author = createIdentity(seed(120)).unwrap().peerId;
  * far side is raw frames, so what the device sends is what the test reads.
  */
 describe("$recovery below a peer's compaction floor (D46)", () => {
-  test("an unvouched answer raises the issue, blocks the status, and accepting it asks again", async () => {
-    const { a, b, control } = loopbackPair();
-    const mesh = (
-      await createMesh({
-        storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
-        schema: schema(),
-        identity: device,
-        trust: { issuer: issuer.peerId },
-        now: () => T0,
-        transports: [linkTransport("loopback", () => b)],
-      })
-    ).unwrap();
-    const asked: string[] = [];
-    a.onFrame((bytes) => {
-      const frame = decodeFrame(bytes);
-      if (frame.isOk() && frame.value.kind === "snap-req") asked.push(frame.value.kind);
-    });
-    const settle = async () => {
-      for (let round = 0; round < 8; round += 1) {
-        await control.flush();
-        await mesh.flush();
-      }
-    };
-    await mesh.ready();
-    await settle();
-    // the device holds nothing, so its cold join asked first: answered with nothing at all
-    expect(asked).toHaveLength(1);
-    a.send(snapManifestFrame("far:0", 0, 0, new Map()));
+  test.each([
+    { approve: "floor", expected: 5 },
+    { approve: "offer", expected: 9 },
+  ])(
+    "an unvouched answer blocks until the operator approves the $approve",
+    async ({ approve, expected }) => {
+      const { a, b, control } = loopbackPair();
+      const mesh = (
+        await createMesh({
+          storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
+          schema: schema(),
+          identity: device,
+          trust: { issuer: issuer.peerId },
+          now: () => T0,
+          transports: [linkTransport("loopback", () => b)],
+        })
+      ).unwrap();
+      const asked: string[] = [];
+      a.onFrame((bytes) => {
+        const frame = decodeFrame(bytes);
+        if (frame.isOk() && frame.value.kind === "snap-req") asked.push(frame.value.kind);
+      });
+      const settle = async () => {
+        for (let round = 0; round < 8; round += 1) {
+          await control.flush();
+          await mesh.flush();
+        }
+      };
+      await mesh.ready();
+      await settle();
+      // the device holds nothing, so its cold join asked first: answered with nothing at all
+      expect(asked).toHaveLength(1);
+      a.send(snapManifestFrame("far:0", 0, 0, new Map()));
 
-    // the far side holds the author up to 9 and compacted it below 5; this device holds none
-    // SAFETY: test fixture sequence numbers
-    const at = (n: number) => n as SeqNum;
-    const floor = new Map<PeerId, SeqNum>([[author, at(5)]]);
-    a.send(cursorsFrame(far.peerId, new Map([[author, at(9)]]), new Map(), floor));
-    await settle();
-    expect(asked).toHaveLength(2);
+      // the far side holds the author up to 9 and compacted it below 5; this device holds none
+      // SAFETY: test fixture sequence numbers
+      const at = (n: number) => n as SeqNum;
+      const floor = new Map<PeerId, SeqNum>([[author, at(5)]]);
+      a.send(cursorsFrame(far.peerId, new Map([[author, at(9)]]), new Map(), floor));
+      await settle();
+      expect(asked).toHaveLength(2);
 
-    // a status subscriber is told, not left polling: the health it reads next is blocked
-    const heard: string[] = [];
-    const offStatus = mesh.status.subscribe(() => heard.push(mesh.status.get().health));
-    const offFloor = mesh.recovery.onBelowFloor(() => heard.push("below-floor"));
+      // a status subscriber is told, not left polling: the health it reads next is blocked
+      const heard: string[] = [];
+      const offStatus = mesh.status.subscribe(() => heard.push(mesh.status.get().health));
+      const offFloor = mesh.recovery.onBelowFloor(() => heard.push("below-floor"));
 
-    // it answers with no rows and no certificate: nothing vouched, so nothing is adopted
-    a.send(snapManifestFrame("far:1", 0, 0, new Map([[author, at(9)]])));
-    await settle();
-    expect(heard).toEqual(["blocked-recovery", "below-floor"]);
-    expect(mesh.engine.coverage().synced.get(author)).toBeUndefined();
-    expect(mesh.recovery.belowFloor()).toEqual([
-      { peer: far.peerId, floor, reason: "unvouched", message: expect.any(String) },
-    ]);
-    expect(mesh.status.get().health).toBe("blocked-recovery");
+      // it answers with no rows and no certificate: nothing vouched, so nothing is adopted
+      const offered = new Map([
+        [author, at(9)],
+        [far.peerId, at(3)],
+      ]);
+      a.send(snapManifestFrame("far:1", 0, 0, new Map([...offered, [device.peerId, at(17)]])));
+      await settle();
+      expect(heard).toEqual(["blocked-recovery", "below-floor"]);
+      expect(mesh.engine.coverage().synced.get(author)).toBeUndefined();
+      expect(mesh.recovery.belowFloor()).toEqual([
+        { peer: far.peerId, floor, offered, reason: "unvouched", message: expect.any(String) },
+      ]);
+      expect(mesh.status.get().health).toBe("blocked-recovery");
 
-    // the operator takes it anyway (an override a trusted mesh allows too): the request goes out
-    // on the open session, the issue stays until it is answered, and the answer adopts the floor
-    // and no further
-    expect(mesh.recovery.acceptState(far.peerId)).toBe("requested");
-    await settle();
-    expect(asked).toHaveLength(3);
-    expect(mesh.recovery.belowFloor()).toHaveLength(1);
-    a.send(snapManifestFrame("far:2", 0, 0, new Map([[author, at(9)]])));
-    await settle();
-    expect(Number(mesh.engine.coverage().synced.get(author))).toBe(5);
-    expect(mesh.recovery.belowFloor()).toEqual([]);
-    expect(mesh.status.get().health).not.toBe("blocked-recovery");
-    // and told again when the issue went
-    expect(heard.slice(2, 4)).toEqual([
-      expect.not.stringMatching("blocked-recovery"),
-      "below-floor",
-    ]);
-    offStatus();
-    offFloor();
-    await mesh.stop();
-  });
+      // Neither a new author nor a larger position can be added to what was offered.
+      expect(mesh.recovery.acceptState(far.peerId, new Map([[author, at(10)]]))).toBe(
+        "nothing-to-accept",
+      );
+      expect(
+        mesh.recovery.acceptState(far.peerId, new Map([...offered, [issuer.peerId, at(3)]])),
+      ).toBe("nothing-to-accept");
+      expect(mesh.recovery.acceptState(far.peerId, approve === "offer" ? offered : undefined)).toBe(
+        "requested",
+      );
+      offered.set(author, at(100));
+      await settle();
+      expect(asked).toHaveLength(3);
+      expect(mesh.recovery.belowFloor()).toHaveLength(1);
+      a.send(
+        snapManifestFrame(
+          "far:2",
+          0,
+          0,
+          new Map([
+            [author, at(15)],
+            [device.peerId, at(17)],
+            [far.peerId, at(4)],
+            [issuer.peerId, at(3)],
+          ]),
+        ),
+      );
+      await settle();
+      const approved = new Map([[author, at(expected)]]);
+      if (approve === "offer") approved.set(far.peerId, at(3));
+      expect(mesh.engine.coverage().synced).toEqual(approved);
+      expect(mesh.recovery.belowFloor()).toEqual([]);
+      expect(mesh.status.get().health).not.toBe("blocked-recovery");
+      // and told again when the issue went
+      expect(heard.slice(2, 4)).toEqual([
+        expect.not.stringMatching("blocked-recovery"),
+        "below-floor",
+      ]);
+      offStatus();
+      offFloor();
+      await mesh.stop();
+    },
+  );
 
   test("a state rebuilt without what a snapshot install brought raises the issue at open (gaps U33)", async () => {
     // SAFETY: test fixture sequence numbers

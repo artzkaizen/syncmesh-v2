@@ -55,7 +55,10 @@ export const answerRecovery = async (
   // SAFETY: each argument is what the tab's own typed `client.recovery` method took before it was posted
   const [first] = args as [never];
   if (verb === "export") return view.export(first) ?? null;
-  if (verb === "acceptState") return view.acceptState(first);
+  if (verb === "acceptState") {
+    // SAFETY: the tab forwards the device and optional position map by structured clone.
+    return view.acceptState(...(args as Parameters<RecoveryView["acceptState"]>));
+  }
   if (verb === "acceptTorn") return view.acceptTorn(first);
   if (verb === "run") return resultWire(await view.run());
   if (verb === "rebuild") return resultWire(await view.rebuild(first));

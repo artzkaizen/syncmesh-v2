@@ -134,6 +134,13 @@ if rejoins.accept(&peer, &engine.coverage().synced) == Accepted::Requested {
 }
 ```
 
+An unvouched snapshot can include positions beyond the trim floor. Show the operator
+`BelowFloor::offered` before using `Rejoins::accept_offer(&peer, &ours, &through)` or
+`PeerLink::accept_offer(&engine, &through)`. The map can include other authors missing
+from this device. Approving it skips replay up to the listed positions and leaves the
+rows provisional. A changed offer needs a fresh decision. Ordinary `accept` and
+`accept_floor` still stop at the trim floor.
+
 `JoinExchange::request(None, false)` is a cold join (rows merge, coverage stays this device's
 own); `request(None, true)` is a rebuild. A manifest nobody asked for installs nothing. A vouched
 install (a certificate from `trust` over exactly the rows) adopts what the certificate signs and

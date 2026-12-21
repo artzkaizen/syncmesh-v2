@@ -120,6 +120,36 @@ interface Op {
 }
 
 describe("convergence with policies on, and the pages cut at random", () => {
+  test("a provisional tombstone cannot prove ownership for a replayed delete", async () => {
+    const writer = peer(0);
+    const reader = peer(1);
+    const id = key("gone");
+    (
+      await writer.engine.mutate(
+        CREATE,
+        (tx) =>
+          tx.insert(
+            NOTE,
+            id,
+            row({ id: "gone", title: "title", body: "body", ownerId: writer.account }),
+          ),
+        { partition: ACME },
+      )
+    ).unwrap();
+    (await writer.engine.mutate(CREATE, (tx) => tx.delete(NOTE, id), { partition: ACME })).unwrap();
+    const snapshot = writer.engine.snapshot();
+    (
+      await reader.engine.installSnapshot({
+        rows: snapshot.rows,
+        coverage: reader.engine.coverage(),
+      })
+    ).unwrap();
+    await deliver(writer, reader, 1);
+    expect(reader.engine.row(NOTE, id)).toBeUndefined();
+    expect(reader.engine.quarantine().map(({ entry }) => Number(entry.event.seqNum))).toEqual([2]);
+    expect(Number(reader.engine.coverage().synced.get(writer.peerId))).toBe(1);
+  });
+
   test(
     "the same legitimate writes converge whatever the page size, with nothing refused",
     async () => {
