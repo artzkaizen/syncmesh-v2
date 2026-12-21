@@ -189,7 +189,7 @@ export function wireSession(
    */
   const fate = createFate(hooks.onReentitled);
   // pages behind a dropped set start from positions this device holds no rows for: from nothing
-  const answering = { ...hooks, onUnsound: fate.abandon };
+  const answering = { ...hooks, holdback, onUnsound: fate.abandon };
   const custody = takingAnswers(createRoomCustody(context, hooks, now, holds), context, answering);
   let chain: Promise<unknown> = Promise.resolve();
   let caughtUp = false;

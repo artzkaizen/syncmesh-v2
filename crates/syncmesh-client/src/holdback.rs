@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use syncmesh_core::event::PeerId;
+use syncmesh_core::event::{PartitionKey, PeerId};
 
 use crate::engine::Engine;
 use crate::store::StoredEvent;
@@ -83,10 +83,24 @@ impl Holdback {
     /// coming. They have to be folded *before* the cursor moves past them, or the claim outruns
     /// what this device actually has.
     pub fn up_to(&mut self, author: &PeerId, at: u64) -> Vec<StoredEvent> {
+        self.take_through(author, at, None)
+    }
+
+    /// A partition hint releases only its own buffered events. It earns no coverage.
+    pub(crate) fn take_through(
+        &mut self,
+        author: &PeerId,
+        at: u64,
+        partition: Option<&PartitionKey>,
+    ) -> Vec<StoredEvent> {
         let Some(buffer) = self.held.get_mut(author) else {
             return Vec::new();
         };
-        let ready_seqs: Vec<u64> = buffer.range(..=at).map(|(&s, _)| s).collect();
+        let ready_seqs: Vec<u64> = buffer
+            .range(..=at)
+            .filter(|(_, entry)| partition.is_none() || entry.event.partition.as_ref() == partition)
+            .map(|(&s, _)| s)
+            .collect();
         let ready: Vec<StoredEvent> = ready_seqs.iter().filter_map(|s| buffer.remove(s)).collect();
         if buffer.is_empty() {
             self.held.remove(author);

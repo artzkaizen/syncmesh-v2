@@ -1,3 +1,4 @@
+export { partitionReadyFrame } from "./partition-ready.js";
 export type { RelayFrame } from "./frames.js";
 export { decodeRelayFrame } from "./frame-decode.js";
 export {

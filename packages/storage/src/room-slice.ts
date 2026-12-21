@@ -207,6 +207,7 @@ export function createRoomSlice(hub: RoomsHub, room: string | undefined): Opened
           [...reading].some((named) => hub.authors.get(named)?.has(author) === true);
         return writes ? hub.run(reading, author) : undefined;
       },
+      partitionRun: (author, partition) => hub.run(new Set(["", eventRoom(partition)]), author),
       position: hub.position,
       onStored: (listener) => listeners.stored.subscribe(([entry, at]) => listener(entry, at)),
       onRun: listeners.run.subscribe,

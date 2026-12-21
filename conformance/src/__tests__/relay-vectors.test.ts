@@ -19,10 +19,10 @@ describe("relay control frame vectors — frozen (D14, D33)", () => {
     expect([...RELAY_PROTOCOL_VERSIONS]).toEqual(raw.protocolVersions);
   });
 
-  test("the control tags run 8 through 26 with no gaps, above the session tags", () => {
+  test("the control tags run 8 through 27 with no gaps, above the session tags", () => {
     const tags = [...new Set(raw.vectors.map((v) => v.tag))].sort((a, b) => a - b);
     expect(tags).toEqual([
-      8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+      8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
     ]);
   });
 

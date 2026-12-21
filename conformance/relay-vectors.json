@@ -276,6 +276,12 @@
       "kind": "error",
       "tag": 10,
       "wireHex": "840a6776657273696f6e73746869732072656c617920737065616b7320358105"
+    },
+    {
+      "description": "release verified Acme events while a write in another organization waits",
+      "kind": "partition-ready",
+      "tag": 27,
+      "wireHex": "83181b686f72673a61636d6581825820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f07"
     }
   ]
 }

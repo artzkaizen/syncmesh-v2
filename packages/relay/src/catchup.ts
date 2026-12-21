@@ -63,7 +63,7 @@ export interface CatchUpViewer {
    * The pages are on the socket: from here a pass-over can no longer outrun them. `claimed` is the
    * coverage they ended with, where there was one.
    */
-  readonly paged: (claimed?: Coverage) => void;
+  readonly paged: (claimed: Coverage | undefined, admitted: readonly StoredEvent[]) => void;
   /** The partitions the socket's access names, in a grant-gated room; absent in an open one. */
   readonly partitions?: readonly PartitionKey[];
   /** The socket was refused, possibly by {@link wants} itself, so nothing scanned may be sent. */
@@ -221,7 +221,7 @@ export function sendCatchUp(
         scoped,
       );
       for (const page of pages) sender.send(page);
-      viewer.paged(scoped);
+      viewer.paged(scoped, admitted);
       return { found: found.length, admitted: admitted.length, unsendable, pages: pages.length };
     });
     if (sizes === undefined) return;

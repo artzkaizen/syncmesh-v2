@@ -1,6 +1,6 @@
 import type { Coverage, Cursors } from "@syncmesh/engine";
 import type { KeyedRecord, PeerId, RowKey, SeqNum, SyncEvent, TableName } from "@syncmesh/kernel";
-import type { TransportContext } from "@syncmesh/transport";
+import type { TransportContext, createHoldback } from "@syncmesh/transport";
 import type { PageCheckpoint } from "@syncmesh/wire";
 
 import { parseSeqNum } from "@syncmesh/kernel";
@@ -288,6 +288,8 @@ export function takingAnswers(
   hooks: {
     readonly onDropped: (why: string) => void;
     readonly sendSafe: (frame: Uint8Array) => void;
+    readonly holdback: ReturnType<typeof createHoldback>;
+    readonly answering?: () => boolean;
     /** A signed set of rows as they stand was dropped: nothing behind it may be acted on. */
     readonly onUnsound?: () => void;
   },
@@ -307,6 +309,17 @@ export function takingAnswers(
           if (frame.statement !== undefined) hooks.onUnsound?.();
         };
         behind(() => standing.take(frame).catch(failed));
+        return true;
+      }
+      if (frame.kind === "partition-ready") {
+        if (hooks.answering?.())
+          behind(async () => {
+            for (const [author, through] of frame.through) {
+              if (author === context.identity.peerId) continue;
+              const ready = hooks.holdback.upTo(author, through, frame.partition);
+              if (ready.length > 0) await custody.fold(ready, author);
+            }
+          });
         return true;
       }
       if (frame.kind !== "answer") return custody.take(frame);

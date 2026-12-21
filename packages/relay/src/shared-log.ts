@@ -18,6 +18,7 @@ import {
   roomAnswerFrame,
   seatedFrame,
 } from "./frames.js";
+import { partitionProgress, sentRun } from "./partition-ready.js";
 
 /**
  * A room over a slice of a log its holder keeps (`RoomEventLog.shared`; plan/api-redesign.md, 15.1):
@@ -242,18 +243,6 @@ export function claimedCoverage(
   return { synced, local: new Map(), scope };
 }
 
-/** `run`, stopped below the first event the room has yet to send: nothing is claimed ahead of its frame. */
-const sentRun = (
-  run: SeqNum | undefined,
-  unsent: ReadonlySet<number> | undefined,
-): SeqNum | undefined => {
-  if (run === undefined || unsent === undefined || unsent.size === 0) return run;
-  const first = Math.min(...unsent);
-  if (first > run) return run;
-  // SAFETY: one below a sequence number, or none when that is the first
-  return first > 1 ? ((first - 1) as SeqNum) : undefined;
-};
-
 /** What telling one socket about runs needs of the socket and its seat. */
 export interface RunClaimsDeps {
   readonly shared: SharedLog;
@@ -279,12 +268,13 @@ export function createRunClaims(deps: RunClaimsDeps) {
   const raise = (author: PeerId, seq: SeqNum): void => {
     if (seq > (told.get(author) ?? 0)) told.set(author, seq);
   };
+  const { remember, ready, pending } = partitionProgress(deps, told);
   /** Says how far `author`'s run goes now, when that is past what the socket was told. */
   const claim = (author: PeerId): number => {
     const named = scope();
     if (named === undefined) return 0;
     const run = sentRun(shared.run(author, partitions), deps.unsent(author));
-    if (run === undefined || run <= (told.get(author) ?? 0)) return 0;
+    if (run === undefined || run <= (told.get(author) ?? 0)) return ready(author);
     told.set(author, run);
     send(
       // This is a claim for one author. The log tail can include a different
@@ -295,9 +285,14 @@ export function createRunClaims(deps: RunClaimsDeps) {
         scope: named,
       }),
     );
-    return 1;
+    return 1 + ready(author);
   };
   return {
+    /** Catch-up can end with verified events beyond the reader's contiguous run. */
+    paged: (entries: readonly StoredEvent[]) => {
+      for (const entry of entries) if (isRelayable(entry)) remember(entry.event);
+      for (const author of pending.keys()) ready(author);
+    },
     /** What the socket said it holds at its join, and what its catch-up claimed for it. */
     seed: (cursors: Cursors): void => {
       for (const [author, seq] of cursors) raise(author, seq);
@@ -309,8 +304,9 @@ export function createRunClaims(deps: RunClaimsDeps) {
     sent: (event: SyncEvent): number => {
       if (event.seqNum === (told.get(event.peerId) ?? 0) + 1) {
         told.set(event.peerId, event.seqNum);
-        return 0;
+        return pending.has(event.peerId) ? claim(event.peerId) : 0;
       }
+      remember(event);
       return claim(event.peerId);
     },
     claim,

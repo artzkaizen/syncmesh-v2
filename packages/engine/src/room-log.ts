@@ -112,6 +112,8 @@ export interface SharedLog {
   >;
   /** {@link SharedLog.runs} for one author; `undefined` when the log holds nothing of theirs. */
   readonly run: (author: PeerId, partitions?: readonly PartitionKey[]) => SeqNum | undefined;
+  /** A scheduling bound for one partition. Never a claim about the reader's whole run. */
+  readonly partitionRun?: (author: PeerId, partition: PartitionKey) => SeqNum | undefined;
   /** How many events the log has taken: a number that only grows, across restarts too. */
   readonly position: () => number;
   /**

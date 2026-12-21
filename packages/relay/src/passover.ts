@@ -218,10 +218,11 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
     // only a filtered run needs the coverage: an unfiltered one leaves the joiner's own fold able
     // to compute the same number
     scope,
-    paged: (claimed) => {
+    paged: (claimed, admitted) => {
       paged = true;
       claims?.seed(viewing.cursors ?? new Map());
       claims?.seed(claimed?.synced ?? new Map());
+      claims?.paged(admitted);
     },
     closed: viewing.closed,
     ...(seat !== undefined && { partitions: seat.partitions }),

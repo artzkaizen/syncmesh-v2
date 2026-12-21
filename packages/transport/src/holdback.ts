@@ -1,5 +1,5 @@
 import type { Engine, StoredEvent } from "@syncmesh/engine";
-import type { PeerId } from "@syncmesh/kernel";
+import type { PartitionKey, PeerId } from "@syncmesh/kernel";
 
 /** Out-of-order holdback, per author: the gap rule. Max-based cursors would jump a lost frame. */
 export function createHoldback(engine: Engine, gapLimit: number) {
@@ -73,15 +73,18 @@ export function createHoldback(engine: Engine, gapLimit: number) {
      * statement that nothing will ever fill it, so the events either side of it are all that is
      * coming. They have to be folded *before* the cursor moves past them, or the claim outruns
      * what this device actually has — the failure `installSnapshot` orders its rows to avoid.
+     * With a partition, release only its entries for folding ahead of a gap elsewhere.
+     * The caller must leave the global cursor where it stands.
      */
-    upTo: (author: PeerId, at: number): readonly StoredEvent[] => {
+    upTo: (author: PeerId, at: number, partition?: PartitionKey): readonly StoredEvent[] => {
       const buffer = held.get(author);
       if (buffer === undefined) return [];
       runTop.delete(author);
       const ready: StoredEvent[] = [];
       for (const seq of [...buffer.keys()].filter((s) => s <= at).sort((x, y) => x - y)) {
         const entry = buffer.get(seq);
-        if (entry === undefined) continue;
+        if (entry === undefined || (partition !== undefined && entry.event.partition !== partition))
+          continue;
         buffer.delete(seq);
         ready.push(entry);
       }

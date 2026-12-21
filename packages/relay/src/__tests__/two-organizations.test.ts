@@ -210,27 +210,80 @@ describe("two organizations on one server (15.1 T3)", () => {
     globex.close();
   });
 
-  // A device that is itself in both organizations keeps one position for each author, across
-  // every partition it holds (engine/src/sync.ts), and its holdback releases an author's run in
-  // order. While that author's write waits in globex the device is owed it, so the room cannot
-  // tell it the run passes that sequence, and the author's later acme write sits behind the hole
-  // on this device until the wait ends. Folding it needs a position per held partition: E32.
-  test.todo("a device in both organizations folds an author's acme write while that author's globex write waits (step 24, E32: positions per held partition)", async () => {
-    const server = await openServer();
-    const acme = (await server.room(ACME)).room;
-    const globex = (await server.room(GLOBEX)).room;
-    const both = member(88, [ACME, GLOBEX]);
-    const other = member(89, [ACME, GLOBEX]);
-    const reader = relayTransport({ dial: dialTo(acme).dial, reconnectMs: 10 });
-    await reader.start(other.context);
-    await reader.whenReady();
-    const inAcme = await seated(acme, both);
-    const inGlobex = await seated(globex, both);
-    server.refusing.add(GLOBEX);
-    inGlobex.send(eventFrame(await write(both, "g1", "waits in globex", GLOBEX)));
-    inAcme.send(eventFrame(await write(both, "a1", "goes on in acme", ACME)));
-    expect(await until(() => relayNoteBody(other, "a1") === "goes on in acme", 1_000)).toBe(true);
-    acme.close();
-    globex.close();
-  });
+  test.each(["first", "last"])(
+    "a reader in both folds Acme with the Globex wait arriving %s",
+    async (order) => {
+      const server = await openServer();
+      const acme = (await server.room(ACME)).room;
+      const globex = (await server.room(GLOBEX)).room;
+      const both = member(88, [ACME, GLOBEX]);
+      const other = member(89, [ACME, GLOBEX]);
+      const reader = relayTransport({ dial: dialTo(acme).dial, reconnectMs: 10 });
+      await reader.start(other.context);
+      await reader.whenReady();
+      const inAcme = await seated(acme, both);
+      const inGlobex = await seated(globex, both);
+      server.refusing.add(GLOBEX);
+      const waiting = eventFrame(await write(both, "g1", "waits in globex", GLOBEX));
+      const author = both.identity.peerId;
+      if (order === "first") {
+        inGlobex.send(waiting);
+        expect(await until(() => inGlobex.ofKind("answer").length === 1)).toBe(true);
+      }
+      inAcme.send(eventFrame(await write(both, "a1", "goes on in acme", ACME)));
+      if (order === "last") {
+        expect(await until(() => inAcme.ofKind("ack").length === 1)).toBe(true);
+        await tick(40);
+        expect(relayNoteBody(other, "a1")).toBeUndefined();
+        inGlobex.send(waiting);
+      }
+      expect(await until(() => relayNoteBody(other, "a1") === "goes on in acme", 1_000)).toBe(true);
+      expect(other.engine.coverage().synced.has(author)).toBe(false);
+      expect(other.engine.ahead().get(author)).toEqual([parseSeqNum(2).unwrap()]);
+      expect(relayNoteBody(other, "g1")).toBeUndefined();
+      server.refusing.delete(GLOBEX);
+      await server.rooms.retry({ author });
+      expect(await until(() => relayNoteBody(other, "g1") === "waits in globex")).toBe(true);
+      expect(other.engine.coverage().synced.get(author)).toBe(parseSeqNum(2).unwrap());
+      expect(other.engine.ahead().has(author)).toBe(false);
+      await reader.stop();
+      acme.close();
+      globex.close();
+    },
+  );
+
+  test.each([ACME, GLOBEX])(
+    "catch-up keeps a wait in %s open and releases only other partitions",
+    async (waitingIn) => {
+      const server = await openServer();
+      const acme = (await server.room(ACME)).room;
+      const writer = member(66, [ACME, GLOBEX]);
+      const socket = await seated(acme, writer);
+      server.refusing.add(waitingIn);
+      socket.send(eventFrame(await write(writer, "first", "delayed", waitingIn)));
+      expect(await until(() => socket.ofKind("answer").length === 1)).toBe(true);
+      server.refusing.delete(waitingIn);
+      socket.send(eventFrame(await write(writer, "second", "accepted", ACME)));
+      expect(await until(() => socket.ofKind("ack").length === 1)).toBe(true);
+      const other = member(67, [ACME, GLOBEX]);
+      const reader = relayTransport({ dial: dialTo(acme).dial, reconnectMs: 10 });
+      await reader.start(other.context);
+      await reader.whenReady();
+      const author = writer.identity.peerId;
+      if (waitingIn === GLOBEX)
+        expect(await until(() => relayNoteBody(other, "second") === "accepted", 1000)).toBe(true);
+      else {
+        await tick(50);
+        expect(relayNoteBody(other, "second")).toBeUndefined();
+      }
+      expect(other.engine.coverage().synced.has(author)).toBe(false);
+      expect(relayNoteBody(other, "first")).toBeUndefined();
+      await server.rooms.retry({ author });
+      expect(await until(() => relayNoteBody(other, "first") === "delayed", 1000)).toBe(true);
+      expect(relayNoteBody(other, "second")).toBe("accepted");
+      expect(other.engine.coverage().synced.get(author)).toBe(parseSeqNum(2).unwrap());
+      await reader.stop();
+      acme.close();
+    },
+  );
 });

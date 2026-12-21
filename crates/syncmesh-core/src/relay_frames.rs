@@ -1,5 +1,5 @@
 //! The relay's control vocabulary (`relay/src/frames.ts`, D14, D33): its own additive tag space,
-//! 8–23, above the session frames, so grants and events pass through a relay byte-identical
+//! 8–27, above the session frames, so grants and events pass through a relay byte-identical
 //! under their existing tags and a later version adds tags without renumbering these.
 //!
 //! Tag 8 is `routes` among the session frames and `join` here. The relay decoder asks its own
@@ -41,6 +41,7 @@ pub mod tag {
     /// How far into the room's log a device had been told when it was last here: sent behind its
     /// join, so the room hands it the blanks stored since, whatever its positions say (15.0 part 3).
     pub const HEARD: u8 = 26;
+    pub const PARTITION_READY: u8 = 27;
 }
 
 /// What a page of rows is beyond a set's (the TypeScript's `RowsRole`): `Closing` ends the sets
@@ -239,6 +240,11 @@ pub enum RelayFrame {
         epoch: String,
         offset: u64,
     },
+    /// Release verified events from this partition without adopting any cursor.
+    PartitionReady {
+        partition: PartitionKey,
+        through: Cursors,
+    },
     /// A tag this build does not know; ignored, never an error (D14).
     Unknown,
 }
@@ -267,6 +273,7 @@ impl RelayFrame {
             RelayFrame::Answer { .. } => "answer",
             RelayFrame::Rows { .. } => "rows",
             RelayFrame::Heard { .. } => "heard",
+            RelayFrame::PartitionReady { .. } => "partition-ready",
             RelayFrame::Unknown => "unknown",
         }
     }
@@ -350,6 +357,9 @@ impl RelayFrame {
                 role,
             } => rows_frame(page, *more, statement.as_deref(), scope.as_deref(), *role),
             RelayFrame::Heard { epoch, offset } => heard_frame(epoch, *offset),
+            RelayFrame::PartitionReady { partition, through } => {
+                partition_ready_frame(partition, through)
+            }
             RelayFrame::Unknown => return None,
         })
     }
@@ -587,6 +597,14 @@ pub fn blob_stored_frame(hash: &str) -> Vec<u8> {
 /// `[wire]` — a refusal receipt across a relay, under the control tag its session tag collides with.
 pub fn room_refusal_frame(wire: &[u8]) -> Vec<u8> {
     tagged(tag::REFUSAL, vec![Value::Bytes(wire.to_vec())])
+}
+
+/// A scheduling hint for verified events already on the link.
+pub fn partition_ready_frame(partition: &PartitionKey, through: &[(PeerId, SeqNum)]) -> Vec<u8> {
+    tagged(
+        tag::PARTITION_READY,
+        vec![Value::text(partition.as_str()), cursor_pairs(through)],
+    )
 }
 
 /// `[peer]` — a joiner took its seat; the room's own frame, never a client's.
@@ -837,6 +855,16 @@ fn decode_control(t: u64, p: &[Option<&Value>; 7]) -> Option<Result<RelayFrame, 
                 statement: bytes(c),
                 scope: text(d),
                 role: role.flatten(),
+            })
+        })(),
+        tag::PARTITION_READY => (|| {
+            let Some(partition) = optional_partition(a, "partition-ready needs a partition key")?
+            else {
+                return shape("partition-ready needs a partition key");
+            };
+            Ok(RelayFrame::PartitionReady {
+                partition,
+                through: decode_cursor_pairs(b)?,
             })
         })(),
         tag::HEARD => match (text(a), safe_count(b)) {

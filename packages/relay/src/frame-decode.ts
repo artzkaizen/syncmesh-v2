@@ -197,6 +197,14 @@ const decodeRows: ControlDecoder = (a, b, c, d, e) => {
   );
 };
 
+const decodePartitionReady: ControlDecoder = (a, b) =>
+  Result.gen(function* () {
+    const partition = yield* optionalPartition(a, "partition-ready");
+    if (partition === undefined) return malformedFrame("partition-ready needs a partition");
+    const through = yield* decodeCursorPairs(b);
+    return Result.ok({ kind: "partition-ready", partition, through } as const);
+  });
+
 const decodeHeard: ControlDecoder = (a, b) =>
   isString(a) && isSafeNonNegative(b)
     ? Result.ok({ kind: "heard", epoch: a, offset: b } as const)
@@ -226,6 +234,7 @@ const CONTROL = new Map<number, ControlDecoder>([
   [KIND.answer, decodeAnswer],
   [KIND.rows, decodeRows],
   [KIND.heard, decodeHeard],
+  [KIND.partitionReady, decodePartitionReady],
 ]);
 
 /**

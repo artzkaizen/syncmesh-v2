@@ -21,7 +21,7 @@ use syncmesh_core::identity::Identity;
 use syncmesh_core::record::CellValue;
 use syncmesh_core::relay_frames::{
     PageScope, RelayFrame, blob_get_frame, blob_put_frame, decode_relay_frame, hello_frame,
-    hello_frame_saying, page_frame, relayed_frame, retention_error_frame,
+    hello_frame_saying, page_frame, partition_ready_frame, relayed_frame, retention_error_frame,
 };
 
 fn identity(n: u8) -> Identity {
@@ -604,6 +604,41 @@ fn a_reconnect_rejoins_from_its_cursors_and_receives_only_what_it_lacks() {
     net.apply_device(b, woken);
     net.pump();
     assert_eq!(net.devices[b].redials, vec![500, 500]);
+}
+
+#[test]
+fn a_partition_hint_releases_only_verified_events_from_that_partition_and_keeps_the_gap() {
+    let mut net = Net::new(room_with(vec![1, 2], 15_000));
+    let b = net.add(2, v2_options());
+    net.dial(b);
+    let mut author = engine(9);
+    let first = write(&mut author, "first", "one", Some(globex()));
+    let second = write(&mut author, "second", "two", Some(globex()));
+    let third = write(&mut author, "third", "three", Some(acme()));
+    let hint = partition_ready_frame(&acme(), &[(author.peer_id().clone(), third.event.seq_num)]);
+    for entry in [&second, &third] {
+        net.feed(
+            b,
+            &relayed_frame(&entry.envelope().unwrap(), entry.event.seq_num.get()),
+        );
+    }
+    net.feed(b, &hint);
+    assert_eq!(body_of(&net.devices[b].engine, "third"), None);
+    net.feed(
+        b,
+        &hello_frame_saying((2, 15_000, "epoch"), &[], &[], true, true),
+    );
+    net.feed(b, &hint);
+    let reader = &net.devices[b].engine;
+    assert_eq!(body_of(reader, "third").as_deref(), Some("three"));
+    assert_eq!(body_of(reader, "second"), None);
+    assert!(!reader.cursors().contains_key(author.peer_id()));
+    assert_eq!(reader.ahead()[author.peer_id()], vec![third.event.seq_num]);
+    net.feed(b, &relayed_frame(&first.envelope().unwrap(), 1));
+    let reader = &net.devices[b].engine;
+    assert_eq!(body_of(reader, "second").as_deref(), Some("two"));
+    assert_eq!(reader.cursors()[author.peer_id()].get(), 3);
+    assert!(reader.ahead().is_empty());
 }
 
 #[test]

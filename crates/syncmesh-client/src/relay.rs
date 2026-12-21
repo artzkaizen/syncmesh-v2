@@ -976,6 +976,18 @@ impl RelayLink {
                     out.push(Action::CaughtUp);
                 }
             }
+            RelayFrame::PartitionReady { partition, through } => {
+                let Some(live) = self.live.as_mut().filter(|live| live.answering) else {
+                    return;
+                };
+                for (author, seq) in through {
+                    if &author == engine.peer_id() { continue; }
+                    let ready = live.holdback.take_through(&author, seq.get(), Some(&partition));
+                    if !ready.is_empty() {
+                        Self::receive(engine, ready, out);
+                    }
+                }
+            }
             RelayFrame::Relayed { wire, offset } => {
                 self.told(offset);
                 self.fold(engine, std::slice::from_ref(&wire), false, now_ms, out);

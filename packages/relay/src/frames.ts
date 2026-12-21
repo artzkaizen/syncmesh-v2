@@ -58,6 +58,8 @@ export const KIND = {
    * (plan/api-redesign.md, 15.0 part 3). Additive: a room built before it refuses nothing.
    */
   heard: 26,
+  /** Release buffered events of this partition only. No cursor is adopted. */
+  partitionReady: 27,
 } as const;
 
 /**
@@ -247,14 +249,16 @@ export type RelayFrame =
    * blank stored after it is handed over even where the device's positions are past it.
    */
   | { readonly kind: "heard"; readonly epoch: string; readonly offset: number }
+  | {
+      readonly kind: "partition-ready";
+      readonly partition: PartitionKey;
+      readonly through: Cursors;
+    }
   /** A tag this build does not know; ignored, never an error (D14's additive vector). */
   | { readonly kind: "unknown" };
 
 /** What a build older than the `hello` floor sent in its place: nothing has been taken away. */
 export const NO_CURSORS = new Map<PeerId, SeqNum>();
-
-const pairs = (cursors: Cursors): CborValue =>
-  [...cursors].map(([peer, seq]): CborValue => [hexToBytes(peer).unwrap(), seq]);
 
 /** The four elements a join is made of, as CBOR values; the frame and the proof both read them. */
 const joinParts = (
@@ -265,7 +269,7 @@ const joinParts = (
 ): readonly CborValue[] => [
   [...versions],
   hexToBytes(peerId).unwrap(),
-  pairs(cursors),
+  cursorPairs(cursors),
   interestText(interest),
 ];
 
@@ -305,7 +309,7 @@ export const helloFrame = (
   durable = false,
   answers = false,
 ): Uint8Array => {
-  const parts = [KIND.hello, version, keepaliveMs, epoch, pairs(cursors), pairs(floor)];
+  const parts = [KIND.hello, version, keepaliveMs, epoch, cursorPairs(cursors), cursorPairs(floor)];
   if (answers) return encodeCbor([...parts, durable ? 1 : 0, 1]);
   // absent rather than `0` for a log that dies with the process: the same bytes it always was
   return encodeCbor(durable ? [...parts, 1] : parts);
@@ -322,7 +326,12 @@ export const errorFrame = (
 ): Uint8Array => {
   if (floor === undefined) return encodeCbor([KIND.error, code, message]);
   // a `version` refusal names the versions the room speaks in the same additive place
-  return encodeCbor([KIND.error, code, message, floor instanceof Map ? pairs(floor) : [...floor]]);
+  return encodeCbor([
+    KIND.error,
+    code,
+    message,
+    floor instanceof Map ? cursorPairs(floor) : [...floor],
+  ]);
 };
 
 export const kaFrame = (): Uint8Array => encodeCbor([KIND.ka]);
@@ -341,19 +350,11 @@ export const pageFrame = (
   more: boolean,
   offset: number,
   scoped?: Coverage,
-): Uint8Array =>
-  encodeCbor(
-    scoped === undefined || scoped.scope === undefined
-      ? [KIND.page, [...grants], [...events], more ? 1 : 0, offset]
-      : [
-          KIND.page,
-          [...grants],
-          [...events],
-          more ? 1 : 0,
-          offset,
-          [cursorPairs(scoped.synced), scoped.scope],
-        ],
-  );
+): Uint8Array => {
+  const page = [KIND.page, [...grants], [...events], more ? 1 : 0, offset];
+  if (scoped?.scope === undefined) return encodeCbor(page);
+  return encodeCbor([...page, [cursorPairs(scoped.synced), scoped.scope]]);
+};
 
 export const relayedFrame = (wire: Uint8Array, offset: number): Uint8Array =>
   encodeCbor([KIND.relayed, wire, offset]);

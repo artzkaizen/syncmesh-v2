@@ -2,7 +2,14 @@ import type { Cursors } from "@syncmesh/engine";
 
 import { scopeText } from "@syncmesh/engine";
 import { parsePartitionKey } from "@syncmesh/kernel";
-import { errorFrame, heardFrame, helloFrame, roomAnswerFrame, rowsFrame } from "@syncmesh/relay";
+import {
+  errorFrame,
+  heardFrame,
+  helloFrame,
+  partitionReadyFrame,
+  roomAnswerFrame,
+  rowsFrame,
+} from "@syncmesh/relay";
 import { bytesToHex, hexToBytes } from "@syncmesh/wire";
 
 import { answerVectors } from "./generate-answer-vectors.js";
@@ -89,6 +96,12 @@ export const answeringVectors = (CURSORS: Cursors, FLOOR: Cursors) => {
       kind: "error",
       tag: 10,
       wireHex: bytesToHex(errorFrame("version", "this relay speaks 5", [5])),
+    },
+    {
+      description: "release verified Acme events while a write in another organization waits",
+      kind: "partition-ready",
+      tag: 27,
+      wireHex: bytesToHex(partitionReadyFrame(ACME, CURSORS)),
     },
   ];
 };
