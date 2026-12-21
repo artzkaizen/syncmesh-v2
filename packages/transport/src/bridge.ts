@@ -167,16 +167,24 @@ const foldInto =
   };
 
 /**
- * They hold an author ahead of us: answering with our cursors is the request for the diff.
- *
- * Our own events are skipped, because a peer ahead of us on *us* is holding something we
- * authored and have since lost — a real case, and not one more cursors would fix.
+ * Ask once when a peer advertises a missing run. Two devices below each other's
+ * trim floors can otherwise echo the same cursors until timers stop running.
+ * Each fold announces progress independently, and resync still asks unconditionally.
  */
-const isBehind = (engine: Engine, self: PeerId, theirs: ReadonlyMap<PeerId, SeqNum>): boolean => {
-  const ours = engine.coverage().synced;
-  for (const [author, seq] of theirs)
-    if (author !== self && (ours.get(author) ?? 0) < seq) return true;
-  return false;
+const missingRuns = (engine: Engine, self: PeerId) => {
+  let requested = new Map<PeerId, SeqNum>();
+  return (theirs: ReadonlyMap<PeerId, SeqNum>) => {
+    const ours = engine.coverage().synced;
+    const missing = new Map<PeerId, SeqNum>();
+    let changed = false;
+    for (const [author, seq] of theirs) {
+      if (author === self || (ours.get(author) ?? 0) >= seq) continue;
+      missing.set(author, seq);
+      if (requested.get(author) !== seq) changed = true;
+    }
+    requested = missing;
+    return changed;
+  };
 };
 
 export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridge {
@@ -197,7 +205,7 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
    * which anyone on the link can write. A link with no handshake has none, and is carried whole.
    */
   const reader = (): PeerId | undefined => options.peer;
-  let sentCursors = false;
+  const needsRequest = missingRuns(engine, identity.peerId);
   const repage = createRepage({ engine, gate: options.readGate, interest, peer: reader });
 
   const routing = createRouteExchange({ farSide: () => farSide, routes });
@@ -258,10 +266,7 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
       // still parked, said again: a peer told we hold it above our cursor never re-offers it,
       // so the cursor exchange is the only moment left to repeat the refusal to its author
       custody.repeat(from);
-      if (!sentCursors || isBehind(engine, identity.peerId, theirs)) {
-        sentCursors = true;
-        sendCursors();
-      }
+      if (needsRequest(theirs)) sendCursors();
       // below their floor, nothing above can reach us: state is the only answer (D46). The
       // proved peer where there is one, the named one otherwise — as the read gate judges
       rejoin.onCursors(reader() ?? from, theirs, floor);
@@ -320,10 +325,7 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
    * Queued, so the events that arrived with the digest are folded before it is answered — which
    * is what makes it the last frame of the exchange rather than merely the last one sent.
    */
-  const resync = (): void => {
-    sentCursors = true;
-    sendCursors();
-  };
+  const resync = sendCursors;
 
   /** What this device can reach, as the far side should record it: split horizon applied. */
   const sendRoutes = (): void => {

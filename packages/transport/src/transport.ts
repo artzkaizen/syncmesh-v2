@@ -505,24 +505,26 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
           );
           return bridge;
         };
-        if (ctx.sessions === undefined || peer === undefined) {
+        const own = () => {
           const bridge = build(link);
           bridges.add(bridge);
-          return bridge;
-        }
-        // named, so it joins the peer's one conversation; what this transport keeps is its seat
+          const release = () => {
+            if (bridges.delete(bridge)) bridge.close();
+          };
+          return { ...bridge, close: release };
+        };
+        if (ctx.sessions === undefined || peer === undefined) return own();
         const member: SessionLink = { id: name, link, ...omitUndefined({ route: options.route }) };
         const leave = ctx.sessions.join(peer, member, build);
         const session = ctx.sessions.get(peer);
-        if (session === undefined) {
-          // unreachable: `join` built it. Falling back to a bridge of our own is the answer that
-          // still syncs, rather than the one that throws inside a radio callback
-          const bridge = build(link);
-          bridges.add(bridge);
-          return bridge;
-        }
+        if (session === undefined) return own();
         joined.set(member, { bridge: session.bridge, leave });
-        return session.bridge;
+        // The upgrader closes one channel. Closing the shared bridge here would strand
+        // every other medium and leave the dead member first in line on the next dial.
+        const release = () => {
+          if (joined.delete(member)) leave();
+        };
+        return { ...session.bridge, close: release };
       };
       /**
        * Frame boundaries, the handshake, the door and the attach — in one place, so no adapter

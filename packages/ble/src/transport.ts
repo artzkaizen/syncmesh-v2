@@ -176,12 +176,17 @@ const openConnection = (peripheralId: string, options: BleOptions) =>
     try: async () => {
       const { radio, serviceUuid, characteristicUuid } = options;
       const connection = await radio.connect(peripheralId);
-      await radio.discoverServices(connection.connectionId);
-      await radio.subscribe(connection.connectionId, serviceUuid, characteristicUuid);
-      const mtu =
-        (await radio.requestMtu?.(connection.connectionId, options.mtu ?? DEFAULT_MTU)) ??
-        connection.mtu;
-      return { connectionId: connection.connectionId, mtu };
+      try {
+        await radio.discoverServices(connection.connectionId);
+        await radio.subscribe(connection.connectionId, serviceUuid, characteristicUuid);
+        const mtu =
+          (await radio.requestMtu?.(connection.connectionId, options.mtu ?? DEFAULT_MTU)) ??
+          connection.mtu;
+        return { connectionId: connection.connectionId, mtu };
+      } catch (cause) {
+        await radio.disconnect(connection.connectionId).catch(() => undefined);
+        throw cause;
+      }
     },
     catch: (cause) => cause,
   });
@@ -345,6 +350,9 @@ export function bleTransport(options: BleOptions): Transport {
         // the MTU is known before the link exists, and has to be: the session's hello is the
         // first thing out, and a link built at the 20-byte floor would fragment it eleven ways
         hold(hint, opened.value.connectionId, opened.value.mtu);
+        // The first write may vanish before the peripheral hears us. Start the deadline
+        // now so this dial cannot suppress every later advertisement while awaiting a reply.
+        alive.heard(hint);
       };
 
       await radio.publishServices({

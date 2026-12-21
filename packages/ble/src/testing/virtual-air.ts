@@ -47,14 +47,14 @@ interface Wire {
 }
 
 export interface VirtualAir {
-  /** A radio for one device; `reachable` limits who it can hear, for a chain rather than a room. */
+  /** A radio for one device; `reachable` limits its neighbours, for a chain rather than a room. */
   readonly createRadio: (id: string, reachable?: readonly string[]) => BleRadio;
   /** Everything queued has been delivered and every fold has settled. */
   readonly settle: () => Promise<void>;
   /** The next `count` packets vanish after a successful send — a radio, not a socket. */
   readonly drop: (count: number) => void;
   /**
-   * Who this device can hear from now on, or `undefined` for everyone.
+   * Which neighbours are in range, or `undefined` for everyone. Both ends must allow the pair.
    *
    * Range is not fixed at power-on. A device carried into the next room stops hearing the one it
    * was talking to, and the interesting question is what its transport does about that mid-session
@@ -93,10 +93,28 @@ const canHear = (
   return only === undefined || only.includes(speaker);
 };
 
+const freshEndpoint = (id: string): Endpoint => ({
+  id,
+  advertising: undefined,
+  scanning: false,
+  onScan: new Set(),
+  onValue: new Set(),
+  onWrite: new Set(),
+  onSubscribers: new Set(),
+  onConnection: new Set(),
+  subscribers: new Set(),
+});
+
+const sub = <T>(set: Set<T>, cb: T) => {
+  set.add(cb);
+  return () => void set.delete(cb);
+};
+
 export function virtualAir(mtu = 185, options: AirOptions = {}): VirtualAir {
   const endpoints = new Map<string, Endpoint>();
   const reach = new Map<string, readonly string[] | undefined>();
-  const wires: Wire[] = [];
+  const wires = new Map<string, Wire>();
+  let nextConnection = 0;
   let inFlight: Promise<void> = Promise.resolve();
   let dropping = 0;
   let loss = 0;
@@ -105,22 +123,15 @@ export function virtualAir(mtu = 185, options: AirOptions = {}): VirtualAir {
   const endpoint = (id: string): Endpoint => {
     const held = endpoints.get(id);
     if (held !== undefined) return held;
-    const fresh: Endpoint = {
-      id,
-      advertising: undefined,
-      scanning: false,
-      onScan: new Set(),
-      onValue: new Set(),
-      onWrite: new Set(),
-      onSubscribers: new Set(),
-      onConnection: new Set(),
-      subscribers: new Set(),
-    };
+    const fresh = freshEndpoint(id);
     endpoints.set(id, fresh);
     return fresh;
   };
 
   const hears = (listener: string, speaker: string): boolean => canHear(reach, listener, speaker);
+
+  // A connected exchange needs both directions, including the radio's acknowledgement.
+  const inRange = (a: string, b: string) => hears(a, b) && hears(b, a);
 
   /** Delivery is a turn later, as a radio's is; a packet that "left" has not arrived yet. */
   const later = (deliver: () => void): void => {
@@ -132,22 +143,27 @@ export function virtualAir(mtu = 185, options: AirOptions = {}): VirtualAir {
     inFlight = inFlight.then(() => deliver());
   };
 
+  /** A packet can be lost before it leaves or while queued. Range returning never replays it. */
+  const over = (wire: Wire, deliver: () => void) => {
+    if (!inRange(wire.central, wire.peripheral)) return;
+    later(() => {
+      if (wires.has(wire.connectionId) && inRange(wire.central, wire.peripheral)) deliver();
+    });
+  };
+
   const broadcast = (from: Endpoint): void => {
     if (from.advertising === undefined) return;
     for (const to of endpoints.values()) {
-      if (!to.scanning || !hears(to.id, from.id)) continue;
+      if (!to.scanning || !inRange(to.id, from.id)) continue;
       const advert: BleAdvertisement = { peripheralId: from.id, ...from.advertising };
-      later(() => to.onScan.forEach((cb) => cb(advert)));
+      later(() => {
+        if (to.scanning && inRange(to.id, from.id)) to.onScan.forEach((cb) => cb(advert));
+      });
     }
   };
 
-  const sub = <T>(set: Set<T>, cb: T) => {
-    set.add(cb);
-    return () => void set.delete(cb);
-  };
-
   return {
-    connections: () => wires.length,
+    connections: () => wires.size,
     readvertise: () => endpoints.forEach(broadcast),
     drop: (count) => void (dropping = count),
     setReach: (id, reachable) => void reach.set(id, reachable),
@@ -181,7 +197,7 @@ export function virtualAir(mtu = 185, options: AirOptions = {}): VirtualAir {
         startScan: () => {
           self.scanning = true;
           // whatever is already in the air, not only what is advertised from now on
-          for (const other of endpoints.values()) if (hears(id, other.id)) broadcast(other);
+          for (const other of endpoints.values()) if (inRange(id, other.id)) broadcast(other);
           return Promise.resolve();
         },
         stopScan: () => {
@@ -189,23 +205,28 @@ export function virtualAir(mtu = 185, options: AirOptions = {}): VirtualAir {
           return Promise.resolve();
         },
         connect: (peripheralId) => {
-          const connectionId = `${id}->${peripheralId}#${wires.length}`;
-          wires.push({ connectionId, central: id, peripheral: peripheralId });
+          if (!inRange(id, peripheralId)) return Promise.reject(new Error("out of range"));
+          const connectionId = `${id}->${peripheralId}#${nextConnection++}`;
+          const wire = { connectionId, central: id, peripheral: peripheralId };
+          wires.set(connectionId, wire);
           const target = endpoint(peripheralId);
-          later(() =>
+          over(wire, () =>
             target.onConnection.forEach((cb) => cb({ connectionId, state: "connected" })),
           );
           return Promise.resolve({ connectionId, mtu });
         },
         disconnect: (connectionId) => {
-          const at = wires.findIndex((w) => w.connectionId === connectionId);
-          if (at >= 0) wires.splice(at, 1);
+          const wire = wires.get(connectionId);
+          if (wire !== undefined) endpoint(wire.peripheral).subscribers.delete(connectionId);
+          wires.delete(connectionId);
           return Promise.resolve();
         },
         discoverServices: () => Promise.resolve(),
         subscribe: (connectionId) => {
-          const wire = wires.find((w) => w.connectionId === connectionId);
+          const wire = wires.get(connectionId);
           if (wire === undefined) return Promise.reject(new Error("no such connection"));
+          if (!inRange(wire.central, wire.peripheral))
+            return Promise.reject(new Error("out of range"));
           const target = endpoint(wire.peripheral);
           target.subscribers.add(connectionId);
           const event: BleSubscribers = {
@@ -213,12 +234,12 @@ export function virtualAir(mtu = 185, options: AirOptions = {}): VirtualAir {
             centralIds: [wire.central],
             maximumUpdateValueLength: mtu - 3,
           };
-          later(() => target.onSubscribers.forEach((cb) => cb(event)));
+          over(wire, () => target.onSubscribers.forEach((cb) => cb(event)));
           return Promise.resolve();
         },
         requestMtu: (_connectionId, asked) => Promise.resolve(Math.min(asked, mtu)),
         write: (connectionId, _service, characteristicUuid, valueBase64) => {
-          const wire = wires.find((w) => w.connectionId === connectionId);
+          const wire = wires.get(connectionId);
           if (wire === undefined) return Promise.reject(new Error("no such connection"));
           const target = endpoint(wire.peripheral);
           // the dialled end is told which central wrote, which is how it names the peer
@@ -227,17 +248,17 @@ export function virtualAir(mtu = 185, options: AirOptions = {}): VirtualAir {
             valueBase64,
             centralId: wire.central,
           };
-          later(() => target.onWrite.forEach((cb) => cb(event)));
+          over(wire, () => target.onWrite.forEach((cb) => cb(event)));
           return Promise.resolve();
         },
         setCharacteristicValue: (_service, characteristicUuid, valueBase64) => {
           // a notification goes to every central subscribed to *this* device
           for (const connectionId of self.subscribers) {
-            const wire = wires.find((w) => w.connectionId === connectionId);
+            const wire = wires.get(connectionId);
             if (wire === undefined) continue;
             const central = endpoint(wire.central);
             const event: BleValueChanged = { connectionId, characteristicUuid, valueBase64 };
-            later(() => central.onValue.forEach((cb) => cb(event)));
+            over(wire, () => central.onValue.forEach((cb) => cb(event)));
           }
           return Promise.resolve();
         },

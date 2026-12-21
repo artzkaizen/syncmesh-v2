@@ -14,6 +14,38 @@ import { loopbackPair } from "../link.js";
 import { ISSUER, T0, peerNoteBody, connect, createPeerGrant, peer, write } from "./fixtures.js";
 
 describe("the bridge over a loopback", () => {
+  test("an unchanged missing run does not cause two peers to echo cursors forever", async () => {
+    const local = peer(40, "acct_a");
+    const remote = peer(80, "acct_b");
+    const author = peer(90, "acct_c");
+    const one = (await write(author, "n1", "one")).unwrap();
+    const two = (await write(author, "n2", "two")).unwrap();
+    const sent: Frame[] = [];
+    let deliver: ((frame: Uint8Array) => void) | undefined;
+    const link: FrameLink = {
+      send: (bytes) => void sent.push(decodeFrame(bytes).unwrap()),
+      onFrame: (cb) => {
+        deliver = cb;
+        return () => undefined;
+      },
+    };
+    const bridge = bridgeFramedLink(link, { ...local, now: () => T0 });
+    await bridge.flush();
+    sent.length = 0;
+    const offer = async (seq: SeqNum) => {
+      deliver?.(cursorsFrame(remote.identity.peerId, new Map([[author.identity.peerId, seq]])));
+      await bridge.flush();
+      await bridge.flush();
+    };
+    await offer(one.seqNum);
+    await offer(one.seqNum);
+    expect(sent.filter((frame) => frame.kind === "cursors")).toHaveLength(1);
+    await offer(two.seqNum);
+    expect(sent.filter((frame) => frame.kind === "cursors")).toHaveLength(2);
+    expect(sent.filter((frame) => frame.kind === "digest")).toHaveLength(3);
+    bridge.close();
+  });
+
   test("an event a peer says it already holds above its cursor is not sent again", async () => {
     const author = peer(40, "acct_a");
     const events = [];
