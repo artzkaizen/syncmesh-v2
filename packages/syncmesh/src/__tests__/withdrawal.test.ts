@@ -117,11 +117,48 @@ describe("a member who is withdrawn", () => {
     await server.close();
   });
 
-  // Access carries one list of partitions for a device, newest wins (one role for all of them
-  // too). Once hers has to be signed again, for a renewal or a new membership, the new one
-  // cannot name the organization she left without letting her back in, so a device that first
-  // connects after that cannot judge what she wrote there. An end per partition inside the
-  // access is the access format of plan/api-redesign.md section 13, step 6 (E3, E32).
-  test.todo("what a member wrote in an organization they left still stands after their access for the others is signed again", () =>
-    undefined);
+  test("a late reader sees earlier writes after the writer leaves one organization and joins another", async () => {
+    const time = createTime();
+    const server = await serverOf(time.now);
+    const both = [member("acme"), member("globex")];
+    const hers = await createTestDevice(server, { user: ada, memberships: both });
+    const mesh = await hers["~mesh"].opened;
+    const device = mesh.engine.peerId;
+    try {
+      (await hers.api.notes.add({ organizationId: "acme", id: "a1", body: "before" })).unwrap();
+      await server.settled();
+      expect(await server.$mesh.query?.("SELECT id FROM notes")).toEqual([["a1"]]);
+
+      time.advance(hours(1));
+      leave(server, ada.id, [member("globex")]);
+      await server.access.refresh(ada.id);
+      const again = () =>
+        hers.api.notes.add.can({ organizationId: "acme", id: "a2", body: "after" });
+      expect(await until(async () => (await again()).isErr())).toBe(true);
+      time.advance(hours(1));
+      leave(server, ada.id, [member("globex"), member("initech")]);
+      await server.access.refresh(ada.id);
+      expect(
+        await until(() => mesh.grants.latest(device)?.issuedAt.equals(time.now()) === true),
+      ).toBe(true);
+      expect(mesh.grants.latest(device)?.partitions.map(String)).toContain("organization:initech");
+      const denied = await again();
+      expect(denied.isErr() && denied.error._tag).toBe("NotAllowed");
+      (await hers.api.notes.add({ organizationId: "globex", id: "g1", body: "after" })).unwrap();
+      await server.settled();
+
+      const late = await createTestDevice(server, { user: carol, memberships: both });
+      try {
+        await server.settled();
+        expect(await bodies(late)).toEqual({ ids: ["a1"], answered: "settled" });
+        expect(await bodies(late, "globex")).toEqual({ ids: ["g1"], answered: "settled" });
+        expect(late.recovery.list()).toEqual([]);
+      } finally {
+        await late.close();
+      }
+    } finally {
+      await hers.close();
+      await server.close();
+    }
+  });
 });
