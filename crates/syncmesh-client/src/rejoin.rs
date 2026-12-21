@@ -161,6 +161,7 @@ fn floor_key(peer: &PeerId, floor: &Cursors) -> String {
 struct Approval {
     floor: Cursors,
     through: Cursors,
+    exact: bool,
 }
 
 /// Require the offer to cover the issue. Exclude our own run even if a peer claims more.
@@ -177,7 +178,7 @@ fn offered_positions(
     {
         return None;
     }
-    (through != *floor).then_some(through)
+    Some(through)
 }
 
 /// One request a session put on the wire and has not heard back on.
@@ -371,6 +372,7 @@ impl Rejoins {
             Approval {
                 floor: floor.clone(),
                 through: through.unwrap_or(&floor).clone(),
+                exact: through.is_some(),
             },
         );
         let Some(&first) = self.live.get(peer).and_then(|s| s.first()) else {
@@ -625,6 +627,7 @@ impl PeerJoin {
             let policy = JoinPolicy {
                 adopt_unvouched: ask.approval.is_some(),
                 floor: Some(cap),
+                exact_offer: ask.approval.as_ref().is_some_and(|approval| approval.exact),
             };
             let (ticket, frame) = self.exchange.request_under(self.interest.as_ref(), policy);
             state.asked.insert(

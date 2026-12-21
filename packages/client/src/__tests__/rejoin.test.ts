@@ -42,12 +42,9 @@ const author = createIdentity(seed(120)).unwrap().peerId;
  * far side is raw frames, so what the device sends is what the test reads.
  */
 describe("$recovery below a peer's compaction floor (D46)", () => {
-  test.each([
-    { approve: "floor", expected: 5 },
-    { approve: "offer", expected: 9 },
-  ])(
+  test.each([{ approve: "floor" }, { approve: "offer" }])(
     "an unvouched answer blocks until the operator approves the $approve",
-    async ({ approve, expected }) => {
+    async ({ approve }) => {
       const { a, b, control } = loopbackPair();
       const mesh = (
         await createMesh({
@@ -117,27 +114,26 @@ describe("$recovery below a peer's compaction floor (D46)", () => {
       await settle();
       expect(asked).toHaveLength(3);
       expect(mesh.recovery.belowFloor()).toHaveLength(1);
-      a.send(
-        snapManifestFrame(
-          "far:2",
-          0,
-          0,
-          new Map([
-            [author, at(15)],
-            [device.peerId, at(17)],
-            [far.peerId, at(4)],
-            [issuer.peerId, at(3)],
-          ]),
-        ),
-      );
+      const changed = new Map([
+        [author, at(15)],
+        [far.peerId, at(4)],
+        [issuer.peerId, at(3)],
+      ]);
+      a.send(snapManifestFrame("far:2", 0, 0, new Map([...changed, [device.peerId, at(17)]])));
       await settle();
-      const approved = new Map([[author, at(expected)]]);
-      if (approve === "offer") approved.set(far.peerId, at(3));
-      expect(mesh.engine.coverage().synced).toEqual(approved);
+      if (approve === "offer") {
+        expect(mesh.engine.coverage().synced.size).toBe(0);
+        expect(mesh.recovery.belowFloor()).toMatchObject([{ floor, offered: changed }]);
+        expect(mesh.recovery.acceptState(far.peerId, changed)).toBe("requested");
+        await settle();
+        a.send(snapManifestFrame("far:3", 0, 0, new Map([...changed, [device.peerId, at(19)]])));
+        await settle();
+      }
+      expect(mesh.engine.coverage().synced).toEqual(approve === "offer" ? changed : floor);
       expect(mesh.recovery.belowFloor()).toEqual([]);
       expect(mesh.status.get().health).not.toBe("blocked-recovery");
       // and told again when the issue went
-      expect(heard.slice(2, 4)).toEqual([
+      expect(heard.slice(-2)).toEqual([
         expect.not.stringMatching("blocked-recovery"),
         "below-floor",
       ]);

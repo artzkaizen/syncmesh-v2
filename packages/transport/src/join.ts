@@ -1,5 +1,5 @@
 import type { Coverage, Cursors, Engine, Interest, Snapshot } from "@syncmesh/engine";
-import type { KeyedRecord, LineageCellRefused, PeerId, SeqNum } from "@syncmesh/kernel";
+import type { KeyedRecord, LineageCellRefused, PeerId } from "@syncmesh/kernel";
 
 import { narrows, scopeFrom } from "@syncmesh/engine";
 import {
@@ -14,6 +14,7 @@ import type { SnapshotDocs, SnapshotDocsFailed } from "./join-docs.js";
 import type { SnapshotFrame } from "./snap-frame.js";
 import type { Withheld } from "./withheld.js";
 
+import { boundedPositions, offerChanged } from "./below-floor.js";
 import { adoptAfterDocs, carriedDocs, fittedPage, servedDocs } from "./join-docs.js";
 import { snapAckFrame, snapChunkFrame, snapManifestFrame, snapRequestFrame } from "./snap-frame.js";
 import { servable } from "./withheld.js";
@@ -124,6 +125,8 @@ export interface JoinDeps {
 export interface JoinPolicy {
   readonly adoptUnvouched: boolean;
   readonly floor?: Cursors;
+  /** A changed provisional offer requires another decision before any coverage moves. */
+  readonly exactOffer?: boolean;
   /** Told what the install came to; never called for an exchange still open when the session ends. */
   readonly settled?: (outcome: JoinOutcome) => void;
 }
@@ -286,7 +289,7 @@ export function createJoinExchange(deps: JoinDeps): JoinExchange {
     const vouched = signed !== undefined;
     // every page said it holds a checkpoint for each of its documents: those, installed, stand
     // for the doc updates a floor removed, and the coverage may be adopted after them (E30 P5)
-    const wanted = adopted(held, signed, engine.hasDocColumns() && !carried.complete);
+    const wanted = adopted(held, signed, engine.hasDocColumns() && !carried.complete, engine);
     // below a floor, documents gate the adoption: it waits on their checkpoints
     const gated = wanted !== undefined && held.policy.floor !== undefined && engine.hasDocColumns();
     const installed = await installRows(held, gated ? undefined : wanted, rows);
@@ -380,24 +383,14 @@ const adopted = (
   held: Incoming,
   signed: ReadonlyMap<PeerId, number> | undefined,
   docs: boolean,
+  engine: Engine,
 ): Cursors | undefined => {
   const { policy, at } = held;
   if (policy.floor !== undefined && docs) return undefined;
-  if (signed !== undefined) return lower(at, signed);
+  if (signed !== undefined) return boundedPositions(at, signed);
   if (!policy.adoptUnvouched) return undefined;
-  return policy.floor === undefined ? at : lower(at, policy.floor);
-};
-
-/** Per author named by `cap`, the lower of `at` and `cap`; an author either leaves out is dropped. */
-const lower = (at: Cursors, cap: ReadonlyMap<PeerId, number>): Cursors => {
-  const bounded = new Map<PeerId, SeqNum>();
-  for (const [author, limit] of cap) {
-    const claimed = at.get(author) ?? 0;
-    // SAFETY: the lower of two sequence numbers is one of them
-    const capped = (claimed < limit ? claimed : limit) as SeqNum;
-    if (capped > 0) bounded.set(author, capped);
-  }
-  return bounded;
+  if (policy.exactOffer && offerChanged(engine, policy.floor, at)) return undefined;
+  return policy.floor === undefined ? at : boundedPositions(at, policy.floor);
 };
 
 /**

@@ -268,7 +268,12 @@ export function createRejoins(): Rejoins {
       };
       // A retry may be missing fewer authors. Keep the original bounds.
       const floor = adoptionCap(below, adoptUnvouched ? approval : undefined);
-      request(interest, { adoptUnvouched, floor, settled });
+      request(interest, {
+        adoptUnvouched,
+        floor,
+        settled,
+        ...(adoptUnvouched && approval?.exact && { exactOffer: true }),
+      });
     };
 
     /** Makes this session one `accept` can send an accepted request over now. */

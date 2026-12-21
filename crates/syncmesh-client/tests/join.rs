@@ -367,6 +367,7 @@ fn a_floor_bounds_what_unvouched_state_adopts_per_author() {
     let policy = JoinPolicy {
         adopt_unvouched: true,
         floor: Some(Cursors::from([(a.clone(), seq(2))])),
+        exact_offer: false,
     };
     let (_, ask) = joiner.join.request_under(None, policy);
     run(&mut joiner, &mut holder, vec![ask], &mut vec![]);
@@ -528,7 +529,7 @@ fn trust_and_no_certificate_merges_the_rows_and_raises_unvouched_once() {
 }
 
 #[test]
-fn approving_a_provisional_offer_is_capped_even_when_the_next_manifest_has_advanced() {
+fn a_provisional_offer_that_advances_needs_fresh_consent() {
     let mut holder = side(engine(1), JoinOptions::new("holder"));
     for k in ["a", "b"] {
         write(&mut holder.engine, k, None);
@@ -546,7 +547,7 @@ fn approving_a_provisional_offer_is_capped_even_when_the_next_manifest_has_advan
     options.trust = Some(identity(9).peer_id().clone());
     let mut x = PeerJoin::open(&mut rejoins, JoinExchange::new(options), None);
     let mut asks = x.on_cursors(&mut rejoins, &reader, &peer, &theirs, Some(&floor));
-    for round in 0..2 {
+    for round in 0..3 {
         assert_eq!(asks.len(), 1);
         for bytes in asks.drain(..) {
             let back = holder
@@ -573,9 +574,23 @@ fn approving_a_provisional_offer_is_capped_even_when_the_next_manifest_has_advan
             );
             write(&mut holder.engine, "c", None);
             asks = x.flush(&mut rejoins);
+        } else if round == 1 {
+            let ours = reader.coverage().synced;
+            assert!(ours.is_empty());
+            let next = holder.engine.cursors();
+            assert_eq!(rejoins.issues(&ours)[0].offered.as_ref(), Some(&next));
+            assert_eq!(
+                rejoins.accept_offer(&peer, &ours, &theirs),
+                Accepted::NothingToAccept
+            );
+            assert_eq!(
+                rejoins.accept_offer(&peer, &ours, &next),
+                Accepted::Requested
+            );
+            asks = x.flush(&mut rejoins);
         }
     }
-    assert_eq!(at(&peer)(&reader), 2);
+    assert_eq!(at(&peer)(&reader), 3);
     assert_eq!(at(other.peer_id())(&reader), 1);
     assert!(rejoins.issues(&reader.coverage().synced).is_empty());
     x.close(&mut rejoins);

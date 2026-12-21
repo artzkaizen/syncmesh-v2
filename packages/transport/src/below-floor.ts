@@ -1,4 +1,4 @@
-import type { Cursors } from "@syncmesh/engine";
+import type { Cursors, Engine } from "@syncmesh/engine";
 import type { PeerId, SeqNum } from "@syncmesh/kernel";
 
 import { belowFloor, higherFloor } from "@syncmesh/engine";
@@ -121,8 +121,30 @@ export function offeredPositions(
   at?: Cursors,
 ): Cursors | undefined {
   if (at === undefined || belowFloor(at, floor).size > 0) return undefined;
-  const offered = belowPeerFloor(self, ours, at, at);
-  return belowFloor(floor, offered).size > 0 ? offered : undefined;
+  return belowPeerFloor(self, ours, at, at);
+}
+
+/** Per author named by `cap`, the lower of `at` and `cap`; an author either leaves out is dropped. */
+export const boundedPositions = (at: Cursors, cap: ReadonlyMap<PeerId, number>): Cursors => {
+  const bounded = new Map<PeerId, SeqNum>();
+  for (const [author, limit] of cap) {
+    const claimed = at.get(author) ?? 0;
+    // SAFETY: the lower of two sequence numbers is one of them
+    const capped = (claimed < limit ? claimed : limit) as SeqNum;
+    if (capped > 0) bounded.set(author, capped);
+  }
+  return bounded;
+};
+
+const samePositions = (a: Cursors, b: Cursors) =>
+  a.size === b.size && [...a].every(([author, seq]) => b.get(author) === seq);
+
+/** Adopting part of a changed snapshot can leave an owner-checked delete impossible to replay. */
+export function offerChanged(engine: Engine, approved: Cursors | undefined, at: Cursors) {
+  if (approved === undefined) return true;
+  const ours = engine.coverage().synced;
+  const missing = (positions: Cursors) => belowPeerFloor(engine.peerId, ours, positions, positions);
+  return !samePositions(missing(approved), missing(at));
 }
 
 /** A late answer may cover an earlier floor. Keep any newer claim visible for fresh consent. */
@@ -160,6 +182,7 @@ export const RETENTION =
 interface Approval {
   readonly floor: Cursors;
   readonly through: Cursors;
+  readonly exact: boolean;
 }
 
 export const floorKey = (peer: PeerId, floor: Cursors): string =>
@@ -202,17 +225,13 @@ export function approvals(
       return "nothing-to-accept";
     }
     const { floor, offered } = held.issue;
-    if (
-      through !== undefined &&
-      (offered === undefined ||
-        through.size !== offered.size ||
-        [...offered].some(([author, seq]) => through.get(author) !== seq))
-    )
+    if (through !== undefined && (offered === undefined || !samePositions(offered, through)))
       return "nothing-to-accept";
     if (inflight.get(floorKey(peer, floor)) === true) return "requested";
     accepted.set(peer, {
       floor: new Map(floor),
       through: new Map(through === undefined ? floor : offered),
+      exact: through !== undefined,
     });
     // the issue stays until an install answers it: accepting is not yet being caught up
     const sessions = live.get(peer);
