@@ -32,6 +32,7 @@ export type {
   DocumentRef,
   Documents,
   FileRef,
+  FileSource,
   Files,
   OpenDocument,
   ReachedDevice,

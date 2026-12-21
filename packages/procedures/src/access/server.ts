@@ -78,16 +78,21 @@ export function openAccess(deps: AccessDeps) {
           (only === undefined || held.device === only),
       );
 
+  /** Signs, then hangs up where this signing ended the device's access: its next join is judged again. */
+  const sign: typeof signer.sign = async (who, device, memberships, plan) => {
+    const signed = await signer.sign(who, device, memberships, plan);
+    if (signed.isOk() && signed.value.left.length > 0) await deps.hangUp(device, signed.value.left);
+    return signed;
+  };
+
   const access: ServerAccess = {
     refresh: async (userId) => {
       for (const held of devices(userId)) {
         const memberships = await belongs({ ...held.claims, id: userId }, held.partitions);
-        const signed = await signer.sign(
-          { id: userId, claims: held.claims },
-          held.device,
-          memberships,
-          { prefer: held.partitions, deliberate: true },
-        );
+        const signed = await sign({ id: userId, claims: held.claims }, held.device, memberships, {
+          prefer: held.partitions,
+          deliberate: true,
+        });
         if (signed.isErr())
           log.error("access.failed", "a device's access could not be re-issued", {
             cause: signed.error,
@@ -95,13 +100,8 @@ export function openAccess(deps: AccessDeps) {
       }
     },
     revoke: async (userId, only = {}) => {
-      for (const held of devices(userId, only.device)) {
-        const ended = await signer.revoke(held);
-        if (ended.isErr())
-          log.error("access.failed", "a device's access could not be ended", {
-            cause: ended.error,
-          });
-      }
+      for (const held of devices(userId, only.device))
+        await deps.hangUp(held.device, await signer.revoke(held));
     },
   };
 
@@ -110,7 +110,16 @@ export function openAccess(deps: AccessDeps) {
     for (const held of devices(userId)) await deps.hangUp(held.device, held.partitions);
   };
 
-  return { access, recheck, serve: signer.serve, belongs, vouch, sign: signer.sign };
+  return {
+    access,
+    recheck,
+    serve: signer.serve,
+    belongs,
+    vouch,
+    sign,
+    /** Whether the server ended one device's access to a partition and has not signed it back in. */
+    withdrawn: signer.withdrawn,
+  };
 }
 
 export type OpenedAccess = ReturnType<typeof openAccess>;

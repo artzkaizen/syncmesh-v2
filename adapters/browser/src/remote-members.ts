@@ -1,6 +1,6 @@
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type -- the tab's end of a `postMessage`: an answer arrives as `unknown` and a serialized tagged error has no shape until the class that declared it revives */
 
-import type { Files, Recovery } from "@syncmesh/procedures/device";
+import type { FileRef, Files, Recovery } from "@syncmesh/procedures/device";
 import type { Result as ResultType } from "@syncmesh/result";
 
 import { NoSuchCapability } from "@syncmesh/client";
@@ -14,6 +14,7 @@ import {
   UpdateTooLarge,
 } from "@syncmesh/docs";
 import { StrandedWrites } from "@syncmesh/engine";
+import { readSource } from "@syncmesh/procedures/device";
 import { ForeignTagged, Result, createTaggedCatalog } from "@syncmesh/result";
 import {
   BlobCorrupt,
@@ -73,7 +74,14 @@ export const askResult = async <T>(
 
 /** `client.files` in a tab: the bytes are kept and fetched by the device that holds the copy. */
 export const remoteFiles = (wire: Pick<MeshWire, "ask">): Files => ({
-  put: (source) => askResult(wire, { kind: "file", verb: "put", bytes: source }),
+  put: async (source) => {
+    // a `File` does not cross to the device as itself: its bytes do, and what it said stays here
+    const read = await Result.tryPromise({ try: () => readSource(source), catch: asError });
+    if (read.isErr()) return Result.err(read.error);
+    const { bytes, said } = read.value;
+    const kept = await askResult<FileRef>(wire, { kind: "file", verb: "put", bytes });
+    return kept.map((ref) => ({ ...ref, ...said }));
+  },
   get: (ref) => askResult(wire, { kind: "file", verb: "get", hash: ref.hash }),
   keep: (ref) =>
     void wire.ask({ kind: "file", verb: "keep", hash: ref.hash }).catch(() => undefined),

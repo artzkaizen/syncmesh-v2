@@ -136,4 +136,13 @@ describe("client.status, from what the server said about the device", () => {
     );
     expect(status({ state: "absent" })).toBe("offline");
   });
+
+  test("a server that signs with another key says what to clear, where that is the way out", () => {
+    // a development server whose database was reset made itself a new key: nothing accepts one
+    // yet, so the sentence says the one thing that gets a developer going again
+    const reading = clientStatus("offline", { ...facts, access: { state: "keys-changed" } });
+    expect(reading.state).toBe("keys-changed");
+    expect(reading.message).toContain("development server whose database was reset");
+    expect(reading.message).toContain("clear this site's data");
+  });
 });

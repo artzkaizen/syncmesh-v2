@@ -1,29 +1,17 @@
-import type { Blobs, Mesh, RecoveryView, Topic, Topics } from "@syncmesh/client";
+import type { Mesh, RecoveryView, Topic, Topics } from "@syncmesh/client";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { PresenceMap, PresenceTopic } from "@syncmesh/schema";
-import type { BlobHash } from "@syncmesh/storage";
 
 import { Result } from "@syncmesh/result";
 
 import type { Active } from "./active.js";
+import type { Files } from "./files.js";
+
+export type { FileRef, FileSource, Files } from "./files.js";
+export { deviceFiles, readSource } from "./files.js";
 
 import { partitionField } from "../acting.js";
 import { asError } from "../errors.js";
-
-/** A file's bytes as this device names them: by their hash, with their size. */
-export interface FileRef {
-  readonly hash: BlobHash;
-  readonly size: number;
-}
-
-/** Bytes too large for a row. `fits` and the rest of section 15.4 are not built. */
-export interface Files {
-  readonly put: (source: Uint8Array) => Promise<ResultType<FileRef, Error>>;
-  readonly get: (ref: Pick<FileRef, "hash">) => Promise<ResultType<Uint8Array, Error>>;
-  /** Exempts a file from being dropped to make room. */
-  readonly keep: (ref: Pick<FileRef, "hash">) => void;
-  readonly release: (ref: Pick<FileRef, "hash">) => void;
-}
 
 /** Which document: a row's key, and the column that holds it. */
 export interface DocumentAddress {
@@ -193,15 +181,6 @@ export function createPresence<PC extends PresenceMap>(deps: PresenceDeps<PC>): 
 }
 
 type Opened<PC extends PresenceMap> = Promise<Mesh<"sqlite", PC>>;
-
-/** `client.files` on the device that holds the copy: today's blobs, under the names files have. */
-export const deviceFiles = (opened: Promise<{ readonly blobs: Blobs }>): Files => ({
-  put: async (source) =>
-    (await (await opened).blobs.put(source)).map((hash) => ({ hash, size: source.byteLength })),
-  get: async (ref) => (await opened).blobs.fetch(ref.hash),
-  keep: (ref) => void opened.then((mesh) => mesh.blobs.retain(ref.hash)).catch(() => undefined),
-  release: (ref) => void opened.then((mesh) => mesh.blobs.release(ref.hash)).catch(() => undefined),
-});
 
 const NO_DOCUMENTS =
   "this client opens no document: its schema declares no document column, or it was given no `documents` adapters";

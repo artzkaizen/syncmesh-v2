@@ -133,19 +133,73 @@ describe("auth, in its three forms", () => {
   });
 
   test("a sign-in that does not say what the schema says is known about a user is refused, in words", async () => {
-    const entries: LogEntry[] = [];
     const server = await createServer({
       schema,
       storage: storage(),
       secret: SECRET,
       custody: rooms,
-      log: (entry) => entries.push(entry),
-      // `devAuth()` with no user: the schema declares `name`, and nobody has one
-      auth: devAuth(),
+      log: () => undefined,
+      auth: {
+        // SAFETY: a sign-in written against another schema: the fault this test is about
+        user: () => ({ id: "ada" }) as never,
+        memberships: () => [],
+      },
     });
-    const refused = await server.handler(near(ask({})));
+    const refused = await server.handler(ask({}));
     expect(refused.status).toBe(500);
     expect(await refused.json()).toMatchObject({ code: "AccessFailed" });
+    await server.close();
+  });
+
+  test("devAuth() with nothing said of its user refuses to start where the schema says a user has more than an id", async () => {
+    const starting = createServer({
+      schema,
+      procedures,
+      storage: storage(),
+      secret: SECRET,
+      custody: rooms,
+      log: () => undefined,
+      // the schema declares `name`, and nobody has said the development user's
+      auth: devAuth(),
+    });
+    const why = await refusal(starting);
+    expect(why).toContain("devAuth({ id:");
+    expect(why).toContain("name");
+  });
+
+  test("devAuth(): a route that names its organization in its path is called with the top role there", async () => {
+    const server = await createServer({
+      schema,
+      procedures,
+      storage: storage(),
+      custody: rooms,
+      secret: SECRET,
+      log: () => undefined,
+      auth: devAuth({ id: "dev", name: "Dev" }),
+    });
+    const at = "http://localhost/organizations/acme/rooms";
+    const json = { "content-type": "application/json" };
+    const posted = await server.handler(
+      near(
+        new Request(at, {
+          method: "POST",
+          headers: json,
+          // a body that names another organization does not move the call: the path is what is used
+          body: JSON.stringify({ id: "r1", name: "Hall", organizationId: "globex" }),
+        }),
+      ),
+    );
+    expect({ status: posted.status, body: await posted.json() }).toEqual({
+      status: 200,
+      body: { id: "r1" },
+    });
+    const listed = await server.handler(near(new Request(at)));
+    expect(await listed.json()).toMatchObject([{ id: "r1", organizationId: "acme" }]);
+    // the same id in the query string of a route with none in its path
+    const elsewhere = await server.handler(
+      near(new Request("http://localhost/organizations/globex/rooms")),
+    );
+    expect(await elsewhere.json()).toEqual([]);
     await server.close();
   });
 

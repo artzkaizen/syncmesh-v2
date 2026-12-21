@@ -13,7 +13,7 @@ import {
   SignedOut,
   StoreFailed,
 } from "../errors.js";
-import { appError } from "../outcome.js";
+import { appError, refusedKind } from "../outcome.js";
 
 /** A bounded wait ran out before what it waited for happened. Not a failure of the write. */
 export class NotYet extends TaggedError("NotYet")<{
@@ -109,22 +109,63 @@ const renamed = (error: Error): Error | undefined => {
 };
 
 /**
+ * What a write fails as while nobody is signed in, where it failed for having no access or for
+ * touching a table that is its caller's own: there is nobody for it to be written as.
+ */
+export const nobodys = (path: string, error: Error): SignedOut | undefined => {
+  const own = appError(error);
+  const lacks =
+    refusedKind(error) === "user" || (isTaggedError(own) && NO_ACCESS.has(String(own._tag)));
+  return lacks
+    ? new SignedOut({
+        message: `${path} writes as whoever is signed in, and nobody is: ${own.message}`,
+      })
+    : undefined;
+};
+
+/** What a failure that is in no table is told as, with what was thrown as its cause. */
+export type Undeclared = (thrown: Error) => Error;
+
+/**
+ * A body on this device threw what it never declared. Section 5.7 has no tag of its own for
+ * that, so it is told as the device failing to keep the call: nothing the call did was kept.
+ */
+export const bodyFailed =
+  (path: string): Undeclared =>
+  (thrown) =>
+    new StoreFailed({
+      message: `${path} threw something it never declared, and nothing it did was kept: ${thrown.message}`,
+      cause: thrown,
+    });
+
+/**
+ * The server could not answer a call and named no failure of the procedure's. Section 5.7 has no
+ * tag of its own for that, so it is told as the server not answering.
+ */
+export const serverFailed =
+  (path: string): Undeclared =>
+  (thrown) =>
+    new ServerUnreachable({
+      path,
+      message: `${path} was not answered: the server failed, and said only "${thrown.message}"`,
+    });
+
+/**
  * A failed call as the value its result type names: one of section 5.7's tags, or a failure the
- * procedure declared.
- *
- * @throws The failure itself when it is neither: a body that threw something it never declared.
+ * procedure declared. Every call settles as a value: a failure that is neither is told as
+ * `undeclared` says.
  */
 export const named = <E extends Error>(
   def: { readonly errors?: DeclaredErrors | undefined },
   error: Error,
+  undeclared: Undeclared,
 ): ResultType<never, E> => {
   const own = appError(error);
   const tag = isTaggedError(own) ? String(own._tag) : undefined;
   const known =
     tag !== undefined && (NAMED.has(tag) || tag in (def.errors ?? {})) ? own : renamed(own);
-  if (known === undefined) throw own;
-  // SAFETY: `known` carries a tag of the table or one `def` declared, which is what `E` unions
-  return Result.err(known as E);
+  // SAFETY: a tag of the table, one `def` declared, or the table's nearest for a failure in neither: what `E` unions
+  return Result.err((known ?? undeclared(own)) as E);
 };
 
 export {

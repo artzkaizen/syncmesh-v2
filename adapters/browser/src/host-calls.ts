@@ -2,10 +2,12 @@
 
 import type { WriteNaming } from "@syncmesh/drizzle";
 import type { Row as WireCells } from "@syncmesh/kernel";
+import type { EventId } from "@syncmesh/kernel";
 import type { ActivePartitions } from "@syncmesh/procedures";
 import type { AccessDesk } from "@syncmesh/procedures/device";
 import type { SqlValue } from "@syncmesh/storage";
 
+import { watchCaughtUp } from "@syncmesh/procedures/device";
 import { serializeTagged } from "@syncmesh/result";
 
 import type { ServedHandle } from "./host-handle.js";
@@ -20,6 +22,23 @@ import { deviceReading } from "./device.js";
  * Beside `host.ts` rather than inside it because this is the *vocabulary* and that is the
  * *machinery*: a method added here is a line, and `serveMesh` does not grow.
  */
+
+/** Which partitions each served device's server has finished sending. */
+const watched = new WeakMap<object, ReturnType<typeof watchCaughtUp>>();
+
+/**
+ * The first pass of every source, or of the server for one partition on a device that keeps its
+ * own access: that one resolves only for a partition the access names, once it has caught up.
+ */
+const settled = (mesh: HostMesh, scope: string | undefined, enrols: boolean): Promise<void> => {
+  if (scope === undefined || !enrols) return mesh.settled();
+  const watching = watched.get(mesh) ?? watchCaughtUp(mesh);
+  watched.set(mesh, watching);
+  return watching.until(scope);
+};
+
+const asError = (cause: unknown): Error =>
+  cause instanceof Error ? cause : new Error(String(cause));
 
 /** An argument the caller did not pass: `null` on the wire, `undefined` to the method. */
 const absent = <T>(value: unknown): T | undefined =>
@@ -68,8 +87,24 @@ export const answer = async (
   if (path === "running") return mesh.running();
   if (path === "flush") await mesh.flush();
   if (path === "ready") await mesh.ready();
-  if (path === "settled") await mesh.settled();
+  if (path === "settled" || path === "revert") return answerLate(mesh, path, first, access);
   return null;
+};
+
+/** The two calls that wait on the device and answer nothing, or why not. */
+const answerLate = async (
+  mesh: HostMesh,
+  path: "settled" | "revert",
+  first: string,
+  access: AccessDesk | undefined,
+): Promise<CallAnswer> => {
+  if (path === "settled") {
+    await settled(mesh, absent<string>(first), access !== undefined);
+    return null;
+  }
+  // SAFETY: a tab sends the id its own ledger gave it for one of this device's writes
+  const reverted = await mesh.revert(first as EventId);
+  return reverted.isOk() ? null : asError(reverted.error).message;
 };
 
 /** What the device's keeper of access says, pushed to every tab that watches; silent on a host that keeps none. */

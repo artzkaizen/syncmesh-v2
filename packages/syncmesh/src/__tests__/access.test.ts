@@ -1,6 +1,8 @@
 import type { Mesh } from "@syncmesh/client";
 import type { Membership } from "@syncmesh/schema";
 
+import { revokedAt } from "@syncmesh/engine";
+import { Temporal } from "@syncmesh/temporal";
 import { describe, expect, test } from "bun:test";
 import { createTestDevice, createTestServer } from "syncmesh/testing";
 
@@ -18,6 +20,23 @@ const held = async (device: {
   ((await (await device["~mesh"].opened).query?.('select "id" from "notes" order by "id"')) ?? [])
     .flat()
     .map(String);
+
+/**
+ * The partitions the server's record still gives a device: what its access names, less where the
+ * server has ended it since. The access itself is kept as signed, because it is what the device's
+ * earlier writes are judged by.
+ */
+const given = (
+  server: { readonly $mesh: Pick<Mesh, "grants" | "engine"> },
+  device: Parameters<Mesh["grants"]["latest"]>[0],
+): readonly string[] => {
+  const held = server.$mesh.grants.latest(device);
+  if (held === undefined) return [];
+  return held.partitions.filter((partition) => {
+    const at = revokedAt(server.$mesh.engine, partition, device);
+    return at === undefined || Temporal.Instant.compare(held.issuedAt, at) > 0;
+  });
+};
 
 describe("access a device keeps by itself", () => {
   test("it is renewed when half its lifetime has passed, long before it lapses", async () => {
@@ -202,7 +221,7 @@ describe("server.access", () => {
     }
     expect(phone.status.get().state).toBe("signed-out");
     expect(laptop.status.get().state).toBe("signed-out");
-    expect(server.$mesh.grants.latest(stolen)?.partitions).toEqual([]);
+    expect(given(server, stolen)).toEqual([]);
     await phone.close();
     await laptop.close();
     await others.close();
@@ -233,7 +252,7 @@ describe("server.access", () => {
     time.advance(hours(1));
     await server.access.refresh("ada");
     expect(await until(() => laptop.status.get().state === "up-to-date")).toBe(true);
-    const signed = () => server.$mesh.grants.latest(stolen)?.partitions ?? [];
+    const signed = () => given(server, stolen);
     expect(signed()).toEqual([]);
     // the phone asks again by itself, every few minutes, for a day: still nothing, old or new
     await phone.auth.refresh();
@@ -246,8 +265,7 @@ describe("server.access", () => {
     expect((await phone["~mesh"].opened).transports.list()).toEqual([]);
     // the laptop was never revoked, and holds both
     const kept = (await laptop["~mesh"].opened).engine.peerId;
-    const both: readonly string[] = server.$mesh.grants.latest(kept)?.partitions ?? [];
-    expect(both).toEqual(["organization:acme", "organization:globex"]);
+    expect(given(server, kept)).toEqual(["organization:acme", "organization:globex"]);
     await phone.close();
     await laptop.close();
     await server.close();

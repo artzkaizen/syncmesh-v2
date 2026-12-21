@@ -245,9 +245,12 @@ describe("createClient in a real browser, with no worker file", () => {
         lock.name?.startsWith("syncmesh-mesh:") === true ? [lock.name] : [],
       );
     });
+    // and each name keeps a copy per person beside the one nobody is signed in on (H24)
     expect(copies.toSorted()).toEqual([
       "syncmesh-mesh:/syncmesh",
       "syncmesh-mesh:/syncmesh-by-hand",
+      "syncmesh-mesh:/syncmesh-by-hand@dev",
+      "syncmesh-mesh:/syncmesh@dev",
     ]);
     await context.close();
   }, 120_000);

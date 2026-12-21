@@ -14,6 +14,7 @@ import type { Custody } from "./custody.js";
 
 import { accessPath, serveAccess } from "./access/http.js";
 import { openAccess } from "./access/server.js";
+import { serverPrincipal } from "./access/sign.js";
 import { authHooks } from "./auth.js";
 import { openMemory } from "./install-memory.js";
 import { inProduction, resolveServerKey } from "./server-key.js";
@@ -51,8 +52,12 @@ export async function signingTrust(given: {
  * Lets an `auth` say something at start, or refuse the start, before the server opens anything:
  * `devAuth()` does both.
  */
-export const announceAuth = (auth: Auth | undefined, log: Logger): void => {
-  if (auth !== undefined) authHooks(auth).start?.({ log, production: inProduction() });
+export const announceAuth = (
+  auth: Auth | undefined,
+  log: Logger,
+  known?: AccessSchema["user"],
+): void => {
+  if (auth !== undefined) authHooks(auth).start?.({ log, production: inProduction(), known });
 };
 
 export interface ServerAuthDeps {
@@ -60,7 +65,7 @@ export interface ServerAuthDeps {
   readonly auth: Auth | undefined;
   readonly access?: AccessOptions | undefined;
   readonly schema: AccessSchema;
-  readonly mesh: Pick<Mesh, "grants" | "engine">;
+  readonly mesh: Pick<Mesh, "grants" | "engine" | "auth">;
   /** The key the server signs with: what seals the challenge a device proves itself over. */
   readonly identity: Identity | undefined;
   /** The server's own storage: its database is where it keeps which devices it revoked. */
@@ -91,7 +96,15 @@ export interface ServerAuth {
   readonly custody: (given: Custody | undefined) => Custody | undefined;
   readonly start: () => Promise<void>;
   readonly stop: () => void;
+  /**
+   * Has the server's own node hold one partition, so its own code can read and write there: its
+   * access names the partition and it is joined to its connections.
+   */
+  readonly serve: (partition: string) => Promise<void>;
 }
+
+/** What a device is entitled to where the app named no gate of its own: whatever its grant gives it. */
+const EVERYTHING = { scope: "access", admits: () => true };
 
 /** A server given no `auth`: it signs nothing, and its rooms are as the app configured them. */
 export const NO_AUTH: ServerAuth = {
@@ -100,6 +113,7 @@ export const NO_AUTH: ServerAuth = {
   custody: (given) => given,
   start: () => Promise.resolve(),
   stop: () => undefined,
+  serve: () => Promise.resolve(),
 };
 
 /**
@@ -116,6 +130,9 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
   const memory = openMemory(deps.storage?.driver);
   const opened = openAccess({ ...deps, auth, lifetime, memory });
   const self = deps.mesh.engine.peerId;
+  // what the server's own code calls runs as the server itself: the account its own access
+  // names, with the most senior role, which is what every device judges its writes by
+  deps.mesh.auth.update({ principal: serverPrincipal(deps.schema), expiresAt: null });
   const key = deps.identity ?? panic("a server given `auth` signs with a key, and none was found");
   const served = serveAccess({
     auth,
@@ -143,11 +160,25 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
         verifyJoin: served.admitsJoin,
         trust: given.posture?.trust ?? { issuers: [self] },
       },
+      admission: {
+        tables: given.admission?.tables ?? [],
+        // asked once per join, with the device in hand: a grant goes on naming a partition its
+        // device's access ended in, so the room would seat it, and this is what turns it away
+        entitle: async (ask) => {
+          if (opened.withdrawn(ask.peer, ask.room))
+            throw new Error(`the server ended this device's access to ${ask.room}`);
+          return (await given.admission?.entitle(ask)) ?? EVERYTHING;
+        },
+      },
     }),
     start: async () => {
       const facts = { log, recheck: opened.recheck };
       stopListening = (await authHooks(auth).listen?.(opened.access, facts)) ?? stopListening;
     },
     stop: () => stopListening(),
+    serve: async (partition) => {
+      await opened.serve([partition]);
+      await deps.join(partition);
+    },
   };
 }

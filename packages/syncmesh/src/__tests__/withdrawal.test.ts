@@ -1,0 +1,115 @@
+import type { Membership } from "@syncmesh/schema";
+import type { Temporal } from "@syncmesh/temporal";
+
+import { describe, expect, test } from "bun:test";
+import { createTestDevice, createTestServer } from "syncmesh/testing";
+
+import { createTime, hours, organization, procedures, schema, until } from "./fixtures.js";
+
+const ada = { id: "ada", name: "Ada" };
+const bob = { id: "bob", name: "Bob" };
+const carol = { id: "carol", name: "Carol" };
+const member = (id: string): Membership => organization.membership(id, "member");
+
+/** A server of the fixture's schema and procedures, and one of its devices. */
+const serverOf = (now: () => Temporal.Instant) => createTestServer({ schema, procedures, now });
+type Server = Awaited<ReturnType<typeof serverOf>>;
+type Device = Awaited<ReturnType<typeof createTestDevice<typeof procedures, never, never, never>>>;
+
+/** Takes one user out of every organization, where the test server keeps its memberships. */
+const leave = (server: Server, userId: string, left: readonly Membership[] = []): void =>
+  server["~testing"].members.forEach((each, token) => {
+    if (each.user.id === userId)
+      server["~testing"].members.set(token, { user: each.user, memberships: left });
+  });
+
+const bodies = async (device: Pick<Device, "api">, id = "acme") => {
+  const read = (await device.api.notes.list({ organizationId: id })).unwrap();
+  return { ids: read.data.map((note) => note.id), answered: read.answered };
+};
+
+describe("a member who is withdrawn", () => {
+  for (const how of ["refresh", "revoke"] as const)
+    test(`what they wrote before server.access.${how} is read by a device that first connects after it`, async () => {
+      const time = createTime();
+      const server = await serverOf(time.now);
+      const hers = await createTestDevice(server, { user: ada, membership: member("acme") });
+      const his = await createTestDevice(server, { user: bob, membership: member("acme") });
+      (await hers.api.notes.add({ organizationId: "acme", id: "n1", body: "Ada's" })).unwrap();
+      await server.settled();
+      expect((await bodies(his)).ids).toEqual(["n1"]);
+
+      // Ada is taken out of the organization, an hour after she wrote
+      time.advance(hours(1));
+      leave(server, "ada");
+      await (how === "refresh" ? server.access.refresh("ada") : server.access.revoke("ada"));
+      expect(await until(() => hers.status.get().state !== "up-to-date")).toBe(true);
+
+      // Carol joins and first connects after that: the note the server accepted is hers to read
+      time.advance(hours(1));
+      const late = await createTestDevice(server, { user: carol, membership: member("acme") });
+      expect(await until(async () => (await bodies(late)).ids.length === 1)).toBe(true);
+      expect(await bodies(late)).toEqual({ ids: ["n1"], answered: "settled" });
+      expect(late.status.get().state).toBe("up-to-date");
+      expect(late.recovery.list()).toEqual([]);
+      // and Bob, who had it, still does
+      expect((await bodies(his)).ids).toEqual(["n1"]);
+
+      // what Ada writes after the withdrawal is not taken by anybody
+      const after = await hers.api.notes.add({ organizationId: "acme", id: "n2", body: "late" });
+      expect(after.isErr()).toBe(true);
+      await hers.close();
+      await his.close();
+      await late.close();
+      await server.close();
+    });
+
+  test("a member who leaves one organization keeps the other, and what they wrote in the first stands", async () => {
+    const time = createTime();
+    const server = await serverOf(time.now);
+    const both = [member("acme"), member("globex")];
+    const hers = await createTestDevice(server, { user: ada, memberships: both });
+    (await hers.api.notes.add({ organizationId: "acme", id: "a1", body: "in acme" })).unwrap();
+    (await hers.api.notes.add({ organizationId: "globex", id: "g1", body: "in globex" })).unwrap();
+    await server.settled();
+    const before = (await hers["~mesh"].opened).grants.latest(
+      (await hers["~mesh"].opened).engine.peerId,
+    );
+
+    time.advance(hours(1));
+    leave(server, "ada", [member("globex")]);
+    await server.access.refresh("ada");
+    // she is out of the first at once, and her own device says so before the server would
+    const again = () => hers.api.notes.add.can({ organizationId: "acme", id: "a2", body: "back?" });
+    expect(await until(async () => (await again()).isErr())).toBe(true);
+    const refused = await hers.api.notes.add({ organizationId: "acme", id: "a2", body: "back?" });
+    expect(refused.isErr() && refused.error._tag).toBe("NotAllowed");
+    // the access she wrote under is still the one every device judges her earlier writes by
+    const after = (await hers["~mesh"].opened).grants.latest(
+      (await hers["~mesh"].opened).engine.peerId,
+    );
+    expect(after?.issuedAt.equals(before?.issuedAt ?? time.now())).toBe(true);
+    expect(hers.status.get().state).toBe("up-to-date");
+    (await hers.api.notes.add({ organizationId: "globex", id: "g2", body: "still in" })).unwrap();
+    await server.settled();
+
+    time.advance(hours(1));
+    const late = await createTestDevice(server, { user: carol, memberships: both });
+    expect(await until(async () => (await bodies(late)).ids.length === 1)).toBe(true);
+    expect(await bodies(late)).toEqual({ ids: ["a1"], answered: "settled" });
+    expect(await until(async () => (await bodies(late, "globex")).ids.length === 2)).toBe(true);
+    expect(late.status.get().state).toBe("up-to-date");
+    expect(late.recovery.list()).toEqual([]);
+    await hers.close();
+    await late.close();
+    await server.close();
+  });
+
+  // Access carries one list of partitions for a device, newest wins (one role for all of them
+  // too). Once hers has to be signed again, for a renewal or a new membership, the new one
+  // cannot name the organization she left without letting her back in, so a device that first
+  // connects after that cannot judge what she wrote there. An end per partition inside the
+  // access is the access format of plan/api-redesign.md section 13, step 6 (E3, E32).
+  test.todo("what a member wrote in an organization they left still stands after their access for the others is signed again", () =>
+    undefined);
+});

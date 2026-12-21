@@ -25,6 +25,12 @@ export interface EnrollingDeps {
   readonly kinds: readonly string[];
   readonly clock?: (() => Temporal.Instant) | undefined;
   readonly schedule?: Schedule | undefined;
+  /** Whose copy this is, on a device that keeps one per person: their id, or `null` for nobody's. */
+  readonly owner?: string | null | undefined;
+  /** The key this device recorded as its server's in another person's copy: this one records it too. */
+  readonly server?: PeerId | undefined;
+  /** This copy was opened because somebody signed out: nobody is signed in on it as it opens. */
+  readonly signedOut?: boolean | undefined;
 }
 
 const SERVER = "server";
@@ -65,6 +71,10 @@ export function enrolling(deps: EnrollingDeps) {
   const learn = async (): Promise<PeerId> => {
     const recorded = parsePeerId((await memory.read(SERVER)) ?? "").unwrapOr(undefined);
     if (recorded !== undefined) return recorded;
+    if (deps.server !== undefined) {
+      await memory.keep(SERVER, deps.server);
+      return deps.server;
+    }
     for (let failures = 1; !stopped; failures += 1) {
       const answered = await carrier.ask({});
       const server = answered.isOk() ? readServer(answered.value) : undefined;
@@ -96,9 +106,14 @@ export function enrolling(deps: EnrollingDeps) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    refresh: async () => (await kept).refresh(),
+    // before the copy is open there is no keeper to wait on: the server is asked again now, where
+    // it has never answered, and a call made meanwhile does not wait for an answer that may not come
+    refresh: async () => {
+      if (keeper === undefined) return release();
+      await keeper.refresh();
+    },
     work: async (active) => (await kept).work(active),
-    signOut: async () => (await kept).signOut(),
+    signOut: async () => keeper?.signOut(),
   };
 
   return {
@@ -125,6 +140,8 @@ export function enrolling(deps: EnrollingDeps) {
         clock: deps.clock ?? (() => Temporal.Now.instant()),
         schedule,
         memory,
+        owner: deps.owner,
+        signedOut: deps.signedOut,
       });
       keeper.subscribe(() => {
         for (const listener of listeners) listener();

@@ -29,6 +29,7 @@ export type {
   DocumentRef,
   Documents,
   FileRef,
+  FileSource,
   Files,
   Members,
   OpenDocument,
@@ -36,7 +37,7 @@ export type {
   PresenceDeps,
   Recovery,
 } from "./members.js";
-export { createPresence, rememberFiles, soleFiles } from "./members.js";
+export { createPresence, readSource, rememberFiles, soleFiles } from "./members.js";
 export type { CallError, Declared, DeclaredFailure, ReadError, WriteError } from "./errors.js";
 export {
   InputInvalid,
@@ -49,6 +50,9 @@ export {
   SignedOut,
   StoreFailed,
 } from "./errors.js";
+export type { CopyOpening, KnownOpening, OpenCopy, PerUserDeps } from "./per-user.js";
+export { perUserClient } from "./per-user.js";
+export { watchCaughtUp } from "./settling.js";
 export type { ClientStatus } from "./status-reading.js";
 export type { DeviceId, WriteStatus } from "./status.js";
 export type { Change, Wait, Write } from "./write.js";

@@ -9,6 +9,10 @@ export interface WorkerSeat {
   readonly host: (directory: string, accept: (port: WirePort) => void) => void;
   /** What serves the copy in `directory`, once a client in this worker has taken it. */
   readonly hosting: (directory: string) => ((port: WirePort) => void) | undefined;
+  /** Says which copy this worker was started to hold, before the app's module is loaded in it. */
+  readonly ask: (directory: string) => void;
+  /** The copy this worker was started to hold, where its page has said. */
+  readonly asked: () => string | undefined;
 }
 
 let seat: WorkerSeat | undefined;
@@ -16,9 +20,12 @@ let seat: WorkerSeat | undefined;
 /** Marks this thread as the worker that holds a copy; `serveClient` calls it, once. */
 export function takeWorkerSeat(): WorkerSeat {
   const hosts = new Map<string, (port: WirePort) => void>();
+  let wanted: string | undefined;
   seat ??= {
     host: (directory, accept) => void hosts.set(directory, accept),
     hosting: (directory) => hosts.get(directory),
+    ask: (directory) => void (wanted = directory),
+    asked: () => wanted,
   };
   return seat;
 }

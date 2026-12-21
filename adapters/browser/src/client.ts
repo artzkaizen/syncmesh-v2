@@ -1,7 +1,7 @@
 import type { Handle, Mesh, MeshSchema, OnOptions } from "@syncmesh/client";
 import type { LiveSource } from "@syncmesh/drizzle";
 import type { FoldBatch, Principal, ValidatorSchema } from "@syncmesh/engine";
-import type { InvalidPartitionKey, PeerId } from "@syncmesh/kernel";
+import type { EventId, InvalidPartitionKey, PeerId } from "@syncmesh/kernel";
 import type { Api, AuthorityLink, Router } from "@syncmesh/procedures";
 import type { AccessDesk } from "@syncmesh/procedures/device";
 import type { Result as ResultType } from "@syncmesh/result";
@@ -96,6 +96,13 @@ export interface FollowerMesh extends Pick<
    * `Temporal.Instant` does not survive a structured clone as itself in any case.
    */
   readonly deleted: (table: string, key: string) => Promise<boolean>;
+  /**
+   * Resolves once the server has sent the device what it had of one partition, under the access
+   * the device holds now; never, for a partition that access does not name.
+   */
+  readonly caughtUp: (scope: string) => Promise<void>;
+  /** Takes one of the device's last writes back; an `Err` carries the sentence the device gave. */
+  readonly revert: (event: EventId) => Promise<ResultType<void, Error>>;
   /**
    * What a tab may read about the **device**, where the host was given an inspector.
    *
@@ -309,6 +316,9 @@ export function followerMeshOver(seat: FollowerSeat): FollowerMesh {
     flush: () => wire.ask({ kind: "call", path: "flush", args: [] }),
     ready: () => wire.ask({ kind: "call", path: "ready", args: [] }),
     settled: () => wire.ask({ kind: "call", path: "settled", args: [] }),
+    caughtUp: (scope) => wire.ask({ kind: "call", path: "settled", args: [scope] }),
+    revert: async (event) =>
+      revived(await wire.ask<string | null>({ kind: "call", path: "revert", args: [event] })),
     running: () => !stopped && seat.running(),
     access: () => (desk ??= remoteAccess(wire, seat.onLinked)),
     stop: () => {
@@ -321,6 +331,10 @@ export function followerMeshOver(seat: FollowerSeat): FollowerMesh {
     },
   };
 }
+
+/** A revert as it crossed the port: nothing for one that was made, or why it was not. */
+const revived = (refused: string | null): ResultType<void, Error> =>
+  refused === null ? Result.ok(undefined) : Result.err(new Error(refused));
 
 /**
  * What a tab gets back: the app's procedures at the top level, and the few controls a *window* is

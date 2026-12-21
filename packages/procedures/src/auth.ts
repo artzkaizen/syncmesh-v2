@@ -1,6 +1,6 @@
 import type { Logger } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
-import type { Membership } from "@syncmesh/schema";
+import type { Membership, StandardSchemaV1 } from "@syncmesh/schema";
 import type { Temporal } from "@syncmesh/temporal";
 
 import { panic } from "@syncmesh/result";
@@ -73,7 +73,12 @@ export interface AuthHooks {
     },
   ) => Awaitable<() => void>;
   /** Run once when the server starts; throws to refuse the start. */
-  readonly start?: (facts: { readonly log: Logger; readonly production: boolean }) => void;
+  readonly start?: (facts: {
+    readonly log: Logger;
+    readonly production: boolean;
+    /** `schema.user`: what the schema says is known about a user beside their id. */
+    readonly known?: StandardSchemaV1 | undefined;
+  }) => void;
   /** Every partition somebody asks for is theirs, with its top role. */
   readonly everyPartition?: true;
 }
@@ -111,6 +116,21 @@ export interface AccessOptions {
   readonly lifetime?: Temporal.Duration | Temporal.DurationLike;
 }
 
+/** What `schema.user` asks for that these fields do not meet, each as `field: why`; none when they do. */
+const unmet = <F>(known: StandardSchemaV1 | undefined, fields: F): readonly string[] => {
+  const outcome = known?.["~standard"].validate(fields);
+  if (outcome === undefined || outcome instanceof Promise) return [];
+  return (outcome.issues ?? []).map((issue) => {
+    const at = (issue.path ?? []).map((step) => String(isSegment(step) ? step.key : step));
+    return at.length === 0 ? issue.message : `${at.join(".")}: ${issue.message}`;
+  });
+};
+
+/** Whether one step of an issue's path is the object form a Standard Schema may give it in. */
+const isSegment = (
+  step: PropertyKey | { readonly key: PropertyKey },
+): step is { readonly key: PropertyKey } => Object(step) === step;
+
 /**
  * Development sign-in: everyone on this machine is one user, with the top role in every
  * partition they ask for. It answers no other machine, refuses to start in production, and
@@ -120,13 +140,14 @@ export interface AccessOptions {
  * loopback address, through no forwarder that names another machine. Served by a mount that
  * records no address, it answers nobody.
  *
- * @param user Who everyone is. Pass the fields the schema says are known about a user.
+ * @param user Who everyone is. Where the schema says more is known about a user than an id,
+ *   pass those fields: a server whose schema names some refuses to start without them.
  *
  * @example
  * const server = await createServer({ schema, procedures, storage, auth: devAuth() });
  */
 export const devAuth = <F = unknown>(
-  // SAFETY: with no fields given, the server refuses to sign for a schema that declares some, and says which
+  // SAFETY: with no fields given, a server whose schema declares some refuses to start, and says which
   user: AuthUser<F> = { id: "dev" } as AuthUser<F>,
 ): AuthAdapter<F> => ({
   user: (request) => (fromThisMachine(request) ? user : undefined),
@@ -134,10 +155,16 @@ export const devAuth = <F = unknown>(
   memberships: () => [],
   "~auth": {
     everyPartition: true,
-    start: ({ log, production }) => {
+    start: ({ log, production, known }) => {
       if (production)
         panic(
           "devAuth() lets anyone in as one user and cannot run in production: give createServer an auth adapter or the user and memberships callbacks",
+        );
+      const { id: _id, ...fields } = user;
+      const lacking = unmet(known, fields);
+      if (lacking.length > 0)
+        panic(
+          `devAuth() makes everyone one user, and the schema says more is known about a user than this one carries: ${lacking.join("; ")}. Say who that user is: devAuth({ id: "dev", … }), with the fields of the schema's \`user\``,
         );
       log.warn(
         "auth.dev",

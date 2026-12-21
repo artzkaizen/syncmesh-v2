@@ -1,3 +1,5 @@
+import type { Result } from "@syncmesh/result";
+
 import { describe, expect, test } from "bun:test";
 
 import manifest from "../../package.json" with { type: "json" };
@@ -73,12 +75,57 @@ describe("the one package", () => {
         "~mesh",
       ]),
     );
-    // usable at once: it says it is opening, and then why it could not open here, where nothing
-    // says where a copy would be kept
+    // usable at once: it says it is opening, and then why it could not open here
     expect(client.status.get().state).toBe("opening");
     await new Promise<void>((changed) => client.status.subscribe(changed));
     expect(client.status.get()).toMatchObject({ state: "blocked" });
-    expect(client.status.get().message).toContain("no identity and nowhere to keep one");
+    expect(client.status.get().message).toContain("outside a browser tab");
     await client.close();
+  });
+
+  test("outside a browser tab a client does nothing, says so, and every call settles", async () => {
+    const { createClient } = await import("syncmesh");
+    const { sqlite } = await import("syncmesh/advanced");
+    const { bunSqliteDriver } = await import("@syncmesh/sqlite-bun");
+    const { procedures, schema } = await import("./fixtures.js");
+    const asked: string[] = [];
+    const fetched = globalThis.fetch;
+    // a stand-in that only counts: nothing here may ask a server anything
+    globalThis.fetch = Object.assign(
+      (input: string | URL | Request) => {
+        asked.push(input instanceof Request ? input.url : input.toString());
+        return Promise.reject(new TypeError("no network in this test"));
+      },
+      { preconnect: fetched.preconnect },
+    );
+    const settled = (call: PromiseLike<Result<unknown, Error>>) =>
+      Promise.race([
+        Promise.resolve(call).then(
+          (result) => (result.isErr() ? result.error.name : "ok"),
+          (cause: Error) => `rejected: ${cause.message}`,
+        ),
+        new Promise<string>((later) => setTimeout(() => later("still waiting"), 500)),
+      ]);
+    const about = { organizationId: "acme" };
+    for (const storage of [undefined, sqlite({ driver: bunSqliteDriver(":memory:") })]) {
+      const given = { schema, procedures, url: "http://server.invalid/sync" };
+      const client = createClient(storage === undefined ? given : { ...given, storage });
+      expect(await settled(client.api.notes.list(about))).toBe("StoreFailed");
+      expect(await settled(client.api.notes.add({ ...about, id: "n", body: "b" }))).toBe(
+        "StoreFailed",
+      );
+      expect(await settled(client.api.notes.remove.can({ ...about, id: "n" }))).toBe("StoreFailed");
+      expect(await settled(client.writes.unsent())).toBe("StoreFailed");
+      expect(await settled(client.files.put(new Uint8Array([1])))).toBe("Error");
+      expect(client.status.get().state).toBe("blocked");
+      expect(client.status.get().message).toContain("outside a browser tab");
+      expect(client.auth.user).toBeUndefined();
+      await client.auth.refresh();
+      await client.close();
+    }
+    await new Promise((turn) => setTimeout(turn, 50));
+    globalThis.fetch = fetched;
+    // it did not keep asking a server that is not there to keep a copy for
+    expect(asked).toEqual([]);
   });
 });

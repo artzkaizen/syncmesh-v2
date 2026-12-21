@@ -16,7 +16,7 @@ import type { WirePort } from "./protocol.js";
 import type { WorkerSeat } from "./worker-seat.js";
 
 import { createAdapterLookup } from "./adapter-lookup.js";
-import { clientScope } from "./client-scope.js";
+import { clientScope, copyOwner } from "./client-scope.js";
 import { serveMesh } from "./host.js";
 import { createTabPhases } from "./phases.js";
 
@@ -67,7 +67,10 @@ export function hostClient<
   seat: WorkerSeat,
   options: ClientOptions<R, C, PC> & { readonly active?: M },
 ): DeviceClient<R, PC, M> {
-  const where = clientScope(options.name);
+  // one copy per person: the page says whose this worker holds by the copy it asks it for
+  const asked = seat.asked();
+  const owner = asked === undefined ? undefined : copyOwner(options.name, asked);
+  const where = clientScope(options.name, owner);
   const database = import("@syncmesh/sqlite-wasm").then(
     async ({ wasmSqliteDriver }): Promise<ResultType<SqliteDriver, Error>> =>
       wasmSqliteDriver({
@@ -83,7 +86,7 @@ export function hostClient<
   const phases = createTabPhases();
   const client = openClient<R, C, PC, M>(
     { ...options, storage: sqlite({ driver: laterDriver(database) }) },
-    { knocks: [phases.knock] },
+    { knocks: [phases.knock], copy: { owner: owner ?? null } },
   );
 
   const waiting = new Set<WirePort>();

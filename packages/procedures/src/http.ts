@@ -34,6 +34,8 @@ export interface HandlerOptions {
    */
   readonly authenticate?: (
     request: Request,
+    /** The call's input as it will be parsed: the request's own, with its path's fields over it. */
+    input?: unknown,
   ) => Caller | Response | undefined | Promise<Caller | Response | undefined>;
   /**
    * The `.server()` procedures a device reaches over syncmesh's own endpoint, with no route
@@ -120,8 +122,8 @@ export function createHandler(options: HandlerOptions): (request: Request) => Pr
   };
 
   /** Who is asking and what rides beside the call, or the response the host sends instead. */
-  const beside = async (request: Request) => {
-    const who = await options.authenticate?.(request);
+  const beside = async (request: Request, input: unknown) => {
+    const who = await options.authenticate?.(request, input);
     if (who instanceof Response) return who;
     const given = {};
     if (who !== undefined) Object.assign(given, { caller: who });
@@ -144,11 +146,13 @@ export function createHandler(options: HandlerOptions): (request: Request) => Pr
     name: string,
     fill: (sent: unknown) => unknown,
   ) => {
-    const given = await beside(request);
-    if (given instanceof Response) return given;
     const sent = await requestInput(request, url);
+    // one input, read once: who is calling is asked about the same fields the call will run on
+    const input = sent.isOk() ? fill(sent.value) : undefined;
+    const given = await beside(request, input);
+    if (given instanceof Response) return given;
     if (sent.isErr()) return answer({ outcome: "refused", error: sent.error });
-    return answer(await options.call(name, fill(sent.value), given));
+    return answer(await options.call(name, input, given));
   };
 
   /** The name of the `.server()` procedure a request calls on syncmesh's own endpoint, if it is one. */

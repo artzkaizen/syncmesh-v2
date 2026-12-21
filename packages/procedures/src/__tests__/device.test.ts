@@ -234,6 +234,9 @@ describe("a procedure's own failures, and the members beside the api", () => {
           if (input.name === "Annex") throw errors.NameTaken();
           throw new Error("a bug in the body");
         }),
+      broken: schema.query.handler(() => {
+        throw new Error("a bug in the body");
+      }),
     },
   };
   const guardedDevice = () =>
@@ -242,9 +245,13 @@ describe("a procedure's own failures, and the members beside the api", () => {
       { vault: createPlaintextVault(), trust: { issuer: issuer.peerId } },
     );
 
-  test("a declared failure is a value under its own tag; an undeclared one is thrown", async () => {
+  test("a declared failure is a value under its own tag, and so is what a body throws without declaring", async () => {
     const client = guardedDevice();
     const { api } = client;
+    (await client["~mesh"].opened).auth.update({
+      principal: { account: "ada", role: "member", claims: { name: "Ada" } },
+      expiresAt: null,
+    });
     const taken = await api.rooms.rename({ organizationId: ACME, id: "r1", name: "Annex" });
     assertType<
       Equal<typeof taken, Result<Write<never>, WriteError<DeclaredFailure<"NameTaken">>>>
@@ -253,18 +260,53 @@ describe("a procedure's own failures, and the members beside the api", () => {
       _tag: "NameTaken",
       message: "That name is already reserved",
     });
-    // not in the table and not declared: the call rejects, as any function with a bug does
-    const bug = api.rooms.rename({ organizationId: ACME, id: "r1", name: "Loft" });
-    expect(
-      await bug.then(
-        () => "resolved",
-        (cause: Error) => cause.message,
-      ),
-    ).toBe("a bug in the body");
+    // not declared: the call still settles as a value, under the nearest tag the table has,
+    // with what was thrown as its cause
+    const settled = (call: PromiseLike<Result<unknown, Error>>) =>
+      Promise.resolve(call).then(
+        (result) => (result.isErr() ? result.error : "ok"),
+        () => "rejected",
+      );
+    const loft = { organizationId: ACME, id: "r1", name: "Loft" };
+    for (const bug of [api.rooms.rename(loft), api.rooms.rename.can(loft), api.rooms.broken()]) {
+      const failure = await settled(bug);
+      expect(failure).toMatchObject({
+        _tag: "StoreFailed",
+        cause: { message: "a bug in the body" },
+      });
+      expect(failure).toHaveProperty("message", expect.stringContaining("never declared"));
+    }
     await client.close();
   });
 
-  test("a device that has never reached its server: `opening`, with why, and a call waits", async () => {
+  test("a copy that cannot open: every call settles at once with StoreFailed, and the status says why", async () => {
+    const broken = {
+      run: () => Promise.reject(new Error("disk full")),
+      all: () => Promise.reject(new Error("disk full")),
+    };
+    const client = openClient(
+      { schema, procedures, storage: sqlite({ driver: broken }), log: () => undefined },
+      { vault: createPlaintextVault(), trust: { issuer: issuer.peerId } },
+    );
+    const settled = (call: PromiseLike<Result<unknown, Error>>) =>
+      Promise.resolve(call).then(
+        (result) => (result.isErr() ? result.error.name : "ok"),
+        (cause: Error) => `rejected: ${cause.message}`,
+      );
+    const about = { organizationId: ACME };
+    expect(await settled(client.api.rooms.list(about))).toBe("StoreFailed");
+    expect(await settled(client.api.rooms.add({ ...about, id: "r1", name: "Attic" }))).toBe(
+      "StoreFailed",
+    );
+    expect(await settled(client.api.rooms.add.can({ ...about, id: "r1", name: "Attic" }))).toBe(
+      "StoreFailed",
+    );
+    expect(client.status.get().state).toBe("blocked");
+    expect(client.status.get().message).toContain("could not open");
+    await client.close();
+  });
+
+  test("a device that has never reached its server: every call settles at once, and the status says why", async () => {
     const asked: string[] = [];
     const client = openClient(
       {
@@ -289,6 +331,8 @@ describe("a procedure's own failures, and the members beside the api", () => {
       },
     );
     client.active.set({ organizationId: ACME });
+    // asked before the server has failed to answer, and after: neither call waits on it
+    const early = client.api.rooms.list();
     expect(client.status.get()).toEqual({
       state: "opening",
       message: "This device's copy is opening.",
@@ -297,14 +341,22 @@ describe("a procedure's own failures, and the members beside the api", () => {
     expect(asked).toEqual(["access"]);
     expect(client.status.get().state).toBe("opening");
     expect(client.status.get().message).toContain("has never reached its server");
-    // nothing can be read or written until the server has answered once: both wait
-    const waited = (call: PromiseLike<unknown>) =>
+    const settled = (call: PromiseLike<Result<unknown, Error>>) =>
       Promise.race([
-        Promise.resolve(call).then(() => "settled"),
-        new Promise<string>((later) => setTimeout(() => later("waiting"), 30)),
+        Promise.resolve(call).then((result) => (result.isErr() ? result.error : "ok")),
+        new Promise<string>((later) => setTimeout(() => later("waiting"), 200)),
       ]);
-    expect(await waited(client.api.rooms.list())).toBe("waiting");
-    expect(await waited(client.api.rooms.add({ id: "r1", name: "Attic" }))).toBe("waiting");
+    const why = {
+      _tag: "StoreFailed",
+      message: expect.stringContaining("never reached its server"),
+    };
+    expect(await settled(early)).toMatchObject(why);
+    expect(await settled(client.api.rooms.list())).toMatchObject(why);
+    expect(await settled(client.api.rooms.add({ id: "r1", name: "Attic" }))).toMatchObject(why);
+    expect(await settled(client.api.rooms.add.can({ id: "r1", name: "Attic" }))).toMatchObject(why);
+    // a call that runs on the server needs no copy, and says what it always says with no connection
+    const reserved = await client.api.rooms.reserve({ id: "r9", name: "Roof" });
+    expect(reserved.isErr() && reserved.error._tag).toBe("ServerUnreachable");
     await client.close();
   });
 

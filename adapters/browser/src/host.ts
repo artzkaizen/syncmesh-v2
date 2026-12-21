@@ -43,6 +43,8 @@ export type HostMesh = Pick<
   | "flush"
   | "ready"
   | "settled"
+  | "revert"
+  | "transports"
   | "running"
   | "query"
   | "operations"

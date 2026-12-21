@@ -1,11 +1,11 @@
 import type { Router, Server, ServerOptions } from "@syncmesh/procedures";
-import type { DeviceClient, InterimWiring } from "@syncmesh/procedures/device";
+import type { Carrier, DeviceClient, InterimWiring } from "@syncmesh/procedures/device";
 import type { ColumnsMap, Membership, PresenceMap } from "@syncmesh/schema";
 import type { SqlDriver } from "@syncmesh/storage";
 
 import { createPlaintextVault } from "@syncmesh/client";
-import { sqlite } from "@syncmesh/procedures";
-import { openClient } from "@syncmesh/procedures/device";
+import { serverLink, sqlite } from "@syncmesh/procedures";
+import { openClient, perUserClient } from "@syncmesh/procedures/device";
 import { Result } from "@syncmesh/result";
 
 /** Who a test device is: a user, and what they belong to. */
@@ -74,46 +74,75 @@ export function openTestDevice<R extends Router, C extends ColumnsMap, PC extend
   if (options.procedures !== undefined) Object.assign(given, { procedures: options.procedures });
   if (options.now !== undefined) Object.assign(given, { clock: options.now });
   if (options.log !== undefined) Object.assign(given, { log: options.log });
-  const interim = { vault: createPlaintextVault() };
+  const interim = {
+    vault: createPlaintextVault(),
+    // a `.server()` call goes to the server's own handler, in this process, as this device's user
+    link: serverLink(SYNC, {
+      headers: () => ({ authorization: `Bearer ${token}` }),
+      fetch: (url, init) =>
+        reachable()
+          ? server.handler(new Request(url, init))
+          : Promise.reject(new TypeError("the test took this device offline")),
+    }),
+  };
   if (wiring.schedule !== undefined) Object.assign(interim, { schedule: wiring.schedule });
-  const client = openClient<R, C, PC>(
-    { ...given, storage: sqlite({ driver: memory() }) },
-    {
-      ...interim,
-      carrier: {
-        ask: (question) =>
-          Result.tryPromise({
-            try: async () => {
-              if (!reachable()) throw new Error("the test took this device offline");
-              const answered = await server.handler(
-                new Request(`${SYNC}/access`, {
-                  method: "POST",
-                  headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-                  body: JSON.stringify(question),
-                }),
-              );
-              // oxlint-disable-next-line anti-slop/no-unknown-type-aliases -- the server's answer, read field by field by the device
-              const body: unknown = await answered.json();
-              return { status: answered.status, body };
-            },
-            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-          }),
-        connect: async (partition) => {
-          const relay = await import("@syncmesh/relay");
-          const dial = relay.hostDial(custody, partition);
-          return relay.relayTransport({
-            dial: async () => {
-              if (!reachable()) throw new Error("the test took this device offline");
-              await server.hold?.(partition);
-              return dial();
-            },
-            name: `server:${partition}`,
-            reconnectMs: 20,
-          });
-        },
+  const wired = {
+    ...interim,
+    carrier: {
+      ask: (question) =>
+        Result.tryPromise({
+          try: async () => {
+            if (!reachable()) throw new Error("the test took this device offline");
+            const answered = await server.handler(
+              new Request(`${SYNC}/access`, {
+                method: "POST",
+                headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+                body: JSON.stringify(question),
+              }),
+            );
+            // oxlint-disable-next-line anti-slop/no-unknown-type-aliases -- the server's answer, read field by field by the device
+            const body: unknown = await answered.json();
+            return { status: answered.status, body };
+          },
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        }),
+      connect: async (partition) => {
+        const relay = await import("@syncmesh/relay");
+        const dial = relay.hostDial(custody, partition);
+        return relay.relayTransport({
+          dial: async () => {
+            if (!reachable()) throw new Error("the test took this device offline");
+            await server.hold?.(partition);
+            return dial();
+          },
+          name: `server:${partition}`,
+          reconnectMs: 20,
+        });
       },
+    } satisfies Carrier,
+  };
+  // one copy per person, as a device keeps them: each in its own database, which outlives the
+  // client over it, so somebody who signs in again finds what they left
+  const copies = new Map<string, SqlDriver>();
+  const copy = (user: string | undefined): SqlDriver => {
+    const held = copies.get(user ?? "") ?? memory();
+    copies.set(user ?? "", held);
+    return { ...held, close: () => Promise.resolve() };
+  };
+  let last = member?.user.id;
+  const client = perUserClient<R, PC, "ambient", DeviceClient<R, PC>>({
+    // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
+    procedures: options.procedures ?? ({} as R),
+    open: (user, known) => {
+      const opened = openClient<R, C, PC>(
+        { ...given, storage: sqlite({ driver: copy(user) }) },
+        { ...wired, copy: { ...known, owner: user ?? null } },
+      );
+      const { access, acting } = opened["~mesh"];
+      return { client: opened, access, ready: acting };
     },
-  );
+    last: { read: () => last, write: (user) => void (last = user) },
+  });
   devices.add(client);
   return client;
 }

@@ -123,8 +123,13 @@ export function createActive(
   access?.subscribe(() => {
     const said = access.get();
     if (said.state === "signed-out") {
+      // a choice made before anybody was known to be signed in is whoever turns out to be's:
+      // their own copy is about to open, and starts there
+      const { user } = said;
       // the next person on this tab does not start where the last one worked
-      if (held !== undefined) put(undefined);
+      if (held === undefined || held.user === user) return;
+      if (user !== undefined && held.user === undefined) put({ active: held.active, user });
+      else put(undefined);
       return;
     }
     if (said.user === undefined) return;

@@ -23,6 +23,17 @@ const tagged = (error: Error): Error =>
     ? error.cause
     : error;
 
+/**
+ * The kind of partition a write was refused for not being in, where that is why it failed:
+ * `"user"` for a table that is its caller's own.
+ */
+export const refusedKind = (error: Error): string | undefined => {
+  const own = tagged(error);
+  return isTaggedError(own) && own._tag === "WrongPartition" && "expected" in own
+    ? String(own.expected)
+    : undefined;
+};
+
 /** The engine's refusal as the one an app reads: the rule that failed, in the schema's own words. */
 const notAllowed = (denied: PolicyDenied): NotAllowed => {
   const failed = denied.because?.map((step) => ruleWords(step.node)).join(", ");

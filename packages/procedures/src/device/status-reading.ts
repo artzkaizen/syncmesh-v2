@@ -56,8 +56,10 @@ const ACCESS = {
   },
   "keys-changed": {
     state: "keys-changed",
+    // nothing accepts a new key yet. A development server whose database was reset makes itself
+    // one, and for that case alone there is a way out, so the sentence says exactly what it is
     message:
-      "The server signs with another key than the one this device recorded, so it takes nothing from it.",
+      "The server signs with another key than the one this device recorded, so it takes nothing from it. If this is a development server whose database was reset, that is the new key it made itself: clear this site's data in the browser, or delete the file this device's copy is kept in, and reload. Otherwise nothing here can take a new key yet.",
   },
 } as const satisfies Partial<Record<AccessReading["state"], ClientStatus>>;
 

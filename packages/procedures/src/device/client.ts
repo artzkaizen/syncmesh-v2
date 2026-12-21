@@ -1,5 +1,6 @@
 import type { MeshStatus, PeerGraph } from "@syncmesh/client";
 import type { Principal } from "@syncmesh/engine";
+import type { EventId } from "@syncmesh/kernel";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { PresenceMap } from "@syncmesh/schema";
 import type { OperationRow } from "@syncmesh/storage";
@@ -18,7 +19,9 @@ import type { Writes } from "./writes.js";
 
 import { createActive, memoryKeep } from "./active.js";
 import { deviceApi } from "./api.js";
+import { createSettling } from "./settling.js";
 import { clientStatus } from "./status-reading.js";
+import { createUsable } from "./usable.js";
 import { createWrites } from "./writes.js";
 
 /** A value that is read now and watched. */
@@ -74,6 +77,9 @@ export interface SeatFacts {
     readonly subscribe: (listener: () => void) => () => void;
   };
   readonly peers: { readonly graph: () => PeerGraph };
+  /** Takes one of this device's last writes back, by the event it became. */
+  // oxlint-disable-next-line anti-slop/no-unknown-returns -- the engine's own answer to a revert, read by `client.writes.undo`
+  readonly revert?: (event: EventId) => Promise<ResultType<unknown, unknown>>;
   readonly transports: { readonly onLinkEvent: (listener: () => void) => () => void };
 }
 
@@ -85,6 +91,11 @@ export interface Seat<PC extends PresenceMap = Record<string, never>> {
   readonly refused: () => Error | undefined;
   /** What the copy is waiting on while it is not open, where that is known. */
   readonly waitingOn?: () => string | undefined;
+  /**
+   * Why the copy is not going to open by itself, where that is so: a call made meanwhile is
+   * answered at once with it, and one made after it opens runs.
+   */
+  readonly stalled?: () => string | undefined;
   /** Calls back when whether the copy can be reached has changed, on a seat where that moves. */
   readonly onMoved?: (listener: () => void) => () => void;
   readonly close: () => Promise<void>;
@@ -109,6 +120,11 @@ export interface ClientDeps<R extends Router, PC extends PresenceMap> {
   readonly explicit?: boolean | undefined;
   /** Ends the session on a device whose session is still handed to it. */
   readonly signOut?: (() => Promise<void>) | undefined;
+  /**
+   * Resolves once the server has sent what it had of one partition, under the access this device
+   * holds now. Absent, on a client with no server: every source there is has then answered.
+   */
+  readonly caughtUp?: ((scope: string) => Promise<void>) | undefined;
 }
 
 /** What a call reads in place of the active partitions when every call must name its own. */
@@ -164,15 +180,6 @@ export function assembleClient<
   const { access } = deps;
   const active = createActive(deps.keep ?? memoryKeep(), access, deps.restored);
 
-  const ledger = () => seat.facts()?.operations;
-  const source = { ledger, server: () => deps.server() ?? access?.get().server };
-  const api = deviceApi<R, PC, M>(seat.lazy, deps.procedures, {
-    ...source,
-    link: deps.link,
-    windows: deps.windows,
-    active: deps.explicit === true ? noActive() : active,
-  });
-
   /** Whoever the device acts as; an empty account is how a device says nobody. */
   const acting = () => {
     const principal = seat.facts()?.auth.principal();
@@ -215,6 +222,40 @@ export function assembleClient<
     },
   };
 
+  const ledger = () => seat.facts()?.operations;
+  const source = { ledger, server: () => deps.server() ?? access?.get().server };
+  const everySource = async (): Promise<void> => {
+    await seat.lazy.ready;
+    await seat.lazy.current()?.settled();
+  };
+  const usable = createUsable({
+    ready: seat.lazy.ready,
+    why: () => seat.refused()?.message ?? seat.stalled?.(),
+    watch: (listener) => {
+      const offAccess = access?.subscribe(listener);
+      const offMoved = seat.onMoved?.(listener);
+      return () => {
+        offAccess?.();
+        offMoved?.();
+      };
+    },
+  });
+  const api = deviceApi<R, PC, M>(seat.lazy, deps.procedures, {
+    ...source,
+    link: deps.link,
+    windows: deps.windows,
+    active: deps.explicit === true ? noActive() : active,
+    usable,
+    settling: createSettling({
+      // what belongs to no partition, and everything on a client with no server, has been
+      // answered once every source there is has finished its first pass
+      caughtUp: (scope) =>
+        scope === undefined || deps.caughtUp === undefined ? everySource() : deps.caughtUp(scope),
+      onChanged: (listener) => access?.subscribe(listener) ?? (() => undefined),
+      blocked: () => status.get().state === "blocked",
+    }),
+  });
+
   let reached = NOBODY;
   const devices: Watched<readonly ReachedDevice[]> = {
     get: () => {
@@ -239,7 +280,12 @@ export function assembleClient<
     }),
   };
 
-  const writes = createWrites({ ...source, ready: seat.lazy.ready, whenOpen });
+  const writes = createWrites({
+    ...source,
+    usable: () => usable(undefined),
+    facts: seat.facts,
+    whenOpen,
+  });
 
   return {
     api,

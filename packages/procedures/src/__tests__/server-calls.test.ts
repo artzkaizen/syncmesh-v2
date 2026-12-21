@@ -256,11 +256,21 @@ describe("a refusal is a tag and a sentence", () => {
     await server.close();
   });
 
-  test("a body that takes no `user` runs for anybody, and reads only what the rules let them", async () => {
+  test("nobody calling, where somebody must be, is SignedOut before the body runs; somebody with no role reads what the rules let them", async () => {
     const server = await startServer();
     await seed(server);
     const about = { organizationId: ACME };
-    expect(await server.call("rooms.list", about)).toEqual({ outcome: "answered", data: [] });
+    // the body reads no `user`, and still does not run for nobody: the partition has roles
+    expect(await server.call("rooms.list", about)).toMatchObject({
+      outcome: "refused",
+      error: { _tag: "SignedOut" },
+    });
+    // somebody signed in who holds no role there: the rules decide, and let them read nothing
+    const outsider = { account: "eve", claims: { name: "Eve" } };
+    expect(await server.call("rooms.list", about, as(outsider))).toEqual({
+      outcome: "answered",
+      data: [],
+    });
     expect(await server.call("rooms.list", about, as(member("Ada")))).toMatchObject({
       outcome: "answered",
       data: [{ id: "a1" }],

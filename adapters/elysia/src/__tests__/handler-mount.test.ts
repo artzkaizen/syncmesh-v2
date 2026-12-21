@@ -155,11 +155,14 @@ describe("syncmesh(server): one mount line, and the server says who is calling",
       // the body never named the organization: its id was filled in from the path
       body: [{ id: "n1", organizationId: "acme", body: "first" }],
     });
-    // nobody reads no rows and writes nothing; an input the schema refuses is a 400
-    expect((await call("GET", "/api/organizations/acme/notes")).body).toEqual([]);
+    // nobody is told to sign in, before either body runs; an input the schema refuses is a 400
+    expect(await call("GET", "/api/organizations/acme/notes")).toMatchObject({
+      status: 401,
+      body: { code: "SignedOut" },
+    });
     expect(
       await call("POST", "/api/organizations/acme/notes", undefined, { id: "n2", body: "x" }),
-    ).toMatchObject({ status: 403, body: { code: "NotAllowed" } });
+    ).toMatchObject({ status: 401, body: { code: "SignedOut" } });
     expect(
       await call("POST", "/api/organizations/acme/notes", "ada", { id: "n3", body: "" }),
     ).toMatchObject({ status: 400, body: { code: "InputInvalid" } });

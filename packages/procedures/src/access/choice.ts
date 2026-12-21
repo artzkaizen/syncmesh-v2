@@ -1,5 +1,7 @@
 import type { Membership, RoleSet, StandardSchemaV1 } from "@syncmesh/schema";
 
+import { personal } from "@syncmesh/schema";
+
 import type { ActivePartitions } from "../acting.js";
 
 import { partitionField } from "../acting.js";
@@ -9,7 +11,18 @@ export interface AccessSchema {
   readonly kinds: readonly string[];
   readonly kindRoles: (kind: string) => RoleSet;
   readonly user?: StandardSchemaV1 | undefined;
+  /** The schema's tables, each with the kind of partition it is in. */
+  readonly entries?: readonly { readonly partition: string }[];
 }
+
+/**
+ * `user:ada`: the partition that is one person's own, where the schema has a table in `personal`.
+ * Every device that person is signed in on is signed access to it; nobody else's ever is.
+ */
+export const personalKey = (schema: AccessSchema, userId: string): string | undefined =>
+  schema.entries?.some((entry) => entry.partition === personal.name) === true
+    ? `${personal.name}:${userId}`
+    : undefined;
 
 /** `organization:acme`: the partition a membership is of, as the engine names it. */
 export const membershipKey = (held: Pick<Membership, "partition" | "id">): string =>

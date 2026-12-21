@@ -45,11 +45,14 @@ const authCall = async (page: Page, path: string, data: Readonly<Record<string, 
   return body;
 };
 
-/** Who holds this origin's copy and who waits for it, as the browser's own lock manager says. */
+/**
+ * Who holds the signed-in person's copy in this origin and who waits for it, as the browser's own
+ * lock manager says. Each person has their own, beside the one nobody is signed in on.
+ */
 const copyLocks = (page: Page) =>
   page.evaluate(async () => {
     const all = await navigator.locks.query();
-    const named = (lock: LockInfo) => lock.name === "syncmesh-mesh:/syncmesh";
+    const named = (lock: LockInfo) => lock.name?.startsWith("syncmesh-mesh:/syncmesh@") === true;
     return {
       held: (all.held ?? []).filter(named).length,
       waiting: (all.pending ?? []).filter(named).length,

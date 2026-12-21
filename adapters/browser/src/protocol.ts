@@ -77,7 +77,10 @@ export type CallPath =
   | "query"
   | "flush"
   | "ready"
+  /** With no argument, every source's first pass; with a partition's key, the server's for that one. */
   | "settled"
+  /** Takes one of the device's last writes back, by the event it became; answers why not, or nothing. */
+  | "revert"
   | "running"
   | "principal"
   /** The current {@link DeviceReading}, asked once at connect and again on the first watch. */

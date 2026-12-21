@@ -52,12 +52,16 @@ const declared = (draft: Draft) => {
 const acting = (draft: Draft): ActingFacts => ({ roles: draft.partition?.roles, user: draft.user });
 
 /**
- * The fields a body is handed. `user` is settled when the body reads it: a body that takes no
- * `user` runs for anybody and reads what the rules let them read, and one that takes it in a
- * partition with roles fails with `SignedOut` or `NotAllowed` where there is none to hand it.
+ * The fields a body is handed. Nobody acting, in a partition with roles, is `SignedOut` before the
+ * body runs. Somebody acting with no role there is settled when the body reads `user`: a body
+ * that takes none runs for them and reads what the rules let them read, and one that takes it
+ * fails with `NotAllowed`.
  */
 const fields = (draft: Draft, running: Running) => {
   const user = resolveUser(acting(draft), running.principal);
+  const nobody = running.principal === undefined || running.principal.account === "";
+  // thrown inside the body's own run, which every caller of it turns back into a value
+  if (nobody && user.isErr()) throw user.error;
   return {
     input: running.input,
     db: running.db,
@@ -105,7 +109,7 @@ const lines = (draft: Draft) => ({
   partition: (partition: Partition) => {
     if (isReserved(partition))
       panic(
-        `.partition(${partition.name}): only a declared partition has an id for a call to be about`,
+        `.partition(…) takes a partition the schema declared, which has an id for a call to be about. A procedure that touches a table in \`everyone\`, \`personal\` or \`deviceOnly\` needs no .partition line: a table in \`personal\` is its caller's own, so the call is about whoever makes it`,
       );
     return lines({ ...draft, partition });
   },

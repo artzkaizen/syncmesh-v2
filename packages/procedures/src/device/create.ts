@@ -12,6 +12,7 @@ import type { Carrier, HttpCarrierOptions } from "./carrier.js";
 import type { ClientCore, SeatFacts } from "./client.js";
 import type { Schedule } from "./enrol.js";
 import type { Members } from "./members.js";
+import type { CopyOpening } from "./per-user.js";
 import type { DeviceId } from "./status.js";
 
 import { createClient as openMesh } from "../client.js";
@@ -29,6 +30,7 @@ import {
   deviceRecovery,
   rememberFiles,
 } from "./members.js";
+import { watchCaughtUp } from "./settling.js";
 
 /**
  * What a client is made from (plan/api-redesign.md, 5.5).
@@ -87,6 +89,13 @@ export interface InterimWiring<
   readonly schedule?: Schedule;
   /** Where the active partitions are kept, in place of the tab's own storage. */
   readonly keep?: ActiveKeep;
+  /**
+   * Why no copy can be kept where this runs. With it nothing is opened and nothing is asked: the
+   * client's status says it, and every call answers with it.
+   */
+  readonly refusal?: Error;
+  /** Which person's copy this storage is, on a device that keeps one copy per person. */
+  readonly copy?: CopyOpening;
 }
 
 /** The client `createClient` returns: the procedures, and the members of section 5.5. */
@@ -116,13 +125,22 @@ export interface DeviceClient<
   };
 }
 
+/**
+ * How many of its last writes a device can take back with `client.writes.undo`. The engine keeps
+ * none unless told to; no option of section 5.5 says how many, so a client keeps this many.
+ */
+const UNDO_DEPTH = 32;
+
 /** The mesh's own options, assembled field by field from what an app and its wiring said. */
 const meshOptions = <R extends Router, C extends ColumnsMap, PC extends PresenceMap>(
   options: ClientOptions<R, C, PC>,
-  handed: Omit<InterimWiring<R, C, PC>, "session" | "server" | "carrier" | "schedule" | "keep">,
+  handed: Omit<
+    InterimWiring<R, C, PC>,
+    "session" | "server" | "carrier" | "schedule" | "keep" | "refusal" | "copy"
+  >,
   session: SessionProvider | undefined,
 ) => {
-  const given = { schema: options.schema, ...handed };
+  const given = { schema: options.schema, undoDepth: UNDO_DEPTH, ...handed };
   if (options.storage !== undefined) Object.assign(given, { storage: options.storage });
   if (options.documents !== undefined) Object.assign(given, { documents: options.documents });
   if (options.log !== undefined) Object.assign(given, { log: options.log });
@@ -143,15 +161,19 @@ const createEnrolment = <R extends Router, C extends ColumnsMap, PC extends Pres
   headers: HttpCarrierOptions,
 ) => {
   const { url } = options;
-  // a device that is handed its trust or its session was enrolled by whoever handed them
-  if (url === undefined || interim.session !== undefined || interim.trust !== undefined)
-    return undefined;
+  // a device that is handed its trust or its session was enrolled by whoever handed them, and
+  // one that can keep no copy has nothing to enrol
+  const handed = interim.session !== undefined || interim.trust !== undefined;
+  if (url === undefined || handed || interim.refusal !== undefined) return undefined;
   return enrolling({
     carrier: interim.carrier ?? httpCarrier(url, headers),
     driver: options.storage?.driver,
     kinds: options.schema.kinds,
     clock: options.clock,
     schedule: interim.schedule,
+    owner: interim.copy?.owner,
+    server: interim.copy?.server,
+    signedOut: interim.copy?.signedOut,
   });
 };
 
@@ -159,12 +181,14 @@ const createEnrolment = <R extends Router, C extends ColumnsMap, PC extends Pres
 function openCopy<C extends ColumnsMap, PC extends PresenceMap>(
   given: MeshClientOptions<Record<never, never>, C, PC>,
   enrolment: ReturnType<typeof enrolling> | undefined,
+  refusal?: Error,
 ) {
   let device: { readonly $close: () => Promise<void> } | undefined;
   let mesh: Mesh<"sqlite", PC> | undefined;
   let refused: Error | undefined;
   let closed = false;
   const opening = async (): Promise<Mesh<"sqlite", PC>> => {
+    if (refusal !== undefined) throw refusal;
     // which key signs access is the server's to say, once, before this device's copy opens
     const trust = await enrolment?.believed();
     if (closed) throw new Error("the client was closed before its copy opened");
@@ -197,6 +221,20 @@ function openCopy<C extends ColumnsMap, PC extends PresenceMap>(
   };
 }
 
+/** What carries a device's `.server()` calls to the server it was given; none where it was given none. */
+const reaching = (url: string | undefined, headers: HttpCarrierOptions) =>
+  url === undefined ? undefined : serverLink(url, headers);
+
+/** Where a device's active partitions are kept: what it was handed, the tab's own, or beside its key. */
+const keeping = (
+  keep: ActiveKeep | undefined,
+  url: string | undefined,
+  enrolment: ReturnType<typeof enrolling> | undefined,
+) => ({
+  keep: keep ?? tabKeep(url ?? "") ?? enrolment?.kept,
+  restored: keep === undefined ? enrolment?.restored : undefined,
+});
+
 /**
  * A device's client, with whatever it still has to be handed. `createClient` is this with nothing
  * handed.
@@ -210,11 +248,12 @@ export function openClient<
   options: ClientOptions<R, C, PC> & { readonly active?: M },
   interim: InterimWiring<R, C, PC> = {},
 ): DeviceClient<R, PC, M> {
-  const { session, server, link, windows, carrier: _c, schedule: _s, keep, ...handed } = interim;
+  const { session, server, link, windows, keep, refusal, ...rest } = interim;
+  const { carrier: _carrier, schedule: _schedule, copy: _copy, ...handed } = rest;
   const { url } = options;
   const headers = bearer(options.auth?.token);
   const enrolment = createEnrolment(options, interim, headers);
-  const copy = openCopy<C, PC>(meshOptions(options, handed, session), enrolment);
+  const copy = openCopy<C, PC>(meshOptions(options, handed, session), enrolment, refusal);
   const { opened } = copy;
   const mesh = copy.current;
   const facts = (): SeatFacts | undefined => mesh();
@@ -222,23 +261,27 @@ export function openClient<
     const open = mesh();
     return open === undefined ? undefined : { ...open, self: open.engine.peerId };
   };
+  // which partitions the server has finished sending, read off the connection each one has
+  const caught = opened.then(watchCaughtUp);
+  caught.catch(() => undefined);
   const core = assembleClient<R, PC, M>({
     seat: {
       lazy: { current: self, ready: opened.then(() => undefined), schema: options.schema },
       facts,
       refused: copy.refused,
       waitingOn: () => enrolment?.waitingOn(),
+      stalled: () => enrolment?.waitingOn(),
       close: copy.close,
     },
+    caughtUp: enrolment === undefined ? undefined : async (scope) => (await caught).until(scope),
     // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
     procedures: options.procedures ?? ({} as R),
-    link: link ?? (url === undefined ? undefined : serverLink(url, headers)),
+    link: link ?? reaching(refusal === undefined ? url : undefined, headers),
     windows,
     server: () => server,
     expectsServer: url !== undefined || server !== undefined,
     access: enrolment?.desk,
-    keep: keep ?? tabKeep(url ?? "") ?? enrolment?.kept,
-    restored: keep === undefined ? enrolment?.restored : undefined,
+    ...keeping(keep, url, enrolment),
     explicit: options.active === "explicit",
     signOut: async () => (await opened).auth.signOut(),
   });

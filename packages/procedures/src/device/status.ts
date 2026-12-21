@@ -81,8 +81,10 @@ const serverAnswer = (
         message: `the server wrote over this write: ${row.correction.reason}`,
       },
     };
-  // a signed receipt covers only what its signer's engine judged and stored
-  if (vouches.some((vouch) => vouch.holder === server)) return { server: "accepted" };
+  // a signed receipt covers only what its signer's engine judged and stored; what the server
+  // wrote itself it stored as it wrote it
+  if (row.peer === server || vouches.some((vouch) => vouch.holder === server))
+    return { server: "accepted" };
   const refusal = row.refusals?.find((each) => each.by === server);
   if (refusal === undefined) return { server: "not-reached" };
   const { waiting, tag } = verdict(refusal);

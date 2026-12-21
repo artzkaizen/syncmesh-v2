@@ -91,7 +91,13 @@ const open = (world: World, install: ReturnType<typeof createInstall>, key: Iden
       Promise.resolve({ name: `${SERVER_LINK}${partition}` } as never),
   };
   const mesh = {
-    engine: { peerId: key.peerId, log: createLogger(() => undefined) },
+    engine: {
+      peerId: key.peerId,
+      log: createLogger(() => undefined),
+      // this device has folded nothing: no end of anybody's access is in what it holds
+      state: () => new Map(),
+      onFoldBatch: () => () => undefined,
+    },
     grants,
     auth: { update: (session: Session) => void sessions.push(session) },
     transports: {

@@ -72,7 +72,11 @@ export function serveClient(load: () => Promise<object>): void {
     // SAFETY: the only sender is this worker's own page, whose every post is a `Control`
     const control = event.data as Control;
     // the lock a tab contends for names the copy it wants held
-    if (control.kind === "contend") directory = control.lock.slice(MESH_LOCK.length);
+    if (control.kind === "contend") {
+      directory = control.lock.slice(MESH_LOCK.length);
+      // one worker per copy: the client the app's module makes here is told whose copy it holds
+      seat.ask(directory);
+    }
     inner.onmessage?.(event);
   };
 }

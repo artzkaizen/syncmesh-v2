@@ -99,7 +99,7 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
     caller?: Caller,
   ) => {
     const acting: Acting = (scope) => callerPrincipal(caller, scope);
-    const user = resolveUser(def.acting ?? {}, acting(bound.scope(def, sent)));
+    const user = resolveUser(def.acting ?? {}, acting(bound.scope(def, sent, acting)));
     if (user.isErr()) return user;
     if (user.value === undefined && def.public !== true)
       return Result.err(

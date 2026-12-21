@@ -32,8 +32,8 @@ describe("const { query, mutation } = schema", () => {
     expect(procedures.notices.latest.public).toBeUndefined();
   });
 
-  test("a procedure is about a declared partition, never a reserved one", () => {
-    expect(() => query.partition(everyone)).toThrow("only a declared partition has an id");
+  test("a procedure is about a declared partition, never a reserved one, and is told what to write", () => {
+    expect(() => query.partition(everyone)).toThrow("needs no .partition line");
   });
 
   test("a handler's fields are typed for the app: input with the partition's id, user, device", () => {

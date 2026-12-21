@@ -102,6 +102,20 @@ const organizationWith = async (owner: Person, member?: Person, role = "member")
   };
 };
 
+/** Has `member` join an organization that exists, by an invitation from `owner`. */
+const joins = async (owner: Person, organizationId: string, member: Person) => {
+  const invited = await owner.call("POST", "/api/auth/organization/invite-member", {
+    organizationId,
+    email: member.email,
+    role: "member",
+  });
+  expect(invited.status).toBe(200);
+  const accepted = await member.call("POST", "/api/auth/organization/accept-invitation", {
+    invitationId: idOf.parse(invited.body).id,
+  });
+  expect(accepted.status).toBe(200);
+};
+
 /** Whether the server lets this person's socket onto an organization's connection. */
 const knocks = (who: Person, organizationId: string): Promise<"opened" | "refused"> =>
   new Promise((resolve) => {
@@ -265,5 +279,51 @@ describe.if(root !== "")("the notes server, end to end", () => {
 
     await owners.close();
     await bens.close();
+  }, 60_000);
+
+  test("what a member wrote before they were removed is read by a device that first connects after it", async () => {
+    const ada = await person("Ada");
+    const ben = await person("Ben");
+    const { organizationId } = await organizationWith(ada, ben);
+    const owners = await device(ada);
+    const bens = await device(ben);
+    expect(await until(() => state(bens) === "up-to-date")).toBe(true);
+    const written = (
+      await bens.api.notes.add({ organizationId, id: "left-1", body: "before he left" })
+    ).unwrap();
+    const answer = await written.accepted({ within: { seconds: 15 } });
+    expect(answer.isErr() ? answer.error : "accepted").toBe("accepted");
+
+    const removed = await ada.call("POST", "/api/auth/organization/remove-member", {
+      organizationId,
+      memberIdOrEmail: ben.email,
+    });
+    expect(removed.status).toBe(200);
+    expect(await until(() => state(bens) === "signed-out", 5_000)).toBe(true);
+    // what he writes from here is his device's alone to refuse
+    const late = await bens.api.notes.add({ organizationId, id: "left-2", body: "after" });
+    expect(late.isErr() && late.error._tag).toBe("NotAllowed");
+
+    // Carol joins after that, and her device has never seen this server before
+    const carol = await person("Carol");
+    await joins(ada, organizationId, carol);
+    const carols = await device(carol);
+    carols.active.set({ organizationId });
+    expect(await until(() => state(carols) === "up-to-date")).toBe(true);
+    const read = async () => (await carols.api.notes.list({ organizationId })).unwrap();
+    expect(await until(async () => (await read()).data.length === 1)).toBe(true);
+    expect(await read()).toMatchObject({
+      data: [{ id: "left-1", authorName: "Ben" }],
+      answered: "settled",
+    });
+    expect(state(carols)).toBe("up-to-date");
+    expect(carols.recovery.list()).toEqual([]);
+    // and the server's own copy still has the row
+    const { pg } = server;
+    const kept = await pg`select id from notes where "organizationId" = ${organizationId}`;
+    expect([...kept]).toMatchObject([{ id: "left-1" }]);
+    await owners.close();
+    await bens.close();
+    await carols.close();
   }, 60_000);
 });

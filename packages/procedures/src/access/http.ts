@@ -13,7 +13,7 @@ import type { Challenge, DeviceProof } from "./proof.js";
 import type { OpenedAccess } from "./server.js";
 
 import { authHooks } from "../auth.js";
-import { membershipKey, workingKeys } from "./choice.js";
+import { membershipKey, personalKey, workingKeys } from "./choice.js";
 import { createChallenge, provesDevice } from "./proof.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- the wire boundary of enrolment: a device's question arrives as untyped JSON and each field is narrowed here before anything is signed */
@@ -55,6 +55,12 @@ export interface AccessAnswer {
   readonly access?: string;
   /** The server ended this device's access somewhere its user still belongs. */
   readonly withdrawn: boolean;
+  /**
+   * Where the server ended this device's access, each with the server's signed record of it,
+   * base64: the device folds it, and from then on refuses its own writes there as every other
+   * device does.
+   */
+  readonly ended?: readonly { readonly partition: string; readonly notice?: string }[];
   /** What the device signs to prove itself the next time it asks. */
   readonly challenge: Challenge;
 }
@@ -166,23 +172,28 @@ export function serveAccess(deps: ServedAccessDeps) {
       ...known,
       access: toBase64(signed.value.wire),
       withdrawn: signed.value.withdrawn,
+      ended: signed.value.ended.map(({ partition, notice }) =>
+        notice === undefined ? { partition } : { partition, notice: toBase64(notice) },
+      ),
     } satisfies AccessAnswer);
   };
 
   /** Who is calling a route: the signed-in user, with the role they hold in each partition. */
-  const caller = async (request: Request): Promise<Caller | undefined> => {
+  const caller = async (request: Request, input?: unknown): Promise<Caller | undefined> => {
     const user = await signedIn(request);
     if (user === undefined) return undefined;
     const claims = opened.vouch(user);
     if (claims.isErr()) return undefined;
     const active = (await auth.active?.(user, request)) ?? {};
-    // with `devAuth()` a caller holds the top role wherever the request says it is working
+    // with `devAuth()` a caller holds the top role wherever the call says it is about: the id
+    // in its input, where a route's path has already been put over its query and its body
     const asked =
       hooks.everyPartition === true
-        ? [...workingKeys(active, schema.kinds), ...namedIn(request, schema.kinds)]
+        ? [...workingKeys(active, schema.kinds), ...workingKeys(readWorking(input), schema.kinds)]
         : [];
     const memberships = await opened.belongs(user, asked);
-    const keys = memberships.map(membershipKey);
+    const own = personalKey(schema, user.id);
+    const keys = [...memberships.map(membershipKey), ...(own === undefined ? [] : [own])];
     // the server's own node writes for a caller, so its access has to name the partition too
     await opened.serve(keys);
     const roles = Object.fromEntries(
@@ -197,8 +208,10 @@ export function serveAccess(deps: ServedAccessDeps) {
   const admitsJoin = async (request: Request, room: string): Promise<boolean> => {
     const user = await signedIn(request);
     if (user === undefined) return false;
-    const memberships = await opened.belongs(user, [room]);
-    if (!memberships.some((held) => membershipKey(held) === room)) return false;
+    // what is one person's own is open to that person and to nobody else
+    const own = room === personalKey(schema, user.id);
+    const memberships = own ? [] : await opened.belongs(user, [room]);
+    if (!own && !memberships.some((held) => membershipKey(held) === room)) return false;
     await opened.serve([room]);
     await deps.join(room);
     return true;
@@ -206,9 +219,5 @@ export function serveAccess(deps: ServedAccessDeps) {
 
   return { answer, caller, admitsJoin };
 }
-
-/** The partitions a request's query string names by their id field: `?organizationId=acme`. */
-const namedIn = (request: Request, kinds: readonly string[]): string[] =>
-  workingKeys(Object.fromEntries(new URL(request.url).searchParams), kinds);
 
 /* oxlint-enable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion */

@@ -2,8 +2,7 @@ import type { Mesh } from "@syncmesh/client";
 import type { PeerId } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
-import { MAX_TIMER_MS, Temporal, backoff, durationMs } from "@syncmesh/temporal";
-import { createBackoff } from "@syncmesh/transport";
+import { MAX_TIMER_MS, Temporal, backoff } from "@syncmesh/temporal";
 
 import type { ActivePartitions } from "../acting.js";
 import type { DeviceMemory } from "../install-memory.js";
@@ -14,7 +13,8 @@ import type { DeviceId } from "./status.js";
 import { workingKeys } from "../access/choice.js";
 import { readAnswer } from "./access-answer.js";
 import { rememberAccess } from "./access-kept.js";
-import { SERVER_LINK } from "./carrier.js";
+import { createLiveAccess } from "./access-live.js";
+import { RETRY, SPACING, createReading, watchRefusals } from "./access-watch.js";
 import { createProver } from "./proving.js";
 import { createServerLinks } from "./server-links.js";
 
@@ -72,6 +72,18 @@ export interface KeeperDeps {
   /** Runs something later; answers what cancels it. */
   readonly schedule: (run: () => void, after: Temporal.Duration) => () => void;
   readonly memory: DeviceMemory;
+  /**
+   * Whose copy this is, on a device that keeps one copy per person: that person's id, or `null`
+   * for the copy nobody is signed in on. Access for anybody else is not taken here; the reading
+   * says who is signed in, and the device opens that person's own copy. Absent, on a device with
+   * one copy: it follows whoever is signed in.
+   */
+  readonly owner?: string | null | undefined;
+  /**
+   * Nobody is signed in on this copy as it opens, whatever it kept: it was opened because
+   * somebody signed out. It says so at once, and then asks the server who is here.
+   */
+  readonly signedOut?: boolean | undefined;
 }
 
 /** A device's access as the thing that keeps it: the desk, and what its host waits on and stops. */
@@ -83,35 +95,18 @@ export interface AccessKeeper extends AccessDesk {
 
 /** Nobody: what a device acts as once it is signed out. An empty account is no account. */
 const NOBODY = { account: "", claims: {} };
-const RETRY = {
-  first: Temporal.Duration.from({ seconds: 1 }),
-  most: Temporal.Duration.from({ minutes: 5 }),
-};
-/** The least time between two questions a dropped connection causes. */
-const SPACING = Temporal.Duration.from({ seconds: 1 });
-
-const sameReading = (a: AccessReading, b: AccessReading): boolean =>
-  a.state === b.state &&
-  a.user === b.user &&
-  a.partitions === b.partitions &&
-  JSON.stringify(a.active) === JSON.stringify(b.active);
-
 /** A wait as a timer can hold it: no longer than the longest one a host's timer takes. */
 const timerWait = (after: Temporal.Duration): Temporal.Duration =>
   Temporal.Duration.from({ milliseconds: Math.min(MAX_TIMER_MS, after.total("milliseconds")) });
 
-/** Whoever an access names, as who a device acts as under it. */
-const grantPrincipal = (grant: Grant) => {
-  const principal = { account: grant.account, claims: grant.claims };
-  return grant.role === undefined ? principal : { ...principal, role: grant.role };
-};
-
 /**
  * When to ask again with nobody asking: once half the access's lifetime has passed. A device
- * whose access names nothing has no connection to hear over, so it asks every few minutes.
+ * whose access gives it nothing has no connection to hear over, so it asks every few minutes.
+ *
+ * @param live How many partitions the access still gives the device.
  */
-const renewalDue = (grant: Grant, now: Temporal.Instant): Temporal.Duration => {
-  if (grant.partitions.length === 0) return RETRY.most;
+const renewalDue = (grant: Grant, live: number, now: Temporal.Instant): Temporal.Duration => {
+  if (live === 0) return RETRY.most;
   const half = grant.issuedAt.until(grant.expiresAt).total("milliseconds") / 2;
   const due = grant.issuedAt.add({ milliseconds: Math.floor(half) });
   // never at once: a device whose clock runs far ahead would otherwise ask without pause
@@ -131,8 +126,8 @@ const renewalDue = (grant: Grant, now: Temporal.Instant): Temporal.Duration => {
 export function keepAccess(deps: KeeperDeps): AccessKeeper {
   const { mesh, carrier, clock, schedule, memory } = deps;
   const self = mesh.engine.peerId;
-  const listeners = new Set<() => void>();
-  let reading: AccessReading = { state: "unasked", server: deps.server };
+  const heard = createReading({ state: "unasked", server: deps.server });
+  const { say } = heard;
   let working: ActivePartitions = {};
   /** Acting as nobody, and asking nothing by itself, until `refresh`. */
   let ended = false;
@@ -142,19 +137,7 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
   let cancel = (): void => undefined;
   const links = createServerLinks(mesh, carrier);
   const prove = createProver(carrier, deps.key);
-  // a connection the server keeps refusing is asked about a second later, then two, up to minutes
-  const pacing = createBackoff({
-    now: () => clock().epochMilliseconds,
-    firstMs: durationMs(SPACING),
-    maxMs: durationMs(RETRY.most),
-  });
-
-  const say = (next: AccessReading): void => {
-    if (sameReading(reading, next)) return;
-    reading = next;
-    for (const listener of listeners) listener();
-  };
-
+  const live = createLiveAccess(mesh, deps.server);
   const later = (after: Temporal.Duration): void => {
     cancel();
     // after whatever question is out, never joined to it: that one planned this very timer, and
@@ -165,23 +148,28 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
   /** Acts as whoever this access names, connects where it reaches, and plans its renewal. */
   const adopt = (grant: Grant): void => {
     // the session does not end with the access: a device goes on writing after it lapses
-    mesh.auth.update({ principal: grantPrincipal(grant), expiresAt: null });
-    void links.reach(grant.partitions);
-    later(renewalDue(grant, clock()));
+    mesh.auth.update({ principal: live.principal(grant), expiresAt: null });
+    const partitions = live.partitions(grant);
+    void links.reach(partitions);
+    later(renewalDue(grant, partitions.length, clock()));
   };
 
   /**
    * Acts as nobody, and keeps it so: reopened with no server in reach, this device must not act
    * as whoever was here, nor follow access that arrives for them.
    */
-  const leave = async (): Promise<void> => {
+  const leave = async (elsewhere?: string): Promise<void> => {
     cancel();
     ended = true;
     const forgotten = kept.end();
     mesh.auth.update({ principal: NOBODY, expiresAt: null });
     await forgotten;
     await links.reach([]);
-    say({ state: "signed-out", server: deps.server });
+    say(
+      elsewhere === undefined
+        ? { state: "signed-out", server: deps.server }
+        : { state: "signed-out", server: deps.server, user: elsewhere },
+    );
   };
 
   /** The server was not reached, or what it said could not be used: said, and tried again later. */
@@ -190,7 +178,7 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
       cause,
     });
     failures += 1;
-    if (reading.state === "unasked") say({ ...reading, state: "unreached" });
+    if (heard.get().state === "unasked") say({ ...heard.get(), state: "unreached" });
     later(backoff(RETRY, failures));
   };
 
@@ -206,8 +194,11 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
     failures = 0;
     const said = { server: deps.server, user: answer.user, active: answer.active };
     if (answer.server !== deps.server) return say({ ...said, state: "keys-changed" });
+    // somebody else is signed in than this copy belongs to: nothing of theirs is taken here
+    if (deps.owner !== undefined && answer.user !== deps.owner) return leave(answer.user);
     // kept before the access is: a reopen never finds access with nobody recorded as asking for it
     await kept.follow(answer.user);
+    await live.take(answer.ended);
     const registered = mesh.grants.register(answer.access);
     if (registered.isErr())
       return unreached("the access it was sent does not verify", registered.error);
@@ -215,11 +206,11 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
     if (grant.device !== self || grant.account !== answer.user)
       return unreached("the access it was sent is not this device's, for whoever is signed in");
     adopt(grant);
-    const nothing = grant.partitions.length === 0;
+    const given = live.partitions(grant).length;
     say({
       ...said,
-      state: answer.withdrawn && nothing ? "withdrawn" : "signed-in",
-      partitions: grant.partitions.length,
+      state: answer.withdrawn && given === 0 ? "withdrawn" : "signed-in",
+      partitions: given,
     });
   };
   /** One question at a time: whoever asks while one is out waits for that answer. */
@@ -230,30 +221,28 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
 
   // access that arrives over a connection is followed the same as access asked for, when it is
   // for the account this device asked as: nobody else's was asked for from here
-  const offGrants = mesh.grants.onRegistered((grant) => {
+  const follow = (grant: Grant): void => {
     if (grant.device !== self || grant.account !== kept.user() || ended || stopped) return;
-    const held = reading.partitions ?? 0;
+    const held = heard.get().partitions ?? 0;
     adopt(grant);
-    if (reading.state === "unasked" || reading.state === "unreached") return;
-    const withdrawn = grant.partitions.length === 0 && held > 0;
-    say({
-      ...reading,
-      state: withdrawn ? "withdrawn" : reading.state,
-      partitions: grant.partitions.length,
-    });
+    if (heard.get().state === "unasked" || heard.get().state === "unreached") return;
+    const given = live.partitions(grant).length;
+    const withdrawn = given === 0 && held > 0;
+    say({ ...heard.get(), state: withdrawn ? "withdrawn" : heard.get().state, partitions: given });
+  };
+  const offGrants = mesh.grants.onRegistered(follow);
+  // the end of this device's access somewhere is followed the same, the moment it is folded
+  const offEnded = live.onEnded(() => {
+    const own = mesh.grants.latest(self);
+    if (own !== undefined) follow(own);
   });
-  // a connection the server closed or refused may mean this device's access changed: ask. One
-  // that goes on being refused is asked about less and less often, until it proves itself
-  const offLinks = mesh.transports.onLinkEvent((event) => {
-    if (!event.transport.startsWith(SERVER_LINK) || ended) return;
-    if (event.kind === "proven") return pacing.succeeded(event.transport);
-    if (event.kind === "dropped" || !pacing.ready(event.transport)) return;
-    pacing.failed(event.transport);
-    void ask();
+  const offLinks = watchRefusals(mesh, clock, () => {
+    if (!ended) void ask();
   });
 
   const covers = (active: ActivePartitions): boolean => {
-    const held = mesh.grants.latest(self)?.partitions ?? [];
+    const own = mesh.grants.latest(self);
+    const held = own === undefined ? [] : live.partitions(own);
     return workingKeys(active, deps.kinds).every((key) => held.some((each) => each === key));
   };
 
@@ -261,8 +250,13 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
     const last = await kept.restore();
     // where somebody chose to work since this run began stands over what the last run kept
     if (last.working !== undefined && Object.keys(working).length === 0) working = last.working;
+    // somebody has just signed out here: nobody acts, and nothing is asked until `refresh`
+    if (deps.signedOut === true) return leave();
     if (last.ended) {
-      await leave();
+      // one person's own copy is opened because that person is here again: it acts as nobody
+      // until the server has said so, without saying it was signed out
+      if (deps.owner === undefined || deps.owner === null) await leave();
+      else mesh.auth.update({ principal: NOBODY, expiresAt: null });
       // signed out is where this run starts, not where it must stay: whoever signed in since,
       // on a page that went elsewhere to do it, is found by asking
       ended = false;
@@ -276,11 +270,8 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
 
   return {
     restored,
-    get: () => reading,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
+    get: heard.get,
+    subscribe: heard.subscribe,
     refresh: async () => {
       await started;
       // asked again as whoever is signed in now; what is kept says signed out until the server
@@ -304,6 +295,7 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
       links.stop();
       cancel();
       offGrants();
+      offEnded();
       offLinks();
     },
   };

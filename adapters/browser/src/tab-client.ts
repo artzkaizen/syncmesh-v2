@@ -1,7 +1,13 @@
 import type { FoldBatch } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 import type { Router } from "@syncmesh/procedures";
-import type { ActiveMode, Client, ClientOptions } from "@syncmesh/procedures/device";
+import type {
+  AccessDesk,
+  ActiveMode,
+  Client,
+  ClientOptions,
+  OpenCopy,
+} from "@syncmesh/procedures/device";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { ColumnsMap, PresenceMap, Table } from "@syncmesh/schema";
 
@@ -10,6 +16,7 @@ import {
   assembleClient,
   bearer,
   createPresence,
+  perUserClient,
   rememberFiles,
   tabKeep,
 } from "@syncmesh/procedures/device";
@@ -70,6 +77,8 @@ const explained = (failure: Error): Error =>
 
 /** One standing in an origin's election per copy and page, however many clients reach for it. */
 const standings = new Map<string, Promise<ResultType<MeshTab, Error>>>();
+/** Who is told when this page's worker for a copy becomes its holder: the wire that reaches it now. */
+const promotions = new Map<string, () => void>();
 
 /**
  * This page's place among the tabs of one copy: its worker started and contending, and its
@@ -81,6 +90,8 @@ function standing(
   start: (() => CarrierPort) | undefined,
   promoted: () => void,
 ): Promise<ResultType<MeshTab, Error>> {
+  // a copy closed and opened again is reached by a new wire, which is the one to tell from here on
+  promotions.set(directory, promoted);
   const held = standings.get(directory);
   if (held !== undefined) return held;
   if (start === undefined) return Promise.resolve(Result.err(new Error(NO_WORKER)));
@@ -98,7 +109,11 @@ function standing(
       );
       return worker;
     };
-    const options = { worker: watched, scope: directory, onPromoted: promoted };
+    const options = {
+      worker: watched,
+      scope: directory,
+      onPromoted: () => promotions.get(directory)?.(),
+    };
     // absent where the browser has no SharedWorker, which `joinMesh` then names as the reason
     if (rendezvousAvailable())
       Object.assign(options, { rendezvous: () => scopedRendezvous(directory) });
@@ -128,28 +143,77 @@ export function createTabClient<
   PC extends PresenceMap = Record<string, never>,
   M extends ActiveMode = "ambient",
 >(options: TabClientOptions<R, C, PC, M>): Client<R, PC, M> {
-  const where = clientScope(options.name);
   const start = options.worker ?? providedWorker();
-  const wire = openLastingWire({
-    open: async (): Promise<ResultType<MeshLink, Error>> =>
-      (await standing(where.directory, start, () => wire.retry())).andThen((tab) => tab.open()),
-    // another tab holds the copy and this one cannot reach it: it can once that tab is gone
-    mayLift: (failure) => failure instanceof NoRendezvous,
-    afterChange: everyTable(options.schema),
+  const last = lastUser(clientScope(options.name).directory);
+  // one copy per person (H24): each is held, elected and reached apart, as two names are
+  return perUserClient<R, PC, M, Client<R, PC, M>>({
+    // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
+    procedures: options.procedures ?? ({} as R),
+    last,
+    open: (user, known) => {
+      const where = clientScope(options.name, user);
+      const wire = openLastingWire({
+        open: async (): Promise<ResultType<MeshLink, Error>> =>
+          (await standing(where.directory, start, () => wire.retry())).andThen((tab) => tab.open()),
+        // another tab holds the copy and this one cannot reach it: it can once that tab is gone
+        mayLift: (failure) => failure instanceof NoRendezvous,
+        afterChange: everyTable(options.schema),
+      });
+      const { client, access } = tabCopyOver(options, wire);
+      // the copy nobody is signed in on is held by a worker that may have last heard somebody
+      // was: it is told nobody is, before anything it says about who is signed in is read
+      const ready = known.signedOut ? access?.signOut().catch(() => undefined) : undefined;
+      return { client, access, ready };
+    },
   });
-  return tabClientOver(options, wire);
 }
+
+/** Who last acted in this browser, per copy: whose copy a reload opens before any server answers. */
+const lastUser = (directory: string) => {
+  const key = `syncmesh:user:${directory}`;
+  // SAFETY: `localStorage` where the runtime has one; a browser may also refuse it outright
+  const storage = Result.try({
+    try: () => (globalThis as { readonly localStorage?: Storage }).localStorage,
+    catch: () => undefined,
+  }).unwrapOr(undefined);
+  let held = Result.try({
+    try: () => storage?.getItem(key) ?? undefined,
+    catch: () => undefined,
+  }).unwrapOr(undefined);
+  return {
+    read: () => held,
+    write: (user: string | undefined): void => {
+      held = user;
+      // a storage that refuses (a private window, a full quota) leaves it in memory
+      return Result.try({
+        try: () => (user === undefined ? storage?.removeItem(key) : storage?.setItem(key, user)),
+        catch: () => undefined,
+      }).unwrapOr(undefined);
+    },
+  };
+};
 
 /**
  * {@link createTabClient} over a wire that is already looking for its host: everything a tab's
  * client is, apart from how this page finds the tab that holds the copy.
  */
-export function tabClientOver<
+export const tabClientOver = <
   R extends Router = Record<never, never>,
   C extends ColumnsMap = ColumnsMap,
   PC extends PresenceMap = Record<string, never>,
   M extends ActiveMode = "ambient",
->(options: TabClientOptions<R, C, PC, M>, wire: LastingWire): Client<R, PC, M> {
+>(
+  options: TabClientOptions<R, C, PC, M>,
+  wire: LastingWire,
+): Client<R, PC, M> => tabCopyOver(options, wire).client;
+
+/** One copy's client in a tab, with what its device's keeper of access says. */
+function tabCopyOver<
+  R extends Router,
+  C extends ColumnsMap,
+  PC extends PresenceMap,
+  M extends ActiveMode,
+>(options: TabClientOptions<R, C, PC, M>, wire: LastingWire): OpenCopy<Client<R, PC, M>> {
   const { schema, url } = options;
   const mesh = followerMeshOver({
     wire,
@@ -168,6 +232,7 @@ export function tabClientOver<
   });
   // a tab that awaits nothing still must not turn an origin with no copy into an unhandled rejection
   ready.catch(() => undefined);
+  const access: AccessDesk | undefined = url === undefined ? undefined : mesh.access();
   const core = assembleClient<R, Record<string, never>, M>({
     seat: {
       lazy: {
@@ -194,13 +259,15 @@ export function tabClientOver<
     server: () => undefined,
     expectsServer: url !== undefined,
     // a host that keeps no access never answers, and the client reads as it did before
-    access: url === undefined ? undefined : mesh.access(),
+    access,
     keep: tabKeep(url ?? ""),
     explicit: options.active === "explicit",
+    // which partitions the server has finished sending is the device's to say
+    caughtUp: url === undefined ? undefined : (scope) => mesh.caughtUp(scope),
   });
   const files = remoteFiles(wire);
   const forget = rememberFiles(files);
-  return {
+  const client = {
     ...core,
     close: () => {
       forget();
@@ -222,4 +289,5 @@ export function tabClientOver<
     }),
     recovery: remoteRecovery(wire, wire.onLinked),
   };
+  return { client, access };
 }

@@ -5,6 +5,7 @@ import type { TxReceipt } from "@syncmesh/storage";
 
 import { readOnly, scopeReads } from "@syncmesh/drizzle";
 import { Result } from "@syncmesh/result";
+import { personal as personalPartition } from "@syncmesh/schema";
 
 import type { ActivePartitions } from "./acting.js";
 import type { ApiMesh } from "./api.js";
@@ -15,6 +16,9 @@ import { parseCall } from "./acting.js";
 import { createLazyApiMesh, notOpen } from "./deferred.js";
 import { NothingWritten, asError } from "./errors.js";
 import { procedureScope, scopeKinds } from "./scope.js";
+
+/** `user`: the kind a table in `personal` is stored under. */
+const personalKind = personalPartition.name;
 
 /* oxlint-disable anti-slop/no-unknown-parameters -- every `input` below is the call's own argument on its way to `validate`, which is the parser: the surface above (`Api<R>`) is typed per procedure, and the server's `call` takes what a host parsed out of a request */
 
@@ -33,11 +37,27 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
   /** The mesh, which a call inside a write or after `$ready` always has; a call before it does not. */
   const mesh = (): ApiMesh<PC> => lazy.current() ?? notOpen();
   const kinds = scopeKinds(lazy.schema);
+  /** Whether the schema has a table that is its caller's own (`personal`). */
+  const personal = kinds.includes(personalKind);
+  /**
+   * The partition one call is about. A procedure in no declared partition is about its caller's
+   * own, where the schema has a table in `personal` and somebody is calling: that is the one
+   * partition such a call can write, beside what never leaves the device.
+   */
+  const scope = (def: ProcedureDef, input: unknown, acting?: Acting): string | undefined => {
+    const named = procedureScope(kinds, def, input);
+    if (named !== undefined || def.partition !== undefined || def.legacy === true || !personal)
+      return named;
+    const caller = acting === undefined ? lazy.current()?.auth.principal() : acting(undefined);
+    return caller === undefined || caller.account === ""
+      ? undefined
+      : `${personalKind}:${caller.account}`;
+  };
   /** The replica this call is about — opened per call, because the scope arrives per call. */
   const handle = (def: ProcedureDef, input: unknown, acting?: Acting): Handle => {
-    const scope = procedureScope(kinds, def, input);
+    const about = scope(def, input, acting);
     return mesh()
-      .on(scope, acting === undefined ? {} : { as: acting(scope) })
+      .on(about, acting === undefined ? {} : { as: acting(about) })
       .unwrap();
   };
 
@@ -58,8 +78,7 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
     input,
     db: scopeReads(writing?.db ?? open.db, open.read),
     // the caller a host named for this call, and otherwise the device's own session
-    principal:
-      acting === undefined ? mesh().auth.principal() : acting(procedureScope(kinds, def, input)),
+    principal: acting === undefined ? mesh().auth.principal() : acting(scope(def, input, acting)),
     self: mesh().self,
   });
 
@@ -119,9 +138,6 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
     // the receipt whole beside the data: what the event carries is what a write hands back
     return Result.ok({ ...receipt, sent, data: ran.value });
   };
-
-  /** The partition key one call of a procedure is about. */
-  const scope = (def: ProcedureDef, input: unknown) => procedureScope(kinds, def, input);
 
   return { lazy, mesh, scope, handle, context, reading, write };
 }

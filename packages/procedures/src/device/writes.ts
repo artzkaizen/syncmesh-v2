@@ -1,17 +1,27 @@
 import type { Result as ResultType } from "@syncmesh/result";
 import type { OperationRow } from "@syncmesh/storage";
 
+import { eventId } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { Ledger, SeatFacts } from "./client.js";
+import type { WriteError } from "./errors.js";
 import type { DeviceId, WriteStatus } from "./status.js";
 
-import { StoreFailed } from "../errors.js";
+import { NothingWritten, StoreFailed, asError } from "../errors.js";
+import { bodyFailed, named } from "./errors.js";
 import { writeStatus } from "./status.js";
 import { watchStatus } from "./write.js";
 
-/** A write as this device's ledger remembers it: which, when, and what has happened to it since. */
+/**
+ * A write as this device's ledger remembers it: which, when, and what has happened to it since.
+ *
+ * The ledger keeps no more of a write than this. The rows it wrote are in the device's log, and
+ * its input is kept nowhere, so an entry cannot be submitted again from here; nothing records
+ * that an entry was dismissed either. Those belong with the server's own record of what it
+ * refused (plan/api-redesign.md section 13, step 5).
+ */
 export interface RecordedWrite {
   readonly id: string;
   /** The procedure that made it, as `"notes.add"`. */
@@ -28,6 +38,14 @@ export interface Writes {
   /** Every write the server has turned away, oldest first. */
   readonly refused: () => Promise<ResultType<readonly RecordedWrite[], StoreFailed>>;
   readonly get: (id: string) => Promise<ResultType<RecordedWrite | undefined, StoreFailed>>;
+  /**
+   * Takes one of this device's last writes back: a new write that puts each row it changed as it
+   * was before, made here and synced like any other. `NothingWritten` when the ledger holds no
+   * such write, or it is too far back to take back.
+   *
+   * @param write The value a call returned, or an entry of this ledger.
+   */
+  readonly undo: (write: { readonly id: string }) => Promise<ResultType<void, WriteError>>;
   /** Calls `listener` for each write the server refused or wrote over. Returns the way to stop. */
   readonly onCorrected: (listener: (write: RecordedWrite) => void) => () => void;
 }
@@ -36,8 +54,10 @@ export interface Writes {
 export interface WritesDeps {
   readonly ledger: () => Ledger | undefined;
   readonly server: () => DeviceId | undefined;
-  /** This device's copy is open. */
-  readonly ready: Promise<void>;
+  /** Resolves once this device's copy can be read; at once with why, where it will not open. */
+  readonly usable: () => Promise<ResultType<void, StoreFailed>>;
+  /** What the open copy has, where it is open. */
+  readonly facts: () => SeatFacts | undefined;
   /** A subscription to the open copy, attached now or once it is open. */
   readonly whenOpen: (
     attach: (facts: SeatFacts, listener: () => void) => () => void,
@@ -63,15 +83,25 @@ export function createWrites(deps: WritesDeps): Writes {
       cause,
     });
   /** The writes nobody else holds, each with what the server's own node has said of it. */
-  const unsettled = async () => {
-    await deps.ready;
+  const unsettled = async (): Promise<ResultType<readonly OperationRow[], StoreFailed>> => {
+    const open = await deps.usable();
+    if (open.isErr()) return Result.err(open.error);
     const rows = (await ledger()?.unsettled()) ?? Result.ok([]);
     return rows.mapError(failed);
   };
+  /** One row of the ledger by its id, once the copy can be read. */
+  const row = async (id: string): Promise<ResultType<OperationRow | undefined, StoreFailed>> => {
+    const open = await deps.usable();
+    if (open.isErr()) return Result.err(open.error);
+    const found = (await ledger()?.get(id)) ?? Result.ok(undefined);
+    return found.mapError(failed);
+  };
+  const UNDO = "writes.undo";
   const answered = (row: OperationRow) => writeStatus({ row, vouches: [] }, deps.server()).server;
   return {
     unsent: async () => {
-      await deps.ready;
+      const open = await deps.usable();
+      if (open.isErr()) return Result.err(open.error);
       const rows = (await ledger()?.soleCustody()) ?? Result.ok([]);
       return rows.mapError(failed).map((unsigned) => unsigned.map(recorded));
     },
@@ -79,12 +109,30 @@ export function createWrites(deps: WritesDeps): Writes {
       (await unsettled()).map((rows) =>
         rows.filter((row) => answered(row) === "refused").map(recorded),
       ),
-    get: async (id) => {
-      await deps.ready;
-      const row = (await ledger()?.get(id)) ?? Result.ok(undefined);
-      return row
-        .mapError(failed)
-        .map((found) => (found === undefined ? undefined : recorded(found)));
+    get: async (id) =>
+      (await row(id)).map((found) => (found === undefined ? undefined : recorded(found))),
+    undo: async (write) => {
+      const found = await row(write.id);
+      if (found.isErr()) return Result.err(found.error);
+      const revert = deps.facts()?.revert;
+      if (found.value === undefined || revert === undefined)
+        return Result.err(
+          new NothingWritten({
+            path: UNDO,
+            message: `this device's ledger holds no write ${write.id} to take back`,
+          }),
+        );
+      const { peer, seq } = found.value;
+      const taken = await Result.tryPromise({
+        try: () => revert(eventId(peer, seq)),
+        catch: asError,
+      });
+      const reverted = taken.andThen((inner) => inner.mapError(asError));
+      if (reverted.isOk()) return Result.ok(undefined);
+      // too far back, or made by another device: there is nothing here to take back
+      if ("_tag" in reverted.error && reverted.error._tag === "CannotRevert")
+        return Result.err(new NothingWritten({ path: UNDO, message: reverted.error.message }));
+      return named({}, reverted.error, bodyFailed(UNDO));
     },
     onCorrected: (listener) => {
       const told = new Set<string>();

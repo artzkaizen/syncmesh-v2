@@ -161,6 +161,8 @@ export type Server<R extends Router, PC extends PresenceMap = Record<string, nev
   readonly access: ServerAccess;
   /** Adapter surface. What {@link Server.handler} answers beside {@link Server.routes}. */
   readonly "~mount": Mounted;
+  /** Adapter surface. Has the server's own node hold one partition before its own code works in it. */
+  readonly "~serve": (partition: string) => Promise<void>;
   /** The OpenAPI 3.1 document for the `.http` routes, as data. */
   readonly openapi: ServerOpenApi;
   /**
@@ -252,7 +254,7 @@ export async function createServer<
   const log = createLogger(options.log);
 
   // SAFETY: the hooks read nothing of a user, whatever fields the schema gives one
-  announceAuth(auth as Auth | undefined, log);
+  announceAuth(auth as Auth | undefined, log, options.schema.user);
   const { custody: _custody, ...meshOptions } = given;
   // a server given `auth` signs with one key it finds itself; any other is built as it was
   const clientOptions = await keyed(meshOptions, { secret, log, signs: auth !== undefined });
@@ -369,6 +371,7 @@ export async function createServer<
       documents: [...documents.served.keys()],
       door,
     }),
+    "~serve": signing.serve,
     openapi,
     close,
     stop: close,
