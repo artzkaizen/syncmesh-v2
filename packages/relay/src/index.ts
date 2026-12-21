@@ -24,6 +24,7 @@ export {
   relayedFrame,
   roomAnswerFrame,
   roomRefusalFrame,
+  heardFrame,
   rowsFrame,
   seatedFrame,
 } from "./frames.js";

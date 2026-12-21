@@ -43,13 +43,20 @@ export {
   withDocColumns,
 } from "./lineage.js";
 export type { MergeSpec, Strategy, StrategyName } from "./strategy.js";
-export { compareValue, counterDelta, counterValue, strategies } from "./strategy.js";
+export {
+  compareValue,
+  counterDelta,
+  counterValue,
+  strategies,
+  withoutIncrement,
+} from "./strategy.js";
 export type { KeyedRecord, State, TableState } from "./state.js";
 export { emptyState, getRecord, keyedRecords, readRow } from "./state.js";
-export { applyChange, mergeRecord } from "./apply.js";
+export { applyChange, deletable, mergeRecord } from "./apply.js";
+export type { Unwritten } from "./unwrite.js";
 export { recordWithout } from "./unwrite.js";
 export type { Packing } from "./persistent-map.js";
-export { createPackedMap, isPackedMap, withoutEntries } from "./persistent-map.js";
+export { createPackedMap, isPackedMap, withEntry, withoutEntries } from "./persistent-map.js";
 export type {
   Blank,
   EventId,

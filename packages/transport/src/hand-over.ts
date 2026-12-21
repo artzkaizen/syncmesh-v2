@@ -1,4 +1,4 @@
-import type { Engine } from "@syncmesh/engine";
+import type { Cursors, Engine, StoredEvent } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 
 import { relayEnvelope } from "@syncmesh/wire";
@@ -32,4 +32,32 @@ export function createHandOver(
       send(KIND.event, "event", eventFrame(wire));
     }
   };
+}
+
+/** Per engine and peer, the blanks this process has already offered that peer. */
+const offered = new WeakMap<object, Map<PeerId, Set<string>>>();
+
+/**
+ * The blanks this device holds that stand at or below a peer's own positions and that it has
+ * not offered that peer yet (plan/api-redesign.md, 15.0 part 3: whoever holds a blank hands it
+ * over in place of the event, and a device that does hold the event removes it). The peer's
+ * positions are past them, so no exchange of positions would offer them: it may hold the write
+ * one of them rules out. Each is offered a peer once while this process runs, whatever the
+ * link, so two devices that meet often do not hand each other every blank each time.
+ */
+export async function blanksBelow(
+  engine: Pick<Engine, "blanksHeld">,
+  peer: PeerId,
+  theirs: Cursors,
+): Promise<readonly StoredEvent[]> {
+  const peers = offered.get(engine) ?? new Map<PeerId, Set<string>>();
+  offered.set(engine, peers);
+  const handed = peers.get(peer) ?? new Set<string>();
+  peers.set(peer, handed);
+  const held = (await engine.blanksHeld()).unwrapOr([]);
+  const due = held.filter(
+    ({ event }) => event.seqNum <= (theirs.get(event.peerId) ?? 0) && !handed.has(event.id),
+  );
+  for (const { event } of due) handed.add(event.id);
+  return due;
 }

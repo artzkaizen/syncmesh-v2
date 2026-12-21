@@ -61,7 +61,7 @@ export type { RowReadApi } from "./row-reads.js";
 export type { HoldOptions, OnDemandRows, RowSource } from "./on-demand.js";
 export { RowNotHeld, TableNotHeld, readKeys, rowNotHeld } from "./on-demand.js";
 export { roomRun } from "./author-runs.js";
-export type { Appended, LogAnswer, RoomEventLog, SharedLog } from "./room-log.js";
+export type { Appended, Brought, LogAnswer, RoomEventLog, SharedLog } from "./room-log.js";
 export { NotTaken } from "./room-log.js";
 export type { TurnOptions, Turns, TurnsOptions } from "./turns.js";
 export { createTurns } from "./turns.js";
@@ -89,7 +89,7 @@ export {
   wireReason,
   withRetry,
 } from "./quarantine.js";
-export { missingRows, ruleOn, type Ruling } from "./rulings.js";
+export { missingRows, readsRow, ruleOn, type Ruling } from "./rulings.js";
 export type { FleetApi, FleetWindow, SchemaReading } from "./fleet.js";
 export type { CoverageTracker } from "./coverage.js";
 export { belowFloor, higherFloor, trackCoverage } from "./coverage.js";

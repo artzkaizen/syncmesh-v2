@@ -9,7 +9,7 @@ import { Result, omitUndefined } from "@syncmesh/result";
 import { asPeer, decodeCursorPairs, decodeFrame, malformedFrame } from "@syncmesh/transport";
 import { decodeCbor, encodeCbor, isSafeNonNegative, isString } from "@syncmesh/wire";
 
-import { CHALLENGE_BYTES, KIND, NO_CURSORS, type RelayFrame } from "./frames.js";
+import { CHALLENGE_BYTES, KIND, NO_CURSORS, type RelayFrame, rowsRole } from "./frames.js";
 
 const asWires = (value: CborValue | undefined): Result<readonly Uint8Array[], MalformedFrame> => {
   if (!Array.isArray(value)) return malformedFrame("wires are not an array");
@@ -172,15 +172,35 @@ const decodeAnswer: ControlDecoder = (a) =>
     ? Result.ok({ kind: "answer", wire: a } as const)
     : malformedFrame("answer is not [wire]");
 
-const decodeRows: ControlDecoder = (a, b, c, d) =>
-  a instanceof Uint8Array &&
-  isSafeNonNegative(b) &&
-  (c === undefined || c instanceof Uint8Array) &&
-  (d === undefined || isString(d))
-    ? Result.ok(
-        omitUndefined({ kind: "rows", page: a, more: b === 1, statement: c, scope: d } as const),
-      )
-    : malformedFrame("rows is not [page, more, statement?, scope?]");
+const decodeRows: ControlDecoder = (a, b, c, d, e) => {
+  const absent = (value: CborValue | undefined) => value === undefined || value === null;
+  if (
+    !(a instanceof Uint8Array) ||
+    !isSafeNonNegative(b) ||
+    !(absent(c) || c instanceof Uint8Array) ||
+    !(absent(d) || isString(d)) ||
+    !(e === undefined || isSafeNonNegative(e))
+  )
+    return malformedFrame("rows is not [page, more, statement?, scope?, role?]");
+  const role = isSafeNonNegative(e) ? rowsRole(e) : undefined;
+  // a role this build does not know is a kind of rows it cannot place: set aside, never joined
+  if (e !== undefined && role === undefined) return Result.ok({ kind: "unknown" } as const);
+  return Result.ok(
+    omitUndefined({
+      kind: "rows",
+      page: a,
+      more: b === 1,
+      statement: c instanceof Uint8Array ? c : undefined,
+      scope: isString(d) ? d : undefined,
+      role,
+    } as const),
+  );
+};
+
+const decodeHeard: ControlDecoder = (a, b) =>
+  isString(a) && isSafeNonNegative(b)
+    ? Result.ok({ kind: "heard", epoch: a, offset: b } as const)
+    : malformedFrame("heard is not [epoch, offset]");
 
 const decodeSeated: ControlDecoder = (a) =>
   asPeer(a).map((peer) => ({ kind: "seated", peer }) as const);
@@ -205,6 +225,7 @@ const CONTROL = new Map<number, ControlDecoder>([
   [KIND.seated, decodeSeated],
   [KIND.answer, decodeAnswer],
   [KIND.rows, decodeRows],
+  [KIND.heard, decodeHeard],
 ]);
 
 /**

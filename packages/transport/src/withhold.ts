@@ -113,6 +113,8 @@ export function sendOwed(
     readonly encodeEnvelope: (entry: StoredEvent) => Uint8Array | undefined;
     readonly send: Emit;
   },
+  /** The blanks at or below the peer's positions it was not offered yet ({@link sendBlanks}). */
+  blanks: readonly StoredEvent[] = [],
 ): void {
   const { gate, peer, encodeEnvelope, send } = deps;
   const owed = diff.filter((entry) => !withholds(deps.withheld, entry.event));
@@ -124,6 +126,23 @@ export function sendOwed(
   }
   const named = gate === undefined ? undefined : createWithheldNotice(gate, peer, split.withheld);
   if (named !== undefined) send(KIND.withheld, "withheld", named);
+  sendBlanks(blanks, deps);
+}
+
+/**
+ * Sends blanks a peer was not offered, past the same gates an event passes and with no notice
+ * of the ones held back: a blank names a partition and rows, and goes only where its event would.
+ */
+export function sendBlanks(
+  blanks: readonly StoredEvent[],
+  deps: Parameters<typeof sendOwed>[1],
+): void {
+  const { gate, peer, encodeEnvelope, send } = deps;
+  const open = blanks.filter((entry) => !withholds(deps.withheld, entry.event));
+  for (const entry of gate === undefined ? open : splitDiff(open, gate, peer).send) {
+    const wire = encodeEnvelope(entry);
+    if (wire !== undefined) send(KIND.event, "event", eventFrame(wire));
+  }
 }
 
 /** What the receiving half needs: the engine it folds into, and the holdback it drains. */

@@ -146,9 +146,8 @@ export class RelayLink {
    * over its new cursors.
    */
   join(): void {
-    if (this.ctx === undefined) return;
-    const joinable = this.sealing.joinable();
-    if (joinable === undefined) return;
+    const joinable = this.ctx === undefined ? undefined : this.sealing.joinable();
+    if (this.ctx === undefined || joinable === undefined) return;
     const { nonce } = joinable;
     const { identity, grants } = this.ctx;
     const wanted = this.options.interest;
@@ -158,6 +157,7 @@ export class RelayLink {
     const core = joinCore(this.versions, identity.peerId, cursors, wanted);
     const proof = nonce === undefined ? undefined : proveJoin(identity, nonce, core);
     this.sendSafe(joinFrame(this.versions, identity.peerId, cursors, wanted, proof));
+    this.visibility.sayHeard(repaging, (frame) => this.sendSafe(frame));
     for (const wire of grants.allWires()) this.sendSafe(grantFrame(wire));
     // behind the join and its grants, so a blob request is answered under the seat they make
     this.blobChannel.seated();

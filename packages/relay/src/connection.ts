@@ -33,7 +33,7 @@ import { secureLink } from "./secure.js";
 import { createSender } from "./sender.js";
 import { UNOFFERED, greetHolder, servesStanding, sharedSeat } from "./shared-log.js";
 import { sealing, trafficClass } from "./socket-traffic.js";
-import { admitGrant } from "./trust.js";
+import { forwardGrant, takeGrant } from "./trust.js";
 
 /** What the host wires each accepted socket to. */
 export interface RelayConnection {
@@ -119,7 +119,7 @@ function sitDown(
   // the log's holder has every event before the room does: it is sent none, and paged nothing
   const seen = at.holds ? UNOFFERED : { offer: view.offer, nudge: view.nudge };
   const charge = (frames: number): void => conversation.budget.charge("fanout", frames);
-  const client = { peer, sender, socket, refuse, charge, ...seen };
+  const client = { peer, sender, socket, refuse, charge, ...seen, access: view.access };
   const [greeted, duration] = timed(() => {
     // one socket per peer, never a silent room switch: the old socket goes first
     room.clients.get(peer)?.socket.close("superseded by a newer join");
@@ -131,7 +131,8 @@ function sitDown(
     for (const entry of here)
       sender.sendLatest(presenceSlot(entry.wire), presenceFrame(entry.wire));
     if (at.holds) greetHolder(room, sender, peer);
-    else sendCatchUp(conversation, theirs, view.catchUp);
+    else
+      sendCatchUp(conversation, theirs, view.catchUp, { heard: seat.heard, access: view.access });
     // what the room holds of the joiner's writes, signed to it (U38)
     room.receipts?.seated(peer);
     // a new seating, here and on every other instance: each holder says again, once, what of the
@@ -273,10 +274,11 @@ export function createConnection(
   };
 
   const onGrant = (bytes: Uint8Array, wire: Uint8Array): void => {
-    const admitted = admitGrant(room, wire);
+    const admitted = takeGrant(room, wire);
+    if (admitted === undefined) return;
     // the received frame bytes, untouched: grants forward byte-identical, never re-encoded
-    if (admitted) room.toClients(bytes, me);
-    if (admitted) room.publish(bytes);
+    forwardGrant(room, bytes, admitted, me);
+    room.publish(bytes);
   };
 
   const onSession = (bytes: Uint8Array, frame: Extract<RelayFrame, { kind: "session" }>): void => {
@@ -343,6 +345,7 @@ export function createConnection(
       refuse("rate", "this socket is over its fanout rate", true);
       return;
     }
+    if (seat.note(frame)) return;
     if (frame.kind === "join") {
       onJoin(frame);
       return;

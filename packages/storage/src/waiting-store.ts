@@ -1,36 +1,25 @@
 import type { Ruling, StoreFailure, StoredEvent, WriteKeys } from "@syncmesh/engine";
 import type { EventId, PeerId, RowKey, SeqNum, TableName } from "@syncmesh/kernel";
-import type { Temporal } from "@syncmesh/temporal";
 
 import { StoreFailure as Failure } from "@syncmesh/engine";
 import { eventId, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
+import { Temporal } from "@syncmesh/temporal";
 
 import type { SqlDriver, SqlRow } from "./driver.js";
 
 import { decodeStoredEvent } from "./event-store.js";
 import { attempt, inTransaction, onConnection } from "./sql.js";
+import {
+  type Kept,
+  type WaitingBudget,
+  WAITING_BUDGET,
+  createWaitingPools,
+} from "./waiting-pools.js";
 import { waitingSql } from "./waiting-sql.js";
 
-/**
- * What one organization may have waiting on a server (plan/api-redesign.md, 15.1 part 5). Over
- * either number, the device holding the most gives up its oldest waiting write, which is
- * answered "send again later".
- */
-export interface WaitingBudget {
-  readonly events: number;
-  readonly bytes: number;
-}
-
-/** 10,000 events or 64 MiB for each organization. */
-export const WAITING_BUDGET: WaitingBudget = { events: 10_000, bytes: 64 * 1024 * 1024 };
-
-/** One waiting write as memory keeps it: where it is, how large, and how old. */
-interface Kept {
-  readonly room: string;
-  readonly bytes: number;
-  readonly at: number;
-}
+export type { WaitingBudget } from "./waiting-pools.js";
+export { WAITING_BUDGET } from "./waiting-pools.js";
 
 /** A waiting write dropped to keep its organization inside its budget. */
 export interface Dropped {
@@ -39,19 +28,46 @@ export interface Dropped {
   readonly room: string;
 }
 
+/** Who a write that begins to wait is charged to, and whether any access stands behind it. */
+export interface Charged {
+  /** The seat that brought it; absent for one judged again, which keeps the seat it had. */
+  readonly seat?: PeerId | undefined;
+  /** Whether the bringer's access or the author's names the write's partition. */
+  readonly granted: boolean;
+  readonly now: Temporal.Instant;
+}
+
+/** What keeping one write did. */
+export interface KeptWaiting {
+  /** The writes pushed out to make room, this one among them when it was the oldest of its seat. */
+  readonly dropped: readonly Dropped[];
+  /** Whether its author is owed an answer: it was not waiting before, or waits for something else now. */
+  readonly news: boolean;
+}
+
 /** The writes a one-copy server has and has not judged yet, kept in its database. */
 export interface WaitingStore {
   /**
-   * Keeps one write under what it waits for. Answers the writes its organization's budget pushed
-   * out to make room, this one among them when it is its author's only one.
+   * Keeps one write under what it waits for, charged to the seat that brought it. A write no
+   * access record stands behind goes in the one small pool of strays, which expires and never
+   * displaces an organization's.
    */
   readonly keep: (
     entry: StoredEvent,
     ruling: Extract<Ruling, { kind: "waiting" }>,
     room: string,
-  ) => Promise<Result<readonly Dropped[], StoreFailure>>;
-  /** The writes that wait for any of these rows, oldest first. */
-  readonly forRows: (keys: WriteKeys) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
+    charged: Charged,
+  ) => Promise<Result<KeptWaiting, StoreFailure>>;
+  /**
+   * Rows arrived: no write waits for them any longer. Answers the writes that waited for a row
+   * and now wait for none, oldest first: the ones to judge again.
+   */
+  readonly landed: (keys: WriteKeys) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
+  /** One author's writes that wait for any of these rows: a blank ruled the rows' insert out. */
+  readonly ruledOut: (
+    keys: WriteKeys,
+    author: PeerId,
+  ) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
   /** One author's writes that wait for that author's access. */
   readonly forAuthor: (author: PeerId) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
   /** The writes that wait for a build that knows more. */
@@ -60,6 +76,15 @@ export interface WaitingStore {
   readonly due: (now: Temporal.Instant) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
   /** Forgets writes that wait no longer: taken, or refused for good. */
   readonly settle: (ids: readonly EventId[]) => Promise<Result<void, StoreFailure>>;
+  /** Drops the strays kept past their time. Answers the ones dropped. */
+  readonly expire: (now: Temporal.Instant) => Promise<Result<readonly Dropped[], StoreFailure>>;
+  /**
+   * Forgets every waiting write the log already holds: one a stop left listed after the log
+   * took it waits for nothing.
+   */
+  readonly reconcile: (
+    held: (id: EventId) => Promise<Result<boolean, StoreFailure>>,
+  ) => Promise<Result<void, StoreFailure>>;
   readonly has: (id: EventId) => boolean;
   /** Per author, each waiting sequence under the room it is in. */
   readonly rooms: () => ReadonlyMap<PeerId, ReadonlyMap<SeqNum, string>>;
@@ -81,6 +106,50 @@ const pairs = (keys: WriteKeys): [TableName, RowKey][] => {
   return out;
 };
 
+/** One kept write as `selectAll` reads it back. */
+const keptRow = (row: SqlRow): Result<readonly [EventId, Kept], StoreFailure> => {
+  const [peer, seq, room, bytes, at, tag, payer, stray, keptMs] = row;
+  const author = parsePeerId(String(peer));
+  const numbered = parseSeqNum(Number(seq));
+  if (author.isErr() || numbered.isErr())
+    return Result.err(new Failure({ message: "a waiting write names no device or sequence" }));
+  return Result.ok([
+    eventId(author.value, numbered.value),
+    {
+      author: author.value,
+      seq: numbered.value,
+      room: String(room),
+      tag: String(tag),
+      bytes: Number(bytes),
+      at: Number(at),
+      payer: String(payer ?? ""),
+      stray: Number(stray) === 1,
+      keptAt: Temporal.Instant.fromEpochMilliseconds(Number(keptMs)),
+    },
+  ]);
+};
+
+/**
+ * One write as it is kept: what it was kept as before, where that was said, and otherwise what
+ * it is charged as now. Access that arrived since stands behind it from now on; a write is never
+ * made a stray again.
+ */
+const keptAs = (
+  { event }: StoredEvent,
+  held: Pick<Kept, "room" | "tag" | "bytes">,
+  charged: Charged,
+  already: Kept | undefined,
+  next: () => number,
+): Kept => ({
+  author: event.peerId,
+  seq: event.seqNum,
+  ...held,
+  at: already?.at ?? next(),
+  payer: already?.payer ?? charged.seat ?? "",
+  stray: !charged.granted && already?.stray !== false,
+  keptAt: already?.keptAt ?? charged.now,
+});
+
 /**
  * Opens the waiting writes of a server over its database, with what each organization has
  * waiting read into memory: the ids and sizes, never the writes.
@@ -97,124 +166,112 @@ export async function openWaitingStore(
     }),
   );
   if (read.isErr()) return Result.err(read.error);
-  const kept = new Map<EventId, Kept & { readonly author: PeerId; readonly seq: SeqNum }>();
+  const pools = createWaitingPools(budget);
   let last = 0;
-  for (const [peer, seq, room, bytes, at] of read.value) {
-    const author = parsePeerId(String(peer));
-    const numbered = parseSeqNum(Number(seq));
-    if (author.isErr() || numbered.isErr())
-      return Result.err(new Failure({ message: "a waiting write names no device or sequence" }));
-    last = Math.max(last, Number(at));
-    kept.set(eventId(author.value, numbered.value), {
-      author: author.value,
-      seq: numbered.value,
-      room: String(room),
-      bytes: Number(bytes),
-      at: Number(at),
-    });
+  for (const row of read.value) {
+    const kept = keptRow(row);
+    if (kept.isErr()) return Result.err(kept.error);
+    last = Math.max(last, kept.value[1].at);
+    pools.add(...kept.value);
   }
 
-  const inRoom = (room: string) => [...kept.values()].filter((held) => held.room === room);
-  /** The oldest write of whichever device has the most waiting in `room`. */
-  const oldestOfLargest = (room: string) => {
-    const byAuthor = new Map<PeerId, (typeof held)[number][]>();
-    const held = inRoom(room);
-    for (const one of held) byAuthor.set(one.author, [...(byAuthor.get(one.author) ?? []), one]);
-    const largest = [...byAuthor.values()].sort((a, b) => b.length - a.length)[0] ?? [];
-    return largest.reduce<(typeof held)[number] | undefined>(
-      (oldest, one) => (oldest === undefined || one.at < oldest.at ? one : oldest),
-      undefined,
-    );
-  };
-  const over = (room: string): boolean => {
-    const held = inRoom(room);
-    return (
-      held.length > budget.events || held.reduce((sum, one) => sum + one.bytes, 0) > budget.bytes
-    );
-  };
-  const forget = async (author: PeerId, seq: SeqNum): Promise<void> => {
+  const forget = async ({ author, seq }: Pick<Kept, "author" | "seq">): Promise<Dropped[]> => {
     await driver.run(sql.remove, [author, seq]);
     await driver.run(sql.removeRows, [author, seq]);
-    kept.delete(eventId(author, seq));
+    const gone = pools.remove(eventId(author, seq));
+    return gone === undefined ? [] : [{ author, seq, room: gone.room }];
   };
-  const reading = (message: string, statement: string, bind: readonly (string | number)[]) =>
-    attempt(message, () => onConnection(driver, () => driver.all(statement, [...bind]))).then(
-      (rows) => rows.andThen(entries),
-    );
+  const reading = (statement: string, bind: readonly (string | number)[]) =>
+    attempt("the waiting writes could not be read", () =>
+      onConnection(driver, () => driver.all(statement, [...bind])),
+    ).then((rows) => rows.andThen(entries));
+  const none = Promise.resolve(Result.ok<readonly StoredEvent[], StoreFailure>([]));
 
   return Result.ok({
-    keep: (entry, ruling, room) =>
+    keep: (entry, ruling, room, charged) =>
       attempt("a waiting write could not be kept", () =>
         inTransaction(driver, async () => {
           const { event, core, sig } = entry;
-          if (core === undefined || sig === undefined) return [];
-          const already = kept.get(event.id);
-          const at = already?.at ?? (last += 1);
-          const bytes = core.byteLength + sig.byteLength;
+          if (core === undefined || sig === undefined) return { dropped: [], news: false };
+          const already = pools.get(event.id);
+          const held = { room, tag: ruling.tag, bytes: core.byteLength + sig.byteLength };
+          const kept = keptAs(entry, held, charged, already, () => (last += 1));
           await driver.run(sql.upsert, [
-            event.peerId,
-            event.seqNum,
+            kept.author,
+            kept.seq,
             room,
-            ruling.tag,
+            kept.tag,
             dueAt(entry, ruling),
-            bytes,
+            kept.bytes,
             core,
             sig,
-            at,
+            kept.at,
+            kept.payer,
+            kept.stray ? 1 : 0,
+            kept.keptAt.epochMilliseconds,
           ]);
           for (const [table, key] of ruling.rows ?? [])
-            await driver.run(sql.upsertRow, [table, key, event.peerId, event.seqNum]);
-          kept.set(event.id, { author: event.peerId, seq: event.seqNum, room, bytes, at });
+            await driver.run(sql.upsertRow, [table, key, kept.author, kept.seq]);
+          pools.add(event.id, kept);
           const dropped: Dropped[] = [];
-          while (over(room)) {
-            const oldest = oldestOfLargest(room);
-            if (oldest === undefined) break;
-            await forget(oldest.author, oldest.seq);
-            dropped.push({ author: oldest.author, seq: oldest.seq, room });
-          }
-          return dropped;
+          for (let over = pools.overflow(kept); over !== undefined; over = pools.overflow(kept))
+            dropped.push(...(await forget(over)));
+          return { dropped, news: already?.tag !== kept.tag };
         }),
       ),
-    forRows: (keys) => {
+    landed: (keys) => {
       const named = pairs(keys);
-      if (named.length === 0 || kept.size === 0) return Promise.resolve(Result.ok([]));
-      return reading("the waiting writes could not be read", sql.selectByRows, [
-        JSON.stringify(named),
-      ]);
+      if (named.length === 0 || pools.size() === 0) return none;
+      return attempt("the waiting writes could not be read", () =>
+        inTransaction(driver, async () => {
+          await driver.run(sql.removeLanded, [JSON.stringify(named)]);
+          return driver.all(sql.selectLanded, ["row-not-arrived"]);
+        }),
+      ).then((rows) => rows.andThen(entries));
+    },
+    ruledOut: (keys, author) => {
+      const named = pairs(keys);
+      if (named.length === 0 || pools.size() === 0) return none;
+      return reading(sql.selectByAuthorRows, [JSON.stringify(named), author]);
     },
     forAuthor: (author) =>
-      kept.size === 0
-        ? Promise.resolve(Result.ok([]))
-        : reading("the waiting writes could not be read", sql.selectByAuthor, [author, "access"]),
-    unread: () =>
-      reading("the waiting writes could not be read", sql.selectByTag, ["unknown-table"]),
-    due: (now) =>
-      kept.size === 0
-        ? Promise.resolve(Result.ok([]))
-        : reading("the waiting writes could not be read", sql.selectDue, [now.epochMilliseconds]),
+      pools.size() === 0 ? none : reading(sql.selectByAuthor, [author, "access"]),
+    unread: () => reading(sql.selectByTag, ["unknown-table"]),
+    due: (now) => (pools.size() === 0 ? none : reading(sql.selectDue, [now.epochMilliseconds])),
     settle: (ids) => {
-      const gone = ids.flatMap((id) => kept.get(id) ?? []);
+      const gone = ids.flatMap((id) => pools.get(id) ?? []);
       if (gone.length === 0) return Promise.resolve(Result.ok(undefined));
       return attempt("a waiting write could not be forgotten", () =>
         inTransaction(driver, async () => {
-          for (const { author, seq } of gone) await forget(author, seq);
+          for (const held of gone) await forget(held);
         }),
       );
     },
-    has: (id) => kept.has(id),
-    rooms: () => {
-      const rooms = new Map<PeerId, Map<SeqNum, string>>();
-      for (const { author, seq, room } of kept.values())
-        rooms.set(author, (rooms.get(author) ?? new Map()).set(seq, room));
-      return rooms;
+    expire: (now) => {
+      const gone = pools.expired(now);
+      if (gone.length === 0) return Promise.resolve(Result.ok([]));
+      return attempt("a waiting write could not be forgotten", () =>
+        inTransaction(driver, async () => {
+          const dropped: Dropped[] = [];
+          for (const held of gone) dropped.push(...(await forget(held)));
+          return dropped;
+        }),
+      );
     },
-    counts: () => {
-      const counts = new Map<string, WaitingBudget>();
-      for (const { room, bytes } of kept.values()) {
-        const held = counts.get(room) ?? { events: 0, bytes: 0 };
-        counts.set(room, { events: held.events + 1, bytes: held.bytes + bytes });
-      }
-      return counts;
+    reconcile: async (held) => {
+      const taken: Pick<Kept, "author" | "seq">[] = [];
+      for (const [author, seqs] of pools.rooms())
+        for (const seq of seqs.keys())
+          if ((await held(eventId(author, seq))).unwrapOr(false)) taken.push({ author, seq });
+      if (taken.length === 0) return Result.ok(undefined);
+      return attempt("a waiting write could not be forgotten", () =>
+        inTransaction(driver, async () => {
+          for (const one of taken) await forget(one);
+        }),
+      );
     },
+    has: pools.has,
+    rooms: pools.rooms,
+    counts: pools.counts,
   });
 }

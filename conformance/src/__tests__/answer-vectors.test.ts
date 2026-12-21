@@ -53,6 +53,45 @@ describe("answer and blank vectors — frozen (plan/api-redesign.md, 15.0 part 3
     });
   }
 
+  for (const v of raw.negatives) {
+    test(`not believed: ${v.description}`, () => {
+      const wire = hexToBytes(v.wireHex).unwrap();
+      if (v.kind === "answer") {
+        const answer = verifyAnswer(wire);
+        expect(answer.isOk()).toBe(v.verifies);
+        if (answer.isOk()) expect<string>(answer.value.signer).not.toBe(raw.holderId);
+      } else {
+        const blank = decodeAndVerify(wire);
+        expect(blank.isOk()).toBe(v.verifies);
+        if (blank.isOk())
+          expect<string | undefined>(blank.value.event.blank?.signer).not.toBe(raw.holderId);
+      }
+    });
+  }
+
+  test("rows as they stand say what they are: a set, the closing set, or rows the gate admitted", () => {
+    const rows = relay.vectors
+      .filter((v) => v.kind === "rows")
+      .map((v) => decodeRelayFrame(hexToBytes(v.wireHex).unwrap()).unwrap());
+    const said = rows.flatMap((f) =>
+      f.kind === "rows" ? [[f.statement !== undefined, f.scope !== undefined, f.role ?? null]] : [],
+    );
+    expect(said).toEqual([
+      [false, false, null],
+      [false, false, null],
+      [true, true, null],
+      [true, true, "closing"],
+      [true, false, "closing"],
+      [false, false, "gated"],
+    ]);
+    const heard = relay.vectors.find((v) => v.kind === "heard");
+    expect(decodeRelayFrame(hexToBytes(heard?.wireHex ?? "").unwrap()).unwrap()).toEqual({
+      kind: "heard",
+      epoch: "epoch-1",
+      offset: 42,
+    });
+  });
+
   test("an answer is carried between two devices under session tag 11, and across a relay under 24", () => {
     const session = decodeFrame(sessionAnswerWire()).unwrap();
     expect(session.kind).toBe("answer");

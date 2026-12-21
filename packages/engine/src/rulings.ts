@@ -35,6 +35,9 @@ const UNKNOWN = new Set<ValidationError["_tag"]>(["UnknownTable", "UnknownChange
 /** The verdicts reached by reading a row, which a row that has not arrived leaves undecided. */
 const READS_ROW = new Set<ValidationError["_tag"]>(["PolicyDenied", "DocChangeRefused"]);
 
+/** Whether a verdict was reached by reading a row: a row landing since may have changed it. */
+export const readsRow = (verdict: ValidationError): boolean => READS_ROW.has(verdict._tag);
+
 /** The tag a refusal for good is told under: the app's word for a rule's refusal, else the verdict's. */
 export const refusalTag = (verdict: ValidationError["_tag"]): string =>
   verdict === "PolicyDenied" ? "NotAllowed" : verdict;

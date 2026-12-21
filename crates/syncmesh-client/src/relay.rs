@@ -16,10 +16,10 @@
 //!
 //! A sealed room requires a completed handshake before application frames travel.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use syncmesh_core::answer::Answer;
+use syncmesh_core::answer::{Answer, AnswerVerdict};
 use syncmesh_core::checkpoint::{CheckpointRow, verify_checkpoint};
 use syncmesh_core::envelope::decode_and_verify;
 use syncmesh_core::event::{PartitionKey, PeerId, SeqNum};
@@ -35,15 +35,15 @@ use syncmesh_core::join_proof::prove_join;
 use syncmesh_core::record_codec::encode_record;
 use syncmesh_core::rejoin::below_relay_floor;
 use syncmesh_core::relay_frames::{
-    PageScope, RELAY_PROTOCOL_VERSIONS, RelayFrame, SEALED_EVENT_VERSION, decode_relay_frame,
-    join_core, join_frame, speaks_handshake,
+    PageScope, RELAY_PROTOCOL_VERSIONS, RelayFrame, RowsRole, SEALED_EVENT_VERSION,
+    decode_relay_frame, heard_frame, join_core, join_frame, speaks_handshake,
 };
 use syncmesh_core::sealing::EventKeys;
 use syncmesh_core::snapshot_codec::{SnapshotRow, decode_snapshot_rows};
 
 use crate::answers::{Answers, WriteStatus};
 use crate::blobs::{BLOB_ANSWER_WAIT, PutRefusal, put_answer};
-use crate::engine::{Engine, FoldBatch};
+use crate::engine::{Engine, FoldBatch, FoldSource};
 use crate::grants::GrantRegistry;
 use crate::holdback::Holdback;
 use crate::interest::{Interest, interest_text, narrows, same_interest, scope_from};
@@ -165,6 +165,9 @@ pub struct RelayOptions {
     /// Events held per author above a hole before the link gives up on the run and re-joins.
     pub gap_limit: usize,
     pub name: String,
+    /// The tables whose visibility the server decides row by row: the only tables rows the
+    /// server's gate admitted are joined for. Empty, such rows are dropped and said.
+    pub gated_tables: BTreeSet<String>,
 }
 
 impl Default for RelayOptions {
@@ -177,6 +180,7 @@ impl Default for RelayOptions {
             max_reconnect_ms: 30_000,
             gap_limit: 512,
             name: "relay".to_owned(),
+            gated_tables: BTreeSet::new(),
         }
     }
 }
@@ -319,6 +323,31 @@ struct Live {
     standing: Vec<SnapshotRow>,
     /// A page of the set being gathered would not decode: the set is dropped whole.
     standing_broken: bool,
+    /// The signed sets gathered since the last closing one: every room of this device's slice.
+    sets: Vec<StandingSet>,
+    /// A set gathered since the last closing one failed its check: none of them is installed.
+    sets_unsound: bool,
+}
+
+/// One room's rows as they stand, checked against the key holder's statement over them.
+#[derive(Debug)]
+struct StandingSet {
+    /// The room the statement signs for; empty for the rows in no partition.
+    room: String,
+    rows: Vec<SnapshotRow>,
+    coverage: Cursors,
+}
+
+/// The most rows named by blanks a link remembers; the oldest goes first.
+const MOST_NAMED: usize = 4096;
+
+/// A write of this device's the key holder answered "later": offered again once `due_ms` comes.
+#[derive(Debug)]
+struct LaterOffer {
+    wire: Vec<u8>,
+    /// When to offer it again; `None` once it has been, until the next answer to it.
+    due_ms: Option<i64>,
+    wait_ms: u64,
 }
 
 /// One device's link to one room. See the module notes for how a host drives it.
@@ -354,6 +383,14 @@ pub struct RelayLink {
     puts: Vec<KeptPut>,
     /// Counts the sockets this link has closed; a kept put names the one it left on.
     session: u64,
+    /// The rows the blanks this link verified name, each with the partitions of those blanks,
+    /// oldest first: what an unsigned set of rows is checked against.
+    named: VecDeque<((String, String), String)>,
+    /// This device's own writes answered "later", by sequence.
+    later: BTreeMap<u64, LaterOffer>,
+    /// The lineage and position of the room's log this link was last told, kept across sockets:
+    /// said behind every join, so the room hands over the blanks stored since.
+    heard_log: Option<(String, u64)>,
 }
 
 impl std::fmt::Debug for RelayLink {
@@ -390,6 +427,9 @@ impl RelayLink {
             below: false,
             heard: BTreeMap::new(),
             grant_wires: Vec::new(),
+            named: VecDeque::new(),
+            later: BTreeMap::new(),
+            heard_log: None,
             grants: None,
             puts: Vec::new(),
             session: 0,
@@ -532,10 +572,11 @@ impl RelayLink {
     pub fn next_deadline_ms(&self) -> Option<i64> {
         let live = self.live.as_ref().filter(|l| !l.closing)?;
         let silent = self.puts_on_this_socket().map(|put| put.silent_at_ms).min();
-        match (live.deadline_ms, silent) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        let again = self.later.values().filter_map(|offer| offer.due_ms).min();
+        [live.deadline_ms, silent, again]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// The kept puts that left on the socket now up, the only ones whose silence means anything.
@@ -584,6 +625,8 @@ impl RelayLink {
             answering: false,
             standing: Vec::new(),
             standing_broken: false,
+            sets: Vec::new(),
+            sets_unsound: false,
         });
         Vec::new()
     }
@@ -659,6 +702,23 @@ impl RelayLink {
                 live.deadline_ms = None;
             }
             self.hang_up(MUTE, &mut out);
+            return out;
+        }
+        // a write told "later" whose wait is up is offered again: the key holder kept nothing
+        // of it, and nothing else sends it while the link stays up
+        if self.live.as_ref().is_some_and(|l| !l.closing) {
+            let ready: Vec<Vec<u8>> = self
+                .later
+                .values_mut()
+                .filter(|offer| offer.due_ms.is_some_and(|at| at <= now_ms))
+                .map(|offer| {
+                    offer.due_ms = None;
+                    offer.wire.clone()
+                })
+                .collect();
+            for wire in ready {
+                self.send_safe(event_frame(&wire), &mut out);
+            }
         }
         out
     }
@@ -802,12 +862,17 @@ impl RelayLink {
             }
             RelayFrame::Hello {
                 keepalive_ms,
+                epoch,
                 cursors,
                 answers,
                 ..
             } => {
                 if let Some(live) = self.live.as_mut() {
                     live.answering = answers;
+                }
+                // another lineage is another log: nothing this link was told of the old one counts
+                if self.heard_log.as_ref().is_none_or(|(held, _)| held != &epoch) {
+                    self.heard_log = Some((epoch, 0));
                 }
                 let relay_cursors = cursors_to_map(&cursors);
                 // the room's run of our own author: never number at or below it (G7)
@@ -837,8 +902,8 @@ impl RelayLink {
                 grants,
                 events,
                 more,
+                offset,
                 scoped,
-                ..
             } => {
                 let grants_empty = grants.is_empty();
                 // registered before the page folds: an event whose author's grant rides the same
@@ -855,6 +920,8 @@ impl RelayLink {
                     return;
                 }
                 if !more {
+                    // only here: every page carries the room's tail, and the last has delivered up to it
+                    self.told(offset);
                     let passed_over = events.is_empty() && grants_empty;
                     if let Some(scoped) = scoped {
                         self.adopt_scoped(engine, scoped, repaging, out);
@@ -898,7 +965,8 @@ impl RelayLink {
                     out.push(Action::CaughtUp);
                 }
             }
-            RelayFrame::Relayed { wire, .. } => {
+            RelayFrame::Relayed { wire, offset } => {
+                self.told(offset);
                 self.fold(engine, std::slice::from_ref(&wire), false, now_ms, out);
             }
             RelayFrame::Blob { hash, bytes } => out.push(Action::BlobAnswer {
@@ -924,7 +992,10 @@ impl RelayLink {
                     .unwrap_or_else(PoisonError::into_inner)
                     .take(&wire, self.identity.peer_id(), engine.key_holder());
                 match taken {
-                    Ok(Some(answer)) => out.push(Action::Answered(answer)),
+                    Ok(Some(answer)) => {
+                        self.note_later(engine, &answer, now_ms);
+                        out.push(Action::Answered(answer));
+                    }
                     Ok(None) => {}
                     Err(dropped) => out.push(Action::Dropped(dropped.to_string())),
                 }
@@ -934,7 +1005,10 @@ impl RelayLink {
                 more,
                 statement,
                 scope,
-            } => self.on_rows(engine, &page, more, statement, scope, out),
+                role,
+            } => self.on_rows(engine, &page, more, statement, scope, role, out),
+            // a device's own frame: a room never sends one
+            RelayFrame::Heard { .. } => {}
             RelayFrame::Error {
                 code,
                 message,
@@ -1039,11 +1113,15 @@ impl RelayLink {
         }
     }
 
-    /// One page of rows as they stand (plan/api-redesign.md, 15.0 part 3 and 15.1 part 7). A set
-    /// with no statement is merged and adopts no position: what comes with a blank. A set that
-    /// ends with the key holder's signed statement is installed with the positions the statement
-    /// names, once the signature is the key holder's and the rows hash to what it signed; a set
-    /// that fails either check, or holds a page that does not decode, is dropped whole and said.
+    /// One page of rows as they stand (plan/api-redesign.md, 15.0 part 3 and 15.1 part 7). Pages
+    /// are gathered until a set's last one. A set with no statement is what comes with a blank:
+    /// every record must be named by a blank this link verified as the key holder's, in that
+    /// blank's partition, or the set is dropped whole; it is joined as the key holder's records
+    /// and adopts no position. A set with the key holder's signed statement is kept until the
+    /// closing one, and all of them are installed together. A `Gated` set is joined only for
+    /// tables this device was told the server decides. No set may hold a record outside the
+    /// partitions this device's access names.
+    #[allow(clippy::too_many_arguments)]
     fn on_rows(
         &mut self,
         engine: &mut Engine,
@@ -1051,6 +1129,7 @@ impl RelayLink {
         more: bool,
         statement: Option<Vec<u8>>,
         scope: Option<String>,
+        role: Option<RowsRole>,
         out: &mut Vec<Action>,
     ) {
         let Some(live) = self.live.as_mut() else {
@@ -1072,11 +1151,38 @@ impl RelayLink {
         let rows = std::mem::take(&mut live.standing);
         // a set with a page missing is not the rows the statement signed, and is not merged
         if std::mem::take(&mut live.standing_broken) {
+            if statement.is_some() {
+                live.sets_unsound = true;
+            }
             return;
         }
-        let installed = match statement {
-            None => engine.merge_rows(rows).map_err(|e| e.to_string()),
-            Some(statement) => Self::install_standing(engine, rows, &statement, scope),
+        let own = self.own_partitions();
+        let outside = rows.iter().find(|row| {
+            let held = |partition: &String| own.as_ref().is_none_or(|own| own.contains(partition));
+            row.record.partition.as_ref().is_some_and(|p| !held(p))
+        });
+        if let Some(stray) = outside {
+            out.push(Action::Dropped(format!(
+                "rows as they stand hold {}/{} of a partition this device's access does not name: the set is dropped",
+                stray.table, stray.key
+            )));
+            if statement.is_some()
+                && let Some(live) = self.live.as_mut()
+            {
+                live.sets_unsound = true;
+            }
+            return;
+        }
+        let installed = match (statement, role) {
+            (None, Some(RowsRole::Gated)) => self.join_gated(engine, rows),
+            (None, _) => self.join_blank_rows(engine, rows),
+            (Some(statement), role) => {
+                self.gather(engine, rows, &statement, out);
+                if role != Some(RowsRole::Closing) {
+                    return;
+                }
+                self.close_standing(engine, scope, &own, out)
+            }
         };
         match installed {
             Ok(batch) if batch.event_count > 0 => out.push(Action::Folded(batch)),
@@ -1087,32 +1193,197 @@ impl RelayLink {
         }
     }
 
-    /// Installs a set of rows under the key holder's statement over them.
-    fn install_standing(
+    /// The partitions this device's own access names; `None` where it holds no access record.
+    fn own_partitions(&self) -> Option<BTreeSet<String>> {
+        let me = self.identity.peer_id();
+        self.grant_wires.iter().rev().find_map(|wire| {
+            let (core, _) = syncmesh_core::envelope::split_envelope(wire).ok()?;
+            let grant = syncmesh_core::grant::decode_grant_core(&core).ok()?;
+            (&grant.device == me).then(|| {
+                grant
+                    .partitions
+                    .iter()
+                    .map(|p| p.as_str().to_owned())
+                    .collect()
+            })
+        })
+    }
+
+    /// Notes a blank whose signature verified, when its signer is this device's key holder: the
+    /// rows it names may come unsigned behind it.
+    fn saw_blank(&mut self, engine: &Engine, event: &syncmesh_core::SyncEvent) {
+        let Some(blank) = event.blank.as_ref() else {
+            return;
+        };
+        if engine.key_holder() != Some(&blank.signer) {
+            return;
+        }
+        let partition = event
+            .partition
+            .as_ref()
+            .map(|p| p.as_str().to_owned())
+            .unwrap_or_default();
+        for row in &blank.touched {
+            self.named.push_back((row.clone(), partition.clone()));
+            if self.named.len() > MOST_NAMED {
+                self.named.pop_front();
+            }
+        }
+    }
+
+    /// Joins the rows that came with a blank: each named by a blank this link verified, in that
+    /// blank's partition. A row no verified blank names is nobody's to send.
+    fn join_blank_rows(
+        &mut self,
         engine: &mut Engine,
         rows: Vec<SnapshotRow>,
-        statement: &[u8],
-        scope: Option<String>,
     ) -> Result<FoldBatch, String> {
-        let Some(signer) = engine.key_holder().cloned() else {
-            return Err("this device believes no key holder".to_owned());
-        };
-        let hashed: Vec<CheckpointRow> = rows
-            .iter()
-            .map(|row| CheckpointRow {
-                table: row.table.clone(),
-                key: row.key.clone(),
-                record: encode_record(&row.record),
+        let stray = rows.iter().find(|row| {
+            let partition = row.record.partition.clone().unwrap_or_default();
+            !self.named.iter().any(|((table, key), at)| {
+                table == &row.table && key == &row.key && at == &partition
             })
-            .collect();
-        let certificate = verify_checkpoint(statement, &signer, Some(&hashed))
-            .map_err(|e| format!("they do not match their statement: {e}"))?
-            .value;
-        let synced: Cursors = certificate
-            .coverage
+        });
+        if let Some(stray) = stray {
+            return Err(format!(
+                "they came with no statement and {}/{} is named by no blank of the key holder's",
+                stray.table, stray.key
+            ));
+        }
+        engine.take_blank_rows(rows).map_err(|e| e.to_string())
+    }
+
+    /// Joins rows the server's gate admitted: only of tables this device was told the server decides.
+    fn join_gated(
+        &mut self,
+        engine: &mut Engine,
+        rows: Vec<SnapshotRow>,
+    ) -> Result<FoldBatch, String> {
+        if let Some(stray) = rows
             .iter()
-            .filter_map(|(peer, seq)| Some((peer.clone(), SeqNum::parse(*seq)?)))
-            .collect();
+            .find(|row| !self.options.gated_tables.contains(&row.table))
+        {
+            return Err(format!(
+                "they came through the server's gate for {}, whose visibility it does not decide",
+                stray.table
+            ));
+        }
+        engine.merge_rows(rows).map_err(|e| e.to_string())
+    }
+
+    /// Checks one set against the key holder's statement over it and keeps it for the closing one.
+    fn gather(
+        &mut self,
+        engine: &Engine,
+        rows: Vec<SnapshotRow>,
+        statement: &[u8],
+        out: &mut Vec<Action>,
+    ) {
+        let checked = (|| {
+            let signer = engine
+                .key_holder()
+                .cloned()
+                .ok_or_else(|| "this device believes no key holder".to_owned())?;
+            let hashed: Vec<CheckpointRow> = rows
+                .iter()
+                .map(|row| CheckpointRow {
+                    table: row.table.clone(),
+                    key: row.key.clone(),
+                    record: encode_record(&row.record),
+                })
+                .collect();
+            let certificate = verify_checkpoint(statement, &signer, Some(&hashed))
+                .map_err(|e| format!("they do not match their statement: {e}"))?
+                .value;
+            let room = certificate
+                .partition
+                .as_ref()
+                .map(|p| p.as_str().to_owned())
+                .unwrap_or_default();
+            // a statement signs for one room's rows: a record of another room is not what it stands for
+            if rows
+                .iter()
+                .any(|row| row.record.partition.clone().unwrap_or_default() != room)
+            {
+                return Err(format!(
+                    "the set for {room} holds a row of another partition"
+                ));
+            }
+            let coverage: Cursors = certificate
+                .coverage
+                .iter()
+                .filter_map(|(peer, seq)| Some((peer.clone(), SeqNum::parse(*seq)?)))
+                .collect();
+            Ok(StandingSet {
+                room,
+                rows: Vec::new(),
+                coverage,
+            })
+        })();
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        match checked {
+            Ok(set) => live.sets.push(StandingSet { rows, ..set }),
+            Err(why) => {
+                live.sets_unsound = true;
+                out.push(Action::Dropped(format!(
+                    "rows as they stand were refused: {why}"
+                )));
+            }
+        }
+    }
+
+    /// Installs the sets gathered, with the positions they stand for together: per author the
+    /// lowest any set names, and none unless there is a set for the rows in no partition and for
+    /// every partition this device's access names. A position is claimed only for rows carried.
+    fn close_standing(
+        &mut self,
+        engine: &mut Engine,
+        scope: Option<String>,
+        own: &Option<BTreeSet<String>>,
+        out: &mut Vec<Action>,
+    ) -> Result<FoldBatch, String> {
+        let Some(live) = self.live.as_mut() else {
+            return Err("the link is down".to_owned());
+        };
+        let sets = std::mem::take(&mut live.sets);
+        // one set that failed its check fails them all: its rows are missing from what the rest claim
+        if std::mem::take(&mut live.sets_unsound) {
+            return Ok(FoldBatch {
+                source: FoldSource::Repair,
+                event_count: 0,
+                write_keys: BTreeMap::new(),
+                docs: Vec::new(),
+            });
+        }
+        let rooms: BTreeSet<&str> = sets.iter().map(|set| set.room.as_str()).collect();
+        let missing = std::iter::once("")
+            .chain(own.iter().flatten().map(String::as_str))
+            .find(|room| !rooms.contains(room))
+            .map(str::to_owned);
+        let mut synced = Cursors::new();
+        for set in &sets {
+            for (author, seq) in &set.coverage {
+                match synced.get(author) {
+                    Some(held) if held <= seq => {}
+                    _ => {
+                        synced.insert(author.clone(), *seq);
+                    }
+                }
+            }
+        }
+        if let Some(room) = &missing {
+            let what = if room.is_empty() {
+                "the rows in no partition"
+            } else {
+                room.as_str()
+            };
+            out.push(Action::Dropped(format!(
+                "rows as they stand came with no set for {what}: no position is adopted"
+            )));
+            synced.clear();
+        }
         // the positions are true for the slice the room served this device, and adopted as that
         let coverage = Coverage {
             synced,
@@ -1121,12 +1392,66 @@ impl RelayLink {
         };
         engine
             .install_snapshot(Snapshot {
-                rows,
+                rows: sets.into_iter().flat_map(|set| set.rows).collect(),
                 coverage,
                 scope: None,
             })
             .map(|installed| installed.batch)
             .map_err(|e| e.to_string())
+    }
+
+    /// The room's log runs at least to `offset`, and everything sent below it has been folded.
+    fn told(&mut self, offset: u64) {
+        if let Some((_, held)) = self.heard_log.as_mut() {
+            *held = (*held).max(offset);
+        }
+    }
+
+    /// A write of this device's own the key holder answered "later" is offered again after a
+    /// wait that doubles with each such answer; any other answer to it ends the waiting.
+    fn note_later(&mut self, engine: &Engine, answer: &Answer, now_ms: i64) {
+        for seq in answer.seq.get()..=answer.through.get() {
+            if answer.verdict != AnswerVerdict::Later {
+                self.later.remove(&seq);
+                continue;
+            }
+            let wait_ms = self
+                .later
+                .get(&seq)
+                .map_or(self.options.reconnect_ms, |held| {
+                    held.wait_ms
+                        .saturating_mul(2)
+                        .min(self.options.max_reconnect_ms)
+                });
+            let me = self.identity.peer_id().clone();
+            let below: Cursors = SeqNum::parse(seq.saturating_sub(1))
+                .map(|at| Cursors::from([(me.clone(), at)]))
+                .unwrap_or_default();
+            let wire = engine
+                .events_since(&below, None)
+                .ok()
+                .into_iter()
+                .flatten()
+                .find(|entry| entry.event.peer_id == me && entry.event.seq_num.get() == seq)
+                .filter(|entry| entry.event.blank.is_none())
+                .and_then(|entry| self.outgoing(&entry));
+            match wire {
+                Some(wire) => {
+                    let due_ms = Some(now_ms.saturating_add(wait_ms as i64));
+                    self.later.insert(
+                        seq,
+                        LaterOffer {
+                            wire,
+                            due_ms,
+                            wait_ms,
+                        },
+                    );
+                }
+                None => {
+                    self.later.remove(&seq);
+                }
+            }
+        }
     }
 
     /// Says a peer's floor this device is below (gaps U52); nothing when it is not.
@@ -1247,6 +1572,7 @@ impl RelayLink {
             // held, so it goes straight to the engine, and its author's run is drained after it
             if entry.event.blank.is_some() {
                 authors.insert(entry.event.peer_id.clone());
+                self.saw_blank(engine, &entry.event);
             }
             if direct || entry.event.blank.is_some() {
                 straight.push(entry);
@@ -1539,6 +1865,12 @@ impl RelayLink {
             join_frame(&versions, &peer, &cursors, interest, Some(&proof))
         };
         self.send_safe(frame, out);
+        // how far into the room's log this link was last told, straight behind the join: the
+        // blanks stored since are handed over whatever its positions say. A re-page from nothing
+        // says nothing of it
+        if let Some((epoch, offset)) = self.heard_log.clone().filter(|_| !self.repaging) {
+            self.send_safe(heard_frame(&epoch, offset), out);
+        }
         if let Some(live) = self.live.as_mut() {
             live.paging = true;
         }
@@ -1722,6 +2054,285 @@ mod tests {
             EngineOptions::default(),
         )
         .unwrap()
+    }
+
+    /// The key holder of these tests, and a device that believes it.
+    fn believing(n: u8) -> Engine {
+        Engine::open(
+            identity(n),
+            Box::new(MemoryEventStore::new()),
+            None,
+            EngineOptions {
+                key_holder: Some(identity(90).peer_id().clone()),
+                ..EngineOptions::default()
+            },
+        )
+        .unwrap()
+    }
+
+    /// A link seated in a challenging room, its hello taken at `epoch`.
+    fn seated(engine: &mut Engine, n: u8, epoch: &str) -> RelayLink {
+        let options = RelayOptions {
+            versions: vec![2],
+            ..RelayOptions::default()
+        };
+        let mut link = RelayLink::new(identity(n), options);
+        link.on_dialed(0);
+        link.on_bytes(engine, &challenge_frame(&[7; 32]), 0);
+        link.on_bytes(engine, &hello_frame(2, 1000, epoch, &[], &[]), 0);
+        link
+    }
+
+    fn note(key: &str, body: &str, ms: i64, partition: Option<&str>) -> SnapshotRow {
+        let stamp = syncmesh_core::Stamp::new(
+            syncmesh_core::hlc::Hlc::new(ms, 0),
+            identity(50).peer_id().clone(),
+        );
+        let cell = syncmesh_core::Cell {
+            value: syncmesh_core::CellValue::text(body),
+            stamp: stamp.clone(),
+        };
+        SnapshotRow {
+            table: "notes".into(),
+            key: key.into(),
+            record: syncmesh_core::RowRecord {
+                cells: BTreeMap::from([("body".to_owned(), cell)]),
+                write_stamp: Some(stamp),
+                delete_stamp: None,
+                partition: partition.map(str::to_owned),
+            },
+        }
+    }
+
+    /// A blank the key holder signed over a write of device 50 that touched `key`.
+    fn blank_wire(signer: u8, key: &str) -> Vec<u8> {
+        let event = syncmesh_core::SyncEvent {
+            peer_id: identity(50).peer_id().clone(),
+            seq_num: SeqNum::parse(1).unwrap(),
+            hlc: syncmesh_core::hlc::Hlc::new(5, 0),
+            procedure: "notes.edit".into(),
+            partition: None,
+            changes: Vec::new(),
+            sealed: false,
+            action: None,
+            undo_of: None,
+            schema_version: None,
+            blank: Some(syncmesh_core::Blank {
+                signer: identity(signer).peer_id().clone(),
+                reason: syncmesh_core::BlankReason::Refused,
+                tag: "NotAllowed".into(),
+                touched: vec![("notes".to_owned(), key.to_owned())],
+            }),
+        };
+        syncmesh_core::sign_event(event, &identity(signer)).wire
+    }
+
+    fn statement(rows: &[SnapshotRow], partition: Option<&str>, coverage: &[(u8, u64)]) -> Vec<u8> {
+        let hashed: Vec<CheckpointRow> = rows
+            .iter()
+            .map(|row| CheckpointRow {
+                table: row.table.clone(),
+                key: row.key.clone(),
+                record: encode_record(&row.record),
+            })
+            .collect();
+        syncmesh_core::checkpoint::issue_checkpoint(
+            &identity(90),
+            &syncmesh_core::checkpoint::CheckpointRequest {
+                partition: partition.map(|p| syncmesh_core::event::PartitionKey::parse(p).unwrap()),
+                state_hash: syncmesh_core::checkpoint_hash(&hashed).to_vec(),
+                coverage: coverage
+                    .iter()
+                    .map(|(n, seq)| (identity(*n).peer_id().clone(), *seq))
+                    .collect(),
+                now_ms: 0,
+            },
+        )
+    }
+
+    fn body(engine: &Engine, key: &str) -> Option<syncmesh_core::CellValue> {
+        engine.state().read_row("notes", key)?.get("body").cloned()
+    }
+
+    #[test]
+    fn rows_with_no_statement_are_joined_only_when_a_blank_of_the_key_holders_names_them() {
+        use syncmesh_core::relay_frames::{relayed_frame, rows_frame};
+        use syncmesh_core::snapshot_codec::encode_snapshot_rows;
+        let mut engine = believing(1);
+        let mut link = seated(&mut engine, 1, "e");
+        let page = encode_snapshot_rows(&[note("n1", "the key holder's", 3, None)]);
+        // no blank names the row: nobody's to send
+        let out = link.on_bytes(&mut engine, &rows_frame(&page, false, None, None, None), 1);
+        assert!(
+            matches!(out.as_slice(), [Action::Dropped(why)] if why.contains("named by no blank"))
+        );
+        assert_eq!(body(&engine, "n1"), None);
+        // a blank a stranger signed names it: still nobody's
+        link.on_bytes(&mut engine, &relayed_frame(&blank_wire(51, "n1"), 0), 2);
+        let out = link.on_bytes(&mut engine, &rows_frame(&page, false, None, None, None), 3);
+        assert!(matches!(out.as_slice(), [Action::Dropped(_)]));
+        // the key holder's blank does, and the rows behind it are joined
+        link.on_bytes(&mut engine, &relayed_frame(&blank_wire(90, "n1"), 0), 4);
+        let out = link.on_bytes(&mut engine, &rows_frame(&page, false, None, None, None), 5);
+        assert!(matches!(out.as_slice(), [Action::Folded(_)]));
+        assert_eq!(
+            body(&engine, "n1"),
+            Some(syncmesh_core::CellValue::text("the key holder's"))
+        );
+        // rows through the server's gate are joined only for tables this device was told of
+        let gated = rows_frame(&page, false, None, None, Some(RowsRole::Gated));
+        let out = link.on_bytes(&mut engine, &gated, 6);
+        assert!(
+            matches!(out.as_slice(), [Action::Dropped(why)] if why.contains("does not decide"))
+        );
+    }
+
+    #[test]
+    fn a_position_is_adopted_only_at_the_closing_set_with_every_set_of_the_slice_in_hand() {
+        use syncmesh_core::relay_frames::rows_frame;
+        use syncmesh_core::snapshot_codec::encode_snapshot_rows;
+        let rows = [note("a1", "acme's", 3, Some("org:acme"))];
+        let page = encode_snapshot_rows(&rows);
+        let acme = statement(&rows, Some("org:acme"), &[(50, 4)]);
+        let everyone = statement(&[], None, &[(50, 2)]);
+        let empty = encode_snapshot_rows(&[]);
+        let closing = Some(RowsRole::Closing);
+        let author = identity(50).peer_id().clone();
+
+        // the room's own set alone: the rows, and no position
+        let mut engine = believing(1);
+        let mut link = seated(&mut engine, 1, "e");
+        let out = link.on_bytes(
+            &mut engine,
+            &rows_frame(&page, false, Some(&acme), None, closing),
+            1,
+        );
+        assert!(out.iter().any(|a| matches!(a, Action::Dropped(why) if why.contains("no set for the rows in no partition"))));
+        assert_eq!(
+            body(&engine, "a1"),
+            Some(syncmesh_core::CellValue::text("acme's"))
+        );
+        assert!(engine.coverage().synced.is_empty());
+
+        // both sets: per author the lowest either names
+        let mut engine = believing(2);
+        let mut link = seated(&mut engine, 2, "e");
+        let out = link.on_bytes(
+            &mut engine,
+            &rows_frame(&empty, false, Some(&everyone), None, None),
+            1,
+        );
+        assert!(
+            out.is_empty(),
+            "a set that does not close adopts nothing yet: {out:?}"
+        );
+        assert!(engine.coverage().synced.is_empty());
+        link.on_bytes(
+            &mut engine,
+            &rows_frame(&page, false, Some(&acme), None, closing),
+            2,
+        );
+        assert_eq!(
+            engine.coverage().synced.get(&author).map(|s| s.get()),
+            Some(2)
+        );
+
+        // a set that does not match its statement fails them all
+        let mut engine = believing(3);
+        let mut link = seated(&mut engine, 3, "e");
+        link.on_bytes(
+            &mut engine,
+            &rows_frame(&page, false, Some(&everyone), None, None),
+            1,
+        );
+        link.on_bytes(
+            &mut engine,
+            &rows_frame(&page, false, Some(&acme), None, closing),
+            2,
+        );
+        assert_eq!(body(&engine, "a1"), None);
+        assert!(engine.coverage().synced.is_empty());
+    }
+
+    #[test]
+    fn a_write_told_later_is_offered_again_after_a_wait_that_doubles() {
+        use syncmesh_core::answer::{AnswerRequest, issue_answer};
+        use syncmesh_core::relay_frames::room_answer_frame;
+        let mut engine = believing(1);
+        let written = engine
+            .mutate(
+                "notes.create",
+                vec![syncmesh_core::Change::Insert {
+                    table: "notes".into(),
+                    key: "n1".into(),
+                    row: BTreeMap::from([("body".to_owned(), syncmesh_core::CellValue::text("x"))]),
+                }],
+                None,
+            )
+            .unwrap();
+        let mut link = seated(&mut engine, 1, "e");
+        let answer = |verdict| {
+            room_answer_frame(&issue_answer(
+                &identity(90),
+                &AnswerRequest {
+                    author: identity(1).peer_id().clone(),
+                    seq: written.entry.event.seq_num,
+                    through: None,
+                    verdict,
+                    tag: None,
+                    now_ms: 0,
+                },
+            ))
+        };
+        link.on_bytes(&mut engine, &answer(AnswerVerdict::Later), 100);
+        assert_eq!(
+            link.next_deadline_ms(),
+            Some(600),
+            "the first wait is the reconnect wait"
+        );
+        assert!(link.on_tick(599).is_empty());
+        let out = link.on_tick(600);
+        assert!(
+            matches!(out.as_slice(), [Action::Send(_)]),
+            "offered again: {out:?}"
+        );
+        assert!(link.on_tick(700).is_empty(), "and once");
+        // told later again, the wait doubles; any other answer ends it
+        link.on_bytes(&mut engine, &answer(AnswerVerdict::Later), 1_000);
+        assert_eq!(
+            link.later.get(&1).and_then(|offer| offer.due_ms),
+            Some(2_000)
+        );
+        link.on_bytes(&mut engine, &answer(AnswerVerdict::Accepted), 1_100);
+        assert!(link.later.is_empty());
+    }
+
+    #[test]
+    fn a_join_is_followed_by_how_far_into_the_rooms_log_the_device_was_last_told() {
+        let mut engine = engine(1);
+        let mut link = seated(&mut engine, 1, "epoch-1");
+        link.on_bytes(&mut engine, &page_frame(&[], &[], false, 42, None), 1);
+        link.on_closed(2);
+        link.on_dialed(3);
+        let out = link.on_bytes(&mut engine, &challenge_frame(&[8; 32]), 3);
+        let sent: Vec<RelayFrame> = out
+            .iter()
+            .filter_map(|action| match action {
+                Action::Send(bytes) => decode_relay_frame(bytes).ok(),
+                _ => None,
+            })
+            .collect();
+        assert!(matches!(sent.first(), Some(RelayFrame::Join(_))));
+        assert_eq!(
+            sent.get(1),
+            Some(&RelayFrame::Heard {
+                epoch: "epoch-1".to_owned(),
+                offset: 42
+            })
+        );
+        // another lineage is another log: what was told of the old one counts for nothing
+        link.on_bytes(&mut engine, &hello_frame(2, 1000, "epoch-2", &[], &[]), 4);
+        assert_eq!(link.heard_log, Some(("epoch-2".to_owned(), 0)));
     }
 
     #[test]

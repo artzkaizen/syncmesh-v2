@@ -1,4 +1,4 @@
-import type { EventId, PeerId, SyncEvent } from "@syncmesh/kernel";
+import type { EventId, KeyedRecord, LineageCellRefused, PeerId, SyncEvent } from "@syncmesh/kernel";
 import type { Result } from "@syncmesh/result";
 
 import type { ValidationError } from "./errors.js";
@@ -61,6 +61,21 @@ export interface JudgedApi {
    * author when they meet, since the author holds its own write and is never offered its blank.
    */
   readonly blanksBy: (author: PeerId) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
+  /**
+   * Every blank this engine's log holds: what a device offers a peer whose position is at or
+   * past one, since the peer may hold the write the blank rules out and no exchange of
+   * positions would ever offer it the blank (plan/api-redesign.md, 15.0 part 3).
+   */
+  readonly blanksHeld: () => Promise<Result<readonly StoredEvent[], StoreFailure>>;
+  /**
+   * Joins the key holder's records for the rows a blank named (plan/api-redesign.md, 15.0 part
+   * 3): the rows as they stand without the ruled-out write. For the key holder's records alone:
+   * where this engine could not rebuild a value itself, they replace it. A caller has checked
+   * they came with a blank whose signature is the key holder's and name only its rows.
+   */
+  readonly takeBlankRows: (
+    rows: readonly KeyedRecord[],
+  ) => Promise<Result<void, LineageCellRefused>>;
   /**
    * Engine surface. Folds events the log already holds and the state does not cover, in one
    * transaction: what `openEngine` does with the log's tail on an engine that loads rows on

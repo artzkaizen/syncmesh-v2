@@ -3,12 +3,14 @@ import type { Cursors } from "@syncmesh/engine";
 import type { PartitionKey, PeerId, SeqNum, SyncEvent } from "@syncmesh/kernel";
 
 import { entitledInterest, matchesInterest, scopeText } from "@syncmesh/engine";
+import { grantFrame } from "@syncmesh/transport";
 
 import type { Entitlement } from "./admission.js";
 import type { CatchUpViewer } from "./catchup.js";
 import type { Sender } from "./sender.js";
 import type { Offered, RoomState } from "./state.js";
 
+import { createAccessView } from "./access-view.js";
 import { admitted } from "./admission.js";
 import { pageFrame } from "./frames.js";
 import { createRunClaims } from "./shared-log.js";
@@ -40,6 +42,8 @@ export interface Viewing {
  */
 export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) {
   const { peer, interest, seat } = viewing;
+  /** Which access records the socket is handed: every one in an open room. */
+  const access = seat === undefined ? undefined : createAccessView(room, seat.partitions);
   /**
    * What the authority said this socket may read of the gated tables; `undefined` until it has
    * said, and every gated event is withheld until then — the catch-up that follows the answer
@@ -81,6 +85,12 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
       pageFrame([], [], false, room.offset(), { synced, local: new Map(), scope: named }),
     );
     return 1;
+  };
+
+  /** An author's access record, ahead of the first event of theirs this socket is sent. */
+  const handRecord = (author: PeerId): void => {
+    const record = access?.before(author);
+    if (record !== undefined) sender.send(grantFrame(record));
   };
 
   /**
@@ -187,6 +197,8 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
 
   return {
     catchUp,
+    /** Which access records this socket is handed; `undefined` where it is handed every one. */
+    access,
     /**
      * One live event: sent when wanted, otherwise withheld and remembered. Returns what it put on
      * this socket, so the sender can be charged for the frames its write caused (gap audit №7).
@@ -203,10 +215,12 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
         // slice, and told how far a run goes when an event does not follow what it holds
         // a run said to a socket that is not sent the event is a send its writer caused
         if (!wants(event)) return { sent: false, frames: nudge(event.peerId) };
+        handRecord(event.peerId);
         sender.send(frame);
         return { sent: true, frames: 1 + (paged ? claims.sent(event) : 0) };
       }
       if (wants(event)) {
+        handRecord(event.peerId);
         sender.send(frame);
         if (paged) fills(event);
         return { sent: true, frames: 1 + (withheld.has(event.peerId) ? passOver() : 0) };

@@ -1,9 +1,9 @@
-import type { PartitionKey, PeerId } from "@syncmesh/kernel";
+import type { PartitionKey, PeerId, SyncEvent } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
 import { topPartition } from "@syncmesh/kernel";
 import { Temporal, addToInstant } from "@syncmesh/temporal";
-import { verifyGrant } from "@syncmesh/wire";
+import { BadSignature, verifyGrant } from "@syncmesh/wire";
 
 import type { RoomState } from "./state.js";
 
@@ -117,11 +117,56 @@ const namesRoom = (room: RoomState, grant: Grant): boolean => {
  * name that device to this one's (plan/api-redesign.md, 15.1 T3).
  */
 export function admitGrant(room: RoomState, wire: Uint8Array): boolean {
-  if (room.trust === undefined) return room.grants.admit(wire);
+  return takeGrant(room, wire) !== undefined;
+}
+
+/**
+ * {@link admitGrant}, answering what it admitted: the grant as verified in a gated room, `true`
+ * in an open one, which verifies nothing. `undefined` when the room does not pass it on.
+ */
+export function takeGrant(room: RoomState, wire: Uint8Array): Grant | true | undefined {
+  if (room.trust === undefined) return room.grants.admit(wire) ? true : undefined;
   const grant = verified(room, wire);
-  if (grant === undefined || !namesRoom(room, grant) || !room.grants.admit(wire)) return false;
+  if (grant === undefined || !namesRoom(room, grant)) return undefined;
+  if (!room.grants.admit(wire, grant.partitions)) return undefined;
   reconsider(room, grant.device);
   // a join waiting on its ticket: this grant may be it, whichever socket or instance carried it
   for (const offer of room.held) offer();
-  return true;
+  return grant;
 }
+
+/**
+ * Hands an admitted grant's frame to the seats it is for: every seat in an open room, and in a
+ * gated one each seat its {@link AccessView} says takes it.
+ */
+export function forwardGrant(
+  room: RoomState,
+  frame: Uint8Array,
+  admitted: Grant | true,
+  except?: PeerId,
+): void {
+  for (const client of room.clients.values()) {
+    if (client.peer === except) continue;
+    const taken =
+      admitted === true ||
+      client.access === undefined ||
+      client.access.takes(admitted.device, admitted.partitions);
+    if (taken) client.sender.send(frame);
+  }
+}
+
+/**
+ * Why a blank is not this room's to take, or `undefined` for one it takes and for any event
+ * that is no blank. A blank's signature is its signer's, whoever that is: it is believed from
+ * the holder of the room's log, or from a key the room admits devices by, and a room with
+ * neither takes none. Anything less and a member could rule out another member's next write.
+ */
+export const forgedBlank = (room: RoomState, event: SyncEvent): BadSignature | undefined => {
+  const signer = event.blank?.signer;
+  if (signer === undefined) return undefined;
+  if (room.store.shared?.holder === signer || room.trust?.issuers.includes(signer) === true)
+    return undefined;
+  return new BadSignature({
+    message: `a blank for ${event.id} is signed by ${signer}, which is no key holder this room trusts`,
+  });
+};

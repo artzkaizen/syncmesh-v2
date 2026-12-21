@@ -52,6 +52,12 @@ export const KIND = {
    * (plan/api-redesign.md, 15.1 part 7).
    */
   rows: 25,
+  /**
+   * How far into the room's log a device had been told when it was last here: sent before its
+   * join, so the room hands it the blanks stored since, whatever its positions say
+   * (plan/api-redesign.md, 15.0 part 3). Additive: a room built before it refuses nothing.
+   */
+  heard: 26,
 } as const;
 
 /**
@@ -221,17 +227,26 @@ export type RelayFrame =
   | { readonly kind: "answer"; readonly wire: Uint8Array }
   /**
    * One page of rows as they stand. `more` says another page of the same set follows. The last
-   * page of a partition's rows carries the key holder's signed statement over all of them, the
-   * coverage a device may adopt with them; a page with neither is merged and adopts nothing.
+   * page of a room's rows carries the key holder's signed statement over all of them. A reader
+   * is sent one such set for every room its slice covers, and adopts a position only at the set
+   * marked `closing`, once it holds them all. A page with no statement is the rows a blank
+   * names, or with `gated` the rows of tables whose visibility the server decides: joined, and
+   * adopting nothing.
    */
   | {
       readonly kind: "rows";
       readonly page: Uint8Array;
       readonly more: boolean;
       readonly statement?: Uint8Array;
-      /** With a statement: the slice its positions are true for, as a scoped last page names it. */
+      /** With the closing statement: the slice the positions are true for, as a scoped last page names it. */
       readonly scope?: string;
+      readonly role?: RowsRole;
     }
+  /**
+   * The lineage and position of the room's log this device was last told, ahead of its join: a
+   * blank stored after it is handed over even where the device's positions are past it.
+   */
+  | { readonly kind: "heard"; readonly epoch: string; readonly offset: number }
   /** A tag this build does not know; ignored, never an error (D14's additive vector). */
   | { readonly kind: "unknown" };
 
@@ -368,19 +383,39 @@ export const roomRefusalFrame = (wire: Uint8Array): Uint8Array => encodeCbor([KI
 export const roomAnswerFrame = (wire: Uint8Array): Uint8Array => encodeCbor([KIND.answer, wire]);
 
 /**
- * `[page, more, statement?, scope?]` — rows as they stand; the statement rides a set's last page,
- * with the slice its positions are true for when the room filtered what it serves.
+ * What a page of rows is beyond a set's: `closing` ends the sets a reader's slice is made of, and
+ * `gated` rows are the ones the server's gate admitted, outside every statement.
+ */
+export type RowsRole = "closing" | "gated";
+
+const ROLE = { closing: 1, gated: 2 } as const satisfies Record<RowsRole, number>;
+
+/** The role a rows frame's sixth element names; `undefined` for a number this build does not know. */
+export const rowsRole = (code: number): RowsRole | undefined =>
+  code === ROLE.closing ? "closing" : code === ROLE.gated ? "gated" : undefined;
+
+/**
+ * `[page, more, statement?, scope?, role?]` — rows as they stand; the statement rides a set's
+ * last page, the slice its positions are true for rides the closing one, and an element before
+ * one that is present is `null` when it is absent itself.
  */
 export const rowsFrame = (
   page: Uint8Array,
   more = false,
   statement?: Uint8Array,
   scope?: string,
+  role?: RowsRole,
 ): Uint8Array => {
   const head = [KIND.rows, page, more ? 1 : 0];
+  if (role !== undefined)
+    return encodeCbor([...head, statement ?? null, scope ?? null, ROLE[role]]);
   if (statement === undefined) return encodeCbor(head);
   return encodeCbor(scope === undefined ? [...head, statement] : [...head, statement, scope]);
 };
+
+/** `[epoch, offset]` — the log position a device was last told, sent ahead of its join. */
+export const heardFrame = (epoch: string, offset: number): Uint8Array =>
+  encodeCbor([KIND.heard, epoch, offset]);
 
 /** `[peer]` — a joiner took its seat; the room's own frame, never a client's. */
 export const seatedFrame = (peer: PeerId): Uint8Array =>

@@ -1,5 +1,6 @@
 import type {
   Appended,
+  Brought,
   Cursors,
   Engine,
   EventStore,
@@ -8,7 +9,7 @@ import type {
   StoredEvent,
   TurnOptions,
 } from "@syncmesh/engine";
-import type { PeerId, SeqNum } from "@syncmesh/kernel";
+import type { PartitionKey, PeerId, SeqNum } from "@syncmesh/kernel";
 import type { Temporal } from "@syncmesh/temporal";
 import type { Identity } from "@syncmesh/wire";
 
@@ -20,7 +21,7 @@ import type { Listeners, OpenedRoomLog, Outcome, RoomsHub } from "./room-slice.j
 import type { WaitingBudget, WaitingStore } from "./waiting-store.js";
 
 import { createBlankLog } from "./blank-log.js";
-import { createJudge } from "./room-judge.js";
+import { type Arriving, createJudge } from "./room-judge.js";
 import { createStanding } from "./room-rows.js";
 import { createRoomSlice, sliceRuns } from "./room-slice.js";
 import { serverLogSql } from "./server-log-sql.js";
@@ -58,11 +59,46 @@ export interface ServerRoomsOptions {
   /** What one organization may have waiting. Default 10,000 events or 64 MiB. */
   readonly budget?: WaitingBudget;
   /**
+   * The partitions a device's access names, as the server holds it; `undefined` for a device
+   * with no access record. A write that has to wait is kept against its organization's budget
+   * only when its author's access, or its bringer's, names its partition.
+   */
+  readonly access?: (device: PeerId) => readonly PartitionKey[] | undefined;
+  /**
    * The tables whose visibility the server decides row by row: left out of the rows as they
    * stand a room signs for (plan/api-redesign.md, 15.1 part 7).
    */
-  readonly withheld?: ReadonlySet<string>;
+  readonly withheld?: ReadonlySet<string> | undefined;
+  /**
+   * The tables with a document column: a room that holds a row of one serves no rows as they
+   * stand and keeps its whole history, since those rows do not carry the document.
+   */
+  readonly documented?: ReadonlySet<string> | undefined;
 }
+
+/** The authors with a write waiting in `room`. */
+const waitingIn = (
+  waiting: ReadonlyMap<PeerId, ReadonlyMap<SeqNum, string>>,
+  room: string,
+): readonly PeerId[] =>
+  [...waiting].flatMap(([author, seqs]) => ([...seqs.values()].includes(room) ? [author] : []));
+
+/**
+ * Per author who writes or has a write waiting in one room, how far that author's whole run goes
+ * for a reader of that room alone: what the statement over that room's rows stands for.
+ */
+const runsIn = (
+  room: string,
+  authors: readonly PeerId[],
+  run: (readers: ReadonlySet<string>, author: PeerId) => SeqNum | undefined,
+): Cursors => {
+  const found = new Map<PeerId, SeqNum>();
+  for (const author of authors) {
+    const at = run(new Set([room]), author);
+    if (at !== undefined) found.set(author, at);
+  }
+  return found;
+};
 
 /** The logs of a server's rooms, each a slice of the server's one log. */
 export interface ServerRooms {
@@ -162,6 +198,9 @@ export async function openServerRooms(
 
   const answers = createHub<LogAnswer>();
   const blanks = createBlankLog(driver);
+  // a write a stop left listed as waiting though the log took it: it waits for nothing
+  const reconciled = await kept.value.reconcile((id) => events.has(id));
+  if (reconciled.isErr()) return Result.err(reconciled.error);
   const { judge, answered } = createJudge({
     engine,
     waiting: kept.value,
@@ -170,23 +209,35 @@ export async function openServerRooms(
     now: options.now,
     answers,
     waits,
+    access: options.access ?? (() => undefined),
+    position: () => position,
+    // on the turns, with whatever else is queued: never inside the turn that found them
+    requeue: (entries) => {
+      for (const entry of entries) void inTurns(eventRoom(entry.event.partition), entry);
+    },
   });
   // to every open room: an author is told its answer wherever it is seated, and so is the
   // device that carried the write in, which may be a room the write is not in
   const offAnswers = answers.subscribe((answer) => {
     for (const listeners of open) listeners.answers.emit(answer);
   });
-  const turns = createTurns<StoredEvent, Outcome>({
-    run: (_lane, entries) => judge(entries),
+  const turns = createTurns<Arriving, Outcome>({
+    run: (_lane, items) => judge(items),
     ...(options.batch !== undefined && { most: options.batch }),
   });
 
   /** One event through its lane's turn; a turn that throws is the log failing. */
-  const inTurns = (lane: string, entry: StoredEvent, turn?: TurnOptions): Promise<Outcome> =>
-    Result.tryPromise({
-      try: () => turns.take(lane, entry, turn),
+  function inTurns(
+    lane: string,
+    entry: StoredEvent,
+    turn?: TurnOptions,
+    from?: Brought,
+  ): Promise<Outcome> {
+    return Result.tryPromise({
+      try: () => turns.take(lane, { entry, from }, turn),
       catch: (cause) => new StoreFailure({ message: "the server's log failed", cause }),
-    }).then((taken) => taken.andThen((outcome) => outcome));
+    }).then((stored) => stored.andThen((outcome) => outcome));
+  }
 
   const run = (readers: ReadonlySet<string> | undefined, author: PeerId): SeqNum | undefined => {
     const elsewhere = kept.value.rooms().get(author);
@@ -202,6 +253,8 @@ export async function openServerRooms(
   };
 
   const retry: ServerRooms["retry"] = async ({ author, due }) => {
+    // the strays kept past their time go as the clock is read, each answered "send again later"
+    if (due !== undefined) await kept.value.expire(due);
     const waiting =
       author !== undefined
         ? await kept.value.forAuthor(author)
@@ -212,6 +265,9 @@ export async function openServerRooms(
       await inTurns(eventRoom(entry.event.partition), entry);
   };
 
+  const roomRuns = (room: string): Cursors =>
+    runsIn(room, [...(authors.get(room) ?? []), ...waitingIn(kept.value.rooms(), room)], run);
+
   const hub: RoomsHub = {
     driver,
     events,
@@ -220,13 +276,15 @@ export async function openServerRooms(
     run,
     answered,
     blanks,
+    withheld: options.withheld,
     standing: createStanding({
       driver,
       holder: options.holder,
       now: options.now,
-      runs: (room) => sliceRuns({ authors, run }, room),
+      runs: roomRuns,
       stamp: (room) => stamps.get(room) ?? 0,
-      ...(options.withheld !== undefined && { withheld: options.withheld }),
+      withheld: options.withheld,
+      documented: options.documented,
     }),
     position: () => position,
     inTurns,
@@ -238,7 +296,7 @@ export async function openServerRooms(
 
   return Result.ok({
     open: (room) => createRoomSlice(hub, room),
-    take: inTurns,
+    take: (lane, entry, turn) => inTurns(lane, entry, turn),
     runs: (room) => sliceRuns(hub, room),
     waiting: turns.waiting,
     kept: kept.value,

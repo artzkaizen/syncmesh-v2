@@ -32,6 +32,7 @@ import { ListenerFailure, type EngineError, type MutateError, type RevertError }
 import { createFeedPath, trackFeeds } from "./feed.js";
 import { createFleet } from "./fleet.js";
 import { createFoldPath, type FoldBatch } from "./fold.js";
+import { foreignRows } from "./foreign-rows.js";
 import { gatedTransactions } from "./gate.js";
 import { createHub, type Unsubscribe } from "./listeners.js";
 import { createEngineLog, saidFolds, type Logger } from "./log.js";
@@ -240,7 +241,7 @@ export function createEngine(options: EngineOptions): Engine {
   const held = { getState, setState, coverageNow: coverage.current, merge, receive: clock.receive };
   const purging = { ...held, unhold: coverage.evict, peerId, parked, folds, hasAdapter };
   const authors = () => coverage.current().synced;
-  const collected = { ...foldPath, getState, store, exclusive, docs: options.docs, authors };
+  const collected = { ...foldPath, getState, store, exclusive, docs: options.docs, authors, merge };
   const collect = () => collectTombstones(collected);
   const compactDeps = { store, stateStore, acks: fleet.acks, ...docPath.compaction, collect };
   const compaction = createCompaction(compactDeps, coverage, boot?.compacted);
@@ -303,9 +304,11 @@ export function createEngine(options: EngineOptions): Engine {
   const revert = createRevert({ ...held, undo, undoDepth, validate, mutate: writes.mutate });
 
   const blanks = { ...purging, coverage, exclusive, stored, errors, options };
-  const blanking = blankingReceive(blanks, withRetry(receiveBatch, parked));
-  const { receiveJudged } = blanking;
-  const receiveAndRetry: Engine["receiveBatch"] = (e) => receiveJudged(e).then(counted);
+  const { foreign, ...blanking } = foreignRows(
+    blankingReceive(blanks, withRetry(receiveBatch, parked)),
+    { getState, setState, snapshots, repair },
+  );
+  const receiveAndRetry: Engine["receiveBatch"] = (e) => blanking.receiveJudged(e).then(counted);
   return {
     peerId,
     ...(options.getGrant && { getGrant: options.getGrant }),
@@ -330,13 +333,14 @@ export function createEngine(options: EngineOptions): Engine {
     ...snapshots,
     recentEvents: (options = {}) => store.recent?.(options) ?? recentHeaders(store, options),
     ...repair,
+    ...foreign,
     onFoldBatch: folds.subscribe,
     onOutbound: outbound.subscribe,
     onStored: stored.subscribe,
     ...surface(replay),
     onError: errors.subscribe,
     quarantine: parked.list,
-    ...createRetries(parked, receiveJudged),
+    ...createRetries(parked, blanking.receiveJudged),
     onQuarantine: quarantine.subscribe,
     stranded: () => strandedWrites(store, peerId),
     purge: createPurge({ ...purging, exclusive }),

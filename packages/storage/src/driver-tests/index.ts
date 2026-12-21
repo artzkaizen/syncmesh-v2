@@ -17,6 +17,7 @@ import { oneCopyCases } from "./one-copy.js";
 import { readFilterCases } from "./read-filter.js";
 import { stagedCases } from "./staged.js";
 import { strictCases } from "./strict.js";
+import { waitingCases } from "./waiting.js";
 
 export { LADDER, PRINCIPALS, ROWS, RULES, asCells } from "./read-filter.js";
 export { COUNTERS, JOBS, asFold, entry } from "./fixtures.js";
@@ -61,6 +62,7 @@ export function storeTests(openDriver: OpenDriver): readonly SuiteCase[] {
     ...docCases(openDriver),
     ...custodyCases(openDriver),
     ...oneCopyCases(openDriver),
+    ...waitingCases(openDriver),
   ];
 }
 

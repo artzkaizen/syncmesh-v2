@@ -26,6 +26,7 @@ import { createDispatch } from "./dispatch.js";
 import { answerDigest } from "./divergence.js";
 import { KIND } from "./frame-parts.js";
 import { decodeFrame, grantFrame, grantRequestFrame, presenceFrame } from "./frame.js";
+import { blanksBelow } from "./hand-over.js";
 import { createHoldback } from "./holdback.js";
 import { createOutbound, outboundDeps } from "./outbound.js";
 import { presenceSlot } from "./presence.js";
@@ -251,7 +252,8 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
       // a peer parking one event it cannot read (D13) is sent the whole tail above the hole on
       // every exchange, and answers with the same cursor every time
       const owed = entries.value.filter((e) => !heldAhead(theirAhead, e));
-      sendOwed(owed, { gate: options.readGate, peer: reader(), withheld, encodeEnvelope, send });
+      const gates = { gate: options.readGate, peer: reader(), withheld, encodeEnvelope, send };
+      sendOwed(owed, gates, await blanksBelow(engine, from, theirs));
       sendDigest();
       // still parked, said again: a peer told we hold it above our cursor never re-offers it,
       // so the cursor exchange is the only moment left to repeat the refusal to its author

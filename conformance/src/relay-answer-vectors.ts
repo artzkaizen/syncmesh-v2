@@ -2,7 +2,7 @@ import type { Cursors } from "@syncmesh/engine";
 
 import { scopeText } from "@syncmesh/engine";
 import { parsePartitionKey } from "@syncmesh/kernel";
-import { errorFrame, helloFrame, roomAnswerFrame, rowsFrame } from "@syncmesh/relay";
+import { errorFrame, heardFrame, helloFrame, roomAnswerFrame, rowsFrame } from "@syncmesh/relay";
 import { bytesToHex, hexToBytes } from "@syncmesh/wire";
 
 import { answerVectors } from "./generate-answer-vectors.js";
@@ -44,6 +44,33 @@ export const answeringVectors = (CURSORS: Cursors, FLOOR: Cursors) => {
       kind: "rows",
       tag: 25,
       wireHex: bytesToHex(rowsFrame(PAGE, false, STATEMENT, scopeText({ partitions: [ACME] }))),
+    },
+    {
+      description:
+        "rows as they stand, the last set of a reader's slice: its statement, the slice, and the closing mark",
+      kind: "rows",
+      tag: 25,
+      wireHex: bytesToHex(
+        rowsFrame(PAGE, false, STATEMENT, scopeText({ partitions: [ACME] }), "closing"),
+      ),
+    },
+    {
+      description: "rows as they stand, the closing set of a slice nothing was filtered from",
+      kind: "rows",
+      tag: 25,
+      wireHex: bytesToHex(rowsFrame(PAGE, false, STATEMENT, undefined, "closing")),
+    },
+    {
+      description: "rows the server's gate admitted: no statement, and the gated mark",
+      kind: "rows",
+      tag: 25,
+      wireHex: bytesToHex(rowsFrame(PAGE, false, undefined, undefined, "gated")),
+    },
+    {
+      description: "heard: the lineage and position of the room's log a device was last told",
+      kind: "heard",
+      tag: 26,
+      wireHex: bytesToHex(heardFrame("epoch-1", 42)),
     },
     {
       description: "hello from a room whose log's holder answers every write, durable too",

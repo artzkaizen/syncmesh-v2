@@ -6,7 +6,7 @@ import type { State, TableState } from "./state.js";
 import type { MergeSpec } from "./strategy.js";
 
 import { cellRules, lineageCell, type CellRule } from "./lineage.js";
-import { withEntry } from "./persistent-map.js";
+import { withEntry, withoutEntries } from "./persistent-map.js";
 import { compareStamp, type Stamp } from "./stamp.js";
 
 type ColumnStrategies = ReadonlyMap<ColumnName, CellRule> | undefined;
@@ -86,12 +86,15 @@ export function mergeRecord(
   const tableState = state.get(table) ?? new Map<RowKey, RowRecord>();
   const current = tableState.get(key) ?? EMPTY_RECORD;
   const partition = current.partition ?? record.partition;
+  const deleted = later(current.deleteStamp, record.deleteStamp);
+  const rules = merge?.get(table);
+  const cells = mergeCells(current.cells, record.cells, rules);
+  // a delete that only now reached the row is checked against every cell; one already held,
+  // against the cells that arrived
+  const checked = deleted === current.deleteStamp ? record.cells : cells;
   const joined = {
-    cells: mergeCells(current.cells, record.cells, merge?.get(table)),
-    ...stampFields(
-      later(current.writeStamp, record.writeStamp),
-      later(current.deleteStamp, record.deleteStamp),
-    ),
+    cells: deleted === undefined ? cells : withoutDeleted(cells, checked.keys(), deleted, rules),
+    ...stampFields(later(current.writeStamp, record.writeStamp), deleted),
   };
   return withRecord(
     state,
@@ -122,6 +125,40 @@ function mergeCells(
   }
   return cells;
 }
+
+/**
+ * `cells` without the ones a delete stamped `deleted` took with it: each of `columns` whose cell
+ * is stamped at or below it and joins by `lww`. A device that collected the tombstone holds none
+ * of them, so a device that still holds it must show none either. A cell under any other rule
+ * stays: it is one value joined from many writes, and what the delete passed cannot be told from
+ * what came after it ({@link deletable}).
+ */
+function withoutDeleted(
+  cells: ReadonlyMap<ColumnName, Cell>,
+  columns: Iterable<ColumnName>,
+  deleted: Stamp,
+  rules: ColumnStrategies,
+): ReadonlyMap<ColumnName, Cell> {
+  const gone = new Set<ColumnName>();
+  for (const column of columns) {
+    const cell = cells.get(column);
+    if (
+      cell !== undefined &&
+      deletable(rules?.get(column)) &&
+      compareStamp(cell.stamp, deleted) <= 0
+    )
+      gone.add(column);
+  }
+  return gone.size === 0 ? cells : withoutEntries(cells, gone);
+}
+
+/**
+ * Whether a delete takes a cell under `rule` with it: only `lww`, whose cell is one write whole.
+ * A row holding a cell under any other rule is one compaction never collects as a tombstone, so
+ * no device drops what another keeps.
+ */
+export const deletable = (rule: CellRule | undefined): boolean =>
+  rule === undefined || rule === "lww";
 
 function stampFields(
   writeStamp: Stamp | undefined,

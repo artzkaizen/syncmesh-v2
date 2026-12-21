@@ -236,6 +236,30 @@
       "wireHex": "85181944deadbeef0043a1b2c3781b7b22706172746974696f6e73223a5b226f72673a61636d65225d7d"
     },
     {
+      "description": "rows as they stand, the last set of a reader's slice: its statement, the slice, and the closing mark",
+      "kind": "rows",
+      "tag": 25,
+      "wireHex": "86181944deadbeef0043a1b2c3781b7b22706172746974696f6e73223a5b226f72673a61636d65225d7d01"
+    },
+    {
+      "description": "rows as they stand, the closing set of a slice nothing was filtered from",
+      "kind": "rows",
+      "tag": 25,
+      "wireHex": "86181944deadbeef0043a1b2c3f601"
+    },
+    {
+      "description": "rows the server's gate admitted: no statement, and the gated mark",
+      "kind": "rows",
+      "tag": 25,
+      "wireHex": "86181944deadbeef00f6f602"
+    },
+    {
+      "description": "heard: the lineage and position of the room's log a device was last told",
+      "kind": "heard",
+      "tag": 26,
+      "wireHex": "83181a6765706f63682d31182a"
+    },
+    {
       "description": "hello from a room whose log's holder answers every write, durable too",
       "kind": "hello",
       "tag": 9,

@@ -107,7 +107,17 @@ pub fn apply_change(
     Ok(())
 }
 
+/// Whether a delete takes a cell under `rule` with it: only `lww`, whose cell is one write whole.
+/// A cell under any other rule is one value joined from many writes, and what the delete passed
+/// cannot be told from what came after it.
+pub fn deletable(rule: StrategyName) -> bool {
+    rule == StrategyName::Lww
+}
+
 /// Joins a whole record — a snapshot row — into the state; equivalent to folding its cells and stamps as changes.
+///
+/// A delete takes the `lww` cells stamped at or below it: a device that collected the tombstone
+/// holds none of them, so a device that still holds it shows none either (gaps O1).
 pub fn merge_record(
     state: &mut State,
     table: &str,
@@ -116,12 +126,15 @@ pub fn merge_record(
     merge: Option<&MergeSpec>,
 ) {
     let columns = merge.and_then(|m| m.get(table));
+    let rule = |column: &str| {
+        columns
+            .and_then(|c| c.get(column).copied())
+            .unwrap_or(StrategyName::Lww)
+    };
     let table_state = state.tables.entry(table.to_owned()).or_default();
     let current = table_state.entry(key.to_owned()).or_default();
     for (column, candidate) in record.cells {
-        let strategy = columns
-            .and_then(|c| c.get(&column).copied())
-            .unwrap_or(StrategyName::Lww);
+        let strategy = rule(&column);
         // a first arrival passes `None` so `counter` can tell an increment landing on nothing from
         // one landing on totals
         let existing = current.cells.remove(&column);
@@ -131,6 +144,11 @@ pub fn merge_record(
     }
     current.write_stamp = later(current.write_stamp.take(), record.write_stamp);
     current.delete_stamp = later(current.delete_stamp.take(), record.delete_stamp);
+    if let Some(deleted) = current.delete_stamp.clone() {
+        current
+            .cells
+            .retain(|column, cell| !deletable(rule(column)) || cell.stamp > deleted);
+    }
     if current.partition.is_none() {
         current.partition = record.partition;
     }
@@ -195,8 +213,9 @@ mod tests {
             forward.read_row("notes", "n1").is_none(),
             "deleted after its last write"
         );
+        // the delete took every cell it passed, as on a device that collected the tombstone
         let record = forward.record("notes", "n1").unwrap();
-        assert_eq!(record.cells["body"].value, CellValue::text("b"));
+        assert!(record.cells.is_empty());
 
         // a later write revives the row
         let revive = Change::Update {

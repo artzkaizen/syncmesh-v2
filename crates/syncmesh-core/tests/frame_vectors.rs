@@ -328,8 +328,8 @@ fn relay_control_frames_decode_to_their_kind_and_reencode_byte_for_byte() {
     tags.sort();
     assert_eq!(
         tags,
-        (8..=25).collect::<Vec<u64>>(),
-        "control tags 8–25, no gaps"
+        (8..=26).collect::<Vec<u64>>(),
+        "control tags 8–26, no gaps"
     );
 }
 

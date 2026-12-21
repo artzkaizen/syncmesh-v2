@@ -32,7 +32,11 @@ import {
 export const HOLDER = createIdentity(seed(90)).unwrap();
 
 /** A server: an engine that judges, over one-copy stores, and the rooms that are slices of its log. */
-export const openServer = async (budget?: WaitingBudget) => {
+export const openServer = async (
+  budget?: WaitingBudget,
+  /** Runs after each batch the engine judged, before the rooms settle it: a write of the server's own. */
+  afterJudged?: (engine: Engine) => Promise<void>,
+) => {
   const stores = (await openStores(bunSqliteDriver(":memory:"), { oneCopy: true })).unwrap();
   const grants = createGrantRegistry({ issuer: ISSUER.peerId, now: () => T0 });
   grants.register(createRelayGrant(HOLDER, "server")).unwrap();
@@ -87,13 +91,25 @@ export const openServer = async (budget?: WaitingBudget) => {
       validate,
     })
   ).unwrap();
+  let judging = false;
+  const judged: Engine["receiveJudged"] = async (entries) => {
+    const taken = await engine.receiveJudged(entries);
+    // once per batch, and not for what the hook itself has judged
+    if (afterJudged !== undefined && !judging) {
+      judging = true;
+      await afterJudged(engine);
+      judging = false;
+    }
+    return taken;
+  };
   const rooms = (
     await openServerRooms({
       driver: stores.driver,
       events: stores.events,
-      engine,
+      engine: afterJudged === undefined ? engine : { ...engine, receiveJudged: judged },
       holder: HOLDER,
       now: () => T0.add({ milliseconds: ms++ }),
+      access: (device) => grants.get(device)?.partitions,
       ...(budget !== undefined && { budget }),
     })
   ).unwrap();

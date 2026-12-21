@@ -86,13 +86,17 @@ describe("rows for a new device (15.1 part 7)", () => {
     await write(author, "a2", "two");
     await tick(60);
     // a scripted socket, to read the frames a device with nothing is sent
-    const reader = peer(74, "acct_74", 74_000, { keyHolder: HOLDER.peerId });
+    const reader = peer(74, "acct_74", 74_000, { keyHolder: HOLDER.peerId, partitions: [ACME] });
     const probe = await secureProbe(dialTo(room).dial, reader.identity);
     probe.join();
-    probe.send(grantFrame(createRelayGrant(reader.identity, "acct_74")));
-    expect(await until(() => probe.ofKind("rows").length > 0)).toBe(true);
-    const [frame] = probe.ofKind("rows");
-    if (frame?.statement === undefined) throw new Error("fixture: no statement on the last page");
+    probe.send(grantFrame(createRelayGrant(reader.identity, "acct_74", { partitions: [ACME] })));
+    // one set for the rows in no partition, then the room's own, which closes them
+    expect(await until(() => probe.ofKind("rows").some((f) => f.role === "closing"))).toBe(true);
+    const [everyone, frame] = probe.ofKind("rows");
+    if (everyone?.statement === undefined || frame?.statement === undefined)
+      throw new Error("fixture: no statement on a set's last page");
+    expect(verifyCheckpoint(everyone.statement, HOLDER.peerId).unwrap().partition).toBeUndefined();
+    expect(decodeSnapshotRows(everyone.page).unwrap()).toEqual([]);
     const rows = decodeSnapshotRows(frame.page).unwrap();
     const hashed = rows.map((row) => ({
       table: String(row.table),
@@ -105,15 +109,19 @@ describe("rows for a new device (15.1 part 7)", () => {
     // signed once for this state of the partition and reused: a second reader is sent the same
     const again = await secureProbe(dialTo(room).dial, peer(75, "acct_75").identity);
     again.join();
-    again.send(grantFrame(createRelayGrant(peer(75, "acct_75").identity, "acct_75")));
-    expect(await until(() => again.ofKind("rows").length > 0)).toBe(true);
-    expect(again.ofKind("rows")[0]?.statement).toEqual(frame.statement);
+    const second = createRelayGrant(peer(75, "acct_75").identity, "acct_75", {
+      partitions: [ACME],
+    });
+    again.send(grantFrame(second));
+    expect(await until(() => again.ofKind("rows").length > 1)).toBe(true);
+    expect(again.ofKind("rows")[1]?.statement).toEqual(frame.statement);
 
     // a device handed one row fewer, a row altered, or another signer's statement installs nothing
     const dropped: string[] = [];
-    const take = createStandingRows(reader.context, (why) => dropped.push(why));
+    const { take } = createStandingRows(reader.context, (why) => dropped.push(why));
     const fewer = rows.slice(1);
     const { encodeSnapshotRows, issueCheckpoint, checkpointHash } = await import("@syncmesh/wire");
+    await take(everyone);
     await take({ ...frame, page: encodeSnapshotRows(fewer) });
     const forged = issueCheckpoint(reader.identity, {
       partition: ACME,
@@ -121,14 +129,20 @@ describe("rows for a new device (15.1 part 7)", () => {
       coverage: statement.coverage,
       now: T0,
     });
+    await take(everyone);
     await take({ ...frame, statement: forged });
     expect(dropped).toHaveLength(2);
     expect(dropped.every((why) => why.includes("do not match their statement"))).toBe(true);
     expect(relayNoteBody(reader, "a1")).toBeUndefined();
     expect(reader.engine.coverage().synced.size).toBe(0);
-    // the genuine set installs, with the positions it stands for
+    // the room's own set without the one for the rows in no partition: the rows, and no position
     await take(frame);
+    expect(dropped.at(-1)).toContain("no set for the rows in no partition");
     expect(relayNoteBody(reader, "a1")).toBe("one");
+    expect(reader.engine.coverage().synced.size).toBe(0);
+    // every set of the slice installs, with the positions they stand for together
+    await take(everyone);
+    await take(frame);
     expect(position(reader, author)).toBe(2);
     room.close();
   });

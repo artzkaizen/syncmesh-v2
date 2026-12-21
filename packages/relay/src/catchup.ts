@@ -4,11 +4,14 @@ import type { PartitionKey, PeerId, SeqNum, SyncEvent } from "@syncmesh/kernel";
 import { timed, trackCoverage } from "@syncmesh/engine";
 import { isRelayable, relayEnvelope } from "@syncmesh/wire";
 
+import type { AccessView } from "./access-view.js";
 import type { Conversation } from "./state.js";
 
+import { sendBlanks } from "./blank-offer.js";
 import { pageFrame } from "./frames.js";
 import { refusedBelowFloor } from "./retention.js";
-import { claimedCoverage, sendStanding, servesStanding } from "./shared-log.js";
+import { claimedCoverage, servesStanding } from "./shared-log.js";
+import { sendStanding } from "./standing-send.js";
 
 /**
  * What a filtered catch-up hands over at its end (D23): per author, how far the *unfiltered* run
@@ -141,15 +144,29 @@ export function sendCatchUp(
   conversation: Conversation,
   theirs: ReadonlyMap<PeerId, SeqNum>,
   viewer: CatchUpViewer,
+  seat: {
+    /** The position of this room's log the socket said it was last told. */
+    readonly heard?: () => number;
+    /** Which access records the socket is handed; absent, every one the room holds. */
+    readonly access?: AccessView | undefined;
+  } = {},
 ): void {
   const { room, sender, refuse } = conversation;
   const scan = async (): Promise<void> => {
     const { shared } = room.store;
-    const serves = servesStanding(room);
-    if (!serves && refusedBelowFloor(refuse, theirs, room.floor())) return;
     // rows as they stand first, for a reader with nothing or one below the floor; the events
-    // after them are paged from the positions those rows stand for (15.1 part 7)
-    const from = serves ? await sendStanding(room, sender, theirs, viewer.scope()) : theirs;
+    // after them are paged from the positions those rows stand for (15.1 part 7). Where none
+    // could be sent the room is a log and nothing more: a reader below its floor is refused
+    const stood = servesStanding(room)
+      ? await sendStanding(room, sender, {
+          theirs,
+          scope: viewer.scope(),
+          partitions: viewer.partitions,
+          wants: viewer.wants,
+        })
+      : undefined;
+    if (stood === undefined && refusedBelowFloor(refuse, theirs, room.floor())) return;
+    const from = stood ?? theirs;
     const [sizes, duration] = await timed(async () => {
       // a shared log answers the reader's own slice, and how far each author's run went as of it
       const scanned =
@@ -178,9 +195,10 @@ export function sendCatchUp(
           : runs === undefined
             ? scannedCoverage(passable(found, admitted), theirs, scope)
             : claimedCoverage(runs, from, admitted, scope);
+      const authors = new Set(admitted.map(({ event }) => event.peerId));
       const { pages, unsendable } = paged(
         admitted,
-        room.grants.all(),
+        seat.access?.paged(authors) ?? room.grants.all(),
         room.pageSize,
         room.offset(),
         scoped,
@@ -189,7 +207,12 @@ export function sendCatchUp(
       viewer.paged(scoped);
       return { found: found.length, admitted: admitted.length, unsendable, pages: pages.length };
     });
-    if (sizes !== undefined) room.report({ type: "relay.catchup", sizes, duration });
+    if (sizes === undefined) return;
+    room.report({ type: "relay.catchup", sizes, duration });
+    // the blanks stored since this reader was last here, at or below its own positions: it may
+    // hold the write one of them rules out, and no page above its positions brings the blank
+    const { partitions, wants } = viewer;
+    await sendBlanks(room, sender, { theirs, heard: seat.heard?.() ?? 0, partitions, wants });
   };
   const entitled = viewer.entitle();
   // an ungated room queues the scan where the join stood, exactly as it did before there was a gate

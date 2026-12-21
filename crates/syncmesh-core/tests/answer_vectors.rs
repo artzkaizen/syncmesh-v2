@@ -145,6 +145,33 @@ fn blanks_verify_under_their_signer_and_stand_where_the_refused_write_would() {
 }
 
 #[test]
+fn what_must_not_be_believed_is_refused_or_is_not_the_key_holders() {
+    let doc = vectors("answer-vectors.json");
+    let holder = seed(21);
+    let list = doc["negatives"].as_array().unwrap();
+    assert_eq!(list.len(), 4);
+    for v in list {
+        let what = text(v, "description");
+        let wire = from_hex(text(v, "wireHex")).unwrap();
+        let verifies = v["verifies"].as_bool().unwrap();
+        if text(v, "kind") == "answer" {
+            let answer = answer::verify_answer(&wire);
+            assert_eq!(answer.is_ok(), verifies, "{what}");
+            if let Ok(signed) = answer {
+                assert_ne!(&signed.value.signer, holder.peer_id(), "{what}");
+            }
+        } else {
+            let blank = decode_and_verify(&wire);
+            assert_eq!(blank.is_ok(), verifies, "{what}");
+            if let Ok(verified) = blank {
+                let signer = &verified.event.blank.as_ref().expect("a blank").signer;
+                assert_ne!(signer, holder.peer_id(), "{what}");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_rooms_frames_of_protocol_five_decode_and_reencode() {
     let doc = vectors("relay-vectors.json");
     let answers = vectors("answer-vectors.json");
@@ -162,12 +189,14 @@ fn the_rooms_frames_of_protocol_five_decode_and_reencode() {
                 more,
                 statement,
                 scope,
+                role,
                 ..
             } => seen.push(format!(
-                "rows:{more}:{}:{}",
+                "rows:{more}:{}:{}:{role:?}",
                 statement.is_some(),
                 scope.is_some()
             )),
+            RelayFrame::Heard { epoch, offset } => seen.push(format!("heard:{epoch}:{offset}")),
             RelayFrame::Hello {
                 durable,
                 answers: true,
@@ -185,9 +214,13 @@ fn the_rooms_frames_of_protocol_five_decode_and_reencode() {
         seen,
         [
             "answer",
-            "rows:false:false:false",
-            "rows:true:false:false",
-            "rows:false:true:true",
+            "rows:false:false:false:None",
+            "rows:true:false:false:None",
+            "rows:false:true:true:None",
+            "rows:false:true:true:Some(Closing)",
+            "rows:false:true:false:Some(Closing)",
+            "rows:false:false:false:Some(Gated)",
+            "heard:epoch-1:42",
             "hello:true",
             "hello:false",
             "version:[5]",

@@ -1,5 +1,6 @@
 import type {
   Appended,
+  Brought,
   Cursors,
   Engine,
   EventStore,
@@ -55,21 +56,36 @@ export interface RoomsHub {
   readonly authors: ReadonlyMap<string, ReadonlySet<PeerId>>;
   /** How far one author's run goes for a reader of these rooms; every room when `undefined`. */
   readonly run: (readers: ReadonlySet<string> | undefined, author: PeerId) => SeqNum | undefined;
-  /** One room's rows as they stand and the statement over them (`SharedLog.standingSet`). */
+  /** Rooms' rows as they stand and the statement over each (`SharedLog.standingRows`). */
   readonly standing: ReturnType<typeof createStanding>;
   /** The answer to a write the log judged before (`SharedLog.answered`). */
-  readonly answered: (event: SyncEvent) => Promise<LogAnswer>;
-  readonly blanks: Pick<BlankLog, "trim">;
+  readonly answered: (entry: StoredEvent) => Promise<LogAnswer | undefined>;
+  readonly blanks: Pick<BlankLog, "trim" | "since">;
+  /** The tables whose visibility the server decides row by row: never sent with a blank. */
+  readonly withheld?: ReadonlySet<string> | undefined;
   readonly position: () => number;
-  /** One event through its lane's turn. */
-  readonly inTurns: (lane: string, entry: StoredEvent, turn?: TurnOptions) => Promise<Outcome>;
+  /** One event through its lane's turn, charged to the seat that brought it while it waits. */
+  readonly inTurns: (
+    lane: string,
+    entry: StoredEvent,
+    turn?: TurnOptions,
+    from?: Brought,
+  ) => Promise<Outcome>;
   /** Starts a room hearing the log; answers the way to stop. */
   readonly hear: (listeners: Listeners) => () => void;
 }
 
 /** The rooms a reader of `room` with these partitions is sent events of; `undefined` is every room. */
-const readerRooms = (room: string | undefined, partitions: readonly PartitionKey[] | undefined) =>
-  room === undefined ? undefined : new Set(["", room, ...(partitions ?? []).map(eventRoom)]);
+const readerRooms = <R extends string | undefined>(
+  room: R,
+  partitions: readonly PartitionKey[] | undefined,
+) =>
+  // SAFETY: a set for a named room, and none for the whole log: the two shapes `R` tells apart
+  (room === undefined
+    ? undefined
+    : new Set(["", room, ...(partitions ?? []).map(eventRoom)])) as R extends string
+    ? Set<string>
+    : undefined;
 
 /**
  * Per author who has written where a reader of `room` may read, how far that author's whole run
@@ -106,12 +122,19 @@ export function createRoomSlice(hub: RoomsHub, room: string | undefined): Opened
     run: createHub<PeerId>(),
     answers: createHub<LogAnswer>(),
   };
-  /** The rows named as the server keeps them now, as one page; `undefined` when it keeps none. */
-  const standing = async (rows: readonly (readonly [TableName, RowKey])[]) => {
+  /**
+   * The rows a blank names as the server keeps them now, as one page; `undefined` when it keeps
+   * none it may send: a record in another partition than the blank's, or of a withheld table,
+   * is never read out by a key its author merely named.
+   */
+  const standing = async (blank: Pick<SyncEvent, "partition" | "blank">) => {
     const keys = new Map<TableName, Set<RowKey>>();
-    for (const [table, key] of rows) keys.set(table, (keys.get(table) ?? new Set()).add(key));
+    for (const [table, key] of blank.blank?.touched ?? [])
+      if (hub.withheld?.has(table) !== true)
+        keys.set(table, (keys.get(table) ?? new Set()).add(key));
     const held = await inTurn(() => loadRows(driver, keys));
-    return held.isErr() || held.value.length === 0 ? undefined : encodeSnapshotRows(held.value);
+    const own = held.unwrapOr([]).filter(({ record }) => record.partition === blank.partition);
+    return own.length === 0 ? undefined : encodeSnapshotRows(own);
   };
   const release = hub.hear(listeners);
   const readers = (partitions: readonly PartitionKey[] | undefined) =>
@@ -134,16 +157,19 @@ export function createRoomSlice(hub: RoomsHub, room: string | undefined): Opened
     compactedBelow: () =>
       room === undefined ? events.compactedBelow() : readRoomFloors(driver, room),
     has: (id) => inTurn(() => events.has(id)),
-    append: (entry) => hub.inTurns(room ?? "", entry),
+    append: (entry, from) => hub.inTurns(room ?? "", entry, undefined, from),
     allSince: (cursors, _scope, partitions) => inTurn(() => slice(cursors, partitions)),
-    compactBelow: (ceiling, scope, olderThan) =>
-      room === undefined
-        ? events.compactBelow(ceiling, scope, olderThan)
-        : trimRoom(driver, room, ceiling, olderThan).then(async (trimmed) => {
-            // a blank goes with the history it stood in (plan/api-redesign.md, 15.0 part 3)
-            if (trimmed.isOk()) await hub.blanks.trim(room, olderThan);
-            return trimmed;
-          }),
+    compactBelow: async (ceiling, scope, olderThan) => {
+      if (room === undefined) return events.compactBelow(ceiling, scope, olderThan);
+      // rows do not carry a document: a room that holds one keeps the history that does
+      const documents = await hub.standing.documents(room);
+      if (documents.isErr()) return Result.err(documents.error);
+      if (documents.value) return Result.ok(0);
+      const trimmed = await trimRoom(driver, room, ceiling, olderThan);
+      // a blank goes with the history it stood in (plan/api-redesign.md, 15.0 part 3)
+      if (trimmed.isOk()) await hub.blanks.trim(room);
+      return trimmed;
+    },
     shared: {
       holder: engine.peerId,
       room,
@@ -170,7 +196,18 @@ export function createRoomSlice(hub: RoomsHub, room: string | undefined): Opened
       onAnswer: listeners.answers.subscribe,
       answered: hub.answered,
       standing,
-      ...(room !== undefined && { standingSet: () => hub.standing.read(room) }),
+      // the blank log takes the connection's turn itself
+      blanksSince: async (at, cursors, partitions) => {
+        const reading = readers(partitions);
+        const found = await hub.blanks.since(at, reading === undefined ? [] : [...reading]);
+        // one above the reader's position reaches it with the events it is paged
+        return found.map((blanks) =>
+          blanks.filter(({ event }) => event.seqNum <= (cursors.get(event.peerId) ?? 0)),
+        );
+      },
+      ...(room !== undefined && {
+        standingRows: (partitions) => hub.standing.read([...readerRooms(room, partitions)]),
+      }),
     },
     release,
   };

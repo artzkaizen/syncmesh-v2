@@ -1,8 +1,15 @@
-import type { Coverage, Cursors, LogAnswer, SharedLog, StoredEvent } from "@syncmesh/engine";
+import type {
+  Brought,
+  Coverage,
+  Cursors,
+  LogAnswer,
+  SharedLog,
+  StoredEvent,
+} from "@syncmesh/engine";
 import type { PartitionKey, PeerId, SeqNum, SyncEvent } from "@syncmesh/kernel";
 
+import { entitles } from "@syncmesh/engine";
 import { eventId, topPartition } from "@syncmesh/kernel";
-import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 import { isRelayable, relayEnvelope, type Grant } from "@syncmesh/wire";
 
@@ -18,7 +25,6 @@ import {
   rowsFrame,
   seatedFrame,
 } from "./frames.js";
-import { belowFloor } from "./retention.js";
 
 /**
  * A room over a slice of a log its holder keeps (`RoomEventLog.shared`; plan/api-redesign.md, 15.1):
@@ -79,7 +85,7 @@ export function hearSharedLog(room: RoomState): () => void {
       if (author !== shared.holder && blank === undefined)
         room.clients.get(author)?.sender.send(ackFrame(id, position));
       // with a blank go the rows it names, as they now stand (plan/api-redesign.md, 15.0 part 3)
-      const standing = blank === undefined ? undefined : await shared.standing?.(blank.touched);
+      const standing = blank === undefined ? undefined : await shared.standing?.(entry.event);
       if (standing !== undefined) room.toInterested(rowsFrame(standing), entry.event);
     });
   });
@@ -101,12 +107,20 @@ export function hearSharedLog(room: RoomState): () => void {
 /** The most carried writes a room remembers the carrier of. */
 const MOST_CARRIED = 4096;
 
-/** Notes the socket that carried in a write its author did not send itself (`RoomState.carried`). */
-export function noteCarrier(room: RoomState, event: SyncEvent, sender: Sender): void {
-  if (room.store.shared === undefined || room.clients.get(event.peerId)?.sender === sender) return;
+/**
+ * Notes the socket that carried in a write its author did not send itself (`RoomState.carried`).
+ * Never for a blank, which is no write of the author it names, and only for a seat that may
+ * read the write's partition: the answer says of whom it is and what became of it. Answers
+ * whether it was noted.
+ */
+export function noteCarrier(room: RoomState, event: SyncEvent, sender: Sender): boolean {
+  if (room.store.shared === undefined || event.blank !== undefined) return false;
+  if (room.clients.get(event.peerId)?.sender === sender) return false;
+  if (!readsPartition(room, sender, event)) return false;
   room.carried.set(event.id, sender);
   const oldest = room.carried.size > MOST_CARRIED ? room.carried.keys().next().value : undefined;
   if (oldest !== undefined) room.carried.delete(oldest);
+  return true;
 }
 
 /**
@@ -126,22 +140,40 @@ function answerSeats(room: RoomState, answer: LogAnswer): readonly Sender[] {
   return own === undefined ? [...carriers] : [own];
 }
 
+/** Whether the seat behind `sender` may read `event`'s partition: any seat in an open room. */
+function readsPartition(room: RoomState, sender: Sender, event: SyncEvent | undefined): boolean {
+  if (event === undefined) return false;
+  if (room.trust === undefined) return true;
+  for (const client of room.clients.values())
+    if (client.sender === sender)
+      return client.granted !== undefined && entitles(client.granted.partitions, event);
+  return false;
+}
+
 /**
  * Tells one socket the key holder's answer to a write (plan/api-redesign.md, 15.1 part 4). An
  * answer given again to a refused write brings the blank that stands for it, and the rows the
- * blank names as they now stand: the socket may never have been sent either.
+ * blank names as they now stand: the socket may never have been sent either. `signed` false
+ * hands over the blank and its rows without the answer: what a socket that is not the write's
+ * author is owed for offering it.
  */
 export async function sayAnswer(
   room: RoomState,
   sender: Sender | undefined,
   answer: LogAnswer,
+  signed = true,
 ): Promise<void> {
   if (sender === undefined) return;
-  sender.send(roomAnswerFrame(answer.wire));
+  if (signed) sender.send(roomAnswerFrame(answer.wire));
   const wire = answer.blank === undefined ? undefined : relayEnvelope(answer.blank);
   if (wire === undefined) return;
+  // the rows go only to a seat that may read the blank's partition, and so does the blank
+  if (!readsPartition(room, sender, answer.blank?.event)) return;
   sender.send(relayedFrame(wire, room.offset()));
-  const standing = await room.store.shared?.standing?.(answer.blank?.event.blank?.touched ?? []);
+  const standing =
+    answer.blank === undefined
+      ? undefined
+      : await room.store.shared?.standing?.(answer.blank.event);
   if (standing !== undefined) sender.send(rowsFrame(standing));
 }
 
@@ -290,37 +322,36 @@ export function createRunClaims(deps: RunClaimsDeps) {
  */
 export const servesStanding = (room: Pick<RoomState, "store" | "trust">): boolean => {
   const { shared } = room.store;
-  return shared?.standingSet !== undefined && room.trust?.issuers.includes(shared.holder) === true;
+  return shared?.standingRows !== undefined && room.trust?.issuers.includes(shared.holder) === true;
 };
 
-/** Whether a reader holds nothing of what a room's log holds: no position for any author in it. */
-const holdsNothing = (theirs: Cursors, runs: Cursors): boolean =>
-  runs.size > 0 && [...runs.keys()].every((author) => !theirs.has(author));
+/** The seat behind a socket, as a shared log is told who brought a write. */
+const seatOf = (room: RoomState, sender: Sender): Brought | undefined => {
+  for (const client of room.clients.values())
+    if (client.sender === sender)
+      return { seat: client.peer, partitions: client.granted?.partitions };
+  return undefined;
+};
 
 /**
- * What a reader with nothing, or one below the room's floor, is sent before any event
- * (plan/api-redesign.md, 15.1 part 7): the room's rows as they stand, in pages, the last with
- * the holder's signed statement over all of them. Answers the positions the catch-up after them
- * starts from: the statement's, where they are past the reader's own; `theirs` when no rows
- * were owed, or the log could not be read.
+ * Appends one entry a socket brought, charged to that socket's seat while it waits. The carrier
+ * is noted before the append, because the holder's answer is said inside it, and taken back
+ * unless the log stored the write or keeps it waiting: a write it refused or already held is
+ * nobody's to carry an answer for.
  */
-export async function sendStanding(
+export async function appendBrought(
   room: RoomState,
-  sender: Sender,
-  theirs: Cursors,
-  scope: string | undefined,
-): Promise<Cursors> {
-  const { shared } = room.store;
-  if (shared === undefined || !servesStanding(room)) return theirs;
-  if (!belowFloor(theirs, room.floor()) && !holdsNothing(theirs, shared.runs())) return theirs;
-  const set = (await shared.standingSet?.()) ?? Result.ok(undefined);
-  if (set.isErr() || set.value === undefined) return theirs;
-  const { pages, statement, coverage } = set.value;
-  for (const [at, page] of pages.entries()) {
-    const last = at === pages.length - 1;
-    sender.send(rowsFrame(page, !last, last ? statement : undefined, last ? scope : undefined));
-  }
-  const from = new Map(theirs);
-  for (const [author, seq] of coverage) if (seq > (from.get(author) ?? 0)) from.set(author, seq);
-  return from;
+  entry: StoredEvent,
+  from: Sender | undefined,
+): ReturnType<RoomState["store"]["append"]> {
+  const carried = from !== undefined && noteCarrier(room, entry.event, from);
+  const stored = await room.store.append(
+    entry,
+    from === undefined ? undefined : seatOf(room, from),
+  );
+  const kept = stored.isOk()
+    ? stored.value !== "held"
+    : stored.error._tag === "NotTaken" && stored.error.waiting === true;
+  if (carried && !kept) room.carried.delete(entry.event.id);
+  return stored;
 }

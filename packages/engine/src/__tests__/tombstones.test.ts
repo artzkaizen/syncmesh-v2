@@ -147,3 +147,95 @@ describe("tombstoneFrontier", () => {
     expect(tombstoneFrontier([], stamps)).toBeUndefined();
   });
 });
+
+/**
+ * A key written again after its delete (gaps O1): a device that had collected the tombstone and
+ * one that still held it show the same row and digest alike. The delete took every cell it
+ * passed, and a delete stamp a later write beat is no part of a visible row's digest.
+ */
+describe("a key written again after its delete", () => {
+  const pair = (extra: Parameters<typeof setup>[2] = {}) => {
+    const a = setup(PEER_A, 100, { stateStore: createMemoryStateStore(), ...extra });
+    const b = setup(PEER_B, 100, { stateStore: createMemoryStateStore(), ...extra });
+    return { a, b, ab: createLink(a.engine, b.engine, { now: () => T0 }) };
+  };
+  const put = (engine: Engine, values: Record<string, string>) =>
+    engine.mutate(CREATE, (tx) => tx.insert(NOTES, key("n1"), row(values)));
+  const cells = (engine: Engine) => Object.fromEntries(engine.row(NOTES, key("n1")) ?? []);
+
+  test("digests alike where the tombstone was collected and where it was still held", async () => {
+    const { a, b, ab } = pair();
+    (await put(a.engine, { body: "first" })).unwrap();
+    (await remove(a.engine, "n1")).unwrap();
+    (await ab.catchUp()).unwrap();
+    expect((await a.engine.compact({ now: T0 })).unwrap().tombstones).toBe(1);
+    expect(record(a.engine, "n1")).toBeUndefined();
+    expect(record(b.engine, "n1")).toBeDefined();
+    (await put(a.engine, { body: "again" })).unwrap();
+    (await ab.catchUp()).unwrap();
+    expect(body(b.engine, "n1")).toBe("again");
+    expect(digest(b.engine)).toBe(digest(a.engine));
+  });
+
+  test("with fewer columns: the old cell shows on neither device", async () => {
+    const { a, b, ab } = pair();
+    (await put(a.engine, { id: "n1", body: "first", title: "old title" })).unwrap();
+    (await remove(a.engine, "n1")).unwrap();
+    (await ab.catchUp()).unwrap();
+    expect((await a.engine.compact({ now: T0 })).unwrap().tombstones).toBe(1);
+    (await put(a.engine, { id: "n1", body: "again" })).unwrap();
+    (await ab.catchUp()).unwrap();
+    expect(cells(b.engine)).toEqual({ id: "n1", body: "again" });
+    expect(cells(b.engine)).toEqual(cells(a.engine));
+    expect(digest(b.engine)).toBe(digest(a.engine));
+  });
+
+  test("an edit that crossed the delete and was stamped after it brings back what it wrote, in either order", async () => {
+    const { a, b, ab } = pair();
+    (await put(a.engine, { id: "n1", body: "first", title: "old title" })).unwrap();
+    (await ab.catchUp()).unwrap();
+    a.clock.set(200);
+    (await remove(a.engine, "n1")).unwrap();
+    b.clock.set(300);
+    (
+      await b.engine.mutate(CREATE, (tx) => tx.update(NOTES, key("n1"), row({ body: "edited" })))
+    ).unwrap();
+    (await ab.catchUp()).unwrap();
+    // a folded the delete and then the edit; b the edit and then the delete
+    expect(cells(a.engine)).toEqual({ body: "edited" });
+    expect(cells(b.engine)).toEqual(cells(a.engine));
+    expect(digest(b.engine)).toBe(digest(a.engine));
+  });
+
+  test("a delete stamped after every write still hides the row, and the tombstone digests as none", async () => {
+    const { a, b, ab } = pair();
+    (await put(a.engine, { body: "first" })).unwrap();
+    (await ab.catchUp()).unwrap();
+    (await remove(b.engine, "n1")).unwrap();
+    (await ab.catchUp()).unwrap();
+    expect(a.engine.row(NOTES, key("n1"))).toBeUndefined();
+    expect(digest(a.engine)).toBeUndefined();
+    expect(digest(b.engine)).toBeUndefined();
+  });
+
+  test("a tombstone holding a counter is never collected: its totals outlive the delete on every device", async () => {
+    const merge = new Map([[NOTES, new Map([[column("views"), "counter" as const]])]]);
+    const { a, b, ab } = pair({ merge });
+    (
+      await a.engine.mutate(CREATE, (tx) =>
+        tx.insert(NOTES, key("n1"), row({ body: "x", views: { "+": 2 } })),
+      )
+    ).unwrap();
+    (await remove(a.engine, "n1")).unwrap();
+    (await ab.catchUp()).unwrap();
+    expect((await a.engine.compact({ now: T0 })).unwrap().tombstones).toBe(0);
+    (
+      await a.engine.mutate(CREATE, (tx) =>
+        tx.insert(NOTES, key("n1"), row({ body: "y", views: { "+": 1 } })),
+      )
+    ).unwrap();
+    (await ab.catchUp()).unwrap();
+    expect(cells(b.engine)).toEqual(cells(a.engine));
+    expect(digest(b.engine)).toBe(digest(a.engine));
+  });
+});

@@ -58,6 +58,70 @@ const refusedWrite = () => {
   } satisfies SyncEvent;
 };
 
+/** `[core, sig]` with the core's first content byte flipped under a signature made before it. */
+const tampered = (wire: Uint8Array): Uint8Array => {
+  const altered = Uint8Array.from(wire);
+  // the last byte of the envelope is the signature's: the core no longer matches what it covers
+  altered[altered.length - 1] = (altered.at(-1) ?? 0) ^ 1;
+  return altered;
+};
+
+/**
+ * Answers and blanks a device must not act on. `verifies` says whether the signature covers the
+ * core under the key the core names; one that does is still not the key holder's, which is the
+ * receiver's to check against the key holder it believes.
+ */
+const negativeVectors = (
+  holder: ReturnType<typeof createIdentity> extends { unwrap: () => infer I } ? I : never,
+  author: typeof holder,
+  write: SyncEvent,
+) => {
+  const answer = issueAnswer(holder, {
+    author: author.peerId,
+    seq: seq(1),
+    verdict: "accepted",
+    now: NOW,
+  });
+  const selfAnswer = issueAnswer(author, {
+    author: author.peerId,
+    seq: seq(1),
+    verdict: "accepted",
+    now: NOW,
+  });
+  const blank = issueBlank(holder, write, { reason: "refused", tag: "NotAllowed" });
+  const selfBlank = issueBlank(author, write, { reason: "refused", tag: "NotAllowed" });
+  return [
+    {
+      description: "an answer whose signature does not cover its core",
+      kind: "answer",
+      verifies: false,
+      wireHex: bytesToHex(tampered(answer)),
+    },
+    {
+      description:
+        "an answer the author signed for its own write: it verifies, and its signer is not the key holder",
+      kind: "answer",
+      verifies: true,
+      signer: author.peerId,
+      wireHex: bytesToHex(selfAnswer),
+    },
+    {
+      description: "a blank whose signature does not cover its core",
+      kind: "blank",
+      verifies: false,
+      wireHex: bytesToHex(tampered(blank.wire)),
+    },
+    {
+      description:
+        "a blank the author signed naming itself: it verifies, and its signer is not the key holder",
+      kind: "blank",
+      verifies: true,
+      signer: author.peerId,
+      wireHex: bytesToHex(selfBlank.wire),
+    },
+  ];
+};
+
 export function answerVectors() {
   const holder = createIdentity(HOLDER_SEED).unwrap();
   const author = createIdentity(AUTHOR_SEED).unwrap();
@@ -133,6 +197,8 @@ export function answerVectors() {
         }),
       ),
     })),
+    // what must not be believed: each is refused, or is somebody else's word and not the key holder's
+    negatives: negativeVectors(holder, author, write),
     refusedWireHex: bytesToHex(signEvent(write, author).wire),
     blanks: blanks.map(({ description, reason, tag }) => ({
       description,

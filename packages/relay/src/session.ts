@@ -216,7 +216,7 @@ export function wireSession(
           continue;
         }
         if (hooks.repaging?.() === true) hooks.refusals.delivered(verified.value.event.id);
-        if (direct) {
+        if (direct || custody.sawBlank(verified.value.event)) {
           straight.push(verified.value);
           continue;
         }
@@ -353,7 +353,7 @@ export function wireSession(
         () => dialed.close(),
       );
     } else if (frame.kind === "seated") custody.seated(frame.peer);
-    else if (!custody.take(frame) && frame.kind === "session") onSession(frame.frame);
+    else if (!custody.take(frame, after) && frame.kind === "session") onSession(frame.frame);
     // ka and unknown: the rearm above was the whole point
   });
 

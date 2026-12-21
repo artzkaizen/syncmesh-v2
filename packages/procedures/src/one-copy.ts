@@ -5,6 +5,7 @@ import type { ServerRooms, SqlDriver } from "@syncmesh/storage";
 import type { GrantRegistry, Identity } from "@syncmesh/wire";
 
 import { Result, omitUndefined, panic } from "@syncmesh/result";
+import { authorityTables } from "@syncmesh/schema";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 
 import type { Custody } from "./custody.js";
@@ -43,8 +44,19 @@ export interface OneCopyDeps {
   /** The server's own key: what it signs its answers and its blanks with. */
   readonly identity: Identity;
   /** The access records the server holds: one arriving has its author's waiting writes judged again. */
-  readonly grants: Pick<GrantRegistry, "onRegistered">;
+  readonly grants: Pick<GrantRegistry, "onRegistered" | "get">;
   readonly now: () => Temporal.Instant;
+  /**
+   * The tables whose visibility the server decides row by row (`authorityTables`): left out of
+   * the rows a room signs for and of the rows sent with a blank. They reach a device only
+   * through the server's gate.
+   */
+  readonly withheld?: ReadonlySet<string> | undefined;
+  /**
+   * The tables with a document column: a room that holds a row of one serves no rows as they
+   * stand and keeps its whole history, since those rows do not carry the document.
+   */
+  readonly documented?: ReadonlySet<string> | undefined;
 }
 
 /** How often a server looks for waiting writes whose time has come. */
@@ -90,6 +102,9 @@ export async function openOneCopy(deps: OneCopyDeps): Promise<OneCopy> {
       engine,
       holder: deps.identity,
       now: deps.now,
+      withheld: deps.withheld,
+      documented: deps.documented,
+      access: (device) => deps.grants.get(device)?.partitions,
     });
     if (rooms.isErr()) return rooms;
     const epoch = await storage.readLogEpoch(driver);
@@ -145,9 +160,16 @@ const oneCopyDriver = (storage: Storage | undefined): SqlDriver | undefined => {
  * @throws {Panic} When the server has no key of its own: its answers would be signed by nobody.
  */
 export const oneCopyRooms = async (
-  options: { readonly storage?: Storage | undefined; readonly identity?: Identity | undefined },
+  options: {
+    readonly storage?: Storage | undefined;
+    readonly identity?: Identity | undefined;
+    /** What says which tables the server decides the visibility of, and which hold a document. */
+    readonly schema: Parameters<typeof authorityTables>[0] & {
+      readonly docs?: ReadonlyMap<string, unknown> | undefined;
+    };
+  },
   custody: Custody | undefined,
-  mesh: { readonly engine: Engine; readonly grants: Pick<GrantRegistry, "onRegistered"> },
+  mesh: Pick<OneCopyDeps, "engine" | "grants">,
   now: () => Temporal.Instant,
   log: Logger,
 ): Promise<OneCopy | undefined> => {
@@ -161,7 +183,10 @@ export const oneCopyRooms = async (
   const identity =
     options.identity ??
     panic("a server whose database is its only store signs its answers: it needs `identity`");
-  return openOneCopy({ ...mesh, identity, now, log, driver, files: custody.blobs !== false });
+  const files = custody.blobs !== false;
+  const withheld = new Set<string>(authorityTables(options.schema));
+  const documented = new Set(options.schema.docs?.keys());
+  return openOneCopy({ ...mesh, withheld, documented, identity, now, log, driver, files });
 };
 
 /** Where answers to retried calls are kept when the server was told nothing. */

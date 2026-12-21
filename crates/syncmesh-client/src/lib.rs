@@ -16,6 +16,7 @@
 //! definition mistake in the caller's own configuration is the one thing that may.
 
 pub mod answers;
+pub mod blank_rows;
 pub mod blobs;
 pub mod coverage;
 pub mod digest;

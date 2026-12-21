@@ -624,7 +624,7 @@ describe("retired: declared, read and folded, never written here (D31)", () => {
     expect(digestOf(device)).toEqual(digestOf(older));
   });
 
-  test("undoing a delete brings the row back, its retired cell included, without writing it", async () => {
+  test("undoing a delete brings back what it can write: the retired cell went with the delete", async () => {
     const older = peer(PEER_B, { validate: builtOn(shipped.v1) });
     const note = (
       await older.mutate(
@@ -644,7 +644,8 @@ describe("retired: declared, read and folded, never written here (D31)", () => {
     const [change] = reverted.event?.changes ?? [];
     expect(change?.kind === "insert" && [...change.row.keys()].map(String)).toEqual(["id", "body"]);
     const back = device.row(NOTES, key("n1"));
-    expect(back?.get(column("owner"))).toBe("ada");
+    // a delete takes the cells it passed, as on a device that collected the tombstone
+    expect(back?.get(column("owner"))).toBeUndefined();
     expect(back?.get(column("body"))).toBe("one");
   });
 });

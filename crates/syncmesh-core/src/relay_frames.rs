@@ -38,6 +38,35 @@ pub mod tag {
     pub const ANSWER: u8 = 24;
     /// Rows as they stand, as pages of the snapshot codec (15.0 part 3, 15.1 part 7).
     pub const ROWS: u8 = 25;
+    /// How far into the room's log a device had been told when it was last here: sent behind its
+    /// join, so the room hands it the blanks stored since, whatever its positions say (15.0 part 3).
+    pub const HEARD: u8 = 26;
+}
+
+/// What a page of rows is beyond a set's (the TypeScript's `RowsRole`): `Closing` ends the sets
+/// a reader's slice is made of, and `Gated` rows are the ones the server's gate admitted, outside
+/// every statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowsRole {
+    Closing,
+    Gated,
+}
+
+impl RowsRole {
+    const fn code(self) -> u64 {
+        match self {
+            RowsRole::Closing => 1,
+            RowsRole::Gated => 2,
+        }
+    }
+
+    fn parse(code: u64) -> Option<RowsRole> {
+        match code {
+            1 => Some(RowsRole::Closing),
+            2 => Some(RowsRole::Gated),
+            _ => None,
+        }
+    }
 }
 
 /// The protocol this build speaks; `join` offers, `hello` picks the highest in common.
@@ -193,14 +222,22 @@ pub enum RelayFrame {
         wire: Vec<u8>,
     },
     /// One page of rows as they stand. `more` says another page of the same set follows. The
-    /// last page of a partition's rows carries the key holder's signed statement over all of
-    /// them, and the slice its positions are true for when the room filtered what it serves; a
-    /// set with no statement is merged and adopts nothing.
+    /// last page of a room's rows carries the key holder's signed statement over all of them. A
+    /// reader is sent one such set for every room its slice covers, and adopts a position only
+    /// at the set marked `Closing`, once it holds them all. A page with no statement is the rows
+    /// a blank names, or with `Gated` the rows of tables whose visibility the server decides:
+    /// joined, and adopting nothing.
     Rows {
         page: Vec<u8>,
         more: bool,
         statement: Option<Vec<u8>>,
         scope: Option<String>,
+        role: Option<RowsRole>,
+    },
+    /// The lineage and position of the room's log a device was last told, behind its join.
+    Heard {
+        epoch: String,
+        offset: u64,
     },
     /// A tag this build does not know; ignored, never an error (D14).
     Unknown,
@@ -229,6 +266,7 @@ impl RelayFrame {
             RelayFrame::Seated { .. } => "seated",
             RelayFrame::Answer { .. } => "answer",
             RelayFrame::Rows { .. } => "rows",
+            RelayFrame::Heard { .. } => "heard",
             RelayFrame::Unknown => "unknown",
         }
     }
@@ -309,7 +347,9 @@ impl RelayFrame {
                 more,
                 statement,
                 scope,
-            } => rows_frame(page, *more, statement.as_deref(), scope.as_deref()),
+                role,
+            } => rows_frame(page, *more, statement.as_deref(), scope.as_deref(), *role),
+            RelayFrame::Heard { epoch, offset } => heard_frame(epoch, *offset),
             RelayFrame::Unknown => return None,
         })
     }
@@ -432,21 +472,33 @@ pub fn room_answer_frame(wire: &[u8]) -> Vec<u8> {
     tagged(tag::ANSWER, vec![Value::Bytes(wire.to_vec())])
 }
 
-/// `[page, more, statement?, scope?]` — rows as they stand; the statement rides a set's last page.
+/// `[page, more, statement?, scope?, role?]` — rows as they stand; the statement rides a set's
+/// last page, the slice its positions are true for rides the closing one, and an element before
+/// one that is present is `null` when it is absent itself.
 pub fn rows_frame(
     page: &[u8],
     more: bool,
     statement: Option<&[u8]>,
     scope: Option<&str>,
+    role: Option<RowsRole>,
 ) -> Vec<u8> {
     let mut parts = vec![Value::Bytes(page.to_vec()), uint(u64::from(more))];
-    if let Some(statement) = statement {
+    if let Some(role) = role {
+        parts.push(statement.map_or(Value::Null, |s| Value::Bytes(s.to_vec())));
+        parts.push(scope.map_or(Value::Null, Value::text));
+        parts.push(uint(role.code()));
+    } else if let Some(statement) = statement {
         parts.push(Value::Bytes(statement.to_vec()));
         if let Some(scope) = scope {
             parts.push(Value::text(scope));
         }
     }
     tagged(tag::ROWS, parts)
+}
+
+/// `[epoch, offset]` — the log position a device was last told, sent behind its join.
+pub fn heard_frame(epoch: &str, offset: u64) -> Vec<u8> {
+    tagged(tag::HEARD, vec![Value::text(epoch), uint(offset)])
 }
 
 pub fn error_frame(code: &str, message: &str) -> Vec<u8> {
@@ -766,16 +818,30 @@ fn decode_control(t: u64, p: &[Option<&Value>; 7]) -> Option<Result<RelayFrame, 
             Some(wire) => Ok(RelayFrame::Answer { wire }),
             None => shape("answer is not [wire]"),
         },
-        tag::ROWS => match (bytes(a), safe_count(b)) {
-            (Some(page), Some(more)) if c.is_none_or(|v| v.as_bytes().is_some()) => {
-                Ok(RelayFrame::Rows {
-                    page,
-                    more: more == 1,
-                    statement: bytes(c),
-                    scope: text(d),
-                })
+        tag::ROWS => (|| {
+            let absent = |v: Option<&Value>| v.is_none_or(|v| matches!(v, Value::Null));
+            let sound = (absent(c) || c.is_some_and(|v| v.as_bytes().is_some()))
+                && (absent(d) || text(d).is_some())
+                && (e.is_none() || safe_count(e).is_some());
+            let (Some(page), Some(more), true) = (bytes(a), safe_count(b), sound) else {
+                return shape("rows is not [page, more, statement?, scope?, role?]");
+            };
+            let role = safe_count(e).map(RowsRole::parse);
+            // a role this build does not know is a kind of rows it cannot place: set aside
+            if role == Some(None) {
+                return Ok(RelayFrame::Unknown);
             }
-            _ => shape("rows is not [page, more, statement?, scope?]"),
+            Ok(RelayFrame::Rows {
+                page,
+                more: more == 1,
+                statement: bytes(c),
+                scope: text(d),
+                role: role.flatten(),
+            })
+        })(),
+        tag::HEARD => match (text(a), safe_count(b)) {
+            (Some(epoch), Some(offset)) => Ok(RelayFrame::Heard { epoch, offset }),
+            _ => shape("heard is not [epoch, offset]"),
         },
         tag::CHALLENGE => match bytes(a).and_then(|n| <[u8; CHALLENGE_BYTES]>::try_from(n).ok()) {
             Some(nonce) => Ok(RelayFrame::Challenge { nonce }),

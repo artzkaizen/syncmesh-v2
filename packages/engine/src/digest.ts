@@ -34,10 +34,12 @@ const MOD = 1n << 64n;
 /**
  * A row's contribution: the first 8 bytes of the hash of its record encoding. `encodeRecord` writes
  * cells in column order, so two peers holding the identical row agree whatever order their events
- * built its cells in.
+ * built its cells in. A visible row is hashed without its delete stamp: the delete lost to a later
+ * write, and a peer that collected the tombstone before that write holds no such stamp.
  */
 export function rowDigest(record: RowRecord): bigint {
-  const hash = sha256(encodeRecord(record));
+  const { deleteStamp: _dominated, ...shown } = record;
+  const hash = sha256(encodeRecord(isVisible(record) ? shown : record));
   let value = 0n;
   for (let i = 0; i < 8; i += 1) value = (value << 8n) | BigInt(hash[i] ?? 0);
   return value;

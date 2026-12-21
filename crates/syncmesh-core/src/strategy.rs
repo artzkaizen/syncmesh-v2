@@ -174,6 +174,41 @@ fn counter(incoming: Cell, current: Option<Cell>) -> Cell {
 }
 
 /// What a `counter` cell reads as: every author's ups minus every author's downs.
+/// A counter cell's value without one increment `author` made: that author's total on the
+/// increment's side goes down by it, and an author left with nothing is left out, as on a device
+/// that never folded the increment (the TypeScript's `withoutIncrement`).
+pub fn without_increment(value: &CellValue, author: &str, delta: f64) -> CellValue {
+    let (mut p, mut n) = contributions_of(value);
+    let side = if delta >= 0.0 { &mut p } else { &mut n };
+    let left = side.get(author).copied().unwrap_or(0.0) - delta.abs();
+    if left > 0.0 {
+        side.insert(author.to_owned(), left);
+    } else {
+        side.remove(author);
+    }
+    normal_form(p, n)
+}
+
+/// A counter cell's value without the totals of `authors`, and whether any total is left.
+pub fn without_authors<'a>(
+    value: &CellValue,
+    authors: impl IntoIterator<Item = &'a str>,
+) -> (CellValue, bool) {
+    let (mut p, mut n) = contributions_of(value);
+    for author in authors {
+        p.remove(author);
+        n.remove(author);
+    }
+    let left = !p.is_empty() || !n.is_empty();
+    (normal_form(p, n), left)
+}
+
+/// Whether a counter cell's value holds a total for `author`, up or down.
+pub fn counts_author(value: &CellValue, author: &str) -> bool {
+    let (p, n) = contributions_of(value);
+    p.contains_key(author) || n.contains_key(author)
+}
+
 pub fn counter_value(value: &CellValue) -> f64 {
     let (p, n) = contributions_of(value);
     p.values().sum::<f64>() - n.values().sum::<f64>()

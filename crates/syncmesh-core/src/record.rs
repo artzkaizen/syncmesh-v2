@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::stamp::Stamp;
+use crate::strategy::{StrategyName, without_authors, without_increment};
 
 /// JSON, as a cell holds it. Object keys sort by UTF-16 code units, as JavaScript sorts them.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +68,41 @@ impl From<JsonValue> for CellValue {
     }
 }
 
+/// What [`RowRecord::without_write`] is told of the write it takes out, beyond its stamp.
+#[derive(Default)]
+pub struct Unwritten<'a> {
+    /// Per column, the rule its cell joins by; absent is `lww`.
+    pub rules: Option<&'a BTreeMap<String, StrategyName>>,
+    /// The write's own increments by counter column, when the write itself is at hand.
+    pub increments: BTreeMap<String, Vec<f64>>,
+    /// Per counter column, the latest write left in a cell the write was the latest of.
+    pub restamp: BTreeMap<String, Stamp>,
+}
+
+/// A counter cell without one write's increments: the author's total goes down by each, and the
+/// cell's stamp becomes the latest write left when the write was the latest.
+fn without_count(cell: &Cell, column: &str, stamp: &Stamp, told: &Unwritten<'_>) -> Option<Cell> {
+    let mut value = cell.value.clone();
+    for delta in told.increments.get(column).into_iter().flatten() {
+        value = without_increment(&value, stamp.peer.as_str(), *delta);
+    }
+    if &cell.stamp != stamp {
+        return Some(Cell {
+            value,
+            stamp: cell.stamp.clone(),
+        });
+    }
+    let latest = told.restamp.get(column).cloned();
+    let (_, counted) = without_authors(&value, []);
+    if latest.is_none() && !counted {
+        return None;
+    }
+    Some(Cell {
+        value,
+        stamp: latest.unwrap_or_else(|| cell.stamp.clone()),
+    })
+}
+
 pub type ColumnName = String;
 pub type Row = BTreeMap<ColumnName, CellValue>;
 
@@ -100,26 +136,46 @@ impl RowRecord {
     /// overwrote is not put back: joining the row as its other writes left it restores it.
     /// `None` when nothing of the record is left.
     pub fn without(&self, stamp: &Stamp) -> Option<RowRecord> {
+        self.without_write(stamp, &Unwritten::default())
+    }
+
+    /// [`RowRecord::without`], told the rules the row's cells join by and the write's own
+    /// increments (the TypeScript's `recordWithout`). A cell that is one value joined from many
+    /// writes is not dropped whole: a counter loses the write's own increment, and a lineage cell
+    /// the genesis the write made.
+    pub fn without_write(&self, stamp: &Stamp, told: &Unwritten<'_>) -> Option<RowRecord> {
         let wrote = self.write_stamp.as_ref() == Some(stamp);
-        let cells: BTreeMap<ColumnName, Cell> = self
-            .cells
-            .iter()
-            .filter(|(_, cell)| &cell.stamp != stamp)
-            .map(|(column, cell)| (column.clone(), cell.clone()))
-            .collect();
-        let write_stamp = if wrote {
-            // the write mark was this write's: the latest write left is the latest cell left
-            cells.values().map(|cell| cell.stamp.clone()).max()
+        let mut cells: BTreeMap<ColumnName, Cell> = BTreeMap::new();
+        let mut written = if wrote {
+            None
         } else {
             self.write_stamp.clone()
         };
+        for (column, cell) in &self.cells {
+            let rule = told
+                .rules
+                .and_then(|rules| rules.get(column).copied())
+                .unwrap_or(StrategyName::Lww);
+            let left = match rule {
+                StrategyName::Counter => without_count(cell, column, stamp, told),
+                StrategyName::Lineage => crate::doc::without_genesis(cell, stamp),
+                _ if &cell.stamp == stamp => None,
+                _ => Some(cell.clone()),
+            };
+            let Some(left) = left else { continue };
+            // the write mark was this write's: the latest write left is the latest cell left
+            if wrote && rule != StrategyName::Lineage && &left.stamp != stamp {
+                written = written.max(Some(left.stamp.clone()));
+            }
+            cells.insert(column.clone(), left);
+        }
         let delete_stamp = self.delete_stamp.clone().filter(|held| held != stamp);
-        if cells.is_empty() && write_stamp.is_none() && delete_stamp.is_none() {
+        if cells.is_empty() && written.is_none() && delete_stamp.is_none() {
             return None;
         }
         Some(RowRecord {
             cells,
-            write_stamp,
+            write_stamp: written,
             delete_stamp,
             partition: self.partition.clone(),
         })

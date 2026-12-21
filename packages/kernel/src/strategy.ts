@@ -151,6 +151,20 @@ const counter: Strategy = (incoming, current) => {
   return { value: { p: joinTotals(held.p, arrived.p), n: joinTotals(held.n, arrived.n) }, stamp };
 };
 
+/**
+ * A counter cell's value without one increment `author` made: that author's total on the
+ * increment's side goes down by it, and an author left with nothing is left out, as on a device
+ * that never folded the increment.
+ */
+export function withoutIncrement(value: CellValue, author: string, delta: number): CellValue {
+  const held = counterContributions(value);
+  const side = delta >= 0 ? "p" : "n";
+  const { [author]: total = 0, ...others } = held[side];
+  const left = total - Math.abs(delta);
+  const totals = left > 0 ? { ...others, [author]: left } : others;
+  return side === "p" ? { p: totals, n: held.n } : { p: held.p, n: totals };
+}
+
 /** What a `counter` cell reads as: every author's ups minus every author's downs. */
 export function counterValue(value: CellValue): number {
   const { p, n } = counterContributions(value);

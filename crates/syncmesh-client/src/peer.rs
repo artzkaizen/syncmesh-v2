@@ -336,7 +336,7 @@ pub struct PeerSession {
     /// Per author, the refusals already said to it on this link: once per refusal per seating.
     said: BTreeMap<PeerId, BTreeSet<String>>,
     answers: Arc<Mutex<Answers>>,
-    /// The blanks already handed their author on this link.
+    /// The blanks already handed over on this link.
     handed: BTreeSet<String>,
 }
 
@@ -533,8 +533,15 @@ impl PeerSession {
         for wire in carried {
             turn.push(tag::ANSWER, answer_frame(&wire));
         }
-        for blank in engine.blanks_by(&from).unwrap_or_default() {
-            if self.handed.insert(blank.id())
+        // and every blank at or below their positions, whoever's write it stands for: they may
+        // hold a write one of them rules out, and their position is past it (15.0 part 3:
+        // whoever holds a blank hands it over in place of the event). Once per link
+        for blank in engine.blanks().unwrap_or_default() {
+            let theirs_at = theirs.get(&blank.event.peer_id).map_or(0, |seq| seq.get());
+            let owed = blank.event.peer_id == from || blank.event.seq_num.get() <= theirs_at;
+            if owed
+                && !self.withholds(&blank)
+                && self.handed.insert(blank.id())
                 && let Some(wire) = blank.envelope()
             {
                 turn.push(tag::EVENT, event_frame(&wire));

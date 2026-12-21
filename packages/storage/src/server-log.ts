@@ -79,6 +79,8 @@ export async function insertPlaced(
   if (driver.dialect !== "postgres") {
     const last = Number((await driver.all(sql.lastArrival))[0]?.[0] ?? 0);
     for (const [at, row] of rows.entries()) row.push(last + at + 1);
+    // kept beside the log: a trim of the newest events must not hand their numbers out again
+    await driver.run(sql.keepArrival, [String(last + rows.length)]);
   }
   await insertRows(driver, sql.insert, rows);
   const pairs = new Map<string, readonly [string, string]>();

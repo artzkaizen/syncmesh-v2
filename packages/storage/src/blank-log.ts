@@ -1,7 +1,7 @@
 import type { StoreFailure, StoredEvent } from "@syncmesh/engine";
 import type { PeerId, RowKey, SeqNum, TableName } from "@syncmesh/kernel";
-import type { Result } from "@syncmesh/result";
-import type { Temporal } from "@syncmesh/temporal";
+
+import { Result } from "@syncmesh/result";
 
 import type { SqlDriver } from "./driver.js";
 
@@ -16,17 +16,38 @@ import { waitingSql } from "./waiting-sql.js";
  * trimmed with it (plan/api-redesign.md, 15.0 part 3).
  */
 export interface BlankLog {
-  /** Records blanks about to be stored: their ids, tags and the rows they name. */
-  readonly record: (blanks: readonly StoredEvent[]) => Promise<Result<void, StoreFailure>>;
-  /** The blank at one id, with the tag it was issued under; `undefined` when there is none. */
-  readonly read: (
+  /**
+   * Records blanks the log has stored: their ids and tags, and of the rows each names the ones
+   * its write inserted. A row a refused write would have made is not on its way from that author.
+   */
+  readonly record: (
+    blanks: readonly {
+      readonly blank: StoredEvent;
+      readonly inserted: readonly (readonly [TableName, RowKey])[];
+    }[],
+    /** The log's position once it held them: what a reader's own position is compared with. */
+    at: number,
+  ) => Promise<Result<void, StoreFailure>>;
+  /**
+   * The blanks the log stored after position `at`, in the rooms named: what a reader that was
+   * last here at that position has not been offered, whatever its own positions say.
+   */
+  readonly since: (
+    at: number,
+    rooms: readonly string[],
+  ) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
+  /** What the log holds at one id, a blank or the event itself; `undefined` when it holds neither. */
+  readonly stored: (author: PeerId, seq: SeqNum) => Promise<StoredEvent | undefined>;
+  /** Which of these rows a blanked write of `author`'s own would have inserted, each as `table\0key`. */
+  readonly named: (
+    rows: readonly (readonly [TableName, RowKey])[],
     author: PeerId,
-    seq: SeqNum,
-  ) => Promise<{ readonly tag: string; readonly entry: StoredEvent } | undefined>;
-  /** Which of these rows a blank names, each as `table\0key`. */
-  readonly named: (rows: readonly (readonly [TableName, RowKey])[]) => Promise<ReadonlySet<string>>;
-  /** Forgets one room's blanks stamped before `before`: their events went with the trim. */
-  readonly trim: (room: string, before: Temporal.Instant) => Promise<Result<void, StoreFailure>>;
+  ) => Promise<ReadonlySet<string>>;
+  /**
+   * Forgets one room's blank records whose blank the log no longer holds: a record goes with the
+   * history it stood in, by the same trim, and never before it.
+   */
+  readonly trim: (room: string) => Promise<Result<void, StoreFailure>>;
   /** Per room, how many blanks are kept. */
   readonly counts: () => Promise<Result<ReadonlyMap<string, number>, StoreFailure>>;
 }
@@ -35,51 +56,49 @@ export interface BlankLog {
 export function createBlankLog(driver: SqlDriver): BlankLog {
   const sql = waitingSql(driver);
   return {
-    record: (blanks) =>
+    since: (at, rooms) =>
+      attempt("the blanks could not be read", () =>
+        onConnection(driver, () => driver.all(sql.selectBlanksSince, [at, JSON.stringify(rooms)])),
+      ).then((rows) => rows.andThen((found) => Result.all(found.map(decodeStoredEvent)))),
+    record: (blanks, at) =>
       attempt("a blank could not be recorded", () =>
         inTransaction(driver, async () => {
-          for (const { event } of blanks) {
-            const { peerId, seqNum, blank, hlc } = event;
-            if (blank === undefined) continue;
+          for (const { blank, inserted } of blanks) {
+            const { peerId, seqNum, hlc } = blank.event;
+            if (blank.event.blank === undefined) continue;
             await driver.run(sql.insertBlank, [
               peerId,
               seqNum,
-              eventRoom(event.partition),
-              blank.tag,
+              eventRoom(blank.event.partition),
+              blank.event.blank.tag,
               hlc[0].epochMilliseconds,
+              at,
             ]);
-            for (const [table, key] of blank.touched)
+            for (const [table, key] of inserted)
               await driver.run(sql.insertBlankRow, [table, key, peerId, seqNum]);
           }
         }),
       ),
-    read: async (author, seq) => {
-      const found = await attempt("a blank could not be read", () =>
-        onConnection(driver, async () => {
-          const [ruled] = await driver.all(sql.selectBlank, [author, seq]);
-          if (ruled === undefined) return undefined;
-          const [row] = await driver.all(sql.selectEntry, [author, seq]);
-          return row === undefined ? undefined : { tag: String(ruled[0]), row };
-        }),
+    stored: async (author, seq) => {
+      const found = await attempt("a stored entry could not be read", () =>
+        onConnection(driver, () => driver.all(sql.selectEntry, [author, seq])),
       );
-      if (found.isErr() || found.value === undefined) return undefined;
-      const entry = decodeStoredEvent(found.value.row);
-      return entry.isOk() ? { tag: found.value.tag, entry: entry.value } : undefined;
+      const [row] = found.unwrapOr([]);
+      return row === undefined ? undefined : decodeStoredEvent(row).unwrapOr(undefined);
     },
-    named: async (rows) => {
+    named: async (rows, author) => {
       const found = await attempt("the blanks' rows could not be read", () =>
-        onConnection(driver, () => driver.all(sql.selectBlankRows, [JSON.stringify(rows)])),
+        onConnection(driver, () => driver.all(sql.selectBlankRows, [JSON.stringify(rows), author])),
       );
       return new Set(
         found.unwrapOr([]).map(([table, key]) => `${String(table)}\u0000${String(key)}`),
       );
     },
-    trim: (room, before) =>
+    trim: (room) =>
       attempt("the blanks could not be trimmed", () =>
         inTransaction(driver, async () => {
-          const bind = [room, before.epochMilliseconds];
-          await driver.run(sql.trimBlankRows, bind);
-          await driver.run(sql.trimBlanks, bind);
+          await driver.run(sql.trimBlankRows, [room]);
+          await driver.run(sql.trimBlanks, [room]);
         }),
       ),
     counts: () =>

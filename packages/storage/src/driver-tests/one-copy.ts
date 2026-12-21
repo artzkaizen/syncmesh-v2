@@ -11,6 +11,7 @@ import { logPlacement, logTable } from "../namespace.js";
 import { openStores } from "../open-stores.js";
 import { openServerRooms } from "../room-store.js";
 import { A, ACME, B, BODY, N1, NOTES, at, entry, ids2, seq } from "./fixtures.js";
+import { positionCase } from "./position.js";
 
 const GLOBEX = parsePartitionKey("org:globex").unwrap();
 /** The key the server's answers and blanks are signed with. */
@@ -22,7 +23,7 @@ const openOneCopy = async (driver: SqlDriver) =>
   (await openStores(driver, { oneCopy: true })).unwrap();
 
 /** A server's engine over one-copy stores: rows on demand, every write in one transaction. */
-const openServer = async (driver: SqlDriver) => {
+export const openServer = async (driver: SqlDriver) => {
   const stores = await openOneCopy(driver);
   const engine = (
     await openEngine({
@@ -234,4 +235,5 @@ export const oneCopyCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
   roomCase(openDriver),
   restartCase(openDriver),
   atomicCase(openDriver),
+  positionCase(openDriver, openServer),
 ];

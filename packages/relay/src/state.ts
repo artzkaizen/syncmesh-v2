@@ -5,6 +5,7 @@ import type { Temporal } from "@syncmesh/temporal";
 import type { PresenceStore } from "@syncmesh/transport";
 import type { Grant, Identity } from "@syncmesh/wire";
 
+import type { AccessView } from "./access-view.js";
 import type { Gate } from "./admission.js";
 import type { BlobKeeper } from "./blob-keeper.js";
 import type { GrantCache } from "./grant-cache.js";
@@ -27,6 +28,8 @@ export interface Client {
   readonly offer: (frame: Uint8Array, event: SyncEvent) => Offered;
   /** The grant this socket was seated under, in a grant-gated room (D40); absent in an open one. */
   readonly granted?: Grant;
+  /** Which access records this seat is handed, in a gated room; absent, every one. */
+  readonly access?: AccessView | undefined;
   /** Hangs up on this socket with a typed reason — how a revocation reaches it from elsewhere. */
   readonly refuse: (code: string, message: string) => void;
   /**

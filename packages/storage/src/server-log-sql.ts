@@ -22,8 +22,13 @@ export interface ServerLogSql {
    * hlc_logical, partition, core, sig, room)` and, on SQLite, `arrival` after them.
    */
   readonly insert: string;
-  /** The highest arrival number given out, or `NULL`. */
+  /**
+   * The highest arrival number ever given out, or `NULL`: the log's position. Never lower than it
+   * was, whatever a trim has removed since: a position that went back would be given out twice.
+   */
   readonly lastArrival: string;
+  /** Keeps the highest arrival number given out where a trim cannot remove it. Binds `(arrival)`. */
+  readonly keepArrival: string;
   /** Binds `(room, peer)`; a pair already there is left. */
   readonly upsertAuthor: string;
   /** Every `(room, peer)` pair. */
@@ -103,7 +108,11 @@ const postgres = (): ServerLogSql => {
       (peer, seq, local, hlc_ms, hlc_logical, partition, core, sig, room, arrival)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, nextval('syncmesh.arrival'))
       ON CONFLICT (peer, seq, local) DO NOTHING`,
-    lastArrival: `SELECT MAX(arrival) FROM syncmesh.events`,
+    // the sequence never goes back, whatever a trim removed; it is the mark on this dialect
+    lastArrival: `SELECT GREATEST(
+        (SELECT MAX(arrival) FROM syncmesh.events),
+        (SELECT last_value FROM syncmesh.arrival WHERE is_called))`,
+    keepArrival: `SELECT $1::bigint`,
     upsertAuthor: `INSERT INTO syncmesh.room_authors (room, peer) VALUES ($1, $2)
       ON CONFLICT (room, peer) DO NOTHING`,
     selectAuthors: `SELECT room, peer FROM syncmesh.room_authors`,
@@ -182,7 +191,12 @@ const sqlite = (driver: SqlDriver): ServerLogSql => {
     insert: `INSERT OR IGNORE INTO ${events}
       (peer, seq, local, hlc_ms, hlc_logical, partition, core, sig, room, arrival)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    lastArrival: `SELECT MAX(arrival) FROM ${events}`,
+    lastArrival: `SELECT MAX(at) FROM (
+        SELECT MAX(arrival) AS at FROM ${events}
+        UNION ALL
+        SELECT CAST(value AS INTEGER) FROM ${log("meta")} WHERE key = 'log-arrival')`,
+    keepArrival: `INSERT INTO ${log("meta")} (key, value) VALUES ('log-arrival', ?1)
+      ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
     upsertAuthor: `INSERT OR IGNORE INTO ${authors} (room, peer) VALUES (?, ?)`,
     selectAuthors: `SELECT room, peer FROM ${authors}`,
     selectSlice: `SELECT e.core, e.local, e.sig FROM ${authors} AS a

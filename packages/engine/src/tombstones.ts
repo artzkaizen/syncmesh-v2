@@ -1,6 +1,7 @@
 import type {
   DocColumns,
   Hlc,
+  MergeSpec,
   PeerId,
   RowKey,
   RowRecord,
@@ -9,7 +10,7 @@ import type {
   TableName,
 } from "@syncmesh/kernel";
 
-import { compareHlc, getRecord, isVisible } from "@syncmesh/kernel";
+import { compareHlc, deletable, getRecord, isVisible } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
 import type { AtomicStores } from "./options.js";
@@ -65,20 +66,25 @@ const settled = (record: RowRecord, frontier: Hlc): boolean => {
 /**
  * The tombstones of `state` among `candidates` that compaction may collect under `frontier`:
  * deleted and not written since, every stamp settled, in a table with no document column (a
- * collected row would take its lineage with it, and its doc log is not compaction's to drop).
+ * collected row would take its lineage with it, and its doc log is not compaction's to drop),
+ * and holding no cell a delete leaves in place (`deletable`): a counter's totals or a `max`
+ * outlive the delete on every device that keeps the record, so no device may drop it.
  */
 export function collectable(
   state: State,
   candidates: WriteKeys,
   frontier: Hlc,
   docs: DocColumns | undefined,
+  merge?: MergeSpec,
 ): WriteKeys {
   const keys = new Map<TableName, Set<RowKey>>();
   for (const [table, set] of candidates) {
     if (docs?.has(table) === true) continue;
+    const rules = merge?.get(table);
     for (const key of set) {
       const record = getRecord(state, table, key);
       if (record === undefined || isVisible(record) || !settled(record, frontier)) continue;
+      if ([...record.cells.keys()].some((column) => !deletable(rules?.get(column)))) continue;
       keys.set(table, (keys.get(table) ?? new Set()).add(key));
     }
   }
@@ -88,6 +94,8 @@ export function collectable(
 export interface CollectDeps {
   readonly store: EventStore;
   readonly docs: DocColumns | undefined;
+  /** The mesh's merge rules: a tombstone holding a cell a delete leaves in place is kept. */
+  readonly merge?: MergeSpec | undefined;
   /** The authors the state holds events from: every author with a synced cursor. */
   readonly authors: () => Cursors;
   readonly getState: () => State;
@@ -111,7 +119,13 @@ export const collectTombstones = (deps: CollectDeps): Promise<Result<number, Sto
       Result.tryPromise({
         try: () =>
           deps.exclusive(async (scoped) => {
-            const keys = collectable(deps.getState(), deps.tombstones(), frontier, deps.docs);
+            const keys = collectable(
+              deps.getState(),
+              deps.tombstones(),
+              frontier,
+              deps.docs,
+              deps.merge,
+            );
             if (keys.size === 0) return 0;
             const gone = await scoped.state?.remove(keys);
             if (gone?.isErr() === true) throw gone.error;

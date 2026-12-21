@@ -1,5 +1,5 @@
 import type { NotTaken, StoreFailure, StoredEvent } from "@syncmesh/engine";
-import type { EventId, SyncEvent } from "@syncmesh/kernel";
+import type { EventId } from "@syncmesh/kernel";
 import type { BlobHash } from "@syncmesh/storage";
 import type { WireError } from "@syncmesh/wire";
 
@@ -21,8 +21,8 @@ import {
   blobStoredFrame,
   relayedFrame,
 } from "./frames.js";
-import { noteCarrier, sayAnswer } from "./shared-log.js";
-import { UNGRANTED } from "./trust.js";
+import { appendBrought, sayAnswer } from "./shared-log.js";
+import { UNGRANTED, forgedBlank } from "./trust.js";
 
 /** What one event cost the room: nothing at all when it already held it. */
 export interface Absorbed {
@@ -58,8 +58,8 @@ export const absorbEvent = async (
 /** What the log made of one arriving event: the entry, when it is new to the log. */
 export interface Taken {
   readonly id: EventId;
-  /** The event as it verified, when the log already held something at its id. */
-  readonly held?: SyncEvent;
+  /** The entry as it verified, when the log already held something at its id. */
+  readonly held?: StoredEvent;
   /** The verified entry, when the log stored it now; absent for a copy, and for one refused. */
   readonly entry?: StoredEvent;
   readonly refused?: NotTaken;
@@ -81,19 +81,22 @@ export const storeEvent = async (
   // cannot arrive here — the device-side writer and codec enforce that (D20)
   const entry = verified.value;
   const id = entry.event.id;
+  // a blank's signature is its signer's, whoever that is: only a key holder this room trusts
+  // may put one in an author's run, or a member could rule out another member's next write
+  const forged = forgedBlank(room, entry.event);
+  if (forged !== undefined) return Result.err(forged);
   // a shared log's holder answers both questions in one: its `append` says "held" for a copy
   if (room.store.shared === undefined) {
     const held = await room.store.has(id);
     if (held.isErr()) return Result.err(held.error);
     if (held.value) return Result.ok({ id });
   }
-  if (from !== undefined) noteCarrier(room, entry.event, from);
-  const stored = await room.store.append(entry);
+  const stored = await appendBrought(room, entry, from);
   if (stored.isErr()) {
     if (stored.error._tag === "StoreFailure") return Result.err(stored.error);
     return Result.ok({ id, refused: stored.error });
   }
-  return Result.ok(stored.value === "held" ? { id, held: entry.event } : { id, entry });
+  return Result.ok(stored.value === "held" ? { id, held: entry } : { id, entry });
 };
 
 /** The second half: an entry the log stored now is counted and handed to whoever asked for it. */
@@ -243,11 +246,15 @@ function answerHeld(conversation: Conversation, taken: Taken): boolean {
   const { held, id } = taken;
   const answered = room.store.shared?.answered;
   if (held === undefined || answered === undefined) return false;
-  const own = room.clients.get(held.peerId)?.sender === sender;
+  const own = room.clients.get(held.event.peerId)?.sender === sender;
   void answered(held).then((answer) =>
     room.enqueue(async () => {
+      // the log holds neither this write nor a blank of it: below its floor, or another write
+      // under the same id. Nothing is acknowledged, and nothing is said that it cannot know
+      if (answer === undefined) return;
       if (answer.blank === undefined) sender.send(ackFrame(id, room.offset()));
-      if (own) await sayAnswer(room, sender, answer);
+      // whoever offers a write a blank stands for is handed the blank, its author or not
+      if (own || answer.blank !== undefined) await sayAnswer(room, sender, answer, own);
     }),
   );
   return true;

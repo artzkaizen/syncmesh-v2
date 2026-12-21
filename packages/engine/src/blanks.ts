@@ -1,22 +1,6 @@
-import type {
-  AdapterId,
-  EventId,
-  MergeSpec,
-  PeerId,
-  RowKey,
-  State,
-  TableName,
-} from "@syncmesh/kernel";
+import type { AdapterId, EventId, KeyedRecord, MergeSpec, PeerId, State } from "@syncmesh/kernel";
 
-import {
-  applyChange,
-  docLineage,
-  eventStamp,
-  getRecord,
-  mergeRecord,
-  recordWithout,
-  withoutEntries,
-} from "@syncmesh/kernel";
+import { docLineage, eventStamp, getRecord } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
 import type { CoverageTracker } from "./coverage.js";
@@ -27,7 +11,16 @@ import type { Hub } from "./listeners.js";
 import type { WriteKeys } from "./state-store.js";
 import type { EventStore, StoredEvent } from "./store.js";
 
-import { foldable } from "./columns.js";
+import { createBlankIndex } from "./blank-index.js";
+import { owedTotals, withoutOwed } from "./blank-owed.js";
+import {
+  blankRows,
+  marked,
+  rowsNamed,
+  ruledOut,
+  ruledOutFrom,
+  withoutWrites,
+} from "./blank-rows.js";
 import { docAppends, recordDocs } from "./doc-log.js";
 import { BlankRefused, ListenerFailure } from "./errors.js";
 import { createHub } from "./listeners.js";
@@ -57,57 +50,6 @@ export interface BlankDeps {
   readonly errors: Hub<EngineError>;
 }
 
-/** The rows a set of displaced events and the blanks over them name. */
-const rowsNamed = (
-  displaced: readonly StoredEvent[],
-  blanks: readonly StoredEvent[],
-): Map<TableName, Set<RowKey>> => {
-  const keys = new Map<TableName, Set<RowKey>>();
-  const add = (table: TableName, key: RowKey) =>
-    void keys.set(table, (keys.get(table) ?? new Set()).add(key));
-  for (const { event } of displaced)
-    for (const change of event.changes) if (foldable(change)) add(change.table, change.key);
-  for (const { event } of blanks)
-    for (const [table, key] of event.blank?.touched ?? []) add(table, key);
-  return keys;
-};
-
-/**
- * `state` with each row in `keys` as it stands once the displaced writes are out of it: what
- * those writes stamped is taken out of the record, and the events still held for the row are
- * joined back in, so a value one of them overwrote is back.
- */
-const withoutWrites = (
-  state: State,
-  keys: WriteKeys,
-  displaced: readonly StoredEvent[],
-  kept: readonly StoredEvent[],
-  merge: MergeSpec | undefined,
-): State => {
-  let next = state;
-  for (const [table, set] of keys) {
-    const records = next.get(table);
-    if (records === undefined) continue;
-    const left = [...set].map((key) => {
-      let record = records.get(key);
-      for (const { event } of displaced)
-        record = record === undefined ? undefined : recordWithout(record, eventStamp(event));
-      return [key, record] as const;
-    });
-    next = new Map(next).set(table, withoutEntries(records, set));
-    for (const [key, record] of left)
-      if (record !== undefined) next = mergeRecord(next, table, key, record, merge);
-  }
-  let joined: State = next;
-  for (const { event } of kept) {
-    const stamp = eventStamp(event);
-    for (const change of event.changes)
-      if (foldable(change) && keys.get(change.table)?.has(change.key) === true)
-        joined = applyChange(joined, change, stamp, merge, event.partition);
-  }
-  return joined;
-};
-
 /**
  * The engine's half of a blank (plan/api-redesign.md, 15.0 part 3): the key holder's entry is
  * stored at the id of the event it rules out, so the author's run passes it and a peer asking
@@ -124,8 +66,8 @@ export function createBlanking(deps: BlankDeps) {
     ),
   );
   const holdsRows = deps.options.rows !== "on-demand";
-  /** The blanks this log holds, by id; `undefined` before the log was read for them. */
-  let known: Map<EventId, StoredEvent> | undefined;
+  const owed = owedTotals();
+  const index = createBlankIndex({ store: deps.options.store, holdsRows, merge });
 
   /** One batch's blanks this device believes, apart from its events; the rest are said and dropped. */
   const sort = (entries: readonly StoredEvent[]) => {
@@ -147,42 +89,49 @@ export function createBlanking(deps: BlankDeps) {
     return { events, blanks };
   };
 
-  /** The events the log holds at these blanks' ids, and the events still held for their rows. */
-  const displacedBy = async (scoped: AtomicStores, blanks: readonly StoredEvent[]) => {
-    const held = orThrow(await scoped.events.all());
-    known = new Map(
-      held.flatMap((entry) => (entry.event.blank === undefined ? [] : [[entry.event.id, entry]])),
-    );
-    const ids = new Set(blanks.map(({ event }) => event.id));
-    const displaced = held.filter(({ event }) => ids.has(event.id) && event.blank === undefined);
-    const keys = rowsNamed(displaced, blanks);
-    const gone = new Set(displaced.map(({ event }) => event.id));
-    const kept = held.filter(
-      ({ event }) =>
-        !gone.has(event.id) &&
-        event.changes.some((change) => keys.get(change.table)?.has(change.key) === true),
-    );
-    return { displaced, keys, kept };
+  /** Whether this device's rows still show the write a blank rules out. */
+  const shows = ({ event }: StoredEvent): boolean => {
+    const stamp = eventStamp(event);
+    for (const [table, keys] of blankRows(event))
+      for (const key of keys) if (marked(getRecord(getState(), table, key), stamp)) return true;
+    return false;
   };
 
-  /** Takes the displaced events out of the log and their writes out of the rows, in `scoped`. */
+  /** {@link ruledOutFrom} what the log holds now, read in `scoped`; the blanks it holds are noted. */
+  const ruledOutBy = async (
+    scoped: AtomicStores,
+    blanks: readonly StoredEvent[],
+    stale: readonly StoredEvent[],
+  ) => {
+    const held = orThrow(await scoped.events.all());
+    index.read(held);
+    return ruledOutFrom(held, blanks, stale);
+  };
+
+  /** Takes the displaced events out of the log and the ruled-out writes out of the rows, in `scoped`. */
   const displace = async (
     scoped: AtomicStores,
-    found: Awaited<ReturnType<typeof displacedBy>>,
+    found: Awaited<ReturnType<typeof ruledOutBy>>,
   ): Promise<WriteKeys> => {
-    const { displaced, keys, kept } = found;
+    const { displaced, gone, keys, kept } = found;
     orThrow(await scoped.events.evict(displaced.map(({ event }) => event.id)));
     if (!holdsRows) return new Map();
-    const drafted = withoutWrites(getState(), keys, displaced, kept, merge);
-    const docs = docAppends(
-      kept.map(({ event }) => event),
-      hasAdapter,
-    ).filter(({ entry }) => keys.get(entry.table)?.has(entry.key) === true);
+    owed.note(getState(), gone, merge);
+    const drafted = withoutWrites(getState(), gone, kept, merge);
+    // a document's history is rebuilt only for a row a displaced write edited as a document
+    const edited = rowsNamed(
+      gone.flatMap((write) =>
+        write.event?.changes.some((change) => change.kind === "doc") === true ? [write] : [],
+      ),
+    );
+    const docs = docAppends(kept, hasAdapter).filter(
+      ({ entry }) => edited.get(entry.table)?.has(entry.key) === true,
+    );
     const writes = [
       await scoped.state?.remove(keys),
       await scoped.state?.commit(rowWrites(drafted, keys), coverage.current()),
-      await scoped.docs?.forget(keys),
-      scoped.docs === undefined
+      edited.size === 0 ? undefined : await scoped.docs?.forget(edited),
+      scoped.docs === undefined || edited.size === 0
         ? undefined
         : await recordDocs(
             scoped.docs,
@@ -194,13 +143,14 @@ export function createBlanking(deps: BlankDeps) {
     for (const written of writes) if (written?.isErr() === true) throw written.error;
     // again from the state as it is now, with no await before it is set: what a repair merged in
     // while the stores were written is kept, outside the rows named
-    setState(withoutWrites(getState(), keys, displaced, kept, merge));
+    setState(withoutWrites(getState(), gone, kept, merge));
     return keys;
   };
 
   /**
    * Stores the blanks this log does not hold as blanks yet, each in place of the event it rules
-   * out. Answers the ones stored now.
+   * out, and takes what each ruled out from the rows: by the blank's own stamp, whether or not
+   * the log still holds the event. Answers the ones stored now.
    */
   const take = (
     blanks: readonly StoredEvent[],
@@ -215,13 +165,26 @@ export function createBlanking(deps: BlankDeps) {
             for (const id of ids) if (orThrow(await scoped.events.has(id))) held.add(id);
             const unseen = blanks.filter(({ event }) => !held.has(event.id));
             const maybe = blanks.filter(
-              ({ event }) => held.has(event.id) && known?.has(event.id) !== true,
+              ({ event }) => held.has(event.id) && !index.holds(event.id),
             );
-            const found = maybe.length === 0 ? undefined : await displacedBy(scoped, maybe);
+            const stale = holdsRows ? unseen.filter(shows) : [];
+            const found =
+              maybe.length + stale.length === 0
+                ? undefined
+                : await ruledOutBy(scoped, maybe, stale);
             const over = new Set(found?.displaced.map(({ event }) => event.id));
             const fresh = [...unseen, ...maybe.filter(({ event }) => over.has(event.id))];
+            // a write the log does not hold may still be in a counter's totals: owed to the key holder
+            if (holdsRows)
+              owed.note(
+                getState(),
+                unseen.map(({ event }) => ruledOut(event)),
+                merge,
+              );
             const keys =
-              found === undefined || over.size === 0 ? undefined : await displace(scoped, found);
+              found === undefined || found.gone.length === 0
+                ? undefined
+                : await displace(scoped, found);
             orThrow(await scoped.events.appendBatch(fresh));
             noted.push(...fresh);
             for (const { event } of fresh) coverage.note(event);
@@ -234,7 +197,7 @@ export function createBlanking(deps: BlankDeps) {
             unfold(coverage, noted);
             throw cause;
           });
-        for (const entry of fresh) known?.set(entry.event.id, entry);
+        for (const entry of fresh) index.note(entry);
         if (gone.length > 0) displaced.emit(gone);
         return announce(fresh, keys);
       },
@@ -256,23 +219,15 @@ export function createBlanking(deps: BlankDeps) {
     return fresh;
   };
 
-  /** The blanks this log holds that stand for one author's writes. */
-  const blanksBy = async (
-    author: PeerId,
-  ): Promise<Result<readonly StoredEvent[], StoreFailure>> => {
-    if (known === undefined) {
-      const held = await deps.options.store.all();
-      if (held.isErr()) return Result.err(held.error);
-      known ??= new Map(
-        held.value.flatMap((entry) =>
-          entry.event.blank === undefined ? [] : [[entry.event.id, entry]],
-        ),
-      );
-    }
-    return Result.ok([...known.values()].filter(({ event }) => event.peerId === author));
-  };
+  /**
+   * The state before the key holder's records for rows a blank named are joined: a counter total
+   * this device could not take a ruled-out write back out of is dropped, so the key holder's
+   * total for that author is the one the join keeps.
+   */
+  const beforeHolderRows = (state: State, rows: readonly KeyedRecord[]): State =>
+    withoutOwed(state, rows, owed, merge);
 
-  return { sort, take, blanksBy, onDisplaced: displaced.subscribe };
+  return { sort, take, ...index.api, beforeHolderRows, onDisplaced: displaced.subscribe };
 }
 
 type Receive = (entries: readonly StoredEvent[]) => Promise<Result<JudgedReport, StoreFailure>>;
@@ -297,5 +252,6 @@ export const blankingReceive = (deps: BlankDeps, receive: Receive) => {
       stored: [...fresh.map(({ event }) => event.id), ...report.stored],
     }));
   };
-  return { receiveJudged, blanksBy: blanking.blanksBy, onDisplaced: blanking.onDisplaced };
+  const { blanksBy, blanksHeld, unblanked, beforeHolderRows, onDisplaced } = blanking;
+  return { receiveJudged, blanksBy, blanksHeld, unblanked, beforeHolderRows, onDisplaced };
 };

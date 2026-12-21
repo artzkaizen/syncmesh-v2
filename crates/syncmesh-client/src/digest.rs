@@ -24,9 +24,21 @@ use syncmesh_core::state::State;
 use crate::interest::{Interest, rows_in};
 use crate::store::{Ahead, Cursors};
 
-/// One row's contribution: the first eight bytes of the hash of its record encoding.
+/// One row's contribution: the first eight bytes of the hash of its record encoding. A visible
+/// row is hashed without its delete stamp: the delete lost to a later write, and a peer that
+/// collected the tombstone before that write holds no such stamp.
 pub fn row_digest(record: &RowRecord) -> u64 {
-    let hash = Sha256::digest(encode_record(record));
+    let shown;
+    let hashed = if record.is_visible() && record.delete_stamp.is_some() {
+        shown = RowRecord {
+            delete_stamp: None,
+            ..record.clone()
+        };
+        &shown
+    } else {
+        record
+    };
+    let hash = Sha256::digest(encode_record(hashed));
     let mut head = [0u8; 8];
     head.copy_from_slice(&hash[..8]);
     u64::from_be_bytes(head)

@@ -33,6 +33,9 @@ use syncmesh_core::stamp::Stamp;
 use syncmesh_core::state::State;
 use syncmesh_core::strategy::MergeSpec;
 
+use crate::blank_rows::{
+    OwedTotals, blank_stamp, marked, note_owed, rows_named, settle_owed, unblanked, without_write,
+};
 use crate::coverage::CoverageTracker;
 use crate::doc_log::{
     DocAddress, DocAppend, DocHead, DocLogEntry, DocStore, MemoryDocStore, doc_appends,
@@ -306,6 +309,8 @@ pub struct Engine {
     acks: BTreeMap<PeerId, Ack>,
     parked: Quarantine,
     key_holder: Option<PeerId>,
+    /// Counter totals owed to the key holder's rows for a blank (`blank_rows::OwedTotals`).
+    owed: OwedTotals,
     validator: Option<Validator>,
     max_drift_ms: Option<i64>,
     /// Empty when none were declared: the genesis rungs still run, as they do in TypeScript.
@@ -445,6 +450,7 @@ impl Engine {
         }
         let mut engine = Engine {
             key_holder,
+            owed: OwedTotals::new(),
             identity,
             clock,
             now_ms,
@@ -835,11 +841,22 @@ impl Engine {
             .collect())
     }
 
+    /// Every blank this log holds, as it was signed: what a device offers a peer whose position
+    /// is at or past one (the TypeScript's `blanksHeld`).
+    pub fn blanks(&self) -> Result<Vec<StoredEvent>, StoreError> {
+        Ok(self
+            .store
+            .all()?
+            .into_iter()
+            .filter(|e| e.event.blank.is_some())
+            .collect())
+    }
+
     /// Stores each blank this device believes at the id of the event it rules out: counted as
-    /// held, so the author's run passes it. An event held at that id leaves the log, and what it
-    /// wrote leaves the rows: its own values are taken out of each row it touched, and the events
-    /// still held for those rows are joined back in. Answers how many were stored now, and the
-    /// rows that moved.
+    /// held, so the author's run passes it. An event held at that id leaves the log, and what the
+    /// write left leaves the rows whether or not the log held it: by the blank's own stamp, over
+    /// the rows the blank names, with the events still held for those rows joined back in.
+    /// Answers how many were stored now, and the rows that moved.
     fn take_blanks(
         &mut self,
         blanks: Vec<StoredEvent>,
@@ -854,16 +871,19 @@ impl Engine {
                 continue;
             }
             let held = self.store.get(&entry.event.peer_id, entry.event.seq_num)?;
-            match held {
+            let displaced = match held {
                 Some(held) if held.event.blank.is_some() => continue,
                 Some(held) => {
                     self.store.replace(&entry)?;
-                    let keys = self.displace(&held, &blank)?;
-                    for (table, set) in keys {
-                        moved.entry(table).or_default().extend(set);
-                    }
+                    Some(held.event)
                 }
-                None => self.store.append(&entry)?,
+                None => {
+                    self.store.append(&entry)?;
+                    None
+                }
+            };
+            for (table, set) in self.rule_out(&entry.event, displaced.as_ref())? {
+                moved.entry(table).or_default().extend(set);
             }
             self.coverage.note(&entry.event, false);
             taken += 1;
@@ -883,50 +903,58 @@ impl Engine {
         Ok((taken, moved))
     }
 
-    /// Takes one displaced event's writes out of the rows it touched, and joins back what the
-    /// events still held say of those rows.
-    fn displace(
+    /// Takes the write a blank rules out from the rows it names, and joins back what the events
+    /// still held say of those rows. A write the log did not hold is taken out by its stamp
+    /// alone: compacted elsewhere and adopted here as rows, or never seen, which leaves nothing
+    /// to take. A counter total that may still count it is noted as owed to the key holder's rows.
+    fn rule_out(
         &mut self,
-        held: &StoredEvent,
-        blank: &syncmesh_core::Blank,
+        blank: &SyncEvent,
+        displaced: Option<&SyncEvent>,
     ) -> Result<BTreeMap<TableName, BTreeSet<RowKey>>, StoreError> {
-        let mut keys = write_keys_of(std::iter::once(&held.event));
-        for (table, key) in &blank.touched {
-            keys.entry(table.clone()).or_default().insert(key.clone());
-        }
-        let stamp = Stamp::new(held.event.hlc, held.event.peer_id.clone());
-        for (table, set) in &keys {
-            let Some(records) = self.state.tables.get_mut(table) else {
-                continue;
-            };
-            for key in set {
-                match records.get(key).map(|record| record.without(&stamp)) {
-                    Some(Some(left)) => {
-                        records.insert(key.clone(), left);
-                    }
-                    Some(None) => {
-                        records.remove(key);
-                    }
-                    None => {}
-                }
+        let stamp = blank_stamp(blank);
+        let keys = rows_named(blank, displaced);
+        if displaced.is_none() {
+            let author = stamp.peer.as_str();
+            note_owed(
+                &mut self.owed,
+                &self.state,
+                self.merge.as_ref(),
+                &keys,
+                author,
+            );
+            let shown = keys.iter().any(|(table, set)| {
+                set.iter().any(|key| {
+                    self.state
+                        .record(table, key)
+                        .is_some_and(|record| marked(record, &stamp))
+                })
+            });
+            if !shown {
+                return Ok(BTreeMap::new());
             }
         }
-        for kept in self.store.all()? {
-            let event = &kept.event;
-            let stamp = Stamp::new(event.hlc, event.peer_id.clone());
-            for change in &event.changes {
-                let (table, key) = (change.table(), change.key());
-                if keys.get(table).is_some_and(|set| set.contains(key)) {
-                    let _ = apply_change(
-                        &mut self.state,
-                        change,
-                        &stamp,
-                        self.merge.as_ref(),
-                        event.partition.as_ref(),
-                    );
-                }
-            }
-        }
+        let kept: Vec<SyncEvent> = self
+            .store
+            .all()?
+            .into_iter()
+            .map(|entry| entry.event)
+            .filter(|event| {
+                event.blank.is_none()
+                    && event.changes.iter().any(|change| {
+                        keys.get(change.table())
+                            .is_some_and(|set| set.contains(change.key()))
+                    })
+            })
+            .collect();
+        without_write(
+            &mut self.state,
+            self.merge.as_ref(),
+            &keys,
+            &stamp,
+            displaced,
+            &kept,
+        );
         Ok(keys)
     }
 
@@ -1255,7 +1283,41 @@ impl Engine {
     /// Joins rows as their sender holds them into this device's, by the ordinary field-level
     /// merge, and adopts no position: what the engine's repair does, and what the rows that come
     /// with a blank are taken by (plan/api-redesign.md, 15.0 part 3).
+    ///
+    /// A record loses what a blank this device holds rules out before it joins: a peer that has
+    /// not been handed the blank must not bring the write back.
     pub fn merge_rows(
+        &mut self,
+        rows: Vec<syncmesh_core::snapshot_codec::SnapshotRow>,
+    ) -> Result<FoldBatch, StoreError> {
+        let rows = unblanked(rows, &self.blanks_held()?, self.merge.as_ref());
+        self.join_rows(rows)
+    }
+
+    /// Joins the key holder's records for the rows a blank named: the rows as they stand without
+    /// the ruled-out write (the TypeScript's `takeBlankRows`). A counter total this device could
+    /// not take the write back out of gives way to the key holder's. For the key holder's records
+    /// alone: the caller has checked they came with a blank it signed and name only its rows.
+    pub fn take_blank_rows(
+        &mut self,
+        rows: Vec<syncmesh_core::snapshot_codec::SnapshotRow>,
+    ) -> Result<FoldBatch, StoreError> {
+        settle_owed(&mut self.owed, &mut self.state, self.merge.as_ref(), &rows);
+        self.join_rows(rows)
+    }
+
+    /// Every blank this log holds.
+    fn blanks_held(&self) -> Result<Vec<SyncEvent>, StoreError> {
+        Ok(self
+            .store
+            .all()?
+            .into_iter()
+            .map(|entry| entry.event)
+            .filter(|event| event.blank.is_some())
+            .collect())
+    }
+
+    fn join_rows(
         &mut self,
         rows: Vec<syncmesh_core::snapshot_codec::SnapshotRow>,
     ) -> Result<FoldBatch, StoreError> {
@@ -1293,6 +1355,12 @@ impl Engine {
     }
 
     pub fn install_snapshot(&mut self, snapshot: Snapshot) -> Result<Installed, InstallError> {
+        // a peer that has not been handed a blank still shows the write: its rows lose it here
+        let blanks = self.blanks_held().map_err(InstallError::Store)?;
+        let snapshot = Snapshot {
+            rows: unblanked(snapshot.rows, &blanks, self.merge.as_ref()),
+            ..snapshot
+        };
         let keyed = snapshot
             .rows
             .iter()
