@@ -5,7 +5,10 @@ import { createDevice, openServer, organization } from "./world.js";
  * events of ten rows each, judged, stored and folded in batches. Its own process, so the start
  * that is measured next opens a database it did not fill.
  *
- * `bun src/one-copy/seed.ts --database <name> --rows <n> [--organizations <n>]`
+ * With `--documents` the rows are pages, each with a document of one update: a row of a table
+ * with a document column, and a document log entry and a head beside it.
+ *
+ * `bun src/one-copy/seed.ts --database <name> --rows <n> [--organizations <n>] [--documents]`
  */
 const arg = (name: string, fallback: string): string => {
   const at = process.argv.indexOf(`--${name}`);
@@ -18,6 +21,7 @@ const EVENTS_PER_BATCH = 200;
 const database = arg("database", "");
 const rows = Number(arg("rows", "10000"));
 const organizations = Number(arg("organizations", "100"));
+const documents = process.argv.includes("--documents");
 const server = await openServer(database);
 const devices = Array.from({ length: organizations }, (_, at) => {
   const device = createDevice(at + 1, organization(at));
@@ -33,7 +37,10 @@ while (written < rows) {
     const device = devices[turn % devices.length];
     turn += 1;
     if (device === undefined) break;
-    const event = await device.write(written, Math.min(ROWS_PER_EVENT, rows - written));
+    const count = Math.min(ROWS_PER_EVENT, rows - written);
+    const event = await (documents
+      ? device.writePages(written, count)
+      : device.write(written, count));
     batch.push(event.entry);
     written += ROWS_PER_EVENT;
   }
@@ -43,6 +50,12 @@ while (written < rows) {
 }
 const seconds = (performance.now() - started) / 1000;
 console.log(
-  JSON.stringify({ phase: "seed", rows, organizations, seconds: Number(seconds.toFixed(1)) }),
+  JSON.stringify({
+    phase: "seed",
+    rows,
+    documents,
+    organizations,
+    seconds: Number(seconds.toFixed(1)),
+  }),
 );
 await server.close();

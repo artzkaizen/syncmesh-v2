@@ -8,7 +8,8 @@ import { createDatabase, dropDatabase } from "./world.js";
 /**
  * The one-copy trials that are measurements (plan/api-redesign.md, 15.1): T4, what a server
  * holds in memory after it starts on a database of 10 thousand, 100 thousand and a million rows,
- * and how long the start takes; and T5, the events a second one process accepts with 1 and with
+ * and how long the start takes, once for a plain table and once for a table with a document
+ * column, where every row has a document beside it; and T5, the events a second one process accepts with 1 and with
  * 100 organizations writing. On the Postgres server at `SYNCMESH_PG_URL`, in databases made for
  * the run and dropped after it. Every phase is its own process.
  *
@@ -36,15 +37,22 @@ const phase = async (script: string, args: readonly string[]) => {
 const sizes = listed("rows", "10000,100000,1000000").split(",").map(Number);
 const events = listed("events", "20000");
 const starts = [];
-for (const rows of sizes) {
-  const database = `syncmesh_bench_t4_${String(rows)}`;
-  await createDatabase(database);
-  const seeded = await phase("seed.ts", ["--database", database, "--rows", String(rows)]);
-  const started = await phase("start.ts", ["--database", database]);
-  await dropDatabase(database);
-  starts.push({ ...started, seedSeconds: seeded["seconds"] });
-  console.log(JSON.stringify(starts.at(-1)));
-}
+for (const documents of [[], ["--documents"]])
+  for (const rows of sizes) {
+    const database = `syncmesh_bench_t4_${String(rows)}`;
+    await createDatabase(database);
+    const seeded = await phase("seed.ts", [
+      "--database",
+      database,
+      "--rows",
+      String(rows),
+      ...documents,
+    ]);
+    const started = await phase("start.ts", ["--database", database, ...documents]);
+    await dropDatabase(database);
+    starts.push({ ...started, seedSeconds: seeded["seconds"] });
+    console.log(JSON.stringify(starts.at(-1)));
+  }
 const throughput = [];
 for (const organizations of [1, 100]) {
   throughput.push(

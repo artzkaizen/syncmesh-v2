@@ -18,6 +18,7 @@
     "@syncmesh/browser": "workspace:*",
     "@syncmesh/client": "workspace:*",
     "@syncmesh/config": "workspace:*",
+    "@syncmesh/docs": "workspace:*",
     "@syncmesh/drizzle": "workspace:*",
     "@syncmesh/engine": "workspace:*",
     "@syncmesh/kernel": "workspace:*",

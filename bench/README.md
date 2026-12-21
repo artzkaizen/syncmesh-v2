@@ -187,6 +187,34 @@ process and each database made for the run and dropped after it. It writes `.ben
 process: read it as that, and not as what a server on another machine does. Where the time goes
 inside a transaction has not been profiled.
 
+### Document trial on 2026-12-21
+
+The same machine and database settings ran the startup trial twice per size. The second
+table has one document per row. Each fresh process opened the server, stored one more
+batch and, for the document table, read a checkpoint by key. Both tables held zero
+application rows in memory at startup.
+
+| Rows      | Plain startup | Plain RSS | Document startup | Document RSS | One checkpoint |
+| --------- | ------------- | --------- | ---------------- | ------------ | -------------- |
+| 10,000    | 105 ms        | 53.2 MiB  | 114 ms           | 53.0 MiB     | 21 ms          |
+| 100,000   | 139 ms        | 52.8 MiB  | 126 ms           | 51.9 MiB     | 15 ms          |
+| 1,000,000 | 228 ms        | 53.2 MiB  | 204 ms           | 53.8 MiB     | 14 ms          |
+
+The original post-start edit reused the first operation number. The measured 39-byte
+snapshot therefore held only one word. The startup readings precede that edit and remain
+valid. The benchmark now generates consecutive operations and checks that both words are
+in the snapshot. The table records the original run. A separate 10,000-document check
+with Bun 1.4.5 on PostgreSQL 17.11 produced an 82-byte snapshot and read both words.
+
+The throughput phase accepted all 20,000 inserts and 20,000 updates in each configuration.
+The window was 64 per device. With 400 devices the queue kept throughput high while median
+latency exceeded six seconds.
+
+| Organizations | Inserts/s | Updates/s | Insert p50 | Update p50 |
+| ------------- | --------- | --------- | ---------- | ---------- |
+| 1             | 1,682     | 1,578     | 136 ms     | 146.2 ms   |
+| 100           | 1,520     | 1,442     | 6,504.4 ms | 6,766.1 ms |
+
 ## storage (`src/storage.ts`)
 
 Apple M4 Pro, bun 1.4.0, `bun:sqlite` on disk with WAL and `synchronous = NORMAL` — 2026-08-25.

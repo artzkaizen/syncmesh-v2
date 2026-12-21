@@ -8,17 +8,20 @@ import type {
   RowKey,
   TableName,
 } from "@syncmesh/kernel";
+import type { DocumentAdapter } from "@syncmesh/schema";
 import type { Identity } from "@syncmesh/wire";
 
 import { postgres } from "@syncmesh/client";
 import { createMesh } from "@syncmesh/client/internal";
+import { OPLOG_ID, append, oplog, type OpLog } from "@syncmesh/docs/testing";
 import { createEngine, createMemoryEventStore } from "@syncmesh/engine";
 import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
 import { bunSqlDriver } from "@syncmesh/postgres";
-import { partition, ranked, syncSchema, t } from "@syncmesh/schema";
+import { drizzleTable, partition, ranked, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, signEvent } from "@syncmesh/wire";
 import { SQL } from "bun";
+import { bytea, pgTable, text } from "drizzle-orm/pg-core";
 
 /**
  * What the one-copy benches share (plan/api-redesign.md, 15.1, trials T4 and T5): a schema with
@@ -30,6 +33,8 @@ import { SQL } from "bun";
 
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- bench fixtures: the table, a key and a procedure label under their branded names */
 export const NOTES = "notes" as TableName;
+export const PAGES = "pages" as TableName;
+const CONTENT = "content" as ColumnName;
 const WRITE = "notes.write" as Procedure;
 const key = (id: string) => id as RowKey;
 const row = (values: Readonly<Record<string, CellValue>>): Row =>
@@ -38,7 +43,17 @@ const row = (values: Readonly<Record<string, CellValue>>): Row =>
 
 const org = partition("org", { roles: ranked("member") });
 
-/** One synced table, with a rule that reads the row it lands on: only its owner may change it. */
+/** The table with a document column, as the app's own database declares it. */
+const pages = pgTable("pages", {
+  id: text().primaryKey(),
+  ownerId: text(),
+  content: bytea(),
+});
+
+/**
+ * Two synced tables, each with a rule that reads the row it lands on: only its owner may change
+ * it. `pages` has a document column, so a row of it has a document log beside it.
+ */
 export const schema = syncSchema({
   tables: {
     notes: {
@@ -46,8 +61,26 @@ export const schema = syncSchema({
       partition: org,
       allow: ({ owner, role }) => ({ insert: role("member"), $default: owner("ownerId") }),
     },
+    pages: drizzleTable(pages, {
+      partition: org,
+      merge: { content: { id: "oplog@1" } satisfies DocumentAdapter<OpLog> },
+      allow: ({ owner, role }) => ({ insert: role("member"), $default: owner("ownerId") }),
+    }),
   },
 });
+
+/** Two consecutive flushes of one document. Each edit has its own operation number. */
+function pageUpdates() {
+  const adapter = oplog();
+  const doc = adapter.create(1n);
+  const write = (word: string) => {
+    const before = adapter.version(doc);
+    append(doc, word);
+    return adapter.since(doc, before).unwrap();
+  };
+  return { first: write("first"), edit: write("again") };
+}
+const { first: FIRST, edit: EDIT } = pageUpdates();
 
 export const organization = (n: number): PartitionKey =>
   parsePartitionKey(`org:o${String(n)}`).unwrap();
@@ -101,6 +134,8 @@ export async function openServer(database: string) {
       identity: SERVER,
       storage: postgres({ driver, oneCopy: true }),
       trust: { issuer: ISSUER.peerId, issuerKey: ISSUER },
+      // the document runtime a server runs: it opens, materialises and checkpoints by key
+      documents: { adapters: [oplog()] },
       log: () => undefined,
     })
   ).unwrap();
@@ -133,6 +168,7 @@ export function createDevice(n: number, org: PartitionKey) {
     clock: createHlcClock({ now: () => Temporal.Instant.fromEpochMilliseconds(ms++) }),
     store: createMemoryEventStore(),
     merge: schema.merge,
+    docs: new Map([[PAGES, new Map([[CONTENT, OPLOG_ID]])]]),
   });
   const signed = (event: Parameters<typeof signEvent>[0]) => {
     const { core, sig, wire } = signEvent(event, self);
@@ -168,5 +204,32 @@ export function createDevice(n: number, org: PartitionKey) {
     ).unwrap();
     return signed(event);
   };
-  return { peerId: self.peerId, grant, write, retitle };
+  const page = (at: number): string => `${String(org)}-${String(n)}-p${String(at)}`;
+  const edit = (bytes: Uint8Array) => ({ column: CONTENT, adapter: OPLOG_ID, update: { bytes } });
+  /** One signed event that inserts `rows` pages and writes the first update of each one's document. */
+  const writePages = async (first: number, rows = 1) => {
+    const event = (
+      await engine.mutate(
+        WRITE,
+        (tx) => {
+          for (let at = first; at < first + rows; at += 1) {
+            tx.insert(PAGES, key(page(at)), row({ id: page(at), ownerId: account }));
+            tx.doc(PAGES, key(page(at)), edit(FIRST));
+          }
+        },
+        { partition: org },
+      )
+    ).unwrap();
+    return signed(event);
+  };
+  /** One signed event that edits the document of a page this device wrote. */
+  const editPage = async (at: number) => {
+    const event = (
+      await engine.mutate(WRITE, (tx) => tx.doc(PAGES, key(page(at)), edit(EDIT)), {
+        partition: org,
+      })
+    ).unwrap();
+    return signed(event);
+  };
+  return { peerId: self.peerId, grant, write, retitle, writePages, editPage, page };
 }
