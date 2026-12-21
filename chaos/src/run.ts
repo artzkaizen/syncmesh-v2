@@ -37,8 +37,7 @@ import { createWorld } from "./world.js";
 
 const arg = (name: string, fallback: number): number => {
   const at = process.argv.indexOf(`--${name}`);
-  if (at === -1) return fallback;
-  const value = Number(process.argv[at + 1]);
+  const value = at === -1 ? fallback : Number(process.argv[at + 1]);
   return Number.isNaN(value) ? fallback : value;
 };
 
@@ -53,6 +52,7 @@ const switchesFromArgs = () => {
     docs: flag("docs"),
     gated: flag("gated"),
     acceptState: flag("accept-state"),
+    acceptOffer: flag("accept-offer"),
   } satisfies Switches;
 };
 
@@ -64,6 +64,7 @@ const switchWords = (switches: Switches): readonly string[] => [
   ...(switches.docs ? ["docs"] : []),
   ...(switches.gated ? ["gated"] : []),
   ...(switches.acceptState ? ["accept-state"] : []),
+  ...(switches.acceptOffer ? ["accept-offer"] : []),
 ];
 
 /** Where a run's files go; a run against a one-copy server keeps apart from the same seed's against a relay. */
@@ -214,7 +215,14 @@ const main = async () => {
       text: `${String.fromCharCode(97 + index)}: relay=${wiring.relay} ble=${wiring.ble}`,
     });
 
-  const world = await createWorld({ devices: wirings, switches, ledger, dir, random });
+  const world = await createWorld({
+    devices: wirings,
+    switches,
+    ledger,
+    dir,
+    random,
+    radioRandom: seeded(seed ^ 0x52414449),
+  });
   const NOTES = table(NOTE);
 
   try {

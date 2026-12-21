@@ -190,17 +190,18 @@ export async function attach(
 }
 
 /** The simulated operator knows the radios they provisioned and can approve their snapshots. */
-export function acceptNearby(world: World, ledger: Ledger): void {
+export function acceptNearby(world: World, ledger: Ledger, acceptOffer: boolean): void {
   for (const device of world.devices) {
     const { recovery } = device.mesh;
     for (const issue of recovery.belowFloor()) {
       if (issue.reason !== "unvouched" && issue.reason !== "incomplete") continue;
       const sender = world.devices.find((other) => other.identity.peerId === issue.peer);
       if (sender?.wiring.ble !== true) continue;
-      const answer = recovery.acceptState(issue.peer);
+      const through = acceptOffer ? issue.offered : undefined;
+      const answer = recovery.acceptState(issue.peer, through);
       ledger.write({
         kind: "note",
-        text: `${device.name} accepted state from ${sender.name}: ${answer}`,
+        text: `${device.name} accepted state from ${sender.name}: ${answer} through ${JSON.stringify([...(through ?? issue.floor)])}`,
       });
     }
   }

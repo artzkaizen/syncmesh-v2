@@ -10,14 +10,7 @@ import { key as rowKey, row } from "./cells.js";
 import { writeDocument } from "./documents.js";
 import { stampText } from "./ledger.js";
 import { between, chance, pick } from "./random.js";
-import {
-  acceptNearby,
-  advertises,
-  attach,
-  beforeHeal,
-  chooseSleeper,
-  duringTick,
-} from "./switches.js";
+import { acceptNearby, attach, beforeHeal, chooseSleeper, duringTick } from "./switches.js";
 
 /**
  * The run itself: writes, and the faults that happen while they are being made.
@@ -244,8 +237,9 @@ async function heal(world: World, ledger: Ledger, state: State): Promise<void> {
     setReach(world, device, undefined, "heal", ledger);
   }
   for (let round = 0; round < 12; round += 1) {
-    if (advertises(state.switches)) world.air.readvertise();
-    if (state.switches.acceptState) acceptNearby(world, ledger);
+    world.air.readvertise();
+    if (state.switches.acceptState || state.switches.acceptOffer)
+      acceptNearby(world, ledger, state.switches.acceptOffer);
     await settle(world, 250);
   }
 }

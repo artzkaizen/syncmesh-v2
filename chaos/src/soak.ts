@@ -27,6 +27,9 @@ const SWITCHES = {
   recovery: ["--retention", "--gated", "--accept-state"],
   "recovery-docs": ["--docs", "--retention", "--gated", "--accept-state"],
   "docs-accepted": ["--docs", "--retention", "--accept-state"],
+  offer: ["--retention", "--gated", "--accept-offer"],
+  "offer-docs": ["--docs", "--retention", "--gated", "--accept-offer"],
+  "docs-offered": ["--docs", "--retention", "--accept-offer"],
   all: ["--grants", "fault", "--blobs", "--retention"],
 } as const satisfies Record<string, readonly string[]>;
 

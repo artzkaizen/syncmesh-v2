@@ -34,7 +34,7 @@ that could reach it.
 
 ## Switches
 
-All off by default; the original run is unchanged by any of this.
+All switches are off by default.
 
 | flag             | what it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -42,9 +42,9 @@ All off by default; the original run is unchanged by any of this.
 | `--blobs`        | A write sometimes `mesh.blobs.put`s seeded bytes first and references the hash in its title. After heal every device `fetch`es every referenced blob; the bytes must be identical and hash (sha-256, computed here) to the reference. A device with no blob-carrying medium — Bluetooth carries none — answers `NoSuchCapability`, which is recorded, not counted.                                                                                                                                                                                                                                                                                                                                                                               |
 | `--retention`    | The relay keeps events for 400 ms (`retention.keepEventsFor`), awake devices `engine.compact` at random mid-run with `forgetPeersAfter` 200 ms and once more before heal, and one device (the _sleeper_) is dark from tick 0 until heal. The relay's `retention` refusal is read off the device's own `$recovery` issue (`mesh.recovery.belowFloor()`, gaps U30) into a `refused` line.                                                                                                                                                                                                                                                                                                                                                          |
 
-Any switch also makes every radio re-advertise once a tick, as a real one does continuously: the
-virtual air only announces when asked, and a link a door refused, or one that failed, is only
-ever rebuilt by a later advertisement.
+During healing every radio advertises again every 250 ms for three seconds. The simulator
+uses a 400 ms Bluetooth keepalive so it can detect a lost connection and redial within that
+window. The production interval remains five seconds.
 
 Whenever the schedule gives a device its relay back — a flip, coming back from dark, the heal —
 the device's mesh is knocked, as a phone's reachability callback knocks it
@@ -86,17 +86,30 @@ For PostgreSQL set `SYNCMESH_PG_URL` to a test server where the account can crea
 and replace `sqlite` with `postgres`. Run the following scenarios separately to observe the
 effect of operator approval.
 
-| Without approval | With approval   | Conditions during the run                       |
-| ---------------- | --------------- | ----------------------------------------------- |
-| `standing`       | `recovery`      | Retention and access checks at the room         |
-| `standing-docs`  | `recovery-docs` | Same, with concurrent document edits            |
-| `docs`           | `docs-accepted` | Retention and document edits in an ungated room |
+| Without approval | Approve the floor | Approve the offer | Conditions during the run                       |
+| ---------------- | ----------------- | ----------------- | ----------------------------------------------- |
+| `standing`       | `recovery`        | `offer`           | Retention and access checks at the room         |
+| `standing-docs`  | `recovery-docs`   | `offer-docs`      | Same, with concurrent document edits            |
+| `docs`           | `docs-accepted`   | `docs-offered`    | Retention and document edits in an ungated room |
 
 For a single run, `--gated` lets the one-copy room check access and offer current rows.
-`--docs` adds three shared pages. `--accept-state` simulates an operator during the twelve
-heal rounds. It accepts an unvouched or incomplete offer only from a known simulated radio
-peer. The ledger records each request. The receiver still verifies document completeness.
-Without that flag a device can remain below an unsigned floor and the run can fail.
+`--docs` adds three shared pages. Both approval modes simulate an operator during healing.
+The operator considers only unvouched or incomplete snapshots from a known simulated
+radio. The ledger records each request with the positions approved.
+
+- `--accept-state` approves only the missing authors up to the peer's trim floor.
+- `--accept-offer` approves the missing positions the snapshot explicitly offered, falling
+  back to the floor when the peer has made no complete offer. This can include authors whose history
+  the sender still holds. It skips replay through those positions and requires trusting
+  that peer. The receiving device's own run is excluded.
+- Without either switch the simulator makes no decision for the device. It can remain
+  below an unsigned floor and fail the run.
+
+Approving a snapshot leaves its rows provisional. The receiving device still checks
+document completeness. When an explicitly approved offer changes in transit, the device
+keeps the issue open and requires fresh consent for the new positions.
+An owner check on a replayed delete can fail after a provisional snapshot has removed the
+owner field. The durability check catches this gap even when every row digest agrees.
 
 The document check compares every device's position with the words it can read. A covered
 word can count as pending only when the adapter actually holds the operation in its waiting
@@ -111,6 +124,11 @@ transport — dial rule, fragmenting, session handshake — over the same virtua
 
 Faked: the radio hardware, and the network's willingness to carry a packet. Those are the two
 things a test has to be able to take away.
+
+Range applies in both directions, including to established connections and packets waiting
+for delivery. Packet loss draws from its own stream seeded with `seed ^ 0x52414449`. Older
+runs shared that stream with the workload, so the same seed can now produce different writes.
+Wall-clock timing still affects delivery, trimming and reconnection.
 
 ## What it does to them
 

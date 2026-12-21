@@ -58,6 +58,8 @@ export interface Switches {
   readonly gated: boolean;
   /** During heal the operator accepts snapshots from the other radios in this run. */
   readonly acceptState: boolean;
+  /** Also approve the later positions explicitly named by a provisional snapshot. */
+  readonly acceptOffer: boolean;
 }
 
 export const NO_SWITCHES = {
@@ -67,6 +69,7 @@ export const NO_SWITCHES = {
   docs: false,
   gated: false,
   acceptState: false,
+  acceptOffer: false,
 } as const satisfies Switches;
 
 /** How long the relay keeps an event under `retention`: short enough that a sleeper falls below it. */
@@ -79,7 +82,8 @@ export interface WorldOptions {
   readonly switches: Switches;
   readonly ledger: Ledger;
   readonly dir: string;
-  /** Seeded, so the packet lost at the awkward moment is lost again on replay. */
+  /** Radio traffic varies with link timing. Its draws must never change the workload. */
+  readonly radioRandom: () => number;
   readonly random: () => number;
 }
 
@@ -116,7 +120,7 @@ export async function createWorld(options: WorldOptions) {
           topology,
         });
   ledger.write({ kind: "note", text: `topology: ${topology ?? "relay"}` });
-  const air = virtualAir(185, { random });
+  const air = virtualAir(185, { random: options.radioRandom });
   const room = "chaos";
 
   const built = await Promise.all(
@@ -141,6 +145,9 @@ export async function createWorld(options: WorldOptions) {
             serviceUuid: SERVICE_UUID,
             characteristicUuid: CHARACTERISTIC_UUID,
             name: "nearby",
+            // Give the three-second heal time for a quiet probe, a dead link and a redial.
+            // A handset's five-second probe would first run after the verdict.
+            keepaliveMs: 400,
           }),
         );
 
