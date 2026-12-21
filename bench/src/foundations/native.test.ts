@@ -28,7 +28,7 @@ import { createIdentity, signEvent } from "@syncmesh/wire";
 import { test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-// Synthetic unsealed workspace. The raw controls intentionally remain open after revocation.
+// Synthetic unsealed workspace. A device purges the partition when it learns of its own withdrawal.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -291,7 +291,8 @@ for (const mode of ["control", "session", "relay", "combined"])
           await until(() => !!revokedAt(b.engine, scope, editor.peerId), "revoked");
           await assert.rejects(
             async () => {
-              await raw.db.update(jobs).set({ status: "blocked" }).where(eq(jobs.id, "x"));
+              // An update of a purged row touches nothing. An insert always reaches validation.
+              await raw.db.insert(jobs).values({ id: "blocked", team: "red", status: "blocked" });
             },
             (error) =>
               error instanceof Error &&
@@ -315,14 +316,17 @@ for (const mode of ["control", "session", "relay", "combined"])
             assert.deepEqual(await v.ready, []);
             assert.equal(displayed.get(i), undefined);
           }
-        } else assert.equal((await direct())[0]?.status, "active");
+        } else if (mode === "relay") assert.equal((await direct())[0]?.status, "active");
+        else {
+          await until(() => views.every((view) => view.data()?.length === 0), "purged views");
+          assert.deepEqual(await direct(), []);
+        }
         const current = a.on(scope).unwrap();
         await current.db.update(jobs).set({ status: "after" }).where(eq(jobs.id, "x"));
         assert.equal((await current.db.select().from(jobs))[0]?.status, "after");
-        if (mode === "control")
-          await until(() => views.every((v) => v.data()?.[0]?.status === "after"), "control");
-        else await Bun.sleep(200);
-        const expected = mode === "control" ? "after" : "active";
+        await Bun.sleep(200);
+        // Only a device that has received no withdrawal still holds its offline copy.
+        const expected = mode === "relay" ? "active" : undefined;
         assert.equal((await direct())[0]?.status, expected);
         for (const view of views) view.release();
         if (mode !== "combined") owned.release();
@@ -366,6 +370,10 @@ for (const mode of ["control", "session", "relay", "combined"])
         await Bun.sleep(5);
         b.grants.register(issue(false, Temporal.Duration.from({ milliseconds: 200 }))).unwrap();
         const idle = session(true);
+        // Readmission alone restores no data. Give the expiry check a live row to clear.
+        await idle.write((writer) =>
+          writer.insert(jobs).values({ id: "idle", team: "red", status: "new" }),
+        );
         const live = idle.live(() => query(idle.db));
         assert.equal((await live.ready).length, 1);
         let expired = false;
@@ -683,7 +691,7 @@ test("an authenticated LAN peer receives only its own cutoff after removal", asy
     await pump(async () => !!revokedAt(b.engine, scope, editor.peerId));
     await air.settle();
     assert(!session.available());
-    assert.equal((await query(reader))[0]?.status, "open");
+    assert.deepEqual(await query(reader), []);
     assert.equal(revokedAt(b.engine, scope, other.peerId), undefined);
   } finally {
     await b.stop();
