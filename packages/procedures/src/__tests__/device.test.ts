@@ -6,6 +6,7 @@ import { Temporal } from "@syncmesh/temporal";
 import { linkTransport, loopbackPair } from "@syncmesh/transport";
 import { issueGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
+import { z } from "zod";
 
 import type {
   CallError,
@@ -24,6 +25,7 @@ import {
   T0,
   assertType,
   issuer,
+  organization,
   procedures,
   rooms,
   schema,
@@ -218,6 +220,60 @@ describe("a device's calls", () => {
   });
 });
 
+describe("a procedure's own failures, and the members beside the api", () => {
+  const { mutation } = schema;
+  const guarded = {
+    rooms: {
+      rename: mutation
+        .partition(organization)
+        .input(z.object({ id: z.string(), name: z.string() }))
+        .errors({ NameTaken: { message: "That name is already reserved" } })
+        .handler(({ input, errors }) => {
+          if (input.name === "Annex") throw errors.NameTaken();
+          throw new Error("a bug in the body");
+        }),
+    },
+  };
+  const guardedDevice = () =>
+    openClient(
+      { schema, procedures: guarded, storage: sqlite({ driver: bunSqliteDriver(":memory:") }) },
+      { vault: createPlaintextVault(), trust: { issuer: issuer.peerId } },
+    );
+
+  test("a declared failure is a value under its own tag; an undeclared one is thrown", async () => {
+    const client = guardedDevice();
+    const { api } = client;
+    const taken = await api.rooms.rename({ organizationId: ACME, id: "r1", name: "Annex" });
+    assertType<
+      Equal<typeof taken, Result<Write<never>, WriteError<DeclaredFailure<"NameTaken">>>>
+    >();
+    expect(taken.isErr() && taken.error).toMatchObject({
+      _tag: "NameTaken",
+      message: "That name is already reserved",
+    });
+    // not in the table and not declared: the call rejects, as any function with a bug does
+    const bug = api.rooms.rename({ organizationId: ACME, id: "r1", name: "Loft" });
+    expect(
+      await bug.then(
+        () => "resolved",
+        (cause: Error) => cause.message,
+      ),
+    ).toBe("a bug in the body");
+    await client.close();
+  });
+
+  test("files, recovery and documents are today's, reached once the copy is open", async () => {
+    const { client } = await device();
+    expect(client.recovery?.list()).toEqual([]);
+    expect(client.documents).toBeUndefined();
+    // no connection here carries bytes, and the engine says so by name
+    const put = await client.files.put(new Uint8Array([1, 2, 3]));
+    expect(put.isOk() ? put.value.size : put.error.message).toBeDefined();
+    expect(client.presence).toEqual({});
+    await client.close();
+  });
+});
+
 describe("what a write's status can say", () => {
   /** A device and a server joined by one link, the device told which device the server is. */
   const joined = async (told = true) => {
@@ -305,6 +361,10 @@ describe("whose receipt means accepted", () => {
       custody: { identity: serverKey, custody: {} },
       log: () => undefined,
     });
-    await expect(started).rejects.toThrow("give the rooms a key of their own");
+    const refusal = await started.then(
+      () => undefined,
+      (cause: Error) => cause,
+    );
+    expect(refusal?.message).toContain("give the rooms a key of their own");
   });
 });

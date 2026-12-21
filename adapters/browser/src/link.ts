@@ -63,3 +63,33 @@ export const linkOver = (port: WirePort, role: MeshLink["role"]): DirectLink => 
     close: () => listeners.clear(),
   };
 };
+
+/**
+ * A link that exists now for a port that opens later: what lets a tab's client be made before its
+ * worker has answered. Messages sent meanwhile wait in the channel and cross in order once the
+ * port is there; a port that never opens reads as a lost link.
+ */
+export const laterLink = (
+  opening: Promise<{ readonly isOk: () => boolean; readonly value?: MeshLink }>,
+): MeshLink => {
+  const channel = new MessageChannel();
+  const near = linkOver(channel.port1, "follower");
+  const far = channel.port2;
+  void opening.then(
+    (opened) => {
+      const link = opened.isOk() ? opened.value : undefined;
+      if (link === undefined) return near.lost();
+      far.onmessage = (event) => link.port.postMessage(event.data);
+      link.port.onmessage = (event) => far.postMessage(event.data);
+      link.onLost(near.lost);
+    },
+    () => near.lost(),
+  );
+  return {
+    ...near,
+    close: () => {
+      near.close();
+      far.close();
+    },
+  };
+};

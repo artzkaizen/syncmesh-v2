@@ -1,5 +1,5 @@
-import { syncedColumns } from "@syncmesh/drizzle";
 import { pgTable, text } from "drizzle-orm/pg-core";
+import { syncedColumns } from "syncmesh/advanced";
 
 /**
  * The app's own tables, declared once. The server reads and writes them in Postgres; a device

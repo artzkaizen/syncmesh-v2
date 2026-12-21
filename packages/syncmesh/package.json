@@ -1,0 +1,105 @@
+{
+  "name": "syncmesh",
+  "version": "0.0.0",
+  "description": "A local-first sync engine under one name: an entry point per role",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "@syncmesh/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./server": {
+      "@syncmesh/source": "./src/server.ts",
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    },
+    "./react": {
+      "@syncmesh/source": "./src/react.ts",
+      "types": "./dist/react.d.ts",
+      "default": "./dist/react.js"
+    },
+    "./elysia": {
+      "@syncmesh/source": "./src/elysia.ts",
+      "types": "./dist/elysia.d.ts",
+      "default": "./dist/elysia.js"
+    },
+    "./loro": {
+      "@syncmesh/source": "./src/loro.ts",
+      "types": "./dist/loro.d.ts",
+      "default": "./dist/loro.js"
+    },
+    "./otel": {
+      "@syncmesh/source": "./src/otel.ts",
+      "types": "./dist/otel.d.ts",
+      "default": "./dist/otel.js"
+    },
+    "./devtools": {
+      "@syncmesh/source": "./src/devtools.ts",
+      "types": "./dist/devtools.d.ts",
+      "default": "./dist/devtools.js"
+    },
+    "./advanced": {
+      "@syncmesh/source": "./src/advanced.ts",
+      "types": "./dist/advanced.d.ts",
+      "default": "./dist/advanced.js"
+    },
+    "./internal": {
+      "@syncmesh/source": "./src/internal.ts",
+      "types": "./dist/internal.d.ts",
+      "default": "./dist/internal.js"
+    }
+  },
+  "dependencies": {
+    "@syncmesh/better-auth": "workspace:*",
+    "@syncmesh/browser": "workspace:*",
+    "@syncmesh/devtools": "workspace:*",
+    "@syncmesh/drizzle": "workspace:*",
+    "@syncmesh/elysia": "workspace:*",
+    "@syncmesh/loro": "workspace:*",
+    "@syncmesh/otel": "workspace:*",
+    "@syncmesh/procedures": "workspace:*",
+    "@syncmesh/react": "workspace:*",
+    "@syncmesh/relay": "workspace:*",
+    "@syncmesh/schema": "workspace:*",
+    "@syncmesh/sqlite-wasm": "workspace:*",
+    "@syncmesh/storage": "workspace:*",
+    "@syncmesh/wire": "workspace:*"
+  },
+  "devDependencies": {
+    "@syncmesh/config": "workspace:*",
+    "@types/bun": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "peerDependencies": {
+    "@opentelemetry/api": "^1.9.0",
+    "better-auth": ">=1.3.0",
+    "drizzle-orm": "^1.0.0-rc.4",
+    "elysia": ">=2.0.0-rc.10",
+    "loro-crdt": "^1.17.1",
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "@opentelemetry/api": {
+      "optional": true
+    },
+    "better-auth": {
+      "optional": true
+    },
+    "elysia": {
+      "optional": true
+    },
+    "loro-crdt": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
+  }
+}

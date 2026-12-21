@@ -1,7 +1,7 @@
 // What syncs, who may do what, and every read and write. Imported by the server and by the client.
-import { sqliteReplica } from "@syncmesh/drizzle";
-import { partition, ranked, syncSchema } from "@syncmesh/procedures";
 import { eq } from "drizzle-orm";
+import { partition, ranked, syncSchema } from "syncmesh";
+import { sqliteReplica } from "syncmesh/advanced";
 import { z } from "zod";
 
 import { notes as notesTable } from "./db/schema.js";

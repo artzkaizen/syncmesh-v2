@@ -11,11 +11,11 @@
  *
  * Run: bun run server   (after `bun run db:migrate`)
  */
-import { syncmesh } from "@syncmesh/elysia";
 import { bunSqlDriver } from "@syncmesh/postgres";
-import { createServer, postgres, sqlIdempotency } from "@syncmesh/procedures";
-import { createIdentity } from "@syncmesh/wire";
 import { Elysia } from "elysia";
+import { createIdentity, postgres, sqlIdempotency } from "syncmesh/advanced";
+import { syncmesh } from "syncmesh/elysia";
+import { createServer } from "syncmesh/server";
 
 import { procedures, schema } from "../sync.js";
 import { auth, sync } from "./auth.js";

@@ -1,10 +1,15 @@
-import { enrolDevice, fetchSyncConfig } from "@syncmesh/better-auth/client";
 import { createPlaintextVault } from "@syncmesh/client";
-import { sqliteReplica } from "@syncmesh/drizzle";
-import { NeedsAuth, createClient, sqlite } from "@syncmesh/procedures";
-import { relayTransport, webSocketDial } from "@syncmesh/relay";
+import { NeedsAuth } from "@syncmesh/procedures";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { sqlite, sqliteReplica } from "syncmesh/advanced";
+import {
+  enrolDevice,
+  fetchSyncConfig,
+  openClient,
+  relayTransport,
+  webSocketDial,
+} from "syncmesh/internal";
 import { z } from "zod";
 
 import { procedures, schema } from "../sync.js";
@@ -44,24 +49,36 @@ const person = async (name: string) => {
 /** A device of that person: its own database and key, built with what the server says to trust. */
 const device = async (who: Awaited<ReturnType<typeof person>>, organizationId: string) => {
   const config = (await fetchSyncConfig({ basePath: `${BASE}/api/auth` })).unwrap();
-  const client = createClient({
-    schema,
-    procedures,
-    storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
-    vault: createPlaintextVault(),
-    trust: { issuer: config.issuer },
-    transports: [
-      relayTransport({
-        dial: webSocketDial(`ws://localhost:${String(PORT)}/sync/${organizationId}`, {
-          headers: who.headers,
+  const client = openClient(
+    {
+      schema,
+      procedures,
+      storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
+      log: () => undefined,
+    },
+    {
+      vault: createPlaintextVault(),
+      trust: { issuer: config.issuer },
+      // the server's own device: what a write's `accepted` is read from
+      server: config.issuer,
+      transports: [
+        relayTransport({
+          dial: webSocketDial(`ws://localhost:${String(PORT)}/sync/${organizationId}`, {
+            headers: who.headers,
+          }),
+          reconnectMs: 50,
         }),
-        reconnectMs: 50,
-      }),
-    ],
-    log: () => undefined,
-  });
-  await client.$ready;
-  return client;
+      ],
+    },
+  );
+  const mesh = await client["~mesh"].opened;
+  // what enrolment registers the access with, until the client enrols by itself
+  return {
+    client,
+    api: client.api,
+    mesh,
+    enrolling: { $mesh: mesh, $grants: mesh.grants, $auth: mesh.auth },
+  };
 };
 
 describe.if(root !== "")("the notes server, end to end", () => {
@@ -82,7 +99,7 @@ describe.if(root !== "")("the notes server, end to end", () => {
     // the device is enrolled from Ada's membership: no invite, and the role is the member's own
     const phone = await device(ada, organizationId);
     const enrolled = (
-      await enrolDevice(phone, { basePath: `${BASE}/api/auth`, headers: ada.headers })
+      await enrolDevice(phone.enrolling, { basePath: `${BASE}/api/auth`, headers: ada.headers })
     ).unwrap();
     expect(enrolled).toMatchObject({
       organizationId,
@@ -90,8 +107,25 @@ describe.if(root !== "")("the notes server, end to end", () => {
       partition: `organization:${organizationId}`,
     });
 
-    const note = { organizationId, id: "n1", body: "from the phone" };
-    (await phone.notes.add(note).committed).unwrap();
+    // the organization the person is working in: no call below names it
+    phone.client.active.set({ organizationId });
+    const write = (await phone.api.notes.add({ id: "n1", body: "from the phone" })).unwrap();
+    expect(write.data).toEqual({ id: "n1" });
+    expect(write.partition).toEqual({ organizationId });
+    expect(write.changes).toMatchObject([
+      {
+        table: "notes",
+        kind: "insert",
+        key: "n1",
+        row: { body: "from the phone", authorName: "Ada" },
+      },
+    ]);
+    // through an organization's room, the server's own engine judges the write, stores it and
+    // signs for it: that receipt, and nothing a room says, is what reads `accepted`
+    const answer = await write.accepted({ within: { seconds: 15 } });
+    expect(answer.isOk()).toBe(true);
+    expect(write.status().server).toBe("accepted");
+    expect((await phone.client.writes.unsent()).unwrap()).toEqual([]);
 
     // the server's copy is the app's own table, migrated by drizzle-kit
     const { pg } = server;
@@ -117,7 +151,7 @@ describe.if(root !== "")("the notes server, end to end", () => {
     const [fromPhone, fromWeb] = await rows();
     expect(fromWeb).toMatchObject({ id: "n2", authorName: "Ada", authorId: fromPhone?.authorId });
     // and what it wrote on the server reaches the device
-    const onPhone = async () => (await phone.notes.list({ organizationId })).unwrap().data;
+    const onPhone = async () => (await phone.api.notes.list()).unwrap().data;
     expect(await until(async () => (await onPhone()).length === 2)).toBe(true);
 
     // Bob signed up, and is in no organization
@@ -137,7 +171,7 @@ describe.if(root !== "")("the notes server, end to end", () => {
       },
     });
     const laptop = await device(bob, organizationId);
-    const notEnrolled = await enrolDevice(laptop, {
+    const notEnrolled = await enrolDevice(laptop.enrolling, {
       basePath: `${BASE}/api/auth`,
       headers: bob.headers,
       organizationId,
@@ -145,10 +179,10 @@ describe.if(root !== "")("the notes server, end to end", () => {
     expect(notEnrolled.isErr() && notEnrolled.error instanceof NeedsAuth).toBe(true);
     // his device was never let onto the room either: it holds nothing
     await Bun.sleep(300);
-    expect((await laptop.notes.list({ organizationId })).unwrap().data).toEqual([]);
+    expect((await laptop.api.notes.list({ organizationId })).unwrap().data).toEqual([]);
 
     // nobody writes in another member's name: the schema refuses it on the device itself
-    const forged = phone.$mesh.on(`organization:${organizationId}`).unwrap();
+    const forged = phone.mesh.on(`organization:${organizationId}`).unwrap();
     const refusal = await forged.db
       .insert(notesTable)
       .values({ id: "f1", body: "not mine", authorId: "someone-else", authorName: "Ada" })
@@ -158,7 +192,11 @@ describe.if(root !== "")("the notes server, end to end", () => {
       );
     expect(refusal).toMatchObject({ cause: { _tag: "PolicyDenied", op: "insert" } });
 
-    await phone.$close();
-    await laptop.$close();
+    // the same refusal through the app's own procedure is a value, with a sentence
+    const removed = await phone.api.notes.remove({ id: "never-there" });
+    expect(removed.isErr() && removed.error._tag).toBe("NothingWritten");
+
+    await phone.client.close();
+    await laptop.client.close();
   }, 60_000);
 });

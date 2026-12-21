@@ -1,4 +1,4 @@
-import { announceSession, authClient } from "./auth-client.js";
+import { authClient } from "./auth-client.js";
 
 interface Props {
   readonly user: { readonly name: string };
@@ -9,28 +9,20 @@ interface Props {
 export function Organizations({ user, active }: Props) {
   const organizations = authClient.useListOrganizations();
 
-  const choose = async (organizationId: string) => {
-    await authClient.organization.setActive({ organizationId });
-    announceSession();
-  };
+  const choose = (organizationId: string) => authClient.organization.setActive({ organizationId });
   const create = async (form: FormData) => {
     const name = String(form.get("name"));
     const slug = `${name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}-${crypto.randomUUID().slice(0, 6)}`;
     const created = await authClient.organization.create({ name, slug });
     if (created.data) await choose(created.data.id);
   };
-  const signOut = async () => {
-    await authClient.signOut();
-    announceSession();
-  };
-
   return (
     <header>
       <span>{user.name}</span>
       <select
         aria-label="Organization"
         value={active?.id ?? ""}
-        onChange={(event) => void choose(event.target.value)}
+        onChange={(event) => choose(event.target.value)}
       >
         <option value="" disabled>
           Choose an organization
@@ -45,7 +37,7 @@ export function Organizations({ user, active }: Props) {
         <input name="name" placeholder="New organization" required />
         <button type="submit">Create</button>
       </form>
-      <button type="button" onClick={() => void signOut()}>
+      <button type="button" onClick={() => authClient.signOut()}>
         Sign out
       </button>
     </header>

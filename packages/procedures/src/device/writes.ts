@@ -23,7 +23,7 @@ export interface RecordedWrite {
 
 /** The ledger of this device's writes. */
 export interface Writes {
-  /** Every write nobody but this device has said it holds, oldest first. */
+  /** Every write no other device has signed for holding, oldest first: what only this device has. */
   readonly unsent: () => Promise<ResultType<readonly RecordedWrite[], StoreFailed>>;
   /** Every write the server has turned away, oldest first. */
   readonly refused: () => Promise<ResultType<readonly RecordedWrite[], StoreFailed>>;
@@ -70,7 +70,11 @@ export function createWrites(deps: WritesDeps): Writes {
   };
   const answered = (row: OperationRow) => writeStatus({ row, vouches: [] }, deps.server()).server;
   return {
-    unsent: async () => (await unsettled()).map((rows) => rows.map(recorded)),
+    unsent: async () => {
+      await deps.ready;
+      const rows = (await ledger()?.soleCustody()) ?? Result.ok([]);
+      return rows.mapError(failed).map((unsigned) => unsigned.map(recorded));
+    },
     refused: async () =>
       (await unsettled()).map((rows) =>
         rows.filter((row) => answered(row) === "refused").map(recorded),

@@ -265,6 +265,17 @@ export default defineConfig({
         },
       },
       {
+        // the app on the new call shapes (plan/api-redesign.md, step 1): a write is awaited for the
+        // write it returns, a render causes none, and no refusal is voided. The other apps move at
+        // step 13, and these rules with them.
+        files: ["apps/notes/src/**"],
+        rules: {
+          "syncmesh/no-api-call-in-effect": "error",
+          "syncmesh/no-void-api-call": "error",
+          "syncmesh/no-member-on-mutation-call": "error",
+        },
+      },
+      {
         files: ["**/*.config.ts", "**/*.config.js", "**/*.config.mjs", "**/*.config.mts"],
         rules: { "node/no-process-env": "off", "max-lines": "off" },
       },

@@ -1,6 +1,4 @@
-import type { WirePort } from "@syncmesh/browser";
-
-import { hostWorker } from "@syncmesh/browser/host-worker";
+import { hostWorker, type WirePort } from "syncmesh/internal";
 
 /**
  * The worker that holds this origin's copy of the data: one database and one mesh for every

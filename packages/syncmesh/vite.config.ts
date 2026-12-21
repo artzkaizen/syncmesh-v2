@@ -1,0 +1,15 @@
+import { library } from "@syncmesh/config/vite";
+
+// one entry per role (plan/api-redesign.md 5.1); an entry with nothing behind it yet is not here
+export default library({
+  entries: [
+    "src/server.ts",
+    "src/react.ts",
+    "src/elysia.ts",
+    "src/loro.ts",
+    "src/otel.ts",
+    "src/devtools.ts",
+    "src/advanced.ts",
+    "src/internal.ts",
+  ],
+});

@@ -1,14 +1,19 @@
-import type { WirePort } from "@syncmesh/browser";
+import { sqlite } from "syncmesh/advanced";
+import {
+  createTabPhases,
+  enrolDevice,
+  fetchSyncConfig,
+  openClient,
+  relayTransport,
+  schemaName,
+  serveMesh,
+  syncedTables,
+  wasmSqliteDriver,
+  webSocketDial,
+  type WirePort,
+} from "syncmesh/internal";
 
-import { enrolDevice, fetchSyncConfig } from "@syncmesh/better-auth/client";
-import { createTabPhases, serveMesh } from "@syncmesh/browser";
-import { createClient, sqlite } from "@syncmesh/procedures";
-import { relayTransport, webSocketDial } from "@syncmesh/relay";
-import { syncedTables } from "@syncmesh/schema";
-import { wasmSqliteDriver } from "@syncmesh/sqlite-wasm";
-import { schemaName } from "@syncmesh/storage";
-
-import { procedures, schema } from "../sync.js";
+import { schema } from "../sync.js";
 
 const SYNC = `${self.location.origin.replace(/^http/, "ws")}/sync`;
 
@@ -29,14 +34,12 @@ export async function openHost(): Promise<(port: WirePort) => void> {
   // which key's grants to believe comes from the server, not from this bundle
   const trust = (await fetchSyncConfig()).unwrap();
   const phases = createTabPhases();
-  const client = createClient({
-    schema,
-    procedures,
-    storage: sqlite({ driver }),
-    trust: { issuer: trust.issuer },
-    knocks: [phases.knock],
-  });
-  await client.$ready;
+  const device = openClient(
+    { schema, storage: sqlite({ driver }) },
+    { trust: { issuer: trust.issuer }, knocks: [phases.knock], server: trust.issuer },
+  );
+  const mesh = await device["~mesh"].opened;
+  const enrolling = { $mesh: mesh, $grants: mesh.grants, $auth: mesh.auth };
 
   /** The organizations this device already dials: one room each, dialled once. */
   const dialled = new Set<string>();
@@ -45,11 +48,11 @@ export async function openHost(): Promise<(port: WirePort) => void> {
    * organization's room. Nobody signed in is not a failure: the device simply stays local.
    */
   const enrol = async (): Promise<void> => {
-    const enrolled = await enrolDevice(client);
+    const enrolled = await enrolDevice(enrolling);
     if (enrolled.isErr() || dialled.has(enrolled.value.room)) return;
     const { room } = enrolled.value;
     dialled.add(room);
-    await client.$transports.add(
+    await mesh.transports.add(
       relayTransport({ dial: webSocketDial(`${SYNC}/${room}`), name: `organization:${room}` }),
     );
   };
@@ -57,6 +60,6 @@ export async function openHost(): Promise<(port: WirePort) => void> {
   new BroadcastChannel("notes-session").addEventListener("message", () => void enrol());
   await enrol();
 
-  const host = serveMesh(client.$mesh, { phases });
+  const host = serveMesh(mesh, { phases });
   return (port) => void host.accept(port);
 }

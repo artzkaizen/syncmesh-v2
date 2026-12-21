@@ -1,8 +1,8 @@
 import { useState } from "react";
 
-import { announceSession, authClient } from "./auth-client.js";
+import { authClient } from "./auth-client.js";
 
-/** Email and password, as better-auth takes them. Signing in tells the worker who is here. */
+/** Email and password, as better-auth takes them. */
 export function SignIn() {
   const [creating, setCreating] = useState(false);
   const [failure, setFailure] = useState<string>();
@@ -13,8 +13,7 @@ export function SignIn() {
     const answered = creating
       ? await authClient.signUp.email({ email, password, name: String(form.get("name")) })
       : await authClient.signIn.email({ email, password });
-    if (answered.error) setFailure(answered.error.message ?? "That did not work.");
-    else announceSession();
+    setFailure(answered.error ? (answered.error.message ?? "That did not work.") : undefined);
   };
 
   return (

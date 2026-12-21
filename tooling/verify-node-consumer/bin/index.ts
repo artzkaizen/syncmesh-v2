@@ -18,8 +18,17 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 
+/** One entry of a manifest's `exports`: where its types and its code are. */
+interface EntryPoint {
+  readonly types?: string;
+  readonly default?: string;
+}
+
 interface Manifest {
   readonly name: string;
+  readonly version?: string;
+  /** The entry points a consumer may import, keyed `.` and `./<subpath>`. */
+  readonly exports?: Readonly<Record<string, EntryPoint>>;
   readonly private?: boolean;
   readonly engines?: { readonly bun?: string; readonly node?: string };
   readonly peerDependencies?: Readonly<Record<string, string>>;
@@ -28,6 +37,10 @@ interface Manifest {
 interface Publishable {
   readonly name: string;
   readonly dir: string;
+  /** The tarball `bun pm pack` writes for it: `@scope/name` flattened, then the version. */
+  readonly tarball: string;
+  /** Every entry point as a consumer spells it: the name, then `name/<subpath>` for each other. */
+  readonly entries: readonly string[];
   /** Declares `engines.bun` and not `engines.node`: installable everywhere, importable only on Bun. */
   readonly bunOnly: boolean;
   /**
@@ -64,6 +77,10 @@ const publishable = (): readonly Publishable[] =>
           {
             name: manifest.name,
             dir,
+            tarball: `${manifest.name.replace("@", "").replace("/", "-")}-${manifest.version ?? "0.0.0"}.tgz`,
+            entries: Object.keys(manifest.exports ?? { ".": {} }).map((subpath) =>
+              subpath === "." ? manifest.name : `${manifest.name}${subpath.slice(1)}`,
+            ),
             bunOnly: bunOnly(manifest),
             nativeOnly: nativeOnly(manifest),
           },
@@ -164,6 +181,9 @@ const durableRoundTrip = (
   }
 };
 
+/** The package whose every entry point is imported, not only its root (plan/api-redesign.md 5.1). */
+const ONE_PACKAGE = "syncmesh";
+
 /** Which adapter each runtime's default store is, and so which one its round trip proves. */
 const DEFAULT_STORE = {
   node: "@syncmesh/sqlite-node",
@@ -185,10 +205,10 @@ function main(): number {
     }
     const files = readdirSync(tarballs).filter((f) => f.endsWith(".tgz"));
     const specs = Object.fromEntries(
-      packages.map(({ name }) => {
-        const file = files.find((f) => f.startsWith(name.replace("@", "").replace("/", "-")));
-        if (file === undefined) throw new Error(`no tarball for ${name}`);
-        return [name, `file:${join(tarballs, file)}`];
+      // by its whole name: `syncmesh-0.0.0.tgz` is not the first file that starts with `syncmesh`
+      packages.map(({ name, tarball }) => {
+        if (!files.includes(tarball)) throw new Error(`no tarball for ${name}`);
+        return [name, `file:${join(tarballs, tarball)}`];
       }),
     );
     writeFileSync(
@@ -218,18 +238,21 @@ function main(): number {
       `installed ${packages.length} tarballs with npm ${run("npm", ["--version"], project).trim()} under node ${process.version}\n`,
     );
 
-    for (const { name, bunOnly: onBun, nativeOnly: onNative } of packages) {
+    for (const { name, entries, bunOnly: onBun, nativeOnly: onNative } of packages) {
       if (onNative) {
         process.stdout.write(`rn-only  ${name} (installed, not imported: a React Native peer)\n`);
         continue;
       }
       // a package that declares only `engines.bun` is imported with bun, from the same install
       const runtime = onBun ? "bun" : "node";
-      const failure = evaluate(runtime, project, `await import(${JSON.stringify(name)})`);
-      process.stdout.write(
-        `${failure === undefined ? "imports " : "FAILS   "} ${name} (${runtime})\n`,
-      );
-      if (failure !== undefined) failures.push(`${name} (${runtime})\n${failure}`);
+      // the one package under one name is its entry points: each has to resolve for a consumer
+      for (const entry of name === ONE_PACKAGE ? entries : [name]) {
+        const failure = evaluate(runtime, project, `await import(${JSON.stringify(entry)})`);
+        process.stdout.write(
+          `${failure === undefined ? "imports " : "FAILS   "} ${entry} (${runtime})\n`,
+        );
+        if (failure !== undefined) failures.push(`${entry} (${runtime})\n${failure}`);
+      }
     }
     for (const runtime of ["node", "bun"] as const) {
       const adapter = DEFAULT_STORE[runtime];

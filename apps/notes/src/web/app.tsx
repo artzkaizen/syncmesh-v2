@@ -1,8 +1,10 @@
+import { SyncProvider } from "syncmesh/react";
+
 import { authClient } from "./auth-client.js";
-import { mesh } from "./mesh.js";
 import { Notes } from "./notes.js";
 import { Organizations } from "./organizations.js";
 import { SignIn } from "./sign-in.js";
+import { client } from "./sync.js";
 
 /** Who is signed in decides what is on screen; which organization decides what is synced. */
 export function App() {
@@ -19,12 +21,9 @@ export function App() {
       {organization.data === null || organization.data === undefined ? (
         <p>Create or choose an organization to start.</p>
       ) : (
-        <mesh.Provider
-          whileOpening={<p>Opening this device's copy…</p>}
-          whenUnavailable={(error) => <p role="alert">{error.message}</p>}
-        >
+        <SyncProvider client={client} fallback={<p>Opening this device's copy…</p>}>
           <Notes organization={organization.data} />
-        </mesh.Provider>
+        </SyncProvider>
       )}
     </main>
   );

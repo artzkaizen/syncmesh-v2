@@ -49,7 +49,10 @@ export interface ClientCore<R extends Router> {
 
 /** The reads of this device's write ledger that the client's members are built from. */
 export type Ledger = StatusLedger & {
+  /** Every write no device has said it holds. */
   readonly unsettled: () => Promise<ResultType<readonly OperationRow[], Error>>;
+  /** Every write no device has signed for holding. */
+  readonly soleCustody: () => Promise<ResultType<readonly OperationRow[], Error>>;
 };
 
 /** What both a device's own mesh and a tab's view of one can say. */

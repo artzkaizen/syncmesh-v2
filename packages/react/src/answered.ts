@@ -1,3 +1,5 @@
+import type { Answered } from "@syncmesh/procedures/device";
+
 /**
  * How far a question has been answered: not at all, by this device, or by everything that could.
  *
@@ -5,7 +7,7 @@
  * batch calls this device writing and what a row's `SyncState` calls a write that has not left
  * yet; `"settled"` is what `mesh.settled()` resolves on. Nothing here invents a vocabulary.
  */
-export type Answered = "none" | "local" | "settled";
+export type { Answered };
 
 /**
  * The one place the progression is decided, so two hooks cannot disagree about it.

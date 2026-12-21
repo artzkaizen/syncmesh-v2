@@ -15,8 +15,8 @@ export interface ConnectClientOptions<R extends Router> extends Pick<
 > {
   /** The server's sync path, for this tab's `.server()` calls. */
   readonly url?: string;
-  /** The server's own device, which is what a write's `accepted` is read from. */
-  readonly server?: DeviceId;
+  /** The server's own device, once known: what a write's `accepted` is read from. */
+  readonly server?: () => DeviceId | undefined;
 }
 
 /**
@@ -55,7 +55,7 @@ export function connectClient<R extends Router>(options: ConnectClientOptions<R>
     },
     procedures: options.procedures,
     link: options.url === undefined ? undefined : serverLink(options.url),
-    server: () => options.server,
+    server: () => options.server?.(),
     expectsServer: options.url !== undefined || options.server !== undefined,
   });
 }

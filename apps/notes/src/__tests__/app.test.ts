@@ -56,6 +56,9 @@ describe.if(root !== "")("the notes app in a browser", () => {
     expect(await until(async () => (await notesOn(laptop)).includes("written on the laptop"))).toBe(
       true,
     );
+    // the write returned the write: the server's own receipt for it arrives, and the screen says so
+    const lastWrite = laptop.getByLabel("Last write");
+    expect(await until(async () => (await lastWrite.textContent()) === "accepted")).toBe(true);
     // the owner may delete, so the button is drawn for them
     expect(
       await until(async () => (await laptop.getByRole("button", { name: "Delete" }).count()) === 1),

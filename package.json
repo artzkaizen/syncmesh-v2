@@ -1,5 +1,5 @@
 {
-  "name": "syncmesh",
+  "name": "syncmesh-workspace",
   "private": true,
   "workspaces": {
     "packages": [

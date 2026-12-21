@@ -36,8 +36,9 @@ proxies `/api` and `/sync` to the server, so the session cookie reaches both.
 | `src/sync.ts`           | What syncs, who may do what, and every `query` and `mutation`. Shared by the server and the client.         |
 | `src/server/auth.ts`    | better-auth, with `syncmeshAuth`: a session is the caller, a member's device is enrolled by its membership. |
 | `src/server/index.ts`   | The server: `http: { base: "/api" }` is where every `.http` route is mounted.                               |
+| `src/web/sync.ts`       | The client: `client` and `api`, which is all a component imports.                                           |
+| `src/web/mesh.ts`       | The wiring a tab still does by hand, all of it: the worker link, the session, the active organization.      |
 | `src/web/host.ts`       | The device: its database, its key, enrolment, the room it dials. Runs in a worker.                          |
-| `src/web/mesh.ts`       | A tab's client, and the React hooks over it.                                                                |
 | `src/web/*.tsx`         | Sign-in, organizations, notes.                                                                              |
 
 ## Tests

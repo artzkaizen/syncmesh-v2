@@ -1,6 +1,6 @@
 export type { MeshLink } from "./link.js";
 export type { DirectLink } from "./link.js";
-export { linkOver } from "./link.js";
+export { laterLink, linkOver } from "./link.js";
 
 export type {
   Ask,
