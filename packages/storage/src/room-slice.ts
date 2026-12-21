@@ -226,7 +226,8 @@ export function createRoomSlice(hub: RoomsHub, room: string | undefined): Opened
         );
       },
       ...(room !== undefined && {
-        standingRows: (partitions) => hub.standing.read([...readerRooms(room, partitions)]),
+        standingRows: (partitions) =>
+          hub.standing.read([...readerRooms(room, partitions)], () => runs(partitions)),
       }),
     },
     release,

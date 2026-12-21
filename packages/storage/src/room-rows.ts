@@ -1,5 +1,12 @@
 import type { Cursors, StoreFailure } from "@syncmesh/engine";
-import type { KeyedRecord, PartitionKey, RowKey, TableName } from "@syncmesh/kernel";
+import type {
+  KeyedRecord,
+  PartitionKey,
+  PeerId,
+  RowKey,
+  SeqNum,
+  TableName,
+} from "@syncmesh/kernel";
 import type { Result } from "@syncmesh/result";
 import type { Temporal } from "@syncmesh/temporal";
 import type { Identity } from "@syncmesh/wire";
@@ -102,7 +109,10 @@ export function createStanding(deps: StandingDeps) {
   /** Per room, the statement over its rows as they stood at one stamp. */
   const signed = new Map<
     string,
-    { readonly stamp: number } & Pick<StandingSet, "statement" | "coverage">
+    { readonly stamp: number; readonly stateHash: Uint8Array } & Pick<
+      StandingSet,
+      "statement" | "coverage"
+    >
   >();
 
   const decoded = ([table, key, record]: SqlRow): KeyedRecord | undefined => {
@@ -151,33 +161,49 @@ export function createStanding(deps: StandingDeps) {
     }
   };
 
-  /**
-   * One room's rows and its statement; the rows the gate decides beside them. `undefined` when a
-   * document of the room cannot be carried now.
-   */
+  /** Keep encoded pages and the hash while the other rooms are read. */
   const read = async (room: string) => {
     const { coverage, stamp, held, own, built, floor } = await carried(room);
     if (built === undefined) return undefined;
     const gated = held.filter(({ table }) => deps.withheld?.has(table) === true);
-    const { pages } = built;
-    const kept = signed.get(room);
-    // a statement over documents is never kept: a checkpoint is signed afresh each time
     const plain = built.documents.length === 0 && floor.size === 0;
-    if (plain && kept !== undefined && kept.stamp === stamp)
-      return { set: { room, pages, ...kept }, gated };
-    const stands = lowered(coverage, floor);
+    const cached = plain ? signed.get(room) : undefined;
+    const kept = cached?.stamp === stamp ? cached : undefined;
+    const stateHash =
+      kept?.stateHash ??
+      checkpointHash(
+        own.map(({ table, key, record }) => ({ table, key, record: encodeRecord(record) })),
+        built.documents,
+      );
+    return { room, stamp, pages: built.pages, coverage, floor, gated, plain, stateHash, kept };
+  };
+
+  type ReadRoom = NonNullable<Awaited<ReturnType<typeof read>>>;
+
+  /** A cached statement is reusable only when the reader can adopt the same positions. */
+  const sign = (read: ReadRoom, ceiling: Cursors, floor: Cursors): StandingSet => {
+    const { room, stamp, pages, stateHash, kept } = read;
+    const capped = new Map<PeerId, SeqNum>();
+    for (const [author, seq] of read.coverage) {
+      const bound = ceiling.get(author);
+      if (bound !== undefined) capped.set(author, seq < bound ? seq : bound);
+    }
+    const coverage = lowered(capped, floor);
+    if (
+      kept &&
+      kept.coverage.size === coverage.size &&
+      [...coverage].every(([author, seq]) => kept.coverage.get(author) === seq)
+    )
+      return { room, pages, statement: kept.statement, coverage };
     const statement = issueCheckpoint(holder, {
       // SAFETY: a room's name is the key of the partition it serves
       ...(room !== "" && { partition: room as PartitionKey }),
-      stateHash: checkpointHash(
-        own.map(({ table, key, record }) => ({ table, key, record: encodeRecord(record) })),
-        built.documents,
-      ),
-      coverage: new Map(stands),
+      stateHash,
+      coverage,
       now: now(),
     });
-    if (plain) signed.set(room, { stamp, statement, coverage: stands });
-    return { set: { room, pages, statement, coverage: stands }, gated };
+    if (read.plain) signed.set(room, { stamp, stateHash, statement, coverage });
+    return { room, pages, statement, coverage };
   };
 
   return {
@@ -204,18 +230,31 @@ export function createStanding(deps: StandingDeps) {
      * with no transaction open: every event a position counts is one whose rows the read sees.
      * Each room is read in a turn of its own.
      */
-    read: (rooms: readonly string[]): Promise<Result<StandingRows | undefined, StoreFailure>> =>
+    read: (
+      rooms: readonly string[],
+      runs: () => Cursors,
+    ): Promise<Result<StandingRows | undefined, StoreFailure>> =>
       attempt("the rows as they stand could not be read", async () => {
-        const sets: StandingSet[] = [];
+        // An absent author can mean the first write is waiting. Bound all statements by
+        // the whole slice before reading it, including document gaps at position zero.
+        const initial = runs();
+        const held: ReadRoom[] = [];
+        const floor = new Map<PeerId, SeqNum>();
         const gated: KeyedRecord[] = [];
         if (rooms.some((room) => deps.sealed?.(room) === true)) return undefined;
         for (const room of rooms) {
           const found = await read(room);
           if (found === undefined) return undefined;
-          sets.push(found.set);
+          held.push(found);
+          for (const [author, seq] of found.floor)
+            if (seq < (floor.get(author) ?? Infinity)) floor.set(author, seq);
           gated.push(...found.gated);
         }
-        return { sets, gated };
+        // A commit can reach the rooms while the first query awaits its turn. Count it
+        // only if all the rows in this slice still match their individual reads.
+        const stable = held.every(({ room, stamp }) => deps.stamp(room) === stamp);
+        const ceiling = stable ? runs() : initial;
+        return { sets: held.map((room) => sign(room, ceiling, floor)), gated };
       }),
   };
 }

@@ -78,4 +78,29 @@ describe("rows as they stand, for a device in two organizations", () => {
     acme.close();
     globex.close();
   });
+
+  test("a cached Acme statement cannot cover a reader's first waiting Globex write", async () => {
+    const server = await openServer();
+    const { room: acme, log } = await server.room(ACME, TRUSTED);
+    const seed = await device(acme, 56);
+    await write(seed, "seed", "present", ACME);
+    expect(await until(() => seed.told.some((a) => a.verdict === "accepted"))).toBe(true);
+    const author = await device(acme, 57);
+    const id = author.identity.peerId;
+    server.refusing.add(GLOBEX);
+    await write(author, "g1", "later", GLOBEX);
+    expect(await until(() => author.told.some((a) => a.verdict === "waiting"))).toBe(true);
+    await write(author, "a1", "now", ACME);
+    expect(await until(() => author.told.some((a) => a.verdict === "accepted"))).toBe(true);
+    const narrow = (await log.shared?.standingRows?.([ACME]))?.unwrap();
+    expect(narrow?.sets.some((set) => set.coverage.get(id) === 2)).toBe(true);
+    const late = await device(acme, 58);
+    expect(await until(() => relayNoteBody(late, "a1") === "now", 1000)).toBe(true);
+    expect(late.engine.coverage().synced.has(id)).toBe(false);
+    server.refusing.delete(GLOBEX);
+    await server.rooms.retry({ author: id });
+    expect(await until(() => relayNoteBody(late, "g1") === "later", 1000)).toBe(true);
+    expect(Number(late.engine.coverage().synced.get(id))).toBe(2);
+    acme.close();
+  });
 });
