@@ -1,4 +1,4 @@
-import type { Coverage, Cursors, Engine, Interest, Snapshot } from "@syncmesh/engine";
+import type { Coverage, Cursors, Engine, Interest, Snapshot, StoreFailure } from "@syncmesh/engine";
 import type { KeyedRecord, LineageCellRefused, PeerId } from "@syncmesh/kernel";
 
 import { narrows, scopeFrom } from "@syncmesh/engine";
@@ -68,10 +68,10 @@ export interface JoinDeps {
   readonly rowsPerChunk?: number;
   readonly onSnapshot?: (installed: SnapshotInstalled) => void;
   /**
-   * A snapshot every page of which arrived, refused whole by the engine — it holds a lineage cell
-   * of a rule this build does not run (RFC-0023 §16.1). Nothing was installed or adopted.
+   * The engine could not read its refused writes or found an unsupported lineage rule
+   * (RFC-0023 §16.1). No coverage was adopted.
    */
-  readonly onRefused?: (refused: LineageCellRefused) => void;
+  readonly onRefused?: (refused: LineageCellRefused | StoreFailure) => void;
   /**
    * The document runtime behind `docs` rejected serving or installing a snapshot's documents. The
    * exchange goes on without them: a page served is sent with none and marked incomplete, and an
@@ -141,7 +141,7 @@ export type JoinOutcome =
       /** Positions this provisional snapshot claimed, before any cap the receiver imposed. */
       readonly offered?: Cursors;
     }
-  | { readonly kind: "refused"; readonly refused: LineageCellRefused };
+  | { readonly kind: "refused"; readonly refused: LineageCellRefused | StoreFailure };
 
 /** A join in progress: what was promised, and the pages that have arrived so far. */
 interface Incoming {
@@ -303,7 +303,10 @@ export function createJoinExchange(deps: JoinDeps): JoinExchange {
     const adoption = await adoptAfterDocs(deps, rows, carried, gated, () =>
       installRows(held, wanted, []),
     );
-    if (adoption.isErr()) deps.onRefused?.(adoption.error);
+    if (adoption.isErr()) {
+      held.policy.settled?.({ kind: "refused", refused: adoption.error });
+      return deps.onRefused?.(adoption.error);
+    }
     const plain = { rows: installed.value.rows, provisional: !vouched };
     const report = held.scope === undefined ? plain : { ...plain, scope: held.scope };
     onSnapshot?.(report);

@@ -2,13 +2,14 @@ import type { KeyedRecord, LineageCellRefused, State, TableName } from "@syncmes
 
 import { Result } from "@syncmesh/result";
 
+import type { createBlankIndex } from "./blank-index.js";
 import type { RepairApi } from "./digest.js";
 import type { SnapshotApi } from "./snapshot.js";
 
 /** What a blanking receive offers beside the engine's own members. */
 interface Blanked {
   /** `rows` without what the blanks this engine holds rule out. */
-  readonly unblanked: (rows: readonly KeyedRecord[]) => Promise<readonly KeyedRecord[]>;
+  readonly unblanked: ReturnType<typeof createBlankIndex>["api"]["unblanked"];
   /** The state with the counter totals owed to the key holder's records dropped. */
   readonly beforeHolderRows: (state: State, rows: readonly KeyedRecord[]) => State;
 }
@@ -17,7 +18,7 @@ export interface ForeignRowDeps {
   readonly getState: () => State;
   readonly setState: (next: State) => void;
   readonly snapshots: SnapshotApi;
-  readonly repair: RepairApi;
+  readonly repair: RepairApi<LineageCellRefused>;
 }
 
 /** The rows of one set by table, as a repair takes them. */
@@ -42,14 +43,14 @@ export function foreignRows<B extends Blanked>(blanking: B, deps: ForeignRowDeps
   const { snapshots, repair } = deps;
   const repairRows: RepairApi["repairRows"] = async (table, records) => {
     const rows = await unblanked(records.map((row) => ({ table, ...row })));
-    return repair.repairRows(table, rows);
+    return rows.isErr() ? Result.err(rows.error) : repair.repairRows(table, rows.value);
   };
   const foreign = {
-    installSnapshot: (async (snapshot) =>
-      snapshots.installSnapshot({
-        ...snapshot,
-        rows: await unblanked(snapshot.rows),
-      })) satisfies SnapshotApi["installSnapshot"],
+    installSnapshot: (async (snapshot) => {
+      const rows = await unblanked(snapshot.rows);
+      if (rows.isErr()) return Result.err(rows.error);
+      return snapshots.installSnapshot({ ...snapshot, rows: rows.value });
+    }) satisfies SnapshotApi["installSnapshot"],
     repairRows,
     /**
      * Joins the key holder's records for rows a blank named: the rows as they stand without the

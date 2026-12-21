@@ -53,21 +53,27 @@ export function createBlankIndex(deps: BlankIndexDeps) {
        * `rows` as a peer handed them, without what the blanks this log holds rule out: the peer
        * may not have been handed a blank yet, and its record must not bring the write back.
        */
-      unblanked: async (rows: readonly KeyedRecord[]): Promise<readonly KeyedRecord[]> => {
-        const all = deps.holdsRows ? (await held()).unwrapOr(undefined) : undefined;
-        if (all === undefined || all.size === 0) return rows;
+      unblanked: async (
+        rows: readonly KeyedRecord[],
+      ): Promise<Result<readonly KeyedRecord[], StoreFailure>> => {
+        if (!deps.holdsRows) return Result.ok(rows);
+        const all = await held();
+        if (all.isErr()) return Result.err(all.error);
+        if (all.value.size === 0) return Result.ok(rows);
         const stamps = new Map<string, Stamp[]>();
-        for (const { event } of all.values())
+        for (const { event } of all.value.values())
           for (const [table, key] of event.blank?.touched ?? []) {
             const row = `${table}\u0000${key}`;
             stamps.set(row, [...(stamps.get(row) ?? []), eventStamp(event)]);
           }
-        return rows.flatMap((row) => {
-          const ruled = stamps.get(`${row.table}\u0000${row.key}`);
-          if (ruled === undefined) return [row];
-          const record = withoutBlanked(row.record, ruled, deps.merge?.get(row.table));
-          return record === undefined ? [] : [{ ...row, record }];
-        });
+        return Result.ok(
+          rows.flatMap((row) => {
+            const ruled = stamps.get(`${row.table}\u0000${row.key}`);
+            if (ruled === undefined) return [row];
+            const record = withoutBlanked(row.record, ruled, deps.merge?.get(row.table));
+            return record === undefined ? [] : [{ ...row, record }];
+          }),
+        );
       },
     },
   };

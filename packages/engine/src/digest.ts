@@ -15,6 +15,7 @@ import { encodeRecord } from "@syncmesh/wire";
 
 import type { FoldBatch } from "./engine.js";
 import type { Interest } from "./interest.js";
+import type { StoreFailure } from "./store.js";
 
 import { rowsIn } from "./interest.js";
 import { lineageMoves } from "./lineage-moves.js";
@@ -117,7 +118,7 @@ export interface RepairRow {
  * folded the same events agree whatever order the events arrived in; a table only one of them
  * has shows as a difference, and an empty table is the same fact as an absent one.
  */
-export interface RepairApi {
+export interface RepairApi<Failure = LineageCellRefused | StoreFailure> {
   /**
    * A fingerprint per table — the sum of its rows' digests, over the slice an interest names.
    * Two peers must digest the same slice for a comparison to mean anything.
@@ -132,12 +133,12 @@ export interface RepairApi {
    * is commutative and safe to run in both directions. Adopts **no** cursors: a repaired row says
    * what it is, never that this peer has seen the events behind it. A record holding a lineage
    * cell of a rule this build does not run refuses the whole repair before any record joins
-   * (RFC-0023 §16.1); a document whose winner the records move is relabelled at once.
+   * (RFC-0023 §16.1). A failed lookup of refused writes also stops the whole repair.
    */
   readonly repairRows: (
     table: TableName,
     records: readonly RepairRow[],
-  ) => Promise<Result<void, LineageCellRefused>>;
+  ) => Promise<Result<void, Failure>>;
 }
 
 export interface RepairDeps {
@@ -157,7 +158,7 @@ export interface RepairDeps {
  * land on the same rows — and it adopts no cursors, because a repaired row says what it *is*,
  * never that this peer has seen the events behind it.
  */
-export function createRepairPath(deps: RepairDeps): RepairApi {
+export function createRepairPath(deps: RepairDeps): RepairApi<LineageCellRefused> {
   const { getState, mergeInto, persist, notify, docs, receive } = deps;
   return {
     digest: (interest) => tableDigests(getState(), interest),

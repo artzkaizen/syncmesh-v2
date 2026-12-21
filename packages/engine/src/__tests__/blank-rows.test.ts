@@ -2,6 +2,7 @@ import type { MergeSpec } from "@syncmesh/kernel";
 
 import { counterValue } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
+import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
@@ -11,7 +12,7 @@ import type { StoredEvent } from "../store.js";
 
 import { createEngine } from "../engine.js";
 import { createMemoryStateStore } from "../state-store.js";
-import { createMemoryEventStore } from "../store.js";
+import { StoreFailure, createMemoryEventStore } from "../store.js";
 import {
   ADA,
   BOB,
@@ -127,6 +128,33 @@ describe("a blank removes what its write left, whether or not the log still hold
     expect(body(engine, "n1")).toBe("one");
     expect(engine.row(NOTES, key("n9"))).toBeUndefined();
     expect(digest(engine)).toBe(digest(reference));
+  });
+
+  test("a failed blank lookup stops a peer repair and snapshot before rows or coverage change", async () => {
+    const peer = device(5);
+    await take(peer, [first, refused]);
+    const store = createMemoryEventStore();
+    (await store.append(blank)).unwrap();
+    const failure = new StoreFailure({ message: "cannot read blanks" });
+    let broken = true;
+    const engine = createEngine({
+      peerId: BOB.peerId,
+      clock: fakeClock(50),
+      store: { ...store, all: async () => (broken ? Result.err(failure) : store.all()) },
+      keyHolder: HOLDER.peerId,
+    });
+    const rows = peer.rowRecords(NOTES, [key("n1"), key("n9")]);
+    const snapshot = peer.snapshot();
+    const repaired = await engine.repairRows(NOTES, rows);
+    const installed = await engine.installSnapshot(snapshot);
+    expect(repaired.isErr() && repaired.error).toBe(failure);
+    expect(installed.isErr() && installed.error).toBe(failure);
+    expect(engine.state().size).toBe(0);
+    expect(engine.coverage().synced.size).toBe(0);
+    broken = false;
+    (await engine.installSnapshot(snapshot)).unwrap();
+    expect(engine.row(NOTES, key("n9"))).toBeUndefined();
+    expect(Number(engine.coverage().synced.get(ADA.peerId))).toBe(1);
   });
 
   test("a refused delete: the row and the cells the delete took are back", async () => {

@@ -455,7 +455,10 @@ describe("a lineage cell that joins outside an event (RFC-0023 §5.3, §16.1)", 
     const { a, r } = await scenario();
     const before = r.engine.state();
     const refused = await r.engine.repairRows(NOTES, [foreign(a, [2, untagged(a)])]);
-    expect(refused.isErr() && refused.error.version).toBe(2);
+    expect(refused.isErr() && refused.error).toMatchObject({
+      _tag: "LineageCellRefused",
+      version: 2,
+    });
     expect(r.engine.state()).toBe(before);
   });
 
