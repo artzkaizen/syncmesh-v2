@@ -48,9 +48,9 @@ export type EngineError =
   | BlankRefused;
 
 /**
- * A blank arrived that this device does not believe: signed by a device that is not the key
- * holder it was configured with, or with none configured. Dropped, and nothing it names is
- * touched.
+ * A blank arrived that this device does not act on: signed by a device that is not the key
+ * holder it was configured with, or with none configured, or made from another write than the
+ * one this device holds under its number. Dropped, and nothing it names is touched.
  */
 export class BlankRefused extends TaggedError("BlankRefused")<{
   id: EventId;

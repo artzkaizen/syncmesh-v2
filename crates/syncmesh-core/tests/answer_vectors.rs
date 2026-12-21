@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use syncmesh_core::answer::{self, AnswerRequest, AnswerVerdict};
 use syncmesh_core::envelope::{decode_and_verify, envelope};
 use syncmesh_core::event::{BlankReason, PeerId, SeqNum};
+use syncmesh_core::event_codec::blank_rules_out;
 use syncmesh_core::relay_frames::{RelayFrame, decode_relay_frame};
 use syncmesh_core::{Identity, encode_event_core, from_hex, to_hex};
 
@@ -101,7 +102,7 @@ fn blanks_verify_under_their_signer_and_stand_where_the_refused_write_would() {
     assert!(refused.event.blank.is_none());
 
     let list = doc["blanks"].as_array().unwrap();
-    assert_eq!(list.len(), 2);
+    assert_eq!(list.len(), 3);
     for v in list {
         let what = text(v, "description");
         let wire = from_hex(text(v, "wireHex")).unwrap();
@@ -114,11 +115,17 @@ fn blanks_verify_under_their_signer_and_stand_where_the_refused_write_would() {
         assert_eq!(event.partition, refused.event.partition, "{what}");
         assert!(event.changes.is_empty(), "{what}");
         assert_eq!(&blank.signer, holder.peer_id(), "{what}");
-        assert_eq!(
-            blank.reason,
-            BlankReason::parse(text(v, "reason")).unwrap(),
-            "{what}"
-        );
+        // a reason with no name here reads as unknown, and is kept as the key holder wrote it
+        assert_eq!(blank.reason.read(), text(v, "reason"), "{what}");
+        match v["named"].as_str() {
+            Some(named) => assert_eq!(blank.reason, BlankReason::Unknown(named.to_owned())),
+            None => assert_eq!(
+                blank.reason,
+                BlankReason::parse(text(v, "reason")),
+                "{what}"
+            ),
+        }
+        assert_eq!(to_hex(&blank.hash), text(v, "hashHex"), "{what}");
         assert_eq!(blank.tag, text(v, "tag"), "{what}");
         let touched: Vec<(String, String)> = v["touched"]
             .as_array()
@@ -142,6 +149,45 @@ fn blanks_verify_under_their_signer_and_stand_where_the_refused_write_would() {
         let forged = envelope(&verified.core, &author.sign(&verified.core));
         assert!(decode_and_verify(&forged).is_err(), "{what}: forged");
     }
+}
+
+/// A blank stands for the write it was made from, and for no other under the same number: the
+/// negative vectors are the writes a device restored from a backup would hold there.
+#[test]
+fn a_blank_rules_out_one_writes_content_and_no_other() {
+    let doc = vectors("answer-vectors.json");
+    let groups = doc["rulesOut"].as_array().unwrap();
+    assert_eq!(groups.len(), 2);
+    let mut refused = 0;
+    for group in groups {
+        let what = text(group, "description");
+        let blank = decode_and_verify(&from_hex(text(group, "blankWireHex")).unwrap())
+            .unwrap_or_else(|e| panic!("{what}: {e}"))
+            .event
+            .blank
+            .expect("a blank");
+        for v in group["held"].as_array().unwrap() {
+            let held = decode_and_verify(&from_hex(text(v, "heldWireHex")).unwrap())
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            let stands = v["stands"].as_bool().unwrap();
+            let case = text(v, "description");
+            assert_eq!(
+                blank_rules_out(&blank, &held.core),
+                stands,
+                "{what}: {case}"
+            );
+            // a device that holds the write decoded, with no core beside it, answers the same
+            if !held.event.sealed {
+                assert_eq!(
+                    blank_rules_out(&blank, &encode_event_core(&held.event)),
+                    stands,
+                    "{what}: {case}, re-encoded"
+                );
+            }
+            refused += usize::from(!stands);
+        }
+    }
+    assert!(refused >= 3, "the negative cases are in the vectors");
 }
 
 #[test]

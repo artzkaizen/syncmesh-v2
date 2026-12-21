@@ -132,36 +132,79 @@ const dataToCbor = (change: Change): CborValue => {
 
 const malformed = (message: string) => Result.err(new MalformedEvent({ message }));
 
-const BLANK_REASONS: ReadonlySet<string> = new Set<Blank["reason"]>(["refused", "erased"]);
+/** The reasons this build has a name for; any other is read as `unknown` and kept as written. */
+const BLANK_REASONS = new Set<string>(["refused", "erased"] satisfies Blank["reason"][]);
 
-const isBlankReason = (value: string): value is Blank["reason"] => BLANK_REASONS.has(value);
+const isBlankReason = (value: string): value is Exclude<Blank["reason"], "unknown"> =>
+  BLANK_REASONS.has(value);
+
+/** The bytes of a blank's content hash: SHA-256's. */
+const HASH_BYTES = 32;
 
 const blankToCbor = (blank: Blank): CborValue => [
   hexToBytes(blank.signer).unwrap(),
-  blank.reason,
+  blank.named ?? blank.reason,
   blank.tag,
   blank.touched.map(([table, key]): CborValue => [table, key]),
+  blank.hash,
 ];
 
-/** Key 12 as a {@link Blank}, or `undefined` when the core has none. Anything else is malformed. */
+/**
+ * Key 12 as a {@link Blank}, or `undefined` when the core has none. A reason with no name here
+ * reads as `unknown` and the entry is a blank all the same; elements past the hash are a later
+ * build's and are set aside. Anything else is malformed.
+ */
 function blankFromCbor(value: CborValue | undefined): Result<Blank | undefined, MalformedEvent> {
   if (value === undefined) return Result.ok(undefined);
-  if (!Array.isArray(value) || value.length !== 4) return malformed("blank is not a quadruple");
-  const [signer, reason, tag, touched] = value;
+  if (!Array.isArray(value) || value.length < 5) return malformed("blank is not five things");
+  const [signer, reason, tag, touched, hash] = value;
   if (!(signer instanceof Uint8Array)) return malformed("blank signer is not bytes");
-  if (!isString(reason) || !isBlankReason(reason)) return malformed("blank reason is not known");
+  if (!isString(reason)) return malformed("blank reason is not text");
   if (!isString(tag)) return malformed("blank tag is not text");
   if (!Array.isArray(touched)) return malformed("blank rows are not an array");
-  const rows: (readonly [TableName, RowKey])[] = [];
+  if (!(hash instanceof Uint8Array) || hash.byteLength !== HASH_BYTES)
+    return malformed("blank content hash is not a hash");
+  const read = isBlankReason(reason) ? { reason } : { reason: "unknown" as const, named: reason };
+  return Result.gen(function* () {
+    const rows = yield* touchedFromCbor(touched);
+    const by = yield* parsePeerId(bytesToHex(signer)).mapError(
+      (e) => new MalformedEvent({ message: e.message }),
+    );
+    return Result.ok({ signer: by, ...read, tag, touched: rows, hash });
+  });
+}
+
+/** The rows a blank names, each `[table, key]`. */
+function touchedFromCbor(touched: readonly CborValue[]): Result<Blank["touched"], MalformedEvent> {
+  const rows: [TableName, RowKey][] = [];
   for (const row of touched) {
     if (!Array.isArray(row) || row.length !== 2) return malformed("a blank row is not a pair");
     const [table, key] = row;
     if (!isString(table) || !isString(key)) return malformed("a blank row is not text");
     rows.push([asTable(table), asKey(key)]);
   }
-  return parsePeerId(bytesToHex(signer))
-    .mapError((e) => new MalformedEvent({ message: e.message }))
-    .map((by) => ({ signer: by, reason, tag, touched: rows }));
+  return Result.ok(rows);
+}
+
+/**
+ * The bytes a blank's content hash is taken over (plan/api-redesign.md, 15.0 part 3): the core
+ * itself, or for a core whose content is sealed the core without its payload. A sealed payload
+ * is sealed again under a fresh nonce each time its author sends it, so no two holders share
+ * its bytes; everything around it, they do.
+ *
+ * @returns The bytes for `core` as it is, and the bytes it would have with its content sealed:
+ *   the two readings a holder of the clear event checks a blank against.
+ */
+export function contentBytes(
+  core: Uint8Array,
+): Result<{ readonly whole: Uint8Array; readonly sealed: Uint8Array }, MalformedEvent> {
+  const decoded = decodeCbor(core);
+  if (decoded.isErr() || !(decoded.value instanceof Map)) return malformed("core is not a map");
+  const header = new Map(decoded.value);
+  const wasSealed = header.delete(KEY.sealed);
+  header.delete(KEY.changes);
+  const sealed = encodeCbor(header);
+  return Result.ok({ whole: wasSealed ? sealed : core, sealed });
 }
 
 /** Decodes a core; refuses `v ≠ 1`; ignores unknown keys. Never throws. */

@@ -2,7 +2,13 @@ import type { Engine, ValidationError, Validator } from "@syncmesh/engine";
 import type { PartitionKey } from "@syncmesh/kernel";
 import type { TransportContext } from "@syncmesh/transport";
 
-import { PartitionNotGranted, PolicyDenied, createValidator, openEngine } from "@syncmesh/engine";
+import {
+  PartitionNotGranted,
+  PolicyDenied,
+  TableNotHeld,
+  createValidator,
+  openEngine,
+} from "@syncmesh/engine";
 import { createHlcClock } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { Result } from "@syncmesh/result";
@@ -44,6 +50,11 @@ export const openServer = async (
   const refusing = new Set<PartitionKey>();
   /** The note bodies a rule of the schema refuses for good: a stand-in for any rule. */
   const forbidden = new Set<string>();
+  /**
+   * The note bodies a rule fails on for a reason of the server's own: a stand-in for a rule that
+   * walks a table a one-copy server does not hold, which throws out of the judging.
+   */
+  const breaking = new Set<string>();
   const ladder = createValidator({ schema, getGrant: (p) => grants.get(p) });
   const denied = (key: string, op: string, message: string) =>
     Result.err<void, ValidationError>(new PolicyDenied({ table: "notes", key, op, message }));
@@ -58,9 +69,11 @@ export const openServer = async (
         return denied(change.key, change.kind, "the rule reads a row this server does not hold");
       const cells =
         change.kind === "insert" ? change.row : change.kind === "update" ? change.patch : undefined;
-      for (const value of cells?.values() ?? [])
+      for (const value of cells?.values() ?? []) {
+        if ([...breaking].some((body) => value === body)) throw new TableNotHeld(change.table);
         if ([...forbidden].some((body) => value === body))
           return denied(change.key, change.kind, "a rule of the schema refuses this body");
+      }
     }
     return ladder.validate(event, before);
   };
@@ -134,7 +147,7 @@ export const openServer = async (
     await seat.whenReady();
     return { room: opened, log };
   };
-  return { engine, grants, rooms, room, stored, refusing, forbidden, stores };
+  return { engine, grants, rooms, room, stored, refusing, forbidden, breaking, stores };
 };
 
 /** A device on a room, over a real relay transport. */

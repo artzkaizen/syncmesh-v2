@@ -6,6 +6,7 @@
   "type": "module",
   "devDependencies": {
     "@syncmesh/ble": "workspace:*",
+    "@syncmesh/client": "workspace:*",
     "@syncmesh/cloudflare-do": "workspace:*",
     "@syncmesh/config": "workspace:*",
     "@syncmesh/docs": "workspace:*",
@@ -13,6 +14,7 @@
     "@syncmesh/kernel": "workspace:*",
     "@syncmesh/lan-node": "workspace:*",
     "@syncmesh/loro": "workspace:*",
+    "@syncmesh/procedures": "workspace:*",
     "@syncmesh/relay": "workspace:*",
     "@syncmesh/result": "workspace:*",
     "@syncmesh/schema": "workspace:*",

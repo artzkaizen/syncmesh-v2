@@ -41,6 +41,8 @@ export function bootSettings<C extends ColumnsMap, D extends SqlDialect, PC exte
     readonly now: () => Temporal.Instant;
     /** The grants this mesh holds: `get` for what a device may do now, `latest` for what it wrote. */
     readonly grants: Pick<GrantRegistry, "get" | "latest">;
+    /** The sealed partitions' keys this mesh holds; absent where nothing is written sealed. */
+    readonly keys?: BootOptions["keys"];
   },
 ): BootOptions {
   const { storage, trust = {} } = options;
@@ -65,6 +67,7 @@ export function bootSettings<C extends ColumnsMap, D extends SqlDialect, PC exte
       strict: storage?.strict,
       oneCopy: storage?.oneCopy,
       sealedKinds: options.schema.sealedKinds,
+      keys: opened.keys,
       undoDepth: options.undoDepth,
       lineageSettleAfter: options.lineageSettleAfter,
       docAdapters:

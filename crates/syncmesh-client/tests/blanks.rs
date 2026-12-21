@@ -12,6 +12,7 @@ use syncmesh_client::store::Coverage;
 use syncmesh_client::{Engine, EngineOptions, MemoryEventStore, StoredEvent};
 use syncmesh_core::envelope::sign_event;
 use syncmesh_core::event::{Blank, BlankReason, Change, SeqNum, SyncEvent};
+use syncmesh_core::event_codec::{content_hash, encode_event_core};
 use syncmesh_core::hlc::Hlc;
 use syncmesh_core::identity::Identity;
 use syncmesh_core::record::{CellValue, JsonValue, Row};
@@ -114,6 +115,14 @@ fn write(author: u8, n: u64, ms: i64, changes: Vec<Change>) -> StoredEvent {
     stored(event, author)
 }
 
+/// The bytes `entry`'s author signed.
+fn core_of(entry: &StoredEvent) -> Vec<u8> {
+    entry
+        .core
+        .clone()
+        .unwrap_or_else(|| encode_event_core(&entry.event))
+}
+
 /// The blank of `entry`, signed by the key holder: the entry's id and stamp, and none of its changes.
 fn blank_of(entry: &StoredEvent) -> StoredEvent {
     let mut touched: Vec<(String, String)> = Vec::new();
@@ -130,6 +139,7 @@ fn blank_of(entry: &StoredEvent) -> StoredEvent {
             reason: BlankReason::Refused,
             tag: "NotAllowed".into(),
             touched,
+            hash: content_hash(&core_of(entry)).expect("an event's core"),
         }),
         ..entry.event.clone()
     };
@@ -411,4 +421,83 @@ proptest! {
         prop_assert_eq!(views(&engine), 2.0);
         prop_assert_eq!(digest(&engine), digest(&never));
     }
+}
+
+/// plan/api-redesign.md, 15.0 part 3: a blank stands for one write's content. A device restored
+/// from a backup numbers its next write with a number it had used; the blank of the old write
+/// under that number takes nothing of the new one.
+#[test]
+fn a_blank_does_not_displace_another_write_under_the_same_number() {
+    let first = write(ADA, 1, 100, vec![insert("n1", &[("body", "one")])]);
+    let refused = write(BOB, 1, 110, vec![update("n1", &[("body", "not allowed")])]);
+    let renumbered = write(
+        BOB,
+        1,
+        500,
+        vec![insert("n2", &[("body", "after the restore")])],
+    );
+
+    let mut engine = device(31);
+    engine
+        .receive_batch(vec![first.clone(), renumbered.clone()])
+        .unwrap();
+    engine.receive_batch(vec![blank_of(&refused)]).unwrap();
+    assert_eq!(
+        body(&engine, "n2"),
+        Some(CellValue::text("after the restore"))
+    );
+    assert!(
+        engine.blanks().unwrap().is_empty(),
+        "the blank is not stored"
+    );
+
+    // the write the blank was made from is displaced as before
+    let mut folded = device(32);
+    folded
+        .receive_batch(vec![first.clone(), refused.clone()])
+        .unwrap();
+    folded.receive_batch(vec![blank_of(&refused)]).unwrap();
+    assert_eq!(body(&folded, "n1"), Some(CellValue::text("one")));
+    assert_eq!(folded.blanks().unwrap().len(), 1);
+
+    // and a device holding neither stores the blank, and takes neither write afterwards
+    let mut fresh = device(33);
+    fresh
+        .receive_batch(vec![first, blank_of(&refused)])
+        .unwrap();
+    fresh.receive_batch(vec![renumbered, refused]).unwrap();
+    assert_eq!(body(&fresh, "n2"), None);
+    assert_eq!(fresh.blanks().unwrap().len(), 1);
+}
+
+/// plan/api-redesign.md, 15.0 part 1: a reason this build has no name for is a blank all the
+/// same: held, passed by its author's run, and the write it rules out taken back out.
+#[test]
+fn a_blank_with_an_unknown_reason_is_still_a_blank() {
+    let first = write(ADA, 1, 100, vec![insert("n1", &[("body", "one")])]);
+    let refused = write(BOB, 1, 110, vec![update("n1", &[("body", "not allowed")])]);
+    let next = write(BOB, 2, 120, vec![insert("n2", &[("body", "two")])]);
+    let made = blank_of(&refused);
+    let vetoed = stored(
+        SyncEvent {
+            blank: made.event.blank.clone().map(|blank| Blank {
+                reason: BlankReason::Unknown("vetoed".to_owned()),
+                ..blank
+            }),
+            ..made.event.clone()
+        },
+        HOLDER,
+    );
+    let mut engine = device(34);
+    engine.receive_batch(vec![first, refused]).unwrap();
+    engine.receive_batch(vec![vetoed.clone(), next]).unwrap();
+    assert_eq!(body(&engine, "n1"), Some(CellValue::text("one")));
+    assert_eq!(body(&engine, "n2"), Some(CellValue::text("two")));
+    let held = engine.blanks().unwrap();
+    assert_eq!(held.len(), 1);
+    let blank = held[0].event.blank.as_ref().unwrap();
+    assert_eq!(blank.reason.read(), "unknown");
+    assert_eq!(blank.reason.as_str(), "vetoed");
+    // handed on as the key holder signed it
+    assert_eq!(held[0].core, vetoed.core);
 }

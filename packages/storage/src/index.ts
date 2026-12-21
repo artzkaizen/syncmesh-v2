@@ -138,6 +138,8 @@ export type { Dropped, WaitingBudget, WaitingStore } from "./waiting-store.js";
 export { WAITING_BUDGET, openWaitingStore } from "./waiting-store.js";
 export type { AnswerRow, AnswerStore, AnswerStoreOptions } from "./answer-store.js";
 export { answerStore } from "./answer-store.js";
+export type { CarriedAnswerOptions, CarriedAnswerStore } from "./carried-answers.js";
+export { MOST_CARRIED_ANSWERS, carriedAnswerStore } from "./carried-answers.js";
 export type { BlankLog } from "./blank-log.js";
 export { createBlankLog } from "./blank-log.js";
 

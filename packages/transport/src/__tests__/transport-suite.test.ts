@@ -2,9 +2,9 @@ import { describe, test } from "bun:test";
 
 import type { Connect } from "../transport-tests/index.js";
 
+import { linkTransport } from "../link-transport.js";
 import { loopbackPair } from "../link.js";
 import { transportTests } from "../transport-tests/index.js";
-import { linkTransport } from "../transport.js";
 
 /** A chain of loopback pairs: peer i holds one transport per adjacent link. */
 const connectOverLoopback: Connect = async (peers) => {

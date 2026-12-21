@@ -1,7 +1,7 @@
-import { parseSeqNum, eventId } from "@syncmesh/kernel";
+import { parseSeqNum, eventId, type PartitionKey } from "@syncmesh/kernel";
 import { describe, expect, test } from "bun:test";
 
-import { issueBlank, touchedRows } from "../blank.js";
+import { blankRulesOut, contentHash, issueBlank, touchedRows } from "../blank.js";
 import { decodeCbor } from "../cbor-decode.js";
 import { encodeCbor } from "../cbor.js";
 import { decodeAndVerify, signEvent } from "../envelope.js";
@@ -52,6 +52,7 @@ describe("a blank: an event id nobody will hold, under the key holder's signatur
         [table("notes"), key("n1")],
         [table("notes"), key("n2")],
       ],
+      hash: contentHash(encodeEventCore(WRITE)),
     });
   });
 
@@ -78,7 +79,7 @@ describe("a blank: an event id nobody will hold, under the key holder's signatur
     expect(decodeAndVerify(own.wire).unwrap().event.blank?.signer).toBe(IDENTITY_B.peerId);
   });
 
-  test("a blank that carries changes, or an unknown reason, is malformed", () => {
+  test("a blank that carries changes, or is not the shape of one, is malformed", () => {
     const blank = issueBlank(IDENTITY_A, WRITE, { reason: "refused", tag: "PolicyDenied" });
     const core = decodeCbor(blank.core).unwrap();
     if (!(core instanceof Map)) throw new Error("fixture: not a map");
@@ -86,15 +87,99 @@ describe("a blank: an event id nobody will hold, under the key holder's signatur
     if (!(withChanges instanceof Map)) throw new Error("fixture: not a map");
     const carrying = new Map(core).set(7, withChanges.get(7) ?? []);
     expect(decodeEventCore(encodeCbor(carrying)).isErr()).toBe(true);
+    expect(decodeEventCore(encodeCbor(new Map(core).set(12, "blank"))).isErr()).toBe(true);
     const held = core.get(12);
     if (!Array.isArray(held)) throw new Error("fixture: no blank");
-    const odd = new Map(core).set(12, [
-      held[0] ?? null,
-      "vetoed",
-      held[2] ?? null,
-      held[3] ?? null,
-    ]);
-    expect(decodeEventCore(encodeCbor(odd)).isErr()).toBe(true);
-    expect(decodeEventCore(encodeCbor(new Map(core).set(12, "blank"))).isErr()).toBe(true);
+    // no content hash: nothing says which write it stands for
+    expect(decodeEventCore(encodeCbor(new Map(core).set(12, held.slice(0, 4)))).isErr()).toBe(true);
+    const short = [...held.slice(0, 4), new Uint8Array(8)];
+    expect(decodeEventCore(encodeCbor(new Map(core).set(12, short))).isErr()).toBe(true);
+  });
+
+  /** The blank's core with its reason replaced, as a later build's key holder would sign it. */
+  const withReason = (reason: string) => {
+    const blank = issueBlank(IDENTITY_A, WRITE, { reason: "refused", tag: "PolicyDenied" });
+    const core = decodeCbor(blank.core).unwrap();
+    if (!(core instanceof Map)) throw new Error("fixture: not a map");
+    const held = core.get(12);
+    if (!Array.isArray(held)) throw new Error("fixture: no blank");
+    const bytes = encodeCbor(new Map(core).set(12, [held[0] ?? null, reason, ...held.slice(2)]));
+    return { core: bytes, wire: encodeCbor([bytes, IDENTITY_A.sign(bytes)]) };
+  };
+
+  test("a reason this build has no name for is still a blank, and reads as unknown (15.0 part 1)", () => {
+    const later = withReason("vetoed");
+    const { event } = decodeAndVerify(later.wire).unwrap();
+    expect(event.blank?.reason).toBe("unknown");
+    expect(event.blank?.named).toBe("vetoed");
+    expect(event.blank?.touched).toHaveLength(2);
+    expect(event.changes).toEqual([]);
+    // and goes back out as the key holder signed it, reason and all
+    expect(encodeEventCore(event)).toEqual(later.core);
+  });
+
+  test("a known reason carries no second name, and a reason that is not text is malformed", () => {
+    const blank = issueBlank(IDENTITY_A, WRITE, { reason: "erased", tag: "erased" });
+    expect(decodeEventCore(blank.core).unwrap().blank?.named).toBeUndefined();
+    const core = decodeCbor(blank.core).unwrap();
+    if (!(core instanceof Map)) throw new Error("fixture: not a map");
+    const held = core.get(12);
+    if (!Array.isArray(held)) throw new Error("fixture: no blank");
+    const numbered = new Map(core).set(12, [held[0] ?? null, 7, ...held.slice(2)]);
+    expect(decodeEventCore(encodeCbor(numbered)).isErr()).toBe(true);
+  });
+
+  test("elements a later build adds after the hash are set aside, not refused", () => {
+    const blank = issueBlank(IDENTITY_A, WRITE, { reason: "refused", tag: "PolicyDenied" });
+    const core = decodeCbor(blank.core).unwrap();
+    if (!(core instanceof Map)) throw new Error("fixture: not a map");
+    const held = core.get(12);
+    if (!Array.isArray(held)) throw new Error("fixture: no blank");
+    const longer = new Map(core).set(12, [...held, "something new"]);
+    expect(decodeEventCore(encodeCbor(longer)).unwrap().blank?.reason).toBe("refused");
+  });
+});
+
+describe("a blank stands for one write's content, not for whatever holds its number", () => {
+  const blankOf = (event: typeof WRITE, core?: Uint8Array) =>
+    decodeEventCore(
+      issueBlank(IDENTITY_A, event, { reason: "refused", tag: "x" }, core).core,
+    ).unwrap().blank ??
+    (() => {
+      throw new Error("fixture: no blank");
+    })();
+
+  test("it stands for the write it was made from, held as the event or as its signed core", () => {
+    const blank = blankOf(WRITE);
+    expect(blankRulesOut(blank, { event: WRITE })).toBe(true);
+    expect(blankRulesOut(blank, signEvent(WRITE, IDENTITY_B))).toBe(true);
+  });
+
+  test("it does not stand for another write under the same number", () => {
+    const blank = blankOf(WRITE);
+    const other = { ...WRITE, changes: [WRITE.changes[1]] } as const;
+    expect(blankRulesOut(blank, { event: other })).toBe(false);
+    // the same rows at another time are another write too
+    const later = { ...WRITE, hlc: hlcAt(1_700_000_000_001) } as const;
+    expect(blankRulesOut(blank, { event: later })).toBe(false);
+  });
+
+  test("a sealed write is bound by everything but its sealed payload, which no two sends share", () => {
+    const sealing = (salt: number) => ({
+      seal: (_partition: PartitionKey, plain: Uint8Array) => Uint8Array.from([salt, ...plain]),
+    });
+    const sent = signEvent(WRITE, IDENTITY_B, sealing(1));
+    const blank = blankOf(WRITE, sent.core);
+    // the author holds its write in the clear, a carrier holds the sealed core it was sent
+    expect(blankRulesOut(blank, { event: WRITE })).toBe(true);
+    expect(blankRulesOut(blank, sent)).toBe(true);
+    // sealed again under another nonce, it is the same write
+    expect(blankRulesOut(blank, signEvent(WRITE, IDENTITY_B, sealing(2)))).toBe(true);
+    const later = { ...WRITE, hlc: hlcAt(1_700_000_000_001) } as const;
+    expect(blankRulesOut(blank, signEvent(later, IDENTITY_B, sealing(1)))).toBe(false);
+    // and a blank made from the clear write is not matched by its header alone
+    const clear = blankOf(WRITE);
+    const emptied = { ...WRITE, changes: [] } as const;
+    expect(blankRulesOut(clear, { event: emptied })).toBe(false);
   });
 });

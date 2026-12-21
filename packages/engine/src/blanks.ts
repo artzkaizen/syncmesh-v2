@@ -1,4 +1,12 @@
-import type { AdapterId, EventId, KeyedRecord, MergeSpec, PeerId, State } from "@syncmesh/kernel";
+import type {
+  AdapterId,
+  EventId,
+  KeyedRecord,
+  MergeSpec,
+  PeerId,
+  State,
+  SyncEvent,
+} from "@syncmesh/kernel";
 
 import { docLineage, eventStamp, getRecord } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
@@ -49,6 +57,14 @@ export interface BlankDeps {
   readonly stored: Hub<readonly StoredEvent[]>;
   readonly errors: Hub<EngineError>;
 }
+
+/** What is said of a blank made from another write than the one this log holds under its number. */
+const anotherWrite = (event: SyncEvent): BlankRefused =>
+  new BlankRefused({
+    id: event.id,
+    signer: event.blank?.signer ?? event.peerId,
+    message: `a blank for ${event.id} rules out another write than the one this device holds under that number: the write here is left as it is`,
+  });
 
 /**
  * The engine's half of a blank (plan/api-redesign.md, 15.0 part 3): the key holder's entry is
@@ -158,6 +174,8 @@ export function createBlanking(deps: BlankDeps) {
     Result.tryPromise({
       try: async () => {
         const noted: StoredEvent[] = [];
+        /** The blanks of writes other than the one this log holds under their number. */
+        const mismatched: StoredEvent[] = [];
         const { fresh, keys, gone } = await deps
           .exclusive(async (scoped) => {
             const ids = blanks.map(({ event }) => event.id);
@@ -174,6 +192,8 @@ export function createBlanking(deps: BlankDeps) {
                 : await ruledOutBy(scoped, maybe, stale);
             const over = new Set(found?.displaced.map(({ event }) => event.id));
             const fresh = [...unseen, ...maybe.filter(({ event }) => over.has(event.id))];
+            const others = new Set(found?.other.map(({ event }) => event.id));
+            mismatched.push(...maybe.filter(({ event }) => others.has(event.id)));
             // a write the log does not hold may still be in a counter's totals: owed to the key holder
             if (holdsRows)
               owed.note(
@@ -198,6 +218,7 @@ export function createBlanking(deps: BlankDeps) {
             throw cause;
           });
         for (const entry of fresh) index.note(entry);
+        for (const { event } of mismatched) deps.errors.emit(anotherWrite(event));
         if (gone.length > 0) displaced.emit(gone);
         return announce(fresh, keys);
       },

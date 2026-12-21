@@ -59,6 +59,8 @@ pub const HEARD_TTL_MS: i64 = 60_000;
 pub const MUTE: &str = "the relay stopped answering: no frame within 2.5 times its keepalive";
 pub const REFUSED: &str = "the relay speaks none of the protocol versions this build offers";
 /// The relay admits this device under an entitlement its cursors were not earned under (D24).
+pub const UNSOUND_ROWS: &str =
+    "rows as they stand did not match their statement: this device asks again from nothing";
 pub const REENTITLED: &str =
     "the relay admits this device under a different entitlement, so it re-pages from nothing";
 pub const UNSECURED: &str =
@@ -1348,8 +1350,12 @@ impl RelayLink {
             return Err("the link is down".to_owned());
         };
         let sets = std::mem::take(&mut live.sets);
-        // one set that failed its check fails them all: its rows are missing from what the rest claim
+        // one set that failed its check fails them all: its rows are missing from what the rest
+        // claim, and the pages behind them start from positions this device holds no rows for.
+        // The session is abandoned, and the next join asks from nothing
         if std::mem::take(&mut live.sets_unsound) {
+            self.reentitled = true;
+            self.hang_up(UNSOUND_ROWS, out);
             return Ok(FoldBatch {
                 source: FoldSource::Repair,
                 event_count: 0,
@@ -1524,6 +1530,7 @@ impl RelayLink {
             | Frame::Routes { .. }
             | Frame::Withheld { .. }
             | Frame::Snapshot(_)
+            | Frame::Version { .. }
             | Frame::Unknown => {}
         }
     }
@@ -2122,6 +2129,7 @@ mod tests {
                 reason: syncmesh_core::BlankReason::Refused,
                 tag: "NotAllowed".into(),
                 touched: vec![("notes".to_owned(), key.to_owned())],
+                hash: [0; 32],
             }),
         };
         syncmesh_core::sign_event(event, &identity(signer)).wire
@@ -2245,13 +2253,20 @@ mod tests {
             &rows_frame(&page, false, Some(&everyone), None, None),
             1,
         );
-        link.on_bytes(
+        let said = link.on_bytes(
             &mut engine,
             &rows_frame(&page, false, Some(&acme), None, closing),
             2,
         );
         assert_eq!(body(&engine, "a1"), None);
         assert!(engine.coverage().synced.is_empty());
+        // and the session is abandoned: the pages behind the set start from positions this
+        // device holds no rows for, so its next join asks from nothing
+        assert!(
+            said.iter()
+                .any(|action| matches!(action, Action::Close { reason } if reason == UNSOUND_ROWS)),
+            "{said:?}"
+        );
     }
 
     #[test]

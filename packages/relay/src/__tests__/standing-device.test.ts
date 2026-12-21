@@ -141,3 +141,62 @@ describe("any set of rows", () => {
     expect(device.engine.coverage().synced.size).toBe(0);
   });
 });
+
+/**
+ * The pages behind rows as they stand start from the positions those rows stand for. A device
+ * that drops the set holds none of the rows: it must not go on as if it did, taking the room's
+ * positions with a hole under them. The session is abandoned, and its next join asks from nothing.
+ */
+describe("a signed set that is dropped", () => {
+  const closing = (rows: readonly KeyedRecord[], signed: Uint8Array) => ({
+    ...page(rows),
+    statement: signed,
+    role: "closing" as const,
+  });
+  const watched = (n: number) => {
+    const device = peer(n, `acct_${n}`, n * 1_000, {
+      keyHolder: HOLDER.peerId,
+      partitions: [ACME],
+    });
+    const dropped: string[] = [];
+    let abandoned = 0;
+    const standing = createStandingRows(
+      device.context,
+      (why) => dropped.push(why),
+      () => (abandoned += 1),
+    );
+    return { ...device, dropped, standing, abandoned: () => abandoned };
+  };
+
+  test("abandons the session when the rows do not hash to their statement", async () => {
+    const device = watched(31);
+    const { rows } = await noteRows(32, "n1", "one");
+    const other = await noteRows(33, "n2", "two");
+    // the statement of the state before, sent with the rows of the state after
+    await device.standing.take(closing([...rows, ...other.rows], statement(rows, ACME)));
+    expect(device.dropped).toHaveLength(1);
+    expect(device.dropped[0]).toContain("do not match their statement");
+    expect(device.abandoned()).toBe(1);
+    expect(relayNoteBody(device, "n1")).toBeUndefined();
+    expect(device.engine.coverage().synced.size).toBe(0);
+  });
+
+  test("abandons the session when a page of a signed set does not decode", async () => {
+    const device = watched(34);
+    const { rows } = await noteRows(35, "n1", "one");
+    const signed = statement(rows, ACME);
+    await device.standing.take({ ...closing(rows, signed), page: new Uint8Array([0xff, 0x00]) });
+    expect(device.abandoned()).toBe(1);
+    expect(device.engine.coverage().synced.size).toBe(0);
+  });
+
+  test("a sound set abandons nothing, and neither does an unsigned set that is dropped", async () => {
+    const device = watched(36);
+    const { rows } = await noteRows(37, "n1", "one");
+    await device.standing.take(closing([], statement([])));
+    await device.standing.take(closing(rows, statement(rows, ACME)));
+    // rows with no statement and no blank naming them: dropped, and no position was at stake
+    await device.standing.take(page(rows));
+    expect(device.abandoned()).toBe(0);
+  });
+});

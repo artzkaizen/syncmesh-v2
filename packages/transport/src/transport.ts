@@ -24,6 +24,7 @@ import type { Upgrader } from "./upgrade.js";
 
 import { bridgeFramedLink } from "./bridge.js";
 import { reportingUpgrader } from "./link-events.js";
+import { createMediumCondition } from "./medium-condition.js";
 import { createUpgrader } from "./upgrade.js";
 
 /**
@@ -422,6 +423,8 @@ export interface FrameTransportOptions {
   readonly close?: () => Promise<void> | void;
   /** Milliseconds before `whenReady` force-resolves. Default 1000. */
   readonly forceReadyAfter?: number;
+  /** The protocol version this medium's links say they speak. Default `PROTOCOL_VERSION`. */
+  readonly version?: number;
 }
 
 /** Builds a transport from `open`: the base every framed medium extends. Attached links get the full session bridge. */
@@ -434,6 +437,7 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
   const status = createHub<boolean>();
   const links = createHub<LinkEvent>();
   let ready: Promise<void> = Promise.resolve();
+  const medium = createMediumCondition(options.condition, status);
 
   /** Every bridge this transport speaks through, whether it owns it or shares it. */
   const speaking = (): readonly Bridge[] => [
@@ -443,7 +447,8 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
 
   return {
     name,
-    ...omitUndefined({ kind: options.kind, condition: options.condition, route: options.route }),
+    condition: medium.read,
+    ...omitUndefined({ kind: options.kind, route: options.route }),
     start: async (ctx) => {
       // the mesh's clock where there is one, so a link event and the fold beside it agree
       const at = ctx.now ?? (() => Temporal.Now.instant());
@@ -531,13 +536,14 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
           attach: (link, peer) => attach(link, peer),
           // one decision per peer is the door's own property, not this transport's: see
           // `oneSeatPerPeer`, which is what the mesh wraps its gate in
-          ...omitUndefined({ admits: ctx.admits, grants: ctx.grants }),
+          ...omitUndefined({ admits: ctx.admits, grants: ctx.grants, version: options.version }),
           onDropped: (why) => {
             note({ kind: "dropped", why });
             options.onDropped?.(why);
           },
         }),
         note,
+        medium.outdated,
       );
       /**
        * The cheap rung's refusal is reported too, and it is the one a lobby actually produces:
@@ -553,7 +559,7 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
         return allowed;
       };
       const opened = Promise.resolve(open(ctx, attach, upgrade, mayDial)).then(() =>
-        status.emit(true),
+        medium.said(true),
       );
       ready = Promise.race([
         opened,
@@ -584,20 +590,10 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
       // closing the conversation because one of its links stopped is the bug sessions prevent
       for (const held of joined.values()) held.leave();
       joined.clear();
-      status.emit(false);
+      medium.said(false);
       await close?.();
     },
     onStatus: status.subscribe,
     onLinkEvent: links.subscribe,
   };
 }
-
-/** The 20-line transport: one link from `pipe`, bridged. Enough for a relay socket or a loopback end. */
-export const linkTransport = (
-  name: string,
-  pipe: (ctx: TransportContext) => FrameLink | Promise<FrameLink>,
-): Transport =>
-  createFrameTransport({
-    name,
-    open: async (ctx, attach) => void attach(await pipe(ctx)),
-  });

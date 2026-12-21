@@ -107,7 +107,7 @@ export interface WriteDeps {
     entries: readonly StoredEvent[],
   ) => Promise<Result<Admitted, StoreFailure>>;
   /** Signs an own event as it is written (`EngineOptions.sign`); absent, it is stored unsigned. */
-  readonly sign?: ((event: SyncEvent) => StoredEvent | undefined) | undefined;
+  readonly sign?: ((event: SyncEvent) => Result<StoredEvent, ValidationError>) | undefined;
   /** Every batch of synced events a transaction made durable, own or received, after it commits. */
   readonly stored: Hub<readonly StoredEvent[]>;
   /** The rows held in memory, on an engine that loads the rest on demand (`EngineOptions.rows`). */
@@ -115,6 +115,24 @@ export interface WriteDeps {
   /** Takes events back out of the coverage: their transaction did not commit. */
   readonly unfold: (entries: readonly StoredEvent[]) => void;
 }
+
+/**
+ * The entry an own event is stored as: with its core and signature where the engine signs as it
+ * writes, bare otherwise. A signer's refusal is thrown as a {@link Declined}, so the transaction
+ * around the write rolls back and the refusal is the write's error.
+ */
+const signedEntry = (sign: WriteDeps["sign"], event: SyncEvent): StoredEvent => {
+  if (sign === undefined) return { event };
+  const signed = sign(event);
+  if (signed.isErr()) throw new Declined(signed.error);
+  return signed.value;
+};
+
+/** What a write that did not commit failed with: the signer's refusal, or the store's failure. */
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- a cause is whatever the transaction threw
+const declinedOrFailed = (cause: unknown): MutateError =>
+  // SAFETY: the only Declined a plain write's commit throws carries the signer's ValidationError
+  cause instanceof Declined ? (cause.error as MutateError) : asStoreFailure(cause);
 
 /** How many events a transaction made durable: one write, a captured write if it made one, a batch. */
 const oneEvent = () => 1;
@@ -185,7 +203,8 @@ export function createWritePath(deps: WriteDeps) {
       replacesAt(getState, deps.settleAfter, hlc),
     );
     mutateOptions.beforeAppend?.();
-    const entry = deps.sign?.(event) ?? { event };
+    // inside the transaction and before the append: a write that cannot be signed stores nothing
+    const entry = signedEntry(deps.sign, event);
     (await scoped.events.append(entry)).unwrap();
     /**
      * **The ledger row belongs to the durable half, so it lands with the event.**
@@ -231,7 +250,7 @@ export function createWritePath(deps: WriteDeps) {
       const built = yield* Result.await(
         Result.tryPromise({
           try: () => committing((scoped, noted) => commit(scoped, prepared, noted), oneEvent),
-          catch: (cause) => asStoreFailure(cause),
+          catch: declinedOrFailed,
         }),
       );
       publish(built, prepared.image);

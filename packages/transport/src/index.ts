@@ -10,7 +10,7 @@ export {
   malformedFrame,
 } from "./frame-parts.js";
 export type { Frame, RouteAdWire } from "./frame.js";
-export type { AnswerCarrier, AnswerCarrierOptions } from "./answers.js";
+export type { AnswerCarrier, AnswerCarrierOptions, CarriedAnswers } from "./answers.js";
 export { createAnswerCarrier } from "./answers.js";
 export {
   answerFrame,
@@ -25,6 +25,7 @@ export {
   receiptFrame,
   refusalFrame,
   routesFrame,
+  versionFrame,
 } from "./frame.js";
 export type {
   PresenceEntry,
@@ -89,12 +90,8 @@ export type {
   VisibilityToken,
 } from "./transport.js";
 export { DurabilityLost } from "./durability.js";
-export {
-  VisibilityLost,
-  VisibilityTimeout,
-  createFrameTransport,
-  linkTransport,
-} from "./transport.js";
+export { VisibilityLost, VisibilityTimeout, createFrameTransport } from "./transport.js";
+export { linkTransport } from "./link-transport.js";
 export type {
   BlobRefusal,
   DownloadBlobOptions,
@@ -131,6 +128,7 @@ export { createPeerSessions } from "./peer-session.js";
 export type { AdmissionStage } from "./gate.js";
 export type { Upgraded, Upgrader, UpgradeOptions, UpgraderDeps } from "./upgrade.js";
 export { createUpgrader } from "./upgrade.js";
+export { PROTOCOL_VERSION } from "./version-gate.js";
 export type { LinkEvent, LinkEventKind, LinkFact } from "./link-events.js";
 export { reportingUpgrader } from "./link-events.js";
 export type { ReadGate, ReadGateOptions } from "./read-gate.js";

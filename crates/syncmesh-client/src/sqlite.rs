@@ -681,6 +681,115 @@ impl SqliteBlobStore {
     }
 }
 
+// --- the answers carried for other devices ---------------------------------------------------
+
+/// The TypeScript's `carried_answers` (`storage/src/carried-answers.ts`), under this crate's
+/// `sm_` prefix: one row per author and run, the answer as it was signed.
+const CARRIED_DDL: &str = "
+CREATE TABLE IF NOT EXISTS sm_carried_answers (
+    peer      TEXT NOT NULL,
+    seq       INTEGER NOT NULL,
+    through   INTEGER NOT NULL,
+    wire      BLOB NOT NULL,
+    issued_ms INTEGER NOT NULL,
+    PRIMARY KEY (peer, seq, through)
+) WITHOUT ROWID;
+";
+
+/// The key holder's answers a device carries for others, in SQLite: what [`Answers::over`] takes
+/// on a device that persists (plan/api-redesign.md, 15.0 part 3).
+///
+/// [`Answers::over`]: crate::Answers::over
+pub struct SqliteCarriedAnswers {
+    conn: Connection,
+    most: usize,
+    keep_for_ms: i64,
+}
+
+impl std::fmt::Debug for SqliteCarriedAnswers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqliteCarriedAnswers")
+            .finish_non_exhaustive()
+    }
+}
+
+impl SqliteCarriedAnswers {
+    pub fn open(path: &Path) -> Result<SqliteCarriedAnswers, StoreError> {
+        SqliteCarriedAnswers::over(open_file(path)?)
+    }
+
+    pub fn open_in_memory() -> Result<SqliteCarriedAnswers, StoreError> {
+        SqliteCarriedAnswers::over(open_memory()?)
+    }
+
+    fn over(conn: Connection) -> Result<SqliteCarriedAnswers, StoreError> {
+        conn.execute_batch(CARRIED_DDL).map_err(failed("migrate"))?;
+        Ok(SqliteCarriedAnswers {
+            conn,
+            most: crate::answers::MOST_CARRIED,
+            keep_for_ms: crate::answers::CARRIED_FOR_MS,
+        })
+    }
+
+    /// Carries at most `most` answers, each for `keep_for_ms` behind the newest one kept.
+    pub fn bounded(mut self, most: usize, keep_for_ms: i64) -> SqliteCarriedAnswers {
+        self.most = most;
+        self.keep_for_ms = keep_for_ms;
+        self
+    }
+}
+
+impl crate::answers::CarriedAnswerStore for SqliteCarriedAnswers {
+    fn keep(
+        &mut self,
+        answer: &syncmesh_core::answer::Answer,
+        wire: &[u8],
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction().map_err(failed("begin"))?;
+        tx.execute(
+            "INSERT INTO sm_carried_answers (peer, seq, through, wire, issued_ms)
+               VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (peer, seq, through) DO UPDATE SET wire = excluded.wire,
+               issued_ms = excluded.issued_ms
+               WHERE excluded.issued_ms > sm_carried_answers.issued_ms",
+            params![
+                answer.author.as_str(),
+                answer.seq.get() as i64,
+                answer.through.get() as i64,
+                wire,
+                answer.issued_at_ms
+            ],
+        )
+        .map_err(failed("keep a carried answer"))?;
+        // with the history it answers for, and then by count: the oldest goes first
+        tx.execute(
+            "DELETE FROM sm_carried_answers WHERE issued_ms < ?1",
+            params![answer.issued_at_ms.saturating_sub(self.keep_for_ms)],
+        )
+        .map_err(failed("trim carried answers"))?;
+        tx.execute(
+            "DELETE FROM sm_carried_answers WHERE (issued_ms, peer, seq, through) IN (
+               SELECT issued_ms, peer, seq, through FROM sm_carried_answers
+                 ORDER BY issued_ms DESC, peer, seq, through LIMIT -1 OFFSET ?1)",
+            params![self.most as i64],
+        )
+        .map_err(failed("bound carried answers"))?;
+        tx.commit().map_err(failed("commit"))
+    }
+
+    fn all(&self) -> Result<Vec<Vec<u8>>, StoreError> {
+        let mut read = self
+            .conn
+            .prepare("SELECT wire FROM sm_carried_answers ORDER BY issued_ms, peer, seq, through")
+            .map_err(failed("read carried answers"))?;
+        let rows = read
+            .query_map([], |row| row.get::<_, Vec<u8>>(0))
+            .map_err(failed("read carried answers"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(failed("read carried answers"))
+    }
+}
+
 // --- the doc log ------------------------------------------------------------------------------
 
 /// RFC-0023 §6.2 in a device's SQLite: the same columns, types, keys and index as the TypeScript's

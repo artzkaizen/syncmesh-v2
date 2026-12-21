@@ -72,6 +72,8 @@ export interface LogAnswer {
   readonly through: SeqNum;
   /** The room the writes are in; `""` for writes in no partition. */
   readonly room: string;
+  /** Whether the answer is the holder's last word on the writes: `accepted` or `refused`. */
+  readonly final: boolean;
   /** The signed answer, `[core, sig]`. */
   readonly wire: Uint8Array;
   /** With a refusal answered again: the blank that stands for the write, as the log holds it. */
@@ -137,6 +139,15 @@ export interface SharedLog {
    * holds neither: it does not say what it cannot know of a write below its floor.
    */
   readonly answered?: (entry: StoredEvent) => Promise<LogAnswer | undefined>;
+  /**
+   * The answers a seat is still owed for writes it brought for other authors, read off what the
+   * log holds at each: accepted where the write stands, refused where its blank does
+   * (plan/api-redesign.md, 15.0 part 3). A carrier is told them each time it is seated, until
+   * the author has been answered itself or the history they stood in is trimmed.
+   */
+  readonly owed?: (carrier: PeerId) => Promise<readonly LogAnswer[]>;
+  /** The author of writes `seq..through` was told their answer itself: nobody carries it on. */
+  readonly told?: (author: PeerId, seq: SeqNum, through: SeqNum) => void;
   /**
    * The rows a blank names, as the holder keeps them now, as one page of the snapshot codec;
    * `undefined` when it keeps none of them. What goes out with a blank (plan/api-redesign.md,

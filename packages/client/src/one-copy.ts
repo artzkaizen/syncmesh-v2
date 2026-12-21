@@ -1,9 +1,10 @@
-import type { EngineOptions, StoredEvent } from "@syncmesh/engine";
+import type { EngineOptions, StoredEvent, ValidationError } from "@syncmesh/engine";
 import type { DocColumns, SyncEvent, TableName } from "@syncmesh/kernel";
 import type { Table } from "@syncmesh/schema";
 
+import { PartitionNotGranted } from "@syncmesh/engine";
 import { partitionKind } from "@syncmesh/kernel";
-import { omitUndefined } from "@syncmesh/result";
+import { Result, omitUndefined } from "@syncmesh/result";
 import { RESERVED } from "@syncmesh/schema";
 import { signEvent } from "@syncmesh/wire";
 
@@ -17,17 +18,25 @@ export const storeSettings = (
 
 /**
  * Signs a server's own event as it is written, so its log holds it as it holds an event that
- * arrived: the core and the signature. An event in a sealed partition is left for the link that
- * seals it to sign.
+ * arrived: the core and the signature. An event in a sealed partition is sealed there too, with
+ * the key the server's own access carries; with no key at hand the write is refused, since
+ * nothing else would ever seal it and its rooms serve only what is signed.
  */
 const signing =
-  ({ identity, sealedKinds }: Pick<BootOptions, "identity" | "sealedKinds">) =>
-  (event: SyncEvent): StoredEvent | undefined => {
-    const sealed =
-      event.partition !== undefined && sealedKinds?.has(partitionKind(event.partition));
-    if (event.sealed === true || sealed === true) return undefined;
-    const { core, sig } = signEvent(event, identity);
-    return { event, core, sig };
+  ({ identity, sealedKinds, keys }: Pick<BootOptions, "identity" | "sealedKinds" | "keys">) =>
+  (event: SyncEvent): Result<StoredEvent, ValidationError> => {
+    const { partition } = event;
+    const sealed = partition !== undefined && sealedKinds?.has(partitionKind(partition)) === true;
+    if (sealed && keys?.currentKey(partition) === undefined)
+      return Result.err(
+        new PartitionNotGranted({
+          table: event.changes[0]?.table ?? "",
+          partition,
+          message: `${partition} is sealed and this server holds no key for it: the key arrives inside its own access`,
+        }),
+      );
+    const { core, sig } = signEvent(event, identity, sealed ? keys?.crypto() : undefined);
+    return Result.ok({ event, core, sig });
   };
 
 /**
@@ -36,7 +45,7 @@ const signing =
  * does not take left to its rooms, which keep it in the database. Nothing for any other node.
  */
 export const oneCopyEngine = (
-  options: Pick<BootOptions, "oneCopy" | "identity" | "sealedKinds">,
+  options: Pick<BootOptions, "oneCopy" | "identity" | "sealedKinds" | "keys">,
   docs?: DocColumns,
 ): Pick<EngineOptions, "rows" | "sign" | "parks" | "resident"> =>
   options.oneCopy === true

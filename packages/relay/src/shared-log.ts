@@ -1,11 +1,4 @@
-import type {
-  Brought,
-  Coverage,
-  Cursors,
-  LogAnswer,
-  SharedLog,
-  StoredEvent,
-} from "@syncmesh/engine";
+import type { Coverage, Cursors, LogAnswer, SharedLog, StoredEvent } from "@syncmesh/engine";
 import type { PartitionKey, PeerId, SeqNum, SyncEvent } from "@syncmesh/kernel";
 
 import { entitles } from "@syncmesh/engine";
@@ -104,25 +97,6 @@ export function hearSharedLog(room: RoomState): () => void {
   };
 }
 
-/** The most carried writes a room remembers the carrier of. */
-const MOST_CARRIED = 4096;
-
-/**
- * Notes the socket that carried in a write its author did not send itself (`RoomState.carried`).
- * Never for a blank, which is no write of the author it names, and only for a seat that may
- * read the write's partition: the answer says of whom it is and what became of it. Answers
- * whether it was noted.
- */
-export function noteCarrier(room: RoomState, event: SyncEvent, sender: Sender): boolean {
-  if (room.store.shared === undefined || event.blank !== undefined) return false;
-  if (room.clients.get(event.peerId)?.sender === sender) return false;
-  if (!readsPartition(room, sender, event)) return false;
-  room.carried.set(event.id, sender);
-  const oldest = room.carried.size > MOST_CARRIED ? room.carried.keys().next().value : undefined;
-  if (oldest !== undefined) room.carried.delete(oldest);
-  return true;
-}
-
 /**
  * The sockets here an answer is for: its author's when it is seated, or else whichever carried
  * the writes it answers in. A carrier is told once, and forgotten.
@@ -137,11 +111,18 @@ function answerSeats(room: RoomState, answer: LogAnswer): readonly Sender[] {
     if (carrier !== undefined) carriers.add(carrier);
     room.carried.delete(id);
   }
+  // the author heard the last word itself: nobody is owed it to carry any longer
+  if (own !== undefined && answer.final)
+    room.store.shared?.told?.(answer.author, answer.seq, answer.through);
   return own === undefined ? [...carriers] : [own];
 }
 
 /** Whether the seat behind `sender` may read `event`'s partition: any seat in an open room. */
-function readsPartition(room: RoomState, sender: Sender, event: SyncEvent | undefined): boolean {
+export function readsPartition(
+  room: RoomState,
+  sender: Sender,
+  event: SyncEvent | undefined,
+): boolean {
   if (event === undefined) return false;
   if (room.trust === undefined) return true;
   for (const client of room.clients.values())
@@ -177,6 +158,24 @@ export async function sayAnswer(
   if (standing !== undefined) sender.send(rowsFrame(standing));
 }
 
+/**
+ * Tells a seat the answers it is still owed for writes it brought for other authors
+ * (plan/api-redesign.md, 15.0 part 3): the log's holder derives each from what it holds, so a
+ * carrier that was gone when an answer was signed, or seated before the holder started again,
+ * is told at its next seating and carries the answer to an author with no path here. An author
+ * who is seated is told itself, and nothing is carried for it.
+ */
+function sayOwed(room: RoomState, sender: Sender, carrier: PeerId): void {
+  const owed = room.store.shared?.owed;
+  if (owed === undefined) return;
+  void owed(carrier).then((answers) =>
+    room.enqueue(async () => {
+      for (const answer of answers)
+        if (!room.clients.has(answer.author)) await sayAnswer(room, sender, answer);
+    }),
+  );
+}
+
 /** What the holder of a shared log is offered of an event the room fans out: nothing, it has it. */
 export const UNOFFERED: Pick<Client, "offer"> = { offer: () => ({ sent: false, frames: 0 }) };
 
@@ -195,9 +194,14 @@ export function sharedSeat(room: RoomState, peer: PeerId, grant: Grant | undefin
   return {
     holds: shared?.holder === peer,
     cursors,
-    /** The hello this seat is greeted with, at the version the join selected. */
-    hello: (version: number) =>
-      helloFrame(version, keepaliveMs, epoch, cursors, room.floor(), durable, answers),
+    /**
+     * Greets this seat's socket with the hello at the version its join selected, and with the
+     * answers it is owed for writes it brought for others, said again at each seating.
+     */
+    greet: (sender: Sender, version: number): void => {
+      sender.send(helloFrame(version, keepaliveMs, epoch, cursors, room.floor(), durable, answers));
+      if (shared?.holder !== peer) sayOwed(room, sender, peer);
+    },
   };
 }
 
@@ -324,34 +328,3 @@ export const servesStanding = (room: Pick<RoomState, "store" | "trust">): boolea
   const { shared } = room.store;
   return shared?.standingRows !== undefined && room.trust?.issuers.includes(shared.holder) === true;
 };
-
-/** The seat behind a socket, as a shared log is told who brought a write. */
-const seatOf = (room: RoomState, sender: Sender): Brought | undefined => {
-  for (const client of room.clients.values())
-    if (client.sender === sender)
-      return { seat: client.peer, partitions: client.granted?.partitions };
-  return undefined;
-};
-
-/**
- * Appends one entry a socket brought, charged to that socket's seat while it waits. The carrier
- * is noted before the append, because the holder's answer is said inside it, and taken back
- * unless the log stored the write or keeps it waiting: a write it refused or already held is
- * nobody's to carry an answer for.
- */
-export async function appendBrought(
-  room: RoomState,
-  entry: StoredEvent,
-  from: Sender | undefined,
-): ReturnType<RoomState["store"]["append"]> {
-  const carried = from !== undefined && noteCarrier(room, entry.event, from);
-  const stored = await room.store.append(
-    entry,
-    from === undefined ? undefined : seatOf(room, from),
-  );
-  const kept = stored.isOk()
-    ? stored.value !== "held"
-    : stored.error._tag === "NotTaken" && stored.error.waiting === true;
-  if (carried && !kept) room.carried.delete(entry.event.id);
-  return stored;
-}

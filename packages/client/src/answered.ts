@@ -1,6 +1,13 @@
 import type { Engine, StoreFailure, StoredEvent } from "@syncmesh/engine";
 import type { PeerId, SeqNum } from "@syncmesh/kernel";
-import type { AnswerStore, OperationRow, OperationStore, SqlDriver } from "@syncmesh/storage";
+import type {
+  AnswerStore,
+  CarriedAnswerStore,
+  OperationRow,
+  OperationStore,
+  SqlDriver,
+} from "@syncmesh/storage";
+import type { CarriedAnswers } from "@syncmesh/transport";
 import type { Answer } from "@syncmesh/wire";
 
 import { parseSeqNum } from "@syncmesh/kernel";
@@ -25,6 +32,8 @@ export interface Answered {
   readonly refused: () => ReturnType<OperationStore["unsettled"]>;
   /** Forgets a refused write the app has dismissed. */
   readonly dismiss: (peer: PeerId, seq: SeqNum) => Promise<Result<void, StoreFailure>>;
+  /** Where the answers this device carries for others are kept across a restart. */
+  readonly carried: CarriedAnswers;
   readonly stop: () => void;
 }
 
@@ -36,6 +45,31 @@ export interface AnsweredDeps {
   /** Tells the ledger's listeners that a row reads differently. */
   readonly changed: () => void;
 }
+
+/**
+ * A device's record of the answers it carries for others, as its links write and read it: a
+ * failure to keep or read one is logged and costs the carrying across a restart, nothing else.
+ */
+const carriedRecord = (
+  store: CarriedAnswerStore,
+  log: Pick<Engine["log"], "warn">,
+): CarriedAnswers => ({
+  keep: (answer, wire) =>
+    void store.keep(answer, wire).then((kept) => {
+      if (kept.isErr())
+        log.warn("mesh.custody.unrecorded", "a carried answer was not kept", {
+          cause: kept.error,
+        });
+    }),
+  all: async () => {
+    const read = await store.all();
+    if (read.isErr())
+      log.warn("mesh.custody.unrecorded", "the carried answers could not be read", {
+        cause: read.error,
+      });
+    return read.unwrapOr([]);
+  },
+});
 
 export function createAnswered(deps: AnsweredDeps): Answered {
   const { engine, self, store, answers, changed } = deps;
@@ -137,13 +171,14 @@ export function createAnswered(deps: AnsweredDeps): Answered {
         if (done.isOk()) changed();
         return done;
       }),
+    carried: carriedRecord(answers.carried, engine.log),
     stop: offDisplaced,
   };
 }
 
 /**
  * Opens a device's write ledger and, beside it in the log's file, the key holder's answers to
- * its writes.
+ * its writes and the ones it carries for other devices.
  *
  * @param beforeWrite Run before each write of either: over opened stores, their `beforeWrite`.
  */

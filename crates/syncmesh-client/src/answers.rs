@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 use syncmesh_core::answer::{Answer, AnswerVerdict, verify_answer};
 use syncmesh_core::event::{PeerId, SeqNum};
 
+use crate::store::StoreError;
+
 /// What the key holder has said of one write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteStatus {
@@ -73,21 +75,96 @@ impl std::fmt::Display for AnswerDropped {
 }
 
 /// The most answers carried for other devices; the oldest goes first.
-const MOST_CARRIED: usize = 1024;
+pub const MOST_CARRIED: usize = 1024;
+
+/// How long an answer is carried, counted back from the newest one kept: the history a key
+/// holder keeps, past which the write an answer is about is nobody's to ask after. 30 days.
+pub const CARRIED_FOR_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// Where the answers a device carries for others are kept across a restart
+/// (`storage/src/carried-answers.ts`): each as it was signed, the newest per run, the oldest
+/// dropped past [`MOST_CARRIED`] and with the history they answer for.
+pub trait CarriedAnswerStore: Send {
+    /// Keeps one answer for the run it covers, unless a newer one is kept for the same run.
+    fn keep(&mut self, answer: &Answer, wire: &[u8]) -> Result<(), StoreError>;
+    /// Every answer kept, as signed, oldest first.
+    fn all(&self) -> Result<Vec<Vec<u8>>, StoreError>;
+}
 
 /// A device's answers: its own, read as statuses, and the ones it carries for others. What it
-/// carries is kept in memory: a carrier that restarts carries nothing.
-#[derive(Debug, Default)]
+/// carries is held here and, over a [`CarriedAnswerStore`], kept across a restart: a carrier
+/// that starts again still hands an author the answer it was told for it.
+#[derive(Default)]
 pub struct Answers {
     own: Vec<Answer>,
-    /// Per author and run, the signed wire to hand that author.
-    carried: BTreeMap<(PeerId, u64, u64), Vec<u8>>,
+    /// Per author and run, the signed wire to hand that author, and when it was signed.
+    carried: BTreeMap<(PeerId, u64, u64), (i64, Vec<u8>)>,
     order: Vec<(PeerId, u64, u64)>,
+    kept: Option<Box<dyn CarriedAnswerStore>>,
+    /// What keeping a carried answer failed with, until [`Answers::take_unkept`] reads it.
+    unkept: Vec<String>,
+}
+
+impl std::fmt::Debug for Answers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Answers")
+            .field("own", &self.own.len())
+            .field("carried", &self.carried.len())
+            .field("kept", &self.kept.is_some())
+            .finish()
+    }
 }
 
 impl Answers {
     pub fn new() -> Answers {
         Answers::default()
+    }
+
+    /// The answers of a device that keeps what it carries in `store`: what the store holds is
+    /// carried again, where `key_holder` signed it and it is not about `me`.
+    pub fn over(
+        store: Box<dyn CarriedAnswerStore>,
+        me: &PeerId,
+        key_holder: Option<&PeerId>,
+    ) -> Result<Answers, StoreError> {
+        let mut answers = Answers::new();
+        for wire in store.all()? {
+            let Ok(signed) = verify_answer(&wire) else {
+                continue;
+            };
+            let answer = signed.value;
+            if key_holder != Some(&answer.signer) || &answer.author == me {
+                continue;
+            }
+            answers.hold(&answer, wire);
+        }
+        answers.kept = Some(store);
+        Ok(answers)
+    }
+
+    /// What keeping a carried answer failed with since this was last read: the answer is still
+    /// carried while the device runs, and not across a restart.
+    pub fn take_unkept(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.unkept)
+    }
+
+    fn hold(&mut self, answer: &Answer, wire: Vec<u8>) {
+        let key = (
+            answer.author.clone(),
+            answer.seq.get(),
+            answer.through.get(),
+        );
+        if self
+            .carried
+            .insert(key.clone(), (answer.issued_at_ms, wire))
+            .is_none()
+        {
+            self.order.push(key);
+        }
+        while self.order.len() > MOST_CARRIED {
+            let oldest = self.order.remove(0);
+            self.carried.remove(&oldest);
+        }
     }
 
     /// One answer off a link. Kept when `key_holder` signed it: as this device's own when it is
@@ -112,17 +189,11 @@ impl Answers {
             self.own.push(answer.clone());
             return Ok(Some(answer));
         }
-        let key = (
-            answer.author.clone(),
-            answer.seq.get(),
-            answer.through.get(),
-        );
-        if self.carried.insert(key.clone(), wire.to_vec()).is_none() {
-            self.order.push(key);
-        }
-        while self.order.len() > MOST_CARRIED {
-            let oldest = self.order.remove(0);
-            self.carried.remove(&oldest);
+        self.hold(&answer, wire.to_vec());
+        if let Some(store) = self.kept.as_mut()
+            && let Err(e) = store.keep(&answer, wire)
+        {
+            self.unkept.push(e.to_string());
         }
         Ok(None)
     }
@@ -132,7 +203,7 @@ impl Answers {
         self.carried
             .iter()
             .filter(|((held, _, _), _)| held == author)
-            .map(|(_, wire)| wire.clone())
+            .map(|(_, (_, wire))| wire.clone())
             .collect()
     }
 

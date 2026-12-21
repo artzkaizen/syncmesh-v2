@@ -1,4 +1,10 @@
-import { KIND, LENGTH_BYTES, decodeFrame } from "@syncmesh/transport";
+import {
+  KIND,
+  LENGTH_BYTES,
+  PROTOCOL_VERSION,
+  decodeFrame,
+  versionFrame,
+} from "@syncmesh/transport";
 import { bytesToHex, hexToBytes } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
@@ -26,6 +32,32 @@ describe("session frame vectors — frozen", () => {
       expect(String(decoded.kind)).toBe(v.kind);
     });
   }
+
+  describe("the version exchange of a device-to-device link (15.0 part 1)", () => {
+    const gate = raw.versionGate;
+    test("this build says the version the vectors pin, in the frame they pin", () => {
+      expect(gate.ours).toBe(PROTOCOL_VERSION);
+      expect(bytesToHex(versionFrame(PROTOCOL_VERSION))).toBe(gate.frameHex);
+    });
+    for (const v of gate.cases) {
+      test(v.description, () => {
+        const frame = decodeFrame(hexToBytes(v.theirsHex).unwrap()).unwrap();
+        if (frame.kind !== "version") throw new Error("not a version frame");
+        const outcome =
+          frame.version === PROTOCOL_VERSION
+            ? "agreed"
+            : frame.version > PROTOCOL_VERSION
+              ? "update-needed"
+              : "older";
+        expect(outcome).toBe(v.outcome);
+      });
+    }
+    for (const v of gate.refused) {
+      test(`refused: ${v.description}`, () => {
+        expect(decodeFrame(hexToBytes(v.wireHex).unwrap()).isErr()).toBe(true);
+      });
+    }
+  });
 
   test("length framing: four big-endian bytes, then the frame, nothing else", () => {
     const frame = hexToBytes(raw.framing.example.frameHex).unwrap();

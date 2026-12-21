@@ -205,25 +205,41 @@ impl Change {
 }
 
 /// Why the key holder ruled an event out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlankReason {
     Refused,
     Erased,
+    /// A reason this build has no name for (plan/api-redesign.md, 15.0 part 1), as the key holder
+    /// wrote it: the entry is a blank all the same, held and passed like any other, and only its
+    /// reason is unread.
+    Unknown(String),
 }
 
 impl BlankReason {
-    pub const fn as_str(self) -> &'static str {
+    /// The reason as it travels: a known one's name, an unknown one as it was written.
+    pub fn as_str(&self) -> &str {
         match self {
             BlankReason::Refused => "refused",
             BlankReason::Erased => "erased",
+            BlankReason::Unknown(named) => named,
         }
     }
 
-    pub fn parse(text: &str) -> Option<Self> {
+    /// The reason a blank's text names; one with no name here is kept as [`BlankReason::Unknown`].
+    pub fn parse(text: &str) -> Self {
         match text {
-            "refused" => Some(BlankReason::Refused),
-            "erased" => Some(BlankReason::Erased),
-            _ => None,
+            "refused" => BlankReason::Refused,
+            "erased" => BlankReason::Erased,
+            other => BlankReason::Unknown(other.to_owned()),
+        }
+    }
+
+    /// What this build reads the reason as: its name, or `unknown`.
+    pub fn read(&self) -> &'static str {
+        match self {
+            BlankReason::Refused => "refused",
+            BlankReason::Erased => "erased",
+            BlankReason::Unknown(_) => "unknown",
         }
     }
 }
@@ -241,6 +257,9 @@ pub struct Blank {
     pub tag: String,
     /// The rows the event wrote, by table and key.
     pub touched: Vec<(String, String)>,
+    /// The hash of the content of the event ruled out (`content_hash`): a blank stands for that
+    /// one write, and for no other write that comes to hold its number.
+    pub hash: [u8; 32],
 }
 
 /// One local write as every peer will see it. Unsigned: the envelope carries the signature.

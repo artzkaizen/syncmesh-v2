@@ -5,14 +5,16 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use syncmesh_client::peer::{DEFAULT_KEEPALIVE_MS, NOT_ADMITTED, QUIET, UNPINNED};
+use syncmesh_client::peer::{
+    DEFAULT_KEEPALIVE_MS, NOT_ADMITTED, OLDER_PEER, QUIET, UNPINNED, UPDATE_NEEDED,
+};
 use syncmesh_client::{
     Engine, EngineOptions, Framing, GrantRegistry, JoinOutcome, Manifest, MemoryEventStore,
     MemoryStateStore, PeerAction, PeerLink, PeerOptions, PeerSession, Rejoins, SessionOptions,
     ValidatorOptions,
 };
 use syncmesh_core::event::{Change, PartitionKey, PeerId};
-use syncmesh_core::frames::{Frame, decode_frame, event_frame, grant_frame};
+use syncmesh_core::frames::{Frame, PROTOCOL_VERSION, decode_frame, event_frame, grant_frame};
 use syncmesh_core::grant::{GrantRequest, issue_grant};
 use syncmesh_core::identity::Identity;
 use syncmesh_core::record::{CellValue, Row};
@@ -255,6 +257,151 @@ fn the_door_refuses_a_proved_peer_it_does_not_admit() {
             .iter()
             .any(|f| matches!(f, PeerAction::Refused { reason, .. } if reason == NOT_ADMITTED))
     );
+}
+
+/// What each end wrote reaches the other, close or no close: a medium delivers what was written
+/// before it was hung up on. Run until neither has anything left to say.
+fn cross(a: &mut End, b: &mut End) {
+    for _ in 0..200 {
+        let (from_a, from_b) = (std::mem::take(&mut a.wire), std::mem::take(&mut b.wire));
+        if from_a.is_empty() && from_b.is_empty() {
+            return;
+        }
+        for unit in from_a {
+            let actions = b.link.on_bytes(&mut b.engine, &unit, NOW);
+            b.take(actions);
+        }
+        for unit in from_b {
+            let actions = a.link.on_bytes(&mut a.engine, &unit, NOW);
+            a.take(actions);
+        }
+    }
+    panic!("the two ends never went quiet");
+}
+
+fn speaking(version: u64) -> PeerOptions {
+    PeerOptions {
+        version,
+        ..PeerOptions::default()
+    }
+}
+
+fn refused_for(end: &End, why: &str) -> bool {
+    end.facts
+        .iter()
+        .any(|f| matches!(f, PeerAction::Refused { reason, .. } if reason == why))
+}
+
+fn outdated(end: &End) -> Vec<u64> {
+    end.facts
+        .iter()
+        .filter_map(|f| match f {
+            PeerAction::Outdated { version, .. } => Some(*version),
+            _ => None,
+        })
+        .collect()
+}
+
+/// plan/api-redesign.md, 15.0 part 1: one protocol version, said by both ends before anything
+/// else is read. Another version ends the link on both sides, and the older one is told.
+#[test]
+fn an_older_device_and_a_newer_one_both_end_the_link_and_only_the_older_needs_an_update() {
+    let mut older = End::open(1, speaking(PROTOCOL_VERSION));
+    let mut newer = End::open(2, speaking(PROTOCOL_VERSION + 1));
+    write(&mut older.engine, "a1", "from the older build");
+    write(&mut newer.engine, "b1", "from the newer build");
+    cross(&mut older, &mut newer);
+    assert_eq!(older.closed.as_deref(), Some(UPDATE_NEEDED));
+    assert_eq!(newer.closed.as_deref(), Some(OLDER_PEER));
+    assert_eq!(outdated(&older), vec![PROTOCOL_VERSION + 1]);
+    assert_eq!(outdated(&newer), Vec::<u64>::new());
+    assert!(refused_for(&older, UPDATE_NEEDED) && refused_for(&newer, OLDER_PEER));
+    assert!(older.link.is_closed() && newer.link.is_closed());
+    // nothing of either build's log was read by the other's rules
+    assert_eq!(body(&older.engine, "b1"), None);
+    assert_eq!(body(&newer.engine, "a1"), None);
+}
+
+#[test]
+fn a_newer_peer_the_door_would_not_admit_is_refused_with_no_word_of_an_update() {
+    let door = PeerOptions {
+        admits: Some(Box::new(|peer: &PeerId| peer != identity(2).peer_id())),
+        ..speaking(PROTOCOL_VERSION)
+    };
+    let mut a = End::open(1, door);
+    let mut stranger = End::open(2, speaking(PROTOCOL_VERSION + 4));
+    cross(&mut a, &mut stranger);
+    // the door answered first: whatever number the stranger claims is never believed
+    assert_eq!(a.closed.as_deref(), Some(NOT_ADMITTED));
+    assert_eq!(
+        outdated(&a),
+        Vec::<u64>::new(),
+        "a stranger claims any number"
+    );
+}
+
+#[test]
+fn a_peer_that_never_opened_the_session_is_left_as_it_was_before_the_exchange() {
+    let mut a = End::open(1, PeerOptions::default());
+    let b = End::open(2, PeerOptions::default());
+    // its hello arrives and ours never reached it: it seals nothing under the session
+    let actions = a.link.on_bytes(&mut a.engine, &b.hello, NOW);
+    a.take(actions);
+    // nothing waits on its version: the link's own liveness is what finds a link nothing crosses
+    let actions = a.link.on_tick(&a.engine, NOW + 1_000);
+    a.take(actions);
+    assert!(a.closed.is_none(), "{:?}", a.closed);
+    assert!(
+        !a.facts
+            .iter()
+            .any(|f| matches!(f, PeerAction::Refused { .. })),
+        "{:?}",
+        a.facts
+    );
+}
+
+#[test]
+fn a_far_side_whose_version_was_not_heard_is_not_hung_up_on() {
+    let mut a = End::open(1, PeerOptions::default());
+    let mut b = End::open(2, PeerOptions::default());
+    write(&mut b.engine, "b1", "sealed behind a version that was lost");
+    let b_hello = std::mem::take(&mut b.wire).remove(0);
+    let a_hello = std::mem::take(&mut a.wire).remove(0);
+    let actions = a.link.on_bytes(&mut a.engine, &b_hello, NOW);
+    a.take(actions);
+    let actions = b.link.on_bytes(&mut b.engine, &a_hello, NOW);
+    b.take(actions);
+    // b's version is the first unit it sealed: sessions that start over while frames are in
+    // flight lose one, and what arrives first is whatever the session says next
+    let mut said = std::mem::take(&mut b.wire);
+    said.remove(0);
+    for unit in said {
+        let actions = a.link.on_bytes(&mut a.engine, &unit, NOW);
+        a.take(actions);
+    }
+    assert!(a.closed.is_none(), "{:?}", a.closed);
+    assert!(
+        !a.facts
+            .iter()
+            .any(|f| matches!(f, PeerAction::Refused { .. }))
+    );
+    // the session goes on as it did before the exchange
+    pump(&mut a, &mut b, false);
+    assert!(body(&a.engine, "b1").is_some());
+}
+
+#[test]
+fn a_peer_that_restarts_as_a_newer_build_ends_the_session_it_had() {
+    let mut a = End::open(1, PeerOptions::default());
+    let mut b = End::open(2, PeerOptions::default());
+    pump(&mut a, &mut b, false);
+    assert!(a.link.is_established() && b.link.is_established());
+    let engine = std::mem::replace(&mut b.engine, engine(2));
+    let mut b = End::over(engine, 2, speaking(PROTOCOL_VERSION + 2));
+    cross(&mut a, &mut b);
+    assert_eq!(outdated(&a), vec![PROTOCOL_VERSION + 2]);
+    assert_eq!(a.closed.as_deref(), Some(UPDATE_NEEDED));
+    assert_eq!(b.closed.as_deref(), Some(OLDER_PEER));
 }
 
 #[test]
@@ -736,12 +883,15 @@ fn a_device_below_its_peers_floor_is_told_and_installs_state_once_it_consents() 
     let opened_b = b.link.on_bytes(&mut b.engine, &c_hello.remove(0), NOW);
     let (_, ask) = b.link.request_snapshot(None, true);
     b.take(opened_b);
-    // the snapshot request leaves before b's cursors reach c
-    let cursors = std::mem::take(&mut b.wire);
+    // the snapshot request leaves before b's cursors reach c, and behind b's protocol version,
+    // which is the first thing b seals
+    let mut cursors = std::mem::take(&mut b.wire);
+    b.wire.push(cursors.remove(0));
     b.take(ask);
     b.wire.extend(cursors);
     c.take(opened);
-    c.wire.retain(|_| false);
+    // c's cursors never leave; its protocol version, the first thing it sealed, does
+    c.wire.truncate(1);
     pump(&mut b, &mut c, false);
     let floor = b.engine.floor();
     assert_eq!(floor.get(identity(3).peer_id()).map(|s| s.get()), Some(2));

@@ -38,8 +38,9 @@ use syncmesh_core::fragment::{
     DEFAULT_MAX_ASSEMBLIES, DEFAULT_MAX_MESSAGE_BYTES, Reassembler, fragment,
 };
 use syncmesh_core::frames::{
-    Frame, SnapshotFrame, answer_frame, cursors_frame, decode_frame, digest_frame, event_frame,
-    grant_frame, grant_request_frame, presence_frame, receipt_frame, refusal_frame, tag,
+    Frame, PROTOCOL_VERSION, SnapshotFrame, answer_frame, class_of, cursors_frame, decode_frame,
+    digest_frame, event_frame, grant_frame, grant_request_frame, presence_frame, receipt_frame,
+    refusal_frame, tag, version_frame,
 };
 use syncmesh_core::framing::{DEFAULT_MAX_FRAME_BYTES, FrameReader, frame_with_length};
 use syncmesh_core::handshake::{
@@ -74,6 +75,9 @@ pub const QUIET: &str = "the peer went quiet past its deadline and was hung up o
 pub const UNPINNED: &str =
     "the peer's hello is signed by a key other than the one this link was told to expect";
 pub const NOT_ADMITTED: &str = "the door refused this peer";
+pub const UPDATE_NEEDED: &str =
+    "the peer speaks a newer protocol than this build: this device needs an update";
+pub const OLDER_PEER: &str = "the peer speaks an older protocol than this build";
 pub const CLOSED: &str = "the link was closed";
 
 /// How the medium carries bytes, and so how a frame's boundaries survive it.
@@ -178,6 +182,9 @@ pub struct PeerOptions {
     /// How often a quiet link is prodded with our cursors (`createLiveness`); `None` leaves a dead
     /// medium for the host to notice.
     pub keepalive_ms: Option<u64>,
+    /// The protocol version this build says it speaks (plan/api-redesign.md, 15.0 part 1).
+    /// [`PROTOCOL_VERSION`] unless a test stands in for another build.
+    pub version: u64,
     pub session: SessionOptions,
 }
 
@@ -189,6 +196,7 @@ impl Default for PeerOptions {
             peer_key: None,
             admits: None,
             keepalive_ms: Some(DEFAULT_KEEPALIVE_MS),
+            version: PROTOCOL_VERSION,
             session: SessionOptions::default(),
         }
     }
@@ -217,11 +225,19 @@ pub enum PeerAction {
     /// The same peer handshook again on this link and its new session replaced the old one: the
     /// far side's half of the link died with nothing reporting it.
     Superseded(PeerId),
-    /// The peer proved its key and was refused: pinned to another, or the door said no. A
-    /// [`PeerAction::Close`] follows. Worth remembering, so the next sighting is not re-dialled.
+    /// The peer proved its key and was refused: pinned to another, the door said no, or it speaks
+    /// another protocol version. A [`PeerAction::Close`] follows. Worth remembering, so the next
+    /// sighting is not re-dialled.
     Refused {
         peer: PeerId,
         reason: String,
+    },
+    /// A peer the door would admit speaks a protocol version past this build's
+    /// (plan/api-redesign.md, 15.0 part 1): this device needs an update before the two can sync.
+    /// A [`PeerAction::Refused`] follows.
+    Outdated {
+        peer: PeerId,
+        version: u64,
     },
     Folded(FoldBatch),
     /// An inbound presence wire for the ephemeral tier (D16).
@@ -472,7 +488,12 @@ impl PeerSession {
             Frame::Snapshot(frame) => self.on_snapshot(engine, frame, &mut out),
             // no read gate and no route table here: a withheld frame is taken only under a gate
             // (D40), and routes only by a device that keeps a table (book ch. 17)
-            Frame::Withheld { .. } | Frame::Routes { .. } | Frame::Unknown => {}
+            // the version exchange is the link's, read before the session is: one that reaches
+            // a session over an already sealed medium is its host's to have checked
+            Frame::Withheld { .. }
+            | Frame::Routes { .. }
+            | Frame::Version { .. }
+            | Frame::Unknown => {}
         }
         out
     }
@@ -1127,6 +1148,8 @@ pub struct PeerLink {
     keepalive_ms: Option<u64>,
     heard_ms: Option<i64>,
     check_ms: Option<i64>,
+    /// The protocol version this build says it speaks.
+    version: u64,
     closing: bool,
     ended: bool,
 }
@@ -1175,6 +1198,7 @@ impl PeerLink {
             check_ms: options
                 .keepalive_ms
                 .map(|every| now_ms.saturating_add(every as i64)),
+            version: options.version,
             closing: false,
             ended: false,
         };
@@ -1261,17 +1285,14 @@ impl PeerLink {
         out: &mut Vec<PeerAction>,
     ) {
         match self.secure.accept(frame) {
-            Opened::Plain(plain) => {
-                if let Some(session) = self.session.as_mut() {
-                    let actions = session.on_frame(engine, &plain, now_ms);
-                    self.seal_all(actions, out);
-                }
-            }
+            Opened::Plain(plain) => self.on_plain(engine, plain, now_ms, out),
             Opened::Established(peer) => self.establish(engine, peer, out),
             Opened::Superseded { peer, greet } => {
                 if let Some(hello) = greet {
                     self.write(&hello, None, out);
                 }
+                // the far side started over: its new session is told our version, and says its own
+                self.announce(out);
                 out.push(PeerAction::Superseded(peer));
             }
             Opened::Dropped(why) => out.push(PeerAction::Dropped(why)),
@@ -1281,21 +1302,75 @@ impl PeerLink {
         }
     }
 
-    /// The hello proved `peer`: the pin and the door, then the session.
-    fn establish(&mut self, engine: &mut Engine, peer: PeerId, out: &mut Vec<PeerAction>) {
-        let refused = if self.peer_key.as_ref().is_some_and(|pin| pin != &peer) {
-            Some(UNPINNED)
-        } else if self.admits.as_ref().is_some_and(|admits| !admits(&peer)) {
-            Some(NOT_ADMITTED)
-        } else {
-            None
-        };
-        if let Some(reason) = refused {
-            out.push(PeerAction::Refused {
-                peer,
-                reason: reason.to_owned(),
+    /// Our protocol version, sealed: the first frame of a proven link, and of every session the
+    /// far side starts on it afterwards.
+    fn announce(&mut self, out: &mut Vec<PeerAction>) {
+        if let Some(sealed) = self.secure.seal(&version_frame(self.version)) {
+            self.write(&sealed, None, out);
+        }
+    }
+
+    fn refuse(&mut self, peer: PeerId, reason: &str, out: &mut Vec<PeerAction>) {
+        out.push(PeerAction::Refused {
+            peer,
+            reason: reason.to_owned(),
+        });
+        self.hang_up(reason, out);
+    }
+
+    /// The far side said `theirs`, where this build speaks another: the link is over. Only a peer
+    /// the door would admit is believed about an update, since a stranger claims any number.
+    fn outversioned(&mut self, peer: PeerId, theirs: u64, out: &mut Vec<PeerAction>) {
+        let newer = theirs > self.version;
+        if newer && self.admits.as_ref().is_none_or(|admits| admits(&peer)) {
+            out.push(PeerAction::Outdated {
+                peer: peer.clone(),
+                version: theirs,
             });
-            self.hang_up(reason, out);
+        }
+        self.refuse(peer, if newer { UPDATE_NEEDED } else { OLDER_PEER }, out);
+    }
+
+    /// One opened frame: the far side's version, where another one ends the link, or a frame of
+    /// the session's. Nothing is closed for silence: sessions on one link start over while frames
+    /// are in flight, and a version sealed for a session that is gone opens for nobody.
+    fn on_plain(
+        &mut self,
+        engine: &mut Engine,
+        plain: Vec<u8>,
+        now_ms: i64,
+        out: &mut Vec<PeerAction>,
+    ) {
+        let Some(peer) = self.secure.proven.clone() else {
+            return;
+        };
+        if class_of(&plain) == Some(tag::VERSION) {
+            // unreadable is unsaid: a version this build cannot read ends nothing
+            if let Ok(Frame::Version { version }) = decode_frame(&plain)
+                && version != self.version
+            {
+                self.outversioned(peer, version, out);
+            }
+            return;
+        }
+        // read whether or not its version was heard: a version sealed for a session that is gone
+        // opens for nobody, and silence about a version is no version said
+        if let Some(session) = self.session.as_mut() {
+            let actions = session.on_frame(engine, &plain, now_ms);
+            self.seal_all(actions, out);
+        }
+    }
+
+    /// The hello proved `peer`: the pin, our version as the first sealed frame, the door, and then
+    /// the session.
+    fn establish(&mut self, engine: &mut Engine, peer: PeerId, out: &mut Vec<PeerAction>) {
+        if self.peer_key.as_ref().is_some_and(|pin| pin != &peer) {
+            self.refuse(peer, UNPINNED, out);
+            return;
+        }
+        self.announce(out);
+        if self.admits.as_ref().is_some_and(|admits| !admits(&peer)) {
+            self.refuse(peer, NOT_ADMITTED, out);
             return;
         }
         let Some(options) = self.options.take() else {
@@ -1432,6 +1507,9 @@ impl PeerLink {
     /// a keepalive, it is prodded with our cursors, which the far side answers with a digest.
     pub fn on_tick(&mut self, engine: &Engine, now_ms: i64) -> Vec<PeerAction> {
         let mut out = Vec::new();
+        if self.is_closed() {
+            return out;
+        }
         let (Some(every), Some(due)) = (self.keepalive_ms, self.check_ms) else {
             return out;
         };

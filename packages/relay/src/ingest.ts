@@ -13,6 +13,7 @@ import type { Seat } from "./seat.js";
 import type { Sender } from "./sender.js";
 import type { Conversation, RoomState } from "./state.js";
 
+import { answerOffered, appendBrought } from "./carriers.js";
 import {
   ackFrame,
   blobFrame,
@@ -21,7 +22,6 @@ import {
   blobStoredFrame,
   relayedFrame,
 } from "./frames.js";
-import { appendBrought, sayAnswer } from "./shared-log.js";
 import { UNGRANTED, forgedBlank } from "./trust.js";
 
 /** What one event cost the room: nothing at all when it already held it. */
@@ -246,15 +246,13 @@ function answerHeld(conversation: Conversation, taken: Taken): boolean {
   const { held, id } = taken;
   const answered = room.store.shared?.answered;
   if (held === undefined || answered === undefined) return false;
-  const own = room.clients.get(held.event.peerId)?.sender === sender;
   void answered(held).then((answer) =>
     room.enqueue(async () => {
       // the log holds neither this write nor a blank of it: below its floor, or another write
       // under the same id. Nothing is acknowledged, and nothing is said that it cannot know
       if (answer === undefined) return;
       if (answer.blank === undefined) sender.send(ackFrame(id, room.offset()));
-      // whoever offers a write a blank stands for is handed the blank, its author or not
-      if (own || answer.blank !== undefined) await sayAnswer(room, sender, answer, own);
+      await answerOffered(room, sender, held, answer);
     }),
   );
   return true;

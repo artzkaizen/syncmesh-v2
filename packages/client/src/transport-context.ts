@@ -1,6 +1,11 @@
 import type { PeerId, PartitionKey } from "@syncmesh/kernel";
 import type { Temporal } from "@syncmesh/temporal";
-import type { AdmissionAsk, RouteTable, TransportContext } from "@syncmesh/transport";
+import type {
+  AdmissionAsk,
+  CarriedAnswers,
+  RouteTable,
+  TransportContext,
+} from "@syncmesh/transport";
 import type { Answer, KeyRing } from "@syncmesh/wire";
 
 import { revokedAt } from "@syncmesh/engine";
@@ -34,6 +39,21 @@ export function createGrantKeyRing(
 }
 
 /**
+ * The key holder's answers as this device's links take them (plan/api-redesign.md, 15.1 part 4):
+ * its own go to its ledger, and another device's are carried to it, kept across a restart where
+ * the device keeps a ledger. A mesh with no ledger still carries, in memory.
+ */
+const answerCarrier = (
+  base: Pick<Parameters<typeof createTransportContext>[0], "identity" | "authority" | "answered">,
+) =>
+  createAnswerCarrier({
+    self: base.identity.peerId,
+    keyHolder: base.authority,
+    onAnswer: (answer) => base.answered?.onAnswer(answer),
+    ...omitUndefined({ kept: base.answered?.carried }),
+  });
+
+/**
  * The context every transport on this device starts with, and the two tables it shares.
  *
  * Both are the device's rather than any one medium's: a route learned over BLE is one the access
@@ -61,6 +81,8 @@ export function createTransportContext(base: {
   readonly answered?: {
     readonly onAnswer: (answer: Answer) => void;
     readonly unanswered: NonNullable<TransportContext["unanswered"]>;
+    /** Where the answers this device carries for others are kept across a restart. */
+    readonly carried?: CarriedAnswers;
   };
   /** This device answers for the authority itself; every other learns the way to one. */
   readonly servesAuthority: boolean;
@@ -143,11 +165,7 @@ export function createTransportContext(base: {
   Object.assign(context, omitUndefined({ incarnation, onReceipt, onRefusal, onLineage }));
   // the key holder's answers (plan/api-redesign.md, 15.1 part 4): this device's own go to its
   // ledger, and another device's are carried to it. A mesh with no ledger still carries
-  const answers = createAnswerCarrier({
-    self: base.identity.peerId,
-    keyHolder: base.authority,
-    onAnswer: (answer) => base.answered?.onAnswer(answer),
-  });
+  const answers = answerCarrier(base);
   Object.assign(context, omitUndefined({ answers, unanswered: base.answered?.unanswered }));
   if (base.withheld !== undefined) Object.assign(context, { withheld: base.withheld });
   if (base.purge !== undefined) Object.assign(context, { purge: base.purge });

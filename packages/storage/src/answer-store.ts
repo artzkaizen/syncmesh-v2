@@ -3,8 +3,10 @@ import type { PeerId, SeqNum } from "@syncmesh/kernel";
 import type { Result } from "@syncmesh/result";
 import type { Answer, AnswerVerdict } from "@syncmesh/wire";
 
+import type { CarriedAnswerStore } from "./carried-answers.js";
 import type { SqlDriver, SqlRow } from "./driver.js";
 
+import { carriedAnswerStore } from "./carried-answers.js";
 import { logPlacement, logTable, namespaceDdl } from "./namespace.js";
 import { attempt } from "./sql.js";
 
@@ -49,6 +51,8 @@ export interface AnswerStore {
   readonly allRefused: () => Promise<Result<readonly (readonly [PeerId, SeqNum])[], StoreFailure>>;
   /** Forgets a refused write the app has dismissed, and its answer with it. */
   readonly dismiss: (author: PeerId, seq: SeqNum) => Promise<Result<void, StoreFailure>>;
+  /** The key holder's answers this device carries for other devices, kept beside its own. */
+  readonly carried: CarriedAnswerStore;
 }
 
 const RANK = {
@@ -90,7 +94,7 @@ export function answerStore(
       await options.beforeWrite?.();
       return statements();
     });
-  const store: AnswerStore = {
+  const store: Omit<AnswerStore, "carried"> = {
     keep: (answer) =>
       write("an answer could not be kept", async () => {
         const { signer, author, seq, through, verdict, tag, issuedAt } = answer;
@@ -201,6 +205,8 @@ export function answerStore(
       core ${blob} NOT NULL,
       PRIMARY KEY (peer, seq)
     )`);
-    return store;
+    const carried = await carriedAnswerStore(driver, options);
+    if (carried.isErr()) throw carried.error;
+    return { ...store, carried: carried.value };
   });
 }

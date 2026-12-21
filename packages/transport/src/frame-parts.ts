@@ -41,6 +41,11 @@ export const KIND = {
    * the author it names by whoever holds it. After the events of the same exchange.
    */
   answer: 11,
+  /**
+   * The protocol version the sender speaks (plan/api-redesign.md, 15.0 part 1): the first sealed
+   * frame of a proven link, read before the door and never handed to the session.
+   */
+  version: 12,
 } as const;
 
 /**

@@ -49,7 +49,7 @@ fn session_frames_decode_to_their_kind_and_reencode_byte_for_byte() {
     assert_eq!(doc["otherId"].as_str(), Some(other.peer_id().as_str()));
 
     let list = doc["vectors"].as_array().unwrap();
-    assert_eq!(list.len(), 23);
+    assert_eq!(list.len(), 24);
     let mut tags: Vec<u8> = Vec::new();
     for v in list {
         let what = v["description"].as_str().unwrap();
@@ -76,6 +76,41 @@ fn session_frames_decode_to_their_kind_and_reencode_byte_for_byte() {
         frames::tag::ALL.to_vec(),
         "the tag space the vector pins"
     );
+}
+
+/// plan/api-redesign.md, 15.0 part 1: the version both runtimes say on a proven link, how each
+/// reads the far side's, and the version frames neither takes.
+#[test]
+fn the_version_gate_reads_the_far_sides_version_as_the_vectors_say() {
+    let doc = vectors("frame-vectors.json");
+    let gate = &doc["versionGate"];
+    assert_eq!(gate["ours"].as_u64(), Some(frames::PROTOCOL_VERSION));
+    assert_eq!(
+        to_hex(&frames::version_frame(frames::PROTOCOL_VERSION)),
+        gate["frameHex"].as_str().unwrap()
+    );
+    for case in gate["cases"].as_array().unwrap() {
+        let what = case["description"].as_str().unwrap();
+        let Frame::Version { version } = frames::decode_frame(&hex(case, "theirsHex")).unwrap()
+        else {
+            panic!("{what}: not a version frame");
+        };
+        let outcome = match version.cmp(&frames::PROTOCOL_VERSION) {
+            std::cmp::Ordering::Equal => "agreed",
+            std::cmp::Ordering::Greater => "update-needed",
+            std::cmp::Ordering::Less => "older",
+        };
+        assert_eq!(outcome, case["outcome"].as_str().unwrap(), "{what}");
+    }
+    let refused = gate["refused"].as_array().unwrap();
+    assert!(!refused.is_empty());
+    for case in refused {
+        let what = case["description"].as_str().unwrap();
+        assert!(
+            frames::decode_frame(&hex(case, "wireHex")).is_err(),
+            "{what}"
+        );
+    }
 }
 
 #[test]

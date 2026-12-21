@@ -20,13 +20,16 @@ import { createHlcClock, eventId, parseSeqNum } from "@syncmesh/kernel";
 import { answerFrame } from "@syncmesh/transport";
 import {
   bytesToHex,
+  contentHash,
   createIdentity,
+  encodeEventCore,
   hexToBytes,
   issueAnswer,
   issueBlank,
   signEvent,
 } from "@syncmesh/wire";
 
+import { blankContentVectors, laterBlank } from "./blank-content-vectors.js";
 import { AUTHOR_SEED, HOLDER_SEED, NOW } from "./generate-receipt-vectors.js";
 
 const seq = (n: number) => parseSeqNum(n).unwrap();
@@ -200,19 +203,38 @@ export function answerVectors() {
     // what must not be believed: each is refused, or is somebody else's word and not the key holder's
     negatives: negativeVectors(holder, author, write),
     refusedWireHex: bytesToHex(signEvent(write, author).wire),
-    blanks: blanks.map(({ description, reason, tag }) => ({
-      description,
-      reason,
-      tag,
-      eventId: write.id,
-      touched: [
-        ["notes", "n1"],
-        ["notes", "n2"],
-      ],
-      wireHex: bytesToHex(issueBlank(holder, write, { reason, tag }).wire),
-    })),
+    blanks: [
+      ...blanks.map(({ description, reason, tag }) => ({
+        description,
+        reason,
+        named: null,
+        tag,
+        eventId: write.id,
+        touched: TOUCHED,
+        hashHex: bytesToHex(contentHash(encodeEventCore(write))),
+        wireHex: bytesToHex(issueBlank(holder, write, { reason, tag }).wire),
+      })),
+      {
+        description:
+          "a blank whose reason this build has no name for: a blank all the same, its reason read as unknown and kept as written (15.0 part 1)",
+        reason: "unknown",
+        named: "vetoed",
+        tag: "NotAllowed",
+        eventId: write.id,
+        touched: TOUCHED,
+        hashHex: bytesToHex(contentHash(encodeEventCore(write))),
+        wireHex: bytesToHex(laterBlank(holder, write).wire),
+      },
+    ],
+    // what a blank stands for: the write it was made from, and no other under the same number
+    rulesOut: blankContentVectors(holder, author, write),
   };
 }
+
+const TOUCHED = [
+  ["notes", "n1"],
+  ["notes", "n2"],
+] as const;
 
 /** The first answer above as the session frame that carries it between two devices, tag 11. */
 export const sessionAnswerWire = (): Uint8Array =>

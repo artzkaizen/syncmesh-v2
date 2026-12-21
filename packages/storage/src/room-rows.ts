@@ -67,11 +67,20 @@ export interface StandingDeps {
    * reader whose rooms hold one is served no rows as they stand and claims no position by them.
    */
   readonly documented?: ReadonlySet<string> | undefined;
+  /**
+   * Whether a room's events are sealed to the server (a partition kind declared `sealed`). It
+   * stores a device's write there whole and folds nothing of it, so its rows are not the record
+   * of that room: a reader is served no rows as they stand for it, and its history is kept.
+   */
+  readonly sealed?: ((room: string) => boolean) | undefined;
   /** The most rows one page carries. Default 2,000. */
   readonly pageRows?: number;
 }
 
 const PAGE_ROWS = 2_000;
+
+/** How often one room's rows are read again while events keep landing in it, before the read fails. */
+const MOST_READS = 16;
 
 /**
  * Reads rooms' rows as they stand and signs for them. The statement is made once for each state
@@ -109,11 +118,27 @@ export function createStanding(deps: StandingDeps) {
     return { table: String(table) as TableName, key: String(key) as RowKey, record: row.value };
   };
 
+  /**
+   * One room's rows with the positions and the stamp they were read under. An event's rows are
+   * in the database from its commit, and the room hears of the event a moment after, in the same
+   * turn of the event loop: the rows are read again until a turn passes with the stamp unmoved,
+   * so the positions and the statement are of the very rows sent, and never of the state before.
+   */
+  const settled = async (room: string) => {
+    for (let tries = 0; ; tries += 1) {
+      const coverage = deps.runs(room);
+      const stamp = deps.stamp(room);
+      const found = room === "" ? await driver.all(inNone) : await driver.all(inRoom, [room]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (deps.stamp(room) === stamp) return { coverage, stamp, found };
+      if (tries >= MOST_READS)
+        throw new Failure({ message: "the room's rows moved under every read of them" });
+    }
+  };
+
   /** One room's rows and its statement; the rows the gate decides beside them. */
   const read = async (room: string) => {
-    const coverage = deps.runs(room);
-    const stamp = deps.stamp(room);
-    const found = room === "" ? await driver.all(inNone) : await driver.all(inRoom, [room]);
+    const { coverage, stamp, found } = await settled(room);
     const held = found.flatMap((row) => decoded(row) ?? []);
     const gated = held.filter(({ table }) => deps.withheld?.has(table) === true);
     const own = held.filter(({ table }) => deps.withheld?.has(table) !== true);
@@ -146,6 +171,8 @@ export function createStanding(deps: StandingDeps) {
     documents: (room: string): Promise<Result<boolean, StoreFailure>> =>
       attempt("the room's documents could not be read", () =>
         onConnection(driver, async () => {
+          // a room sealed to the server keeps its history for the same reason: rows are not its record
+          if (deps.sealed?.(room) === true) return true;
           for (const table of deps.documented ?? [])
             if ((await driver.all(ofTable, [table, room])).length > 0) return true;
           return false;
@@ -162,6 +189,7 @@ export function createStanding(deps: StandingDeps) {
         onConnection(driver, async () => {
           const sets: StandingSet[] = [];
           const gated: KeyedRecord[] = [];
+          if (rooms.some((room) => deps.sealed?.(room) === true)) return undefined;
           for (const room of rooms) {
             const found = await read(room);
             if (found.documents) return undefined;

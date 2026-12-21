@@ -21,6 +21,7 @@ import {
   recordWithout,
   withoutEntries,
 } from "@syncmesh/kernel";
+import { blankRulesOut } from "@syncmesh/wire";
 
 import type { StoredEvent } from "./store.js";
 
@@ -138,7 +139,8 @@ const keptRecord = (
  * What `blanks` rule out of a device whose log holds `held`: the events the log holds at their
  * ids, the writes they take out of the rows, and the events still held for those rows. `stale`
  * are blanks of writes the log no longer holds and the rows still show: compacted here, or taken
- * as rows from a peer that had folded them.
+ * as rows from a peer that had folded them. `other` are the events the log holds under a blank's
+ * number that are not the write the blank was made from: nothing of theirs is touched.
  */
 export function ruledOutFrom(
   held: readonly StoredEvent[],
@@ -146,7 +148,14 @@ export function ruledOutFrom(
   stale: readonly StoredEvent[],
 ) {
   const blankAt = new Map(blanks.map((blank) => [blank.event.id, blank.event]));
-  const displaced = held.filter(({ event }) => blankAt.has(event.id) && event.blank === undefined);
+  const under = held.filter(({ event }) => blankAt.has(event.id) && event.blank === undefined);
+  // a blank stands for one write's content: another write under the same number is left alone
+  const stands = (entry: StoredEvent): boolean => {
+    const blank = blankAt.get(entry.event.id)?.blank;
+    return blank !== undefined && blankRulesOut(blank, entry);
+  };
+  const displaced = under.filter(stands);
+  const other = under.filter((entry) => !stands(entry));
   const gone: RuledOut[] = [
     ...stale.map(({ event }) => ruledOut(event)),
     ...displaced.flatMap(({ event }) => {
@@ -162,7 +171,7 @@ export function ruledOutFrom(
       event.blank === undefined &&
       event.changes.some((change) => keys.get(change.table)?.has(change.key) === true),
   );
-  return { displaced, gone, keys, kept: kept.map(({ event }) => event) };
+  return { displaced, other, gone, keys, kept: kept.map(({ event }) => event) };
 }
 
 /**

@@ -65,6 +65,7 @@ fn device(n: u8, url: &str, key: &syncmesh_core::event::PeerId) -> Mesh {
             blob_store: None,
             issuer: None,
             docs: Default::default(),
+            carried_answers: None,
         },
         &tokio::runtime::Handle::current(),
     )
@@ -195,6 +196,7 @@ async fn two_devices_converge_through_the_rust_room_with_presence_and_blobs() {
             blob_store: None,
             issuer: None,
             docs: Default::default(),
+            carried_answers: None,
         },
         &tokio::runtime::Handle::current(),
     )
@@ -300,6 +302,7 @@ fn granted_device(
             blob_store: None,
             issuer: Some(issuer.peer_id().clone()),
             docs: Default::default(),
+            carried_answers: None,
         },
         &tokio::runtime::Handle::current(),
     )
@@ -464,6 +467,7 @@ async fn a_device_the_room_refuses_with_retention_waits_for_the_floor_instead_of
             blob_store: None,
             issuer: None,
             docs: Default::default(),
+            carried_answers: None,
         },
         &tokio::runtime::Handle::current(),
     )
@@ -854,6 +858,7 @@ async fn a_peer_link_the_mesh_runs_says_when_this_device_is_below_the_peers_floo
             blob_store: None,
             issuer: None,
             docs: Default::default(),
+            carried_answers: None,
         },
         &handle,
     )

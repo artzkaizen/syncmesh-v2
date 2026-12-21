@@ -145,7 +145,7 @@ export interface WiredOperations {
     readonly onLineage: (holder: PeerId, incarnation: string, held: Cursors) => void;
   };
   /** The key holder's answers to this device's writes, where it keeps them. */
-  readonly answered?: Pick<Answered, "onAnswer" | "unanswered">;
+  readonly answered?: Pick<Answered, "onAnswer" | "unanswered" | "carried">;
   readonly stop: () => void;
 }
 

@@ -10,6 +10,7 @@ import type { OpenDriver } from "./index.js";
 import { logPlacement, logTable } from "../namespace.js";
 import { openStores } from "../open-stores.js";
 import { openServerRooms } from "../room-store.js";
+import { carrierCases } from "./carriers.js";
 import { A, ACME, B, BODY, N1, NOTES, at, entry, ids2, seq } from "./fixtures.js";
 import { positionCase } from "./position.js";
 
@@ -236,4 +237,5 @@ export const oneCopyCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
   restartCase(openDriver),
   atomicCase(openDriver),
   positionCase(openDriver, openServer),
+  ...carrierCases(openDriver, openServer),
 ];

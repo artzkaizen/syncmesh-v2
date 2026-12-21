@@ -2,9 +2,12 @@ import type { SuiteCase } from "@syncmesh/engine";
 
 import { equal } from "@syncmesh/engine";
 import { parsePeerId } from "@syncmesh/kernel";
+import { Temporal } from "@syncmesh/temporal";
+import { createIdentity, issueAnswer, verifyAnswer } from "@syncmesh/wire";
 
 import type { OpenDriver } from "./index.js";
 
+import { carriedAnswerStore } from "../carried-answers.js";
 import { operationStore } from "../operation-store.js";
 import { A, B, seq } from "./fixtures.js";
 
@@ -72,6 +75,34 @@ export function custodyCases(openDriver: OpenDriver): readonly SuiteCase[] {
         // holding none of A's writes, B vouches for none of them
         (await store.retireLineages(B, "inc-1", A, undefined)).unwrap();
         equal(await ofB(1), 0, "B's vouch for A's first");
+        await driver.close?.();
+      },
+    },
+    {
+      name: "custody: the answers carried for other devices are kept as signed, the newest per run, and bounded",
+      run: async () => {
+        const driver = await openDriver("custody-carried");
+        const holder = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 90 + i)).unwrap();
+        const at = (ms: number) => Temporal.Instant.fromEpochMilliseconds(1_700_000_000_000 + ms);
+        const signed = (n: number, ms: number, verdict: "accepted" | "refused" = "accepted") => {
+          const wire = issueAnswer(holder, { author: A, seq: seq(n), verdict, now: at(ms) });
+          return { wire, answer: verifyAnswer(wire).unwrap() };
+        };
+        const store = (await carriedAnswerStore(driver, { most: 2 })).unwrap();
+        const first = signed(1, 0);
+        for (const { answer, wire } of [first, signed(1, 5, "refused"), first, signed(2, 6)])
+          (await store.keep(answer, wire)).unwrap();
+        const read = async (from: typeof store) =>
+          (await from.all())
+            .unwrap()
+            .map((wire) => verifyAnswer(wire).unwrap())
+            .map((a) => `${String(a.seq)}:${a.verdict}`);
+        equal(await read(store), ["1:refused", "2:accepted"], "the newest answer to each run");
+        const third = signed(3, 9);
+        (await store.keep(third.answer, third.wire)).unwrap();
+        // opened again, as after a restart: what was kept is still there, the oldest gone
+        const again = (await carriedAnswerStore(driver, { most: 2 })).unwrap();
+        equal(await read(again), ["2:accepted", "3:accepted"], "the two newest, kept");
         await driver.close?.();
       },
     },

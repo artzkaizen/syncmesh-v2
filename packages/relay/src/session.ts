@@ -22,6 +22,7 @@ import { createRoomCustody } from "./room-custody.js";
 import { scopedCoverage } from "./scoped.js";
 import {
   caughtUpAnnounced,
+  createFate,
   heldParked,
   ownCursorsFrame,
   positionFrame,
@@ -183,11 +184,16 @@ export function wireSession(
   const now = context.now ?? (() => Temporal.Now.instant());
   const holdback = createHoldback(engine, 512);
   const holds = hooks.holds !== undefined;
-  const custody = takingAnswers(createRoomCustody(context, hooks, now, holds), context, hooks);
+  /**
+   * Abandoned once this session has been found to hold cursors from another entitlement, or was
+   * sent rows as they stand that do not match their statement; nothing after it is acted on.
+   */
+  const fate = createFate(hooks.onReentitled);
+  // pages behind a dropped set start from positions this device holds no rows for: from nothing
+  const answering = { ...hooks, onUnsound: fate.abandon };
+  const custody = takingAnswers(createRoomCustody(context, hooks, now, holds), context, answering);
   let chain: Promise<unknown> = Promise.resolve();
   let caughtUp = false;
-  /** Set once this session has been found to hold cursors from another entitlement; nothing after it is acted on. */
-  let abandoned = false;
   let relayCursors: Cursors = new Map();
 
   const release = (authors: Iterable<PeerId>) => releaseHeld(holdback, custody, authors);
@@ -230,7 +236,7 @@ export function wireSession(
       if (straight.length > 0) await custody.fold(straight);
       await release(authors);
       // a fold that emptied the holdback can be what lets a position held back earlier be said
-      if (!abandoned) positions.flush();
+      if (!fate.abandoned()) positions.flush();
     });
   };
 
@@ -239,7 +245,7 @@ export function wireSession(
   /** Behind the fold chain, and not at all once this session is abandoned. */
   const after = (work: () => Promise<void> | void): void => {
     chain = chain.then(async () => {
-      if (abandoned) return;
+      if (fate.abandoned()) return;
       await work();
       positions.flush();
     });
@@ -253,10 +259,7 @@ export function wireSession(
     joined: hooks.joined,
     after,
     release,
-    reentitled: () => {
-      abandoned = true;
-      hooks.onReentitled?.();
-    },
+    reentitled: fate.abandon,
     repaged: hooks.refusals.repaged,
   });
 
@@ -319,7 +322,7 @@ export function wireSession(
   };
 
   const offFrame = dialed.onFrame((bytes) => {
-    if (abandoned) return;
+    if (fate.abandoned()) return;
     hooks.rearm();
     const decoded = decodeRelayFrame(bytes);
     if (decoded.isErr()) {

@@ -75,6 +75,8 @@ export type Frame =
    * still stops its cursor: only a named sequence is skipped, never a range.
    */
   | { readonly kind: "withheld"; readonly scope: string; readonly withheld: Ahead }
+  /** The protocol version the sender speaks: what opens every proven link. */
+  | { readonly kind: "version"; readonly version: number }
   /** The join exchange (RFC-0019), one tag with a sub-kind of its own. */
   | SnapshotFrame
   /** A tag this build does not know; ignored, never an error. */
@@ -95,6 +97,9 @@ export const refusalFrame = (wire: Uint8Array): Uint8Array => encodeCbor([KIND.r
 
 /** One signed answer of the key holder's, on its way to the author whose write it answers. */
 export const answerFrame = (wire: Uint8Array): Uint8Array => encodeCbor([KIND.answer, wire]);
+
+/** The protocol version this build speaks, as the first frame of a proven link: `[kind, version]`. */
+export const versionFrame = (version: number): Uint8Array => encodeCbor([KIND.version, version]);
 
 /** What a route advertisement carries on the wire: where to, how far, and until when. */
 export interface RouteAdWire {
@@ -226,6 +231,10 @@ function decodeTagged(
   if (kind === KIND.routes) return decodeRoutes(payload);
   if (kind === KIND.snapshot) return decodeSnapshotFrame(outer);
   if (kind === KIND.withheld) return decodeWithheld(payload, extra);
+  if (kind === KIND.version)
+    return isSafeNonNegative(payload)
+      ? Result.ok({ kind: "version", version: payload } as const)
+      : malformedFrame("version is not a whole number");
   return Result.ok({ kind: "unknown" } as const);
 }
 

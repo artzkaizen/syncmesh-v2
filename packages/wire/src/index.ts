@@ -144,7 +144,7 @@ export {
 } from "./receipt.js";
 export type { Answer, AnswerRequest, AnswerVerdict } from "./answer.js";
 export { issueAnswer, verifyAnswer } from "./answer.js";
-export { issueBlank, touchedRows } from "./blank.js";
+export { blankRulesOut, contentHash, issueBlank, touchedRows } from "./blank.js";
 export type { ContentKey, EventCrypto, KeyEpoch } from "./sealing.js";
 export {
   CONTENT_KEY_BYTES,

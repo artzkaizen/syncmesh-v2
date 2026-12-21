@@ -40,3 +40,54 @@ test("a waiting write the budget dropped (`later`) is sent again while its autho
   expect(arrived).toBe(true);
   room.close();
 });
+
+/**
+ * A write the server could not judge for a reason of its own (plan/api-redesign.md, 15.1 part 4):
+ * a rule that walks a table a one-copy server does not hold throws out of the judging. The
+ * author is answered `later` and offers the write again with a wait that doubles; its socket is
+ * not refused, since a refused socket redials at once and sends the same write for ever.
+ */
+test("a write the server fails on for a reason of its own is answered `later`, logged, and taken once the server can judge it", async () => {
+  const server = await openServer();
+  const { room } = await server.room(ACME);
+  const author = mk(21);
+  const reader = mk(22);
+  let dials = 0;
+  const dial = dialTo(room).dial;
+  const transport = relayTransport({
+    dial: () => {
+      dials += 1;
+      return dial();
+    },
+    reconnectMs: 10,
+  });
+  await transport.start(author.context);
+  await transport.whenReady();
+  const other = relayTransport({ dial, reconnectMs: 10 });
+  await other.start(reader.context);
+  await other.whenReady();
+  await tick(30);
+  server.breaking.add("walks a table");
+  await write(author, "w1", "walks a table");
+  // a write behind it is taken all the same: one write the server fails on stops no other
+  await write(author, "w2", "an ordinary write");
+  expect(await until(() => author.told.some((a) => a.verdict === "later"))).toBe(true);
+  const later = author.told.filter((a) => a.verdict === "later");
+  expect(later.map((a) => Number(a.seq))).toContain(1);
+  expect(await until(() => author.told.some((a) => a.verdict === "accepted"))).toBe(true);
+  // offered again on the same socket, and answered `later` again, with a wait between that grows
+  await tick(700);
+  const asked = author.told.filter((a) => a.verdict === "later" && Number(a.seq) === 1).length;
+  expect(asked).toBeGreaterThanOrEqual(2);
+  expect(asked).toBeLessThanOrEqual(4);
+  expect(dials).toBe(1);
+  expect(await server.stored()).toBe(1);
+  // the server can judge it now: the next offer is taken, and readers get both writes
+  server.breaking.clear();
+  expect(await until(() => relayNoteBody(reader, "w1") === "walks a table", 5_000)).toBe(true);
+  expect(relayNoteBody(reader, "w2")).toBe("an ordinary write");
+  expect(dials).toBe(1);
+  await transport.stop();
+  await other.stop();
+  room.close();
+});

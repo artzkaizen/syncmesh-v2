@@ -78,7 +78,16 @@ function createNamedRows(holder: () => PeerId | undefined) {
  *
  * @returns `take`, handed each `rows` frame in order, and `saw`, told each verified blank.
  */
-export function createStandingRows(context: StandingContext, dropped: (why: string) => void) {
+export function createStandingRows(
+  context: StandingContext,
+  dropped: (why: string) => void,
+  /**
+   * A signed set was dropped: the pages behind it start from positions its rows stand for, and
+   * this device does not hold those rows. The session is abandoned, and its next join asks
+   * from nothing.
+   */
+  abandon: () => void = () => undefined,
+) {
   const { engine } = context;
   let pages: KeyedRecord[] = [];
   let broken = false;
@@ -154,7 +163,7 @@ export function createStandingRows(context: StandingContext, dropped: (why: stri
     sets = [];
     unsound = false;
     // one set that failed its check fails them all: its rows are missing from what the rest claim
-    if (!sound) return;
+    if (!sound) return abandon();
     const rooms = new Set(gathered.map((set) => set.room));
     const owed = ["", ...(context.grants.get(context.identity.peerId)?.partitions ?? [])];
     const missing = owed.find((room) => !rooms.has(room));
@@ -206,7 +215,7 @@ export function createStandingRows(context: StandingContext, dropped: (why: stri
     pages = [];
     broken = false;
     // a set with a page missing is not the rows the statement signed, and is not merged either
-    if (!whole) return;
+    if (!whole) return frame.statement === undefined ? undefined : abandon();
     const stray = outside(rows);
     if (stray !== undefined) {
       dropped(
@@ -252,9 +261,11 @@ export function takingAnswers(
   hooks: {
     readonly onDropped: (why: string) => void;
     readonly sendSafe: (frame: Uint8Array) => void;
+    /** A signed set of rows as they stand was dropped: nothing behind it may be acted on. */
+    readonly onUnsound?: () => void;
   },
 ): AnsweredCustody {
-  const standing = createStandingRows(context, hooks.onDropped);
+  const standing = createStandingRows(context, hooks.onDropped, hooks.onUnsound);
   const later = createLaterOffers(context, hooks.sendSafe);
   return {
     ...custody,

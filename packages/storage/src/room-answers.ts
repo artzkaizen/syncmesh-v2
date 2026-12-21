@@ -3,7 +3,7 @@ import type { SeqNum, SyncEvent } from "@syncmesh/kernel";
 import type { Temporal } from "@syncmesh/temporal";
 import type { AnswerVerdict, Identity } from "@syncmesh/wire";
 
-import { encodeEventCore, issueAnswer } from "@syncmesh/wire";
+import { blankRulesOut, encodeEventCore, issueAnswer } from "@syncmesh/wire";
 
 import type { BlankLog } from "./blank-log.js";
 
@@ -50,6 +50,7 @@ export function createAnswers(deps: {
     seq: span[0],
     through: span[1],
     room: "room" in about ? about.room : eventRoom(about.partition),
+    final: verdict === "accepted" || verdict === "refused",
     wire: issueAnswer(holder, {
       author: about.peerId,
       seq: span[0],
@@ -79,8 +80,9 @@ export function createAnswers(deps: {
 
   /**
    * The answer to a write judged before, for a sender that offers it again. `accepted` only when
-   * the entry the log holds at its id is that very write, byte for byte; `refused` when a blank
-   * stands there; nothing when the log holds neither, or holds another write under that id.
+   * the entry the log holds at its id is that very write, byte for byte; `refused` when the blank
+   * of that very write stands there; nothing when the log holds neither, or holds another write
+   * or another write's blank under that id.
    */
   const answered = async (offered: StoredEvent): Promise<LogAnswer | undefined> => {
     const { event } = offered;
@@ -88,10 +90,33 @@ export function createAnswers(deps: {
     const held = await deps.blanks.stored(event.peerId, event.seqNum);
     if (held === undefined) return undefined;
     const ruled = held.event.blank;
-    if (ruled !== undefined) return answer(event, span, "refused", ruled.tag, held);
+    if (ruled !== undefined)
+      return blankRulesOut(ruled, offered)
+        ? answer(event, span, "refused", ruled.tag, held)
+        : undefined;
     const core = (entry: StoredEvent) => entry.core ?? encodeEventCore(entry.event);
     return sameBytes(core(held), core(offered)) ? answer(event, span, "accepted") : undefined;
   };
 
-  return { answer, accepted, answered };
+  /**
+   * The answers to writes the log judged before, by id, as the log holds each now: one
+   * `accepted` per run of an author's writes that stand, one `refused` per blank with the blank
+   * beside it. A write the log holds nothing of is left out.
+   */
+  const derived = async (
+    writes: readonly (readonly [SyncEvent["peerId"], SeqNum])[],
+  ): Promise<LogAnswer[]> => {
+    const standing: SyncEvent[] = [];
+    const refused: LogAnswer[] = [];
+    for (const [author, seq] of writes) {
+      const held = await deps.blanks.stored(author, seq);
+      if (held === undefined) continue;
+      const ruled = held.event.blank;
+      if (ruled === undefined) standing.push(held.event);
+      else refused.push(answer(held.event, [seq, seq], "refused", ruled.tag, held));
+    }
+    return [...accepted(standing), ...refused];
+  };
+
+  return { answer, accepted, answered, derived };
 }

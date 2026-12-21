@@ -43,3 +43,18 @@ export const heldParked = (
   holds: boolean,
 ): Unsubscribe =>
   holds ? engine.onQuarantine(({ event }) => custody.parked(event.peerId)) : () => undefined;
+
+/**
+ * Whether a session has been abandoned, and the way to abandon it: nothing after that is acted
+ * on, and the device's next join asks from nothing.
+ */
+export function createFate(reentitled: (() => void) | undefined) {
+  let abandoned = false;
+  return {
+    abandoned: (): boolean => abandoned,
+    abandon: (): void => {
+      abandoned = true;
+      reentitled?.();
+    },
+  };
+}

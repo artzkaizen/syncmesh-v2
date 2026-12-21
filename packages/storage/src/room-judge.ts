@@ -1,9 +1,9 @@
 import type {
-  Brought,
   Engine,
   Hub,
   LogAnswer,
   Ruling,
+  StoreFailure,
   StoredEvent,
   ValidationError,
 } from "@syncmesh/engine";
@@ -16,18 +16,15 @@ import { Result } from "@syncmesh/result";
 import { issueBlank } from "@syncmesh/wire";
 
 import type { BlankLog } from "./blank-log.js";
+import type { CarrierLog } from "./carrier-log.js";
 import type { Outcome } from "./room-slice.js";
 import type { WaitingStore } from "./waiting-store.js";
 
 import { createAnswers } from "./room-answers.js";
-import { eventRoom } from "./server-log.js";
+import { type Arriving, failedLater, granted, notTaken, noteBrought } from "./room-settling.js";
 
-/** One write as it reaches a server's log: the entry, and the seat that brought it. */
-export interface Arriving {
-  readonly entry: StoredEvent;
-  /** Absent for a write the log judges again, and for the server's own. */
-  readonly from?: Brought | undefined;
-}
+export type { Arriving } from "./room-settling.js";
+import { eventRoom } from "./server-log.js";
 
 /** What judging a server's arriving writes needs beside its engine. */
 export interface JudgeDeps {
@@ -37,6 +34,8 @@ export interface JudgeDeps {
   >;
   readonly waiting: WaitingStore;
   readonly blanks: BlankLog;
+  /** Which seat brought which write of another author: who is owed its answer. */
+  readonly carriers: Pick<CarrierLog, "note" | "owed">;
   /** The key holder's own key: what its answers and its blanks are signed with. */
   readonly holder: Identity;
   readonly now: () => Temporal.Instant;
@@ -62,11 +61,6 @@ interface Settling {
   readonly landed: SyncEvent[];
 }
 
-const notTaken = (event: SyncEvent, why: string, more: { verdict?: ValidationError } = {}) =>
-  Result.err(
-    new NotTaken({ id: event.id, message: `the server did not take this write: ${why}`, ...more }),
-  );
-
 /** The rows a write inserts: what its blank says are not on their way from its author. */
 const insertedRows = (event: SyncEvent): Row[] =>
   event.changes.flatMap((change) => (change.kind === "insert" ? [[change.table, change.key]] : []));
@@ -85,7 +79,7 @@ const keysOf = (rows: readonly Row[]) => {
  */
 export function createJudge(deps: JudgeDeps) {
   const { engine, waiting, blanks, holder, answers } = deps;
-  const { answer, accepted, answered } = createAnswers(deps);
+  const { answer, accepted, answered, derived } = createAnswers(deps);
 
   /** What the key holder rules on one write its engine did not take. */
   const rule = async (event: SyncEvent, verdict: ValidationError): Promise<Ruling> => {
@@ -107,7 +101,9 @@ export function createJudge(deps: JudgeDeps) {
   ): Promise<readonly (readonly [StoredEvent, string, StoredEvent])[]> => {
     if (refused.length === 0) return [];
     const signed = refused.map(([entry, tag]) => {
-      const { event, core, sig } = issueBlank(holder, entry.event, { reason: "refused", tag });
+      // over the bytes its author signed: what every other holder of the write has too
+      const ruling = { reason: "refused", tag } as const;
+      const { event, core, sig } = issueBlank(holder, entry.event, ruling, entry.core);
       return [entry, tag, { event, core, sig }] as const;
     });
     const stored = await engine.receiveJudged(signed.map(([, , made]) => made));
@@ -126,14 +122,6 @@ export function createJudge(deps: JudgeDeps) {
         cause: recorded.error,
       });
     return signed;
-  };
-
-  /** Whether any access record stands behind a write: its bringer's, or its author's. */
-  const granted = (event: SyncEvent, from: Brought | undefined): boolean => {
-    const names = (partitions: readonly PartitionKey[] | undefined) =>
-      partitions !== undefined &&
-      (event.partition === undefined || partitions.includes(event.partition));
-    return names(from?.partitions) || names(deps.access(event.peerId));
   };
 
   /** Settles one write the engine did not take: it waits, or it is refused for good. */
@@ -164,7 +152,11 @@ export function createJudge(deps: JudgeDeps) {
       return notTaken(event, verdict.message, { verdict });
     }
     const room = eventRoom(event.partition);
-    const charged = { seat: from?.seat, granted: granted(event, from), now: deps.now() };
+    const charged = {
+      seat: from?.seat,
+      granted: granted(event, from, deps.access),
+      now: deps.now(),
+    };
     const kept = await waiting.keep(entry, ruling, room, charged);
     if (kept.isErr()) return Result.err(kept.error);
     const { dropped, news } = kept.value;
@@ -216,6 +208,8 @@ export function createJudge(deps: JudgeDeps) {
         outcomes.push(Result.ok("held"));
       } else outcomes.push(await settle(item, verdict, batch));
     }
+    // before any answer is said: a carrier that is gone by then is told when it is next seated
+    await noteBrought(deps.carriers, engine.log, items);
     const blanked = await blank(batch.refused);
     for (const [{ event }, tag] of blanked) {
       batch.settled.push(event.id);
@@ -252,5 +246,12 @@ export function createJudge(deps: JudgeDeps) {
     if (due.length > 0) deps.requeue(due);
   };
 
-  return { judge, answered };
+  const failed = (entry: StoredEvent, failure: StoreFailure): Outcome =>
+    failedLater(entry, failure, { log: engine.log, answers, answer });
+
+  /** The answers a seat is owed for the writes it brought for others, as the log holds them now. */
+  const owed = async (carrier: PeerId): Promise<readonly LogAnswer[]> =>
+    derived((await deps.carriers.owed(carrier)).unwrapOr([]));
+
+  return { judge, answered, failed, owed };
 }

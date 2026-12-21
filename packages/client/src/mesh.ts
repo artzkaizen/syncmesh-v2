@@ -84,8 +84,10 @@ export async function createMesh<
     now,
     ...omitUndefined({ issuerKey, partitionKeys, pendingRemoval: trust.pendingRemoval }),
   });
+  // before boot: a server's one copy seals its own writes with it as they are written
+  const keys = createGrantKeyRing(identity, grants);
   // plain await, not Result.gen: a definition-time panic in `assemble` must reach the caller as itself
-  const booted = await openMeshEngine(bootSettings(options, { now, grants }));
+  const booted = await openMeshEngine(bootSettings(options, { now, grants, keys }));
   if (booted.isErr()) return booted;
   // a grant registering from here on re-offers what its device wrote ahead of it (gaps U42)
   const regranted = bind(booted.value.engine);
@@ -107,13 +109,14 @@ export async function createMesh<
     await Promise.all([regranted.close(), narrowing.close()]);
     await booted.value.close();
   };
-  const held = { ...booted.value, close };
-  const sweep = splitStorage(storage).local?.sweep;
-  return Result.ok(assemble(options, { grants, now, booted: held, blobStore, narrowing, sweep }));
+  const opened = { grants, keys, now, booted: { ...booted.value, close }, blobStore, narrowing };
+  return Result.ok(assemble(options, { ...opened, sweep: splitStorage(storage).local?.sweep }));
 }
 
 interface Assembled {
   readonly grants: MeshGrants;
+  /** What this device can read of the sealed partitions, fed by the grants it registers. */
+  readonly keys: ReturnType<typeof createGrantKeyRing>;
   readonly now: () => Temporal.Instant;
   readonly booted: Booted;
   readonly blobStore: BlobStore;
@@ -138,7 +141,7 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
   deps: Assembled,
 ): Mesh<D, PC> {
   const { schema, identity, trust } = options;
-  const { grants, now, booted, blobStore, narrowing } = deps;
+  const { grants, keys, now, booted, blobStore, narrowing } = deps;
   const { engine } = booted;
 
   const tally = createHandleTally();
@@ -151,7 +154,6 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
   Object.assign(wiredDeps, omitUndefined({ store: booted.operations, answers: booted.answers }));
   const wired = wireOperations(wiredDeps);
   Object.assign(wired.extras, { sessionPrincipal: auth.principal });
-  const keys = createGrantKeyRing(identity, grants);
   Object.assign(wired.extras, { canRead: readableWith(schema, keys) });
   const on = meterHandles<D>(tally, openHandles<C, D, PC>(schema, booted, wired.extras));
   const flush = createFlush({ transports: () => links.list() });

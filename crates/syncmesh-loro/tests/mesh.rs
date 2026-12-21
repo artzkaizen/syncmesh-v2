@@ -51,6 +51,7 @@ fn device(n: u8, url: &str, key: &syncmesh_client::core::event::PeerId) -> Mesh 
                 adapters: Adapters::new().with(LoroAdapter::default()),
                 ..MeshDocsOptions::default()
             },
+            carried_answers: None,
         },
         &tokio::runtime::Handle::current(),
     )

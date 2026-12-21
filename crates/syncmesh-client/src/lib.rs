@@ -56,7 +56,7 @@ pub mod mesh;
 
 pub use syncmesh_core as core;
 
-pub use answers::{AnswerDropped, Answers, WriteStatus};
+pub use answers::{AnswerDropped, Answers, CarriedAnswerStore, WriteStatus};
 pub use blobs::{
     BLOB_ANSWER_WAIT, BlobAnswer, BlobChannel, BlobError, BlobStore, MemoryBlobStore, PutRefusal,
     hash_of, put_answer, verify_blob,

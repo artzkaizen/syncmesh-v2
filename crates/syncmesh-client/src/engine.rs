@@ -24,8 +24,9 @@ use syncmesh_core::doc::{
 };
 use syncmesh_core::envelope::sign_event;
 use syncmesh_core::event::{
-    Change, PartitionKey, PeerId, RowKey, SchemaVersion, SeqNum, SyncEvent, TableName,
+    Blank, Change, PartitionKey, PeerId, RowKey, SchemaVersion, SeqNum, SyncEvent, TableName,
 };
+use syncmesh_core::event_codec::{blank_rules_out, encode_event_core};
 use syncmesh_core::hlc::{DEFAULT_MAX_DRIFT_MS, Hlc, HlcClock};
 use syncmesh_core::identity::Identity;
 use syncmesh_core::record::RowRecord;
@@ -284,6 +285,15 @@ impl Default for EngineOptions {
 /// TypeScript's `StateCorrupt` says it.
 const UNHELD: &str =
     "it holds rows installed from a snapshot, which the log has no events for — rejoin from a peer";
+
+/// Whether `blank` was made from the write `held` is: by the bytes its author signed, or the
+/// event's own encoding where the log kept no core beside it.
+fn stands_for(blank: &Blank, held: &StoredEvent) -> bool {
+    match &held.core {
+        Some(core) => blank_rules_out(blank, core),
+        None => blank_rules_out(blank, &encode_event_core(&held.event)),
+    }
+}
 
 fn system_now_ms() -> i64 {
     crate::platform::now_ms()
@@ -873,6 +883,9 @@ impl Engine {
             let held = self.store.get(&entry.event.peer_id, entry.event.seq_num)?;
             let displaced = match held {
                 Some(held) if held.event.blank.is_some() => continue,
+                // a blank stands for one write's content: another write under the same number,
+                // as a device restored from a backup makes, is left as it is
+                Some(held) if !stands_for(&blank, &held) => continue,
                 Some(held) => {
                     self.store.replace(&entry)?;
                     Some(held.event)

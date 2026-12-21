@@ -613,3 +613,119 @@ fn an_install_whose_state_commit_fails_leaves_no_floor_in_the_log() {
     let log = SqliteEventStore::open(&dir.db()).unwrap();
     assert!(log.installed_below().unwrap().is_empty());
 }
+
+// --- the answers carried for other devices ---------------------------------------------------
+
+mod carried_answers {
+    use syncmesh_client::sqlite::SqliteCarriedAnswers;
+    use syncmesh_client::{Answers, CarriedAnswerStore};
+    use syncmesh_core::answer::{AnswerRequest, AnswerVerdict, issue_answer, verify_answer};
+    use syncmesh_core::event::SeqNum;
+
+    use super::{TempDir, identity, peer};
+
+    const HOLDER: u8 = 1;
+    const ME: u8 = 2;
+    const ADA: u8 = 3;
+    const T0: i64 = 1_700_000_000_000;
+
+    fn signed(by: u8, author: u8, n: u64, ms: i64, verdict: AnswerVerdict) -> Vec<u8> {
+        let tag = (verdict == AnswerVerdict::Refused).then(|| "NotAllowed".to_owned());
+        issue_answer(
+            &identity(by),
+            &AnswerRequest {
+                author: peer(author),
+                seq: SeqNum::parse(n).unwrap(),
+                through: None,
+                verdict,
+                tag,
+                now_ms: T0 + ms,
+            },
+        )
+    }
+
+    fn open(dir: &TempDir) -> Answers {
+        let store = SqliteCarriedAnswers::open(&dir.db()).unwrap();
+        Answers::over(Box::new(store), &peer(ME), Some(&peer(HOLDER))).unwrap()
+    }
+
+    /// plan/api-redesign.md, 15.0 part 3: a carrier that restarts still hands an author the
+    /// answer the key holder gave it for that author.
+    #[test]
+    fn a_carrier_that_restarts_still_carries_what_it_was_told_for_another_author() {
+        let dir = TempDir::new("carried-answers");
+        let wire = signed(HOLDER, ADA, 7, 0, AnswerVerdict::Refused);
+        {
+            let mut answers = open(&dir);
+            assert!(
+                answers
+                    .take(&wire, &peer(ME), Some(&peer(HOLDER)))
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(answers.carried(&peer(ADA)), vec![wire.clone()]);
+            assert!(answers.take_unkept().is_empty());
+        }
+        // the device stops, and starts again over the same file
+        let again = open(&dir);
+        assert_eq!(again.carried(&peer(ADA)), vec![wire]);
+        assert!(again.carried(&peer(HOLDER)).is_empty());
+    }
+
+    #[test]
+    fn an_answer_of_this_devices_own_or_not_the_key_holders_is_not_kept_as_carried() {
+        let dir = TempDir::new("carried-answers-own");
+        {
+            let mut answers = open(&dir);
+            // its own write's answer is its status, and nothing it carries
+            let own = signed(HOLDER, ME, 1, 0, AnswerVerdict::Accepted);
+            assert!(
+                answers
+                    .take(&own, &peer(ME), Some(&peer(HOLDER)))
+                    .unwrap()
+                    .is_some()
+            );
+            // one a stranger signed is dropped
+            let forged = signed(9, ADA, 1, 0, AnswerVerdict::Accepted);
+            assert!(
+                answers
+                    .take(&forged, &peer(ME), Some(&peer(HOLDER)))
+                    .is_err()
+            );
+        }
+        let store = SqliteCarriedAnswers::open(&dir.db()).unwrap();
+        assert!(store.all().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_newest_answer_to_a_run_is_kept_the_oldest_go_past_the_bound_and_with_their_history() {
+        let mut store = SqliteCarriedAnswers::open_in_memory()
+            .unwrap()
+            .bounded(2, 60_000);
+        let mut keep = |wire: &[u8]| {
+            let answer = verify_answer(wire).unwrap().value;
+            store.keep(&answer, wire).unwrap();
+        };
+        let first = signed(HOLDER, ADA, 1, 0, AnswerVerdict::Accepted);
+        let newer = signed(HOLDER, ADA, 1, 5, AnswerVerdict::Refused);
+        keep(&first);
+        keep(&newer);
+        keep(&first);
+        assert_eq!(store.all().unwrap(), vec![newer.clone()]);
+        // past the bound, the oldest goes first
+        let second = signed(HOLDER, ADA, 2, 6, AnswerVerdict::Accepted);
+        let third = signed(HOLDER, ADA, 3, 7, AnswerVerdict::Accepted);
+        let mut keep = |wire: &[u8]| {
+            let answer = verify_answer(wire).unwrap().value;
+            store.keep(&answer, wire).unwrap();
+        };
+        keep(&second);
+        keep(&third);
+        assert_eq!(store.all().unwrap(), vec![second, third.clone()]);
+        // and an answer older than the history kept goes when a newer one is kept
+        let late = signed(HOLDER, ADA, 4, 120_000, AnswerVerdict::Accepted);
+        let answer = verify_answer(&late).unwrap().value;
+        store.keep(&answer, &late).unwrap();
+        assert_eq!(store.all().unwrap(), vec![late]);
+    }
+}

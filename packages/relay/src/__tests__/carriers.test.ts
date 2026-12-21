@@ -58,7 +58,13 @@ test("a globex device that names itself the carrier of an acme device's next wri
             procedure: "x" as Procedure,
             partition: GLOBEX,
             changes: [],
-            blank: { signer: gus.identity.peerId, reason: "refused", tag: "x", touched: [] },
+            blank: {
+              signer: gus.identity.peerId,
+              reason: "refused",
+              tag: "x",
+              touched: [],
+              hash: new Uint8Array(32),
+            },
           },
           gus.identity,
         ).wire,
@@ -84,4 +90,99 @@ test("a globex device that names itself the carrier of an acme device's next wri
   expect(told).toEqual([]);
   acme.close();
   globex.close();
+});
+
+/**
+ * plan/api-redesign.md, 15.0 part 3: the server's answer to a write is signed so another device
+ * can carry it to an author with no path to the server. The seat that brought the write is
+ * remembered in the database, and told the answer each time it is seated until the author has
+ * heard it itself: a carrier gone when the answer was signed is told at its next join.
+ */
+const said = (probe: Awaited<ReturnType<typeof seated>>) =>
+  probe
+    .ofKind("answer")
+    .map((f) => verifyAnswer(f.wire).unwrap())
+    .map((a) => `${a.author.slice(0, 6)}:${String(a.seq)}-${String(a.through)}:${a.verdict}`);
+
+test("a carrier that was gone when the answer was signed is told it when it joins again, and the author directly once it comes", async () => {
+  const server = await openServer();
+  server.forbidden.add("forbidden");
+  const acme = (await server.room(ACME)).room;
+  const author = member(71, [ACME]);
+  const carrier = member(72, [ACME]);
+  const bystander = member(73, [ACME]);
+  for (const device of [author, carrier, bystander]) server.grants.register(device.grant).unwrap();
+  // the author has no path to the server: its writes reach it through the carrier
+  const kept = await write(author, "a1", "kept");
+  const refused = await write(author, "a2", "forbidden");
+  const first = await seated(acme, carrier);
+  // the server stops taking writes here for a moment: the two wait, and the carrier leaves
+  server.refusing.add(ACME);
+  first.send(eventFrame(kept));
+  first.send(eventFrame(refused));
+  expect(await until(() => said(first).filter((a) => a.endsWith("waiting")).length === 2)).toBe(
+    true,
+  );
+  first.close();
+  await tick(30);
+  // judged with nobody seated to tell: one accepted, one refused for good
+  server.refusing.delete(ACME);
+  await server.rooms.retry({ author: author.identity.peerId });
+  await tick(150);
+  expect(await server.stored()).toBe(2);
+
+  // a device that carried nothing is owed nothing
+  const other = await seated(acme, bystander);
+  await tick(60);
+  expect(said(other)).toEqual([]);
+
+  // the carrier joins again: told both answers, derived from what the log holds
+  const again = await seated(acme, carrier);
+  const who = author.identity.peerId.slice(0, 6);
+  expect(await until(() => said(again).length === 2)).toBe(true);
+  expect(said(again).sort()).toEqual([`${who}:1-1:accepted`, `${who}:2-2:refused`]);
+  // and the blank with the refusal, which is what takes the write back out
+  expect(again.ofKind("relayed").length).toBeGreaterThanOrEqual(1);
+
+  // told again at every seating while the author has not heard it
+  again.close();
+  await tick(30);
+  const third = await seated(acme, carrier);
+  expect(await until(() => said(third).length === 2)).toBe(true);
+
+  // the author reaches the server itself and offers its writes: it is told, and nobody carries
+  const own = await seated(acme, author);
+  own.send(eventFrame(kept));
+  own.send(eventFrame(refused));
+  expect(await until(() => said(own).length === 2)).toBe(true);
+  third.close();
+  own.close();
+  await tick(30);
+  const fourth = await seated(acme, carrier);
+  await tick(80);
+  expect(said(fourth)).toEqual([]);
+  acme.close();
+});
+
+test("a carrier is told nothing for an author who is seated, and nothing of a room it may not read", async () => {
+  const server = await openServer();
+  const acme = (await server.room(ACME)).room;
+  const author = member(81, [ACME]);
+  const carrier = member(82, [ACME]);
+  for (const device of [author, carrier]) server.grants.register(device.grant).unwrap();
+  const wire = await write(author, "a1", "kept");
+  const theirs = await seated(acme, author);
+  const first = await seated(acme, carrier);
+  // the carrier brings it while its author is here: the author is answered, the carrier is not
+  first.send(eventFrame(wire));
+  expect(await until(() => said(theirs).length === 1)).toBe(true);
+  await tick(50);
+  expect(said(first)).toEqual([]);
+  // and at its next seating nothing is owed: the author heard the last word itself
+  first.close();
+  await tick(30);
+  const again = await seated(acme, carrier);
+  await tick(80);
+  expect(said(again)).toEqual([]);
+  acme.close();
 });

@@ -33,11 +33,22 @@ export type SchemaVersion = Brand<number, "SchemaVersion">;
 export interface Blank {
   /** The key holder that ruled the event out, and whose signature the envelope carries. */
   readonly signer: PeerId;
-  readonly reason: "refused" | "erased";
+  /**
+   * `unknown` is a reason this build has no name for (plan/api-redesign.md, 15.0 part 1): the
+   * entry is a blank all the same, held and passed like any other, and only its reason is unread.
+   */
+  readonly reason: "refused" | "erased" | "unknown";
+  /** The reason as the key holder wrote it, where `reason` is `unknown`: what goes back out. */
+  readonly named?: string;
   /** Why, as a tag: the verdict the event was refused under. */
   readonly tag: string;
   /** The rows the event wrote, by table and key. */
   readonly touched: readonly (readonly [TableName, RowKey])[];
+  /**
+   * The hash of the content of the event ruled out: a blank stands for that one write, and for
+   * no other write that comes to hold its number (a device restored from a backup reuses them).
+   */
+  readonly hash: Uint8Array;
 }
 
 /** One local write as every peer will see it. Unsigned: the wire envelope carries the signature. See RFC-0002. */

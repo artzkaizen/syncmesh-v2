@@ -148,6 +148,52 @@
       "kind": "answer",
       "tag": 11,
       "wireHex": "820b58a6825861a700010158206dc69d472f7f40f4769eadb159b32edae69b0729a33277980d074365311f4d77025820da971dcae2b290b4025e2881d19f815591bf76c97693c595af3512c211fed9470301040105686163636570746564071b0000018bcfe5680058401b83407169e57e9f68207e964ff83efb069f2c94f982e0671658c1f78cdf4312f552cf8f448364288af8de3a8657e92428e7be3b8ee265a5ee97ac2b151e020d"
+    },
+    {
+      "description": "version, the protocol this build speaks: the first sealed frame of a proven link (15.0 part 1)",
+      "kind": "version",
+      "tag": 12,
+      "wireHex": "820c05"
     }
-  ]
+  ],
+  "versionGate": {
+    "ours": 5,
+    "frameHex": "820c05",
+    "cases": [
+      {
+        "description": "the same version: the door is asked, and the session opens",
+        "theirsHex": "820c05",
+        "outcome": "agreed"
+      },
+      {
+        "description": "a newer version: the link ends, and this device reads update-needed",
+        "theirsHex": "820c06",
+        "outcome": "update-needed"
+      },
+      {
+        "description": "an older version: the link ends, and nothing is said of an update",
+        "theirsHex": "820c04",
+        "outcome": "older"
+      },
+      {
+        "description": "version zero is older than every build",
+        "theirsHex": "820c00",
+        "outcome": "older"
+      }
+    ],
+    "refused": [
+      {
+        "description": "a version that is not a whole number",
+        "wireHex": "820cfb4016000000000000"
+      },
+      {
+        "description": "a negative version",
+        "wireHex": "820c20"
+      },
+      {
+        "description": "a version written as text",
+        "wireHex": "820c6135"
+      }
+    ]
+  }
 }

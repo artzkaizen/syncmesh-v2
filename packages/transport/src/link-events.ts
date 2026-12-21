@@ -67,8 +67,14 @@ export type LinkFact = Omit<LinkEvent, "transport" | "at">;
  * `closed` variant: "the session with an inbound peer failed" is a log line, and "the session
  * with 3f9a…  failed, again" is a diagnosis.
  */
-const reported = (options: UpgradeOptions, note: (fact: LinkFact) => void): UpgradeOptions => {
+const reported = (
+  options: UpgradeOptions,
+  note: (fact: LinkFact) => void,
+  outdatedSeen?: () => void,
+): UpgradeOptions => {
   let proven: PeerId | undefined;
+  /** This link ended for the far side's newer protocol, which its refusal already said. */
+  let outdated = false;
   return {
     ...options,
     onProven: (peer) => {
@@ -85,8 +91,22 @@ const reported = (options: UpgradeOptions, note: (fact: LinkFact) => void): Upgr
       note({ kind: "proven", peer, why: "the peer handshook again; the older session is gone" });
       options.onSuperseded?.(peer);
     },
+    /**
+     * `refused`, with the one reason no reconnect mends. The `onRefused` that follows it says
+     * nothing more: one ending, one line.
+     */
+    onOutdated: (peer, theirs) => {
+      outdated = true;
+      note({
+        kind: "refused",
+        peer,
+        why: `the peer speaks protocol ${String(theirs)}: this device needs an update`,
+      });
+      options.onOutdated?.(peer, theirs);
+      outdatedSeen?.();
+    },
     onRefused: (peer) => {
-      note({ kind: "refused", peer, why: "the door did not admit this peer" });
+      if (!outdated) note({ kind: "refused", peer, why: "the door did not admit this peer" });
       options.onRefused?.(peer);
     },
     onClosed: (why) => {
@@ -107,7 +127,9 @@ const reported = (options: UpgradeOptions, note: (fact: LinkFact) => void): Upgr
 export const reportingUpgrader = (
   upgrader: Upgrader,
   note: (fact: LinkFact) => void,
+  /** A peer the door would admit speaks a newer protocol: what turns a medium `update-needed`. */
+  outdated?: () => void,
 ): Upgrader => ({
-  bytes: (stream, options = {}) => upgrader.bytes(stream, reported(options, note)),
-  frames: (link, options = {}) => upgrader.frames(link, reported(options, note)),
+  bytes: (stream, options = {}) => upgrader.bytes(stream, reported(options, note, outdated)),
+  frames: (link, options = {}) => upgrader.frames(link, reported(options, note, outdated)),
 });

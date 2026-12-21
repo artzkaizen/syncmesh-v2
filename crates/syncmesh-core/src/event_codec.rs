@@ -2,6 +2,8 @@
 //! `v`0 `peerId`1 `seq`2 `hlc`3 `procedure`5 `partition`6 `changes`7 `sealed`8, and RFC-0023's
 //! `schemaVersion`9 (D31), `action`10 `undoOf`11.
 
+use sha2::{Digest, Sha256};
+
 use crate::cbor::{Key, MalformedCbor, Value, decode, encode};
 use crate::doc::{doc_data_to_cbor, doc_from_cbor, id16};
 use crate::event::{
@@ -24,7 +26,7 @@ const KEY_SEALED: i64 = 8;
 const KEY_SCHEMA_VERSION: i64 = 9;
 const KEY_ACTION: i64 = 10;
 const KEY_UNDO_OF: i64 = 11;
-/// `[signer, reason, tag, touched]`: this entry is a blank, signed by `signer` and not by the
+/// `[signer, reason, tag, touched, hash]`: this entry is a blank, signed by `signer` and not by the
 /// author it names. Not a reading: a build with no name for the key checks the signature against
 /// the author and drops the entry.
 const KEY_BLANK: i64 = 12;
@@ -154,28 +156,34 @@ fn blank_to_cbor(blank: &Blank) -> Value {
                 })
                 .collect(),
         ),
+        Value::Bytes(blank.hash.to_vec()),
     ])
 }
 
-/// Key 12 as a [`Blank`], or `None` when the core has none. Anything else is malformed.
+/// Key 12 as a [`Blank`], or `None` when the core has none. A reason with no name here is kept
+/// as written and the entry is a blank all the same; elements past the hash are a later build's
+/// and are set aside. Anything else is malformed.
 fn blank_from_cbor(value: Option<&Value>) -> Result<Option<Blank>, EventDecodeError> {
     let Some(value) = value else {
         return Ok(None);
     };
     let Value::Array(parts) = value else {
-        return malformed("blank is not a quadruple");
+        return malformed("blank is not five things");
     };
-    let [
-        Value::Bytes(signer),
-        Value::Text(reason),
-        Value::Text(tag),
-        Value::Array(rows),
-    ] = parts.as_slice()
+    let Some(
+        [
+            Value::Bytes(signer),
+            Value::Text(reason),
+            Value::Text(tag),
+            Value::Array(rows),
+            Value::Bytes(hash),
+        ],
+    ) = parts.get(..5)
     else {
-        return malformed("blank is not [signer, reason, tag, rows]");
+        return malformed("blank is not [signer, reason, tag, rows, hash]");
     };
-    let Some(reason) = BlankReason::parse(reason) else {
-        return malformed("blank reason is not known");
+    let Ok(hash) = <[u8; 32]>::try_from(hash.as_slice()) else {
+        return malformed("blank content hash is not a hash");
     };
     let mut touched = Vec::with_capacity(rows.len());
     for row in rows {
@@ -191,10 +199,43 @@ fn blank_from_cbor(value: Option<&Value>) -> Result<Option<Blank>, EventDecodeEr
         .map_err(|_| EventDecodeError::Malformed(crate::event::HEX_ID_EXPECTED))?;
     Ok(Some(Blank {
         signer,
-        reason,
+        reason: BlankReason::parse(reason),
         tag: tag.clone(),
         touched,
+        hash,
     }))
+}
+
+/// The two hashes a holder of an event checks a blank against (`contentBytes`): over `core` as
+/// it is, and over the core without its content, which is what a core whose content is sealed
+/// hashes to. A sealed payload is sealed again under a fresh nonce each time its author sends
+/// it, so no two holders share its bytes; everything around it, they do. `None` when `core` is
+/// not an event's core.
+pub fn content_hashes(core: &[u8]) -> Option<([u8; 32], [u8; 32])> {
+    let Ok(Value::Map(mut header)) = decode(core) else {
+        return None;
+    };
+    let was_sealed = header.remove(&Key::Int(KEY_SEALED)).is_some();
+    header.remove(&Key::Int(KEY_CHANGES));
+    let sealed: [u8; 32] = Sha256::digest(encode(&Value::Map(header))).into();
+    let whole = if was_sealed {
+        sealed
+    } else {
+        Sha256::digest(core).into()
+    };
+    Some((whole, sealed))
+}
+
+/// The content hash a blank carries for the event with this signed core. `None` when `core` is
+/// not an event's core.
+pub fn content_hash(core: &[u8]) -> Option<[u8; 32]> {
+    content_hashes(core).map(|(whole, _)| whole)
+}
+
+/// Whether `blank` stands for the write whose signed core is `core`: the same content, and not
+/// merely the same number (`blankRulesOut`).
+pub fn blank_rules_out(blank: &Blank, core: &[u8]) -> bool {
+    content_hashes(core).is_some_and(|(whole, sealed)| blank.hash == whole || blank.hash == sealed)
 }
 
 fn safe_non_negative(v: Option<&Value>) -> Option<u64> {

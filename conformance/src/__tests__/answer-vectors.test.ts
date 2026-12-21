@@ -1,6 +1,7 @@
 import { decodeRelayFrame } from "@syncmesh/relay";
 import { decodeFrame } from "@syncmesh/transport";
 import {
+  blankRulesOut,
   bytesToHex,
   decodeAndVerify,
   decodeCbor,
@@ -44,6 +45,8 @@ describe("answer and blank vectors — frozen (plan/api-redesign.md, 15.0 part 3
       expect(event.changes).toEqual([]);
       expect<string | undefined>(event.blank?.signer).toBe(raw.holderId);
       expect<string | undefined>(event.blank?.reason).toBe(v.reason);
+      expect(event.blank?.named ?? null).toBe(v.named);
+      expect(bytesToHex(event.blank?.hash ?? new Uint8Array())).toBe(v.hashHex);
       expect(event.blank?.tag).toBe(v.tag);
       expect(event.blank?.touched.map(([table, key]) => [`${table}`, `${key}`])).toEqual(v.touched);
       // and re-encodes byte for byte, so whoever holds it hands on what the key holder signed
@@ -51,6 +54,20 @@ describe("answer and blank vectors — frozen (plan/api-redesign.md, 15.0 part 3
       const outer = decodeCbor(wire).unwrap();
       expect(Array.isArray(outer) && outer.length).toBe(2);
     });
+  }
+
+  for (const group of raw.rulesOut) {
+    const blank = decodeAndVerify(hexToBytes(group.blankWireHex).unwrap()).unwrap().event.blank;
+    for (const v of group.held) {
+      test(`${group.description}: ${v.stands ? "stands for" : "does not stand for"} ${v.description}`, () => {
+        const held = decodeAndVerify(hexToBytes(v.heldWireHex).unwrap()).unwrap();
+        if (blank === undefined) throw new Error("the vector is no blank");
+        expect(blankRulesOut(blank, held)).toBe(v.stands);
+        // a device that holds the write decoded, with no core beside it, answers the same
+        if (held.event.sealed !== true)
+          expect(blankRulesOut(blank, { event: held.event })).toBe(v.stands);
+      });
+    }
   }
 
   for (const v of raw.negatives) {

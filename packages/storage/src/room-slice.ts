@@ -19,6 +19,7 @@ import { Result } from "@syncmesh/result";
 import { encodeSnapshotRows } from "@syncmesh/wire";
 
 import type { BlankLog } from "./blank-log.js";
+import type { CarrierLog } from "./carrier-log.js";
 import type { SqlDriver } from "./driver.js";
 import type { createStanding } from "./room-rows.js";
 
@@ -60,6 +61,9 @@ export interface RoomsHub {
   readonly standing: ReturnType<typeof createStanding>;
   /** The answer to a write the log judged before (`SharedLog.answered`). */
   readonly answered: (entry: StoredEvent) => Promise<LogAnswer | undefined>;
+  /** The answers a seat is owed for the writes it brought for other authors. */
+  readonly owed: (carrier: PeerId) => Promise<readonly LogAnswer[]>;
+  readonly carriers: Pick<CarrierLog, "told" | "trim">;
   readonly blanks: Pick<BlankLog, "trim" | "since">;
   /** The tables whose visibility the server decides row by row: never sent with a blank. */
   readonly withheld?: ReadonlySet<string> | undefined;
@@ -71,6 +75,8 @@ export interface RoomsHub {
     turn?: TurnOptions,
     from?: Brought,
   ) => Promise<Outcome>;
+  /** Answers `later` to a write the server failed on for a reason of its own, and logs the cause. */
+  readonly failed: (entry: StoredEvent, failure: StoreFailure) => Outcome;
   /** Starts a room hearing the log; answers the way to stop. */
   readonly hear: (listeners: Listeners) => () => void;
 }
@@ -157,7 +163,14 @@ export function createRoomSlice(hub: RoomsHub, room: string | undefined): Opened
     compactedBelow: () =>
       room === undefined ? events.compactedBelow() : readRoomFloors(driver, room),
     has: (id) => inTurn(() => events.has(id)),
-    append: (entry, from) => hub.inTurns(room ?? "", entry, undefined, from),
+    append: async (entry, from) => {
+      const outcome = await hub.inTurns(room ?? "", entry, undefined, from);
+      // a write a socket brought is answered, never failed: a socket refused for the server's
+      // own failure redials at once and sends the same write again
+      return outcome.isErr() && outcome.error._tag === "StoreFailure"
+        ? hub.failed(entry, outcome.error)
+        : outcome;
+    },
     allSince: (cursors, _scope, partitions) => inTurn(() => slice(cursors, partitions)),
     compactBelow: async (ceiling, scope, olderThan) => {
       if (room === undefined) return events.compactBelow(ceiling, scope, olderThan);
@@ -166,8 +179,10 @@ export function createRoomSlice(hub: RoomsHub, room: string | undefined): Opened
       if (documents.isErr()) return Result.err(documents.error);
       if (documents.value) return Result.ok(0);
       const trimmed = await trimRoom(driver, room, ceiling, olderThan);
-      // a blank goes with the history it stood in (plan/api-redesign.md, 15.0 part 3)
+      // a blank goes with the history it stood in (plan/api-redesign.md, 15.0 part 3), and so
+      // does the word of who carried a write that is no longer there to answer for
       if (trimmed.isOk()) await hub.blanks.trim(room);
+      if (trimmed.isOk()) await hub.carriers.trim(room);
       return trimmed;
     },
     shared: {
@@ -195,6 +210,8 @@ export function createRoomSlice(hub: RoomsHub, room: string | undefined): Opened
       onRun: listeners.run.subscribe,
       onAnswer: listeners.answers.subscribe,
       answered: hub.answered,
+      owed: hub.owed,
+      told: (author, seq, through) => void hub.carriers.told(author, seq, through),
       standing,
       // the blank log takes the connection's turn itself
       blanksSince: async (at, cursors, partitions) => {

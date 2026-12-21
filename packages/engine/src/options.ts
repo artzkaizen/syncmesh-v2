@@ -8,12 +8,13 @@ import type {
   SchemaVersion,
   SyncEvent,
 } from "@syncmesh/kernel";
+import type { Result } from "@syncmesh/result";
 import type { GrantRegistry } from "@syncmesh/wire";
 
 import type { Boot } from "./boot.js";
 import type { DocStore } from "./doc-log.js";
 import type { DocEngineOptions } from "./doc-path.js";
-import type { EngineError } from "./errors.js";
+import type { EngineError, ValidationError } from "./errors.js";
 import type { Log } from "./log.js";
 import type { NoticeArchive } from "./notices.js";
 import type { UnknownHandling } from "./quarantine.js";
@@ -117,9 +118,10 @@ export interface EngineOptions extends DocEngineOptions {
   /**
    * Signs an event this engine writes, as the write is made: the entry is stored with the core
    * bytes and the signature beside it, as an event that arrived is. Absent, an own event is
-   * stored unsigned and signed as it leaves. Answering `undefined` leaves one event unsigned.
+   * stored unsigned and signed as it leaves. A refusal fails the write with it, and nothing of
+   * the write is stored: what a sealed partition this engine holds no key for answers.
    */
-  readonly sign?: (event: SyncEvent) => StoredEvent | undefined;
+  readonly sign?: (event: SyncEvent) => Result<StoredEvent, ValidationError>;
   /** What to start from; `openEngine` builds it. Absent, the engine starts empty. */
   readonly boot?: Boot;
   /**

@@ -36,8 +36,11 @@ pub mod tag {
     /// The key holder's signed answer to a write (plan/api-redesign.md, 15.1 part 4), carried
     /// to the author it names by whoever holds it.
     pub const ANSWER: u8 = 11;
+    /// The protocol version the sender speaks (plan/api-redesign.md, 15.0 part 1): the first
+    /// sealed frame of a proven link, read before the door and never handed to the session.
+    pub const VERSION: u8 = 12;
 
-    pub const ALL: [u8; 12] = [
+    pub const ALL: [u8; 13] = [
         GRANT,
         GRANT_REQUEST,
         CURSORS,
@@ -50,8 +53,13 @@ pub mod tag {
         REFUSAL,
         WITHHELD,
         ANSWER,
+        VERSION,
     ];
 }
+
+/// The one protocol version of plan/api-redesign.md 15.0, as two devices say it to each other
+/// when a link between them is proved (`version-gate.ts`).
+pub const PROTOCOL_VERSION: u64 = 5;
 
 /// The sub-kinds of the join exchange (RFC-0019), all under [`tag::SNAPSHOT`].
 pub mod snap {
@@ -227,6 +235,10 @@ pub enum Frame {
         scope: String,
         withheld: Ahead,
     },
+    /// The protocol version the sender speaks: what opens every proven link.
+    Version {
+        version: u64,
+    },
     Snapshot(SnapshotFrame),
     /// A tag this build does not know; ignored, never an error.
     Unknown,
@@ -247,6 +259,7 @@ impl Frame {
             Frame::Answer { .. } => "answer",
             Frame::Routes { .. } => "routes",
             Frame::Withheld { .. } => "withheld",
+            Frame::Version { .. } => "version",
             Frame::Snapshot(SnapshotFrame::Request { .. }) => "snap-req",
             Frame::Snapshot(SnapshotFrame::Manifest { .. }) => "snap-manifest",
             Frame::Snapshot(SnapshotFrame::Chunk { .. }) => "snap-chunk",
@@ -288,6 +301,7 @@ impl Frame {
             Frame::Answer { wire } => bytes_frame(tag::ANSWER, wire),
             Frame::Routes { ads } => routes_frame(ads),
             Frame::Withheld { scope, withheld } => withheld_frame(scope, withheld),
+            Frame::Version { version } => version_frame(*version),
             Frame::Snapshot(SnapshotFrame::Request { interest }) => {
                 snap_request_frame(interest.as_deref())
             }
@@ -390,6 +404,14 @@ pub fn refusal_frame(wire: &[u8]) -> Vec<u8> {
 /// One signed answer of the key holder's, on its way to the author whose write it answers.
 pub fn answer_frame(wire: &[u8]) -> Vec<u8> {
     bytes_frame(tag::ANSWER, wire)
+}
+
+/// The protocol version this build speaks, as the first frame of a proven link: `[kind, version]`.
+pub fn version_frame(version: u64) -> Vec<u8> {
+    encode(&Value::Array(vec![
+        Value::Int(i64::from(tag::VERSION)),
+        Value::Int(version as i64),
+    ]))
 }
 
 pub fn grant_request_frame(peer_id: &PeerId, invite: Option<&str>) -> Vec<u8> {
@@ -681,6 +703,12 @@ pub fn decode_frame(frame: &[u8]) -> Result<Frame, MalformedFrame> {
         });
     }
     match t {
+        tag::VERSION => match payload.and_then(Value::as_int) {
+            Some(version) if (0..=MAX_SAFE_INTEGER).contains(&version) => Ok(Frame::Version {
+                version: version as u64,
+            }),
+            _ => shape("version is not a whole number"),
+        },
         tag::GRANT_REQUEST => {
             let peer_id = as_peer(payload)?;
             let invite = match extra {

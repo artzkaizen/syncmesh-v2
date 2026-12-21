@@ -4,6 +4,7 @@ import type { RelayHostOptions } from "@syncmesh/relay";
 import type { ServerRooms, SqlDriver } from "@syncmesh/storage";
 import type { GrantRegistry, Identity } from "@syncmesh/wire";
 
+import { parsePartitionKey, partitionKind } from "@syncmesh/kernel";
 import { Result, omitUndefined, panic } from "@syncmesh/result";
 import { authorityTables } from "@syncmesh/schema";
 import { Temporal, durationMs } from "@syncmesh/temporal";
@@ -57,7 +58,20 @@ export interface OneCopyDeps {
    * stand and keeps its whole history, since those rows do not carry the document.
    */
   readonly documented?: ReadonlySet<string> | undefined;
+  /**
+   * The partition kinds whose events are sealed: a room of one serves no rows as they stand and
+   * keeps its whole history, since the server folds nothing of a write it cannot read.
+   */
+  readonly sealedKinds?: ReadonlySet<string> | undefined;
 }
+
+/** Whether a room's name is a partition of a kind declared `sealed`. */
+const roomSealed = (room: string, kinds: ReadonlySet<string> | undefined): boolean =>
+  kinds !== undefined &&
+  kinds.size > 0 &&
+  parsePartitionKey(room)
+    .map((partition) => kinds.has(partitionKind(partition)))
+    .unwrapOr(false);
 
 /** How often a server looks for waiting writes whose time has come. */
 const DUE_EVERY = Temporal.Duration.from({ seconds: 5 });
@@ -104,6 +118,7 @@ export async function openOneCopy(deps: OneCopyDeps): Promise<OneCopy> {
       now: deps.now,
       withheld: deps.withheld,
       documented: deps.documented,
+      sealed: (room) => roomSealed(room, deps.sealedKinds),
       access: (device) => deps.grants.get(device)?.partitions,
     });
     if (rooms.isErr()) return rooms;
@@ -166,6 +181,7 @@ export const oneCopyRooms = async (
     /** What says which tables the server decides the visibility of, and which hold a document. */
     readonly schema: Parameters<typeof authorityTables>[0] & {
       readonly docs?: ReadonlyMap<string, unknown> | undefined;
+      readonly sealedKinds?: ReadonlySet<string> | undefined;
     };
   },
   custody: Custody | undefined,
@@ -186,7 +202,8 @@ export const oneCopyRooms = async (
   const files = custody.blobs !== false;
   const withheld = new Set<string>(authorityTables(options.schema));
   const documented = new Set(options.schema.docs?.keys());
-  return openOneCopy({ ...mesh, withheld, documented, identity, now, log, driver, files });
+  const read = { withheld, documented, sealedKinds: options.schema.sealedKinds };
+  return openOneCopy({ ...mesh, ...read, identity, now, log, driver, files });
 };
 
 /** Where answers to retried calls are kept when the server was told nothing. */

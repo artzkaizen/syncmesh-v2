@@ -44,6 +44,7 @@ const forgedBlank = (
         reason: "refused",
         tag: "NotAllowed",
         touched: [],
+        hash: new Uint8Array(32),
       },
     },
     attacker.identity,

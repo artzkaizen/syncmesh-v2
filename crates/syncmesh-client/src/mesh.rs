@@ -18,7 +18,7 @@ use syncmesh_core::relay_frames::{blob_get_frame, blob_put_frame};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::answers::Answers;
+use crate::answers::{Answers, CarriedAnswerStore};
 use crate::blobs::{
     BLOB_ANSWER_WAIT, BlobError, BlobStore, MemoryBlobStore, PutRefusal, hash_of, verify_blob,
 };
@@ -59,6 +59,9 @@ pub struct MeshOptions {
     pub issuer: Option<PeerId>,
     /// Document columns: the adapters, the flush pacing, the writer incarnation.
     pub docs: MeshDocsOptions,
+    /// Where the key holder's answers this device carries for others are kept across a restart
+    /// (plan/api-redesign.md, 15.0 part 3); memory alone when absent.
+    pub carried_answers: Option<Box<dyn CarriedAnswerStore>>,
 }
 
 /// How a mesh opens documents (RFC-0023 §4.5).
@@ -93,8 +96,9 @@ pub enum MeshEvent {
     /// (plan/api-redesign.md, 15.1 part 4): `accepted`, `refused` with the reason, `waiting`
     /// with what it waits for, or `later`.
     Answered(syncmesh_core::answer::Answer),
-    /// The server speaks only protocol versions past this build's: the device has to be updated
-    /// before it syncs again (`client.status`'s `update-needed`).
+    /// The server, or a device this one would link with, speaks only protocol versions past this
+    /// build's: the device has to be updated before it syncs with them again (`client.status`'s
+    /// `update-needed`).
     UpdateNeeded(Vec<u64>),
     /// Open documents a peer's update moved.
     DocsChanged(Vec<DocAddress>),
@@ -334,6 +338,7 @@ impl Mesh {
             blob_store,
             issuer,
             docs,
+            carried_answers,
         } = options;
         let grants = Arc::new(Mutex::new(GrantRegistry::new(
             issuer.clone().unwrap_or_else(|| identity.peer_id().clone()),
@@ -374,7 +379,20 @@ impl Mesh {
         let peers = Peers::new(event_tx.clone());
         let link = RelayLink::new(identity.clone(), relay).with_grants(grants.clone());
         // one set of the key holder's answers for every link: what the relay hands this device
-        // for another, a peer link hands that device
+        // for another, a peer link hands that device. Over a store, what was carried before this
+        // start is carried again
+        let link = match carried_answers {
+            Some(store) => {
+                let key_holder = engine
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .key_holder()
+                    .cloned();
+                let kept = Answers::over(store, identity.peer_id(), key_holder.as_ref())?;
+                link.with_answers(Arc::new(Mutex::new(kept)))
+            }
+            None => link,
+        };
         let answers = link.answers();
         let relay_name = link.name().to_owned();
         let tasks = vec![
@@ -1167,6 +1185,16 @@ async fn pump_peer(
                     MeshEvent::Recovery,
                 ]
             }
+            // a peer the door would admit speaks a newer protocol: the same reading a server
+            // that speaks only newer versions gives, beside the link's own fact
+            PeerAction::Outdated { peer, version } => vec![
+                MeshEvent::UpdateNeeded(vec![version]),
+                MeshEvent::Peer {
+                    link: id,
+                    name: name.clone(),
+                    fact: PeerAction::Outdated { peer, version },
+                },
+            ],
             fact => vec![MeshEvent::Peer {
                 link: id,
                 name: name.clone(),

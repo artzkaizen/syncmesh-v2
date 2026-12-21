@@ -30,7 +30,7 @@ import type {
   StrictCapture,
 } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
-import type { Grant, Identity } from "@syncmesh/wire";
+import type { Grant, Identity, KeyRing } from "@syncmesh/wire";
 
 import { createValidator, openEngine } from "@syncmesh/engine";
 import { DEFAULT_MAX_DRIFT, createHlcClock, parseAdapterId } from "@syncmesh/kernel";
@@ -84,8 +84,13 @@ export interface BootOptions {
   readonly strict?: StrictCapture;
   /** The database is a server's only store; see `Storage.oneCopy`. */
   readonly oneCopy?: boolean;
-  /** The partition kinds whose events are sealed: one of these is signed as it leaves, never as it is written. */
+  /** The partition kinds whose events are sealed. */
   readonly sealedKinds?: ReadonlySet<string>;
+  /**
+   * The sealed partitions' keys this node holds: what a server's one copy seals its own write
+   * with as it is written. A device seals as an event leaves, and reads none of this.
+   */
+  readonly keys?: Pick<KeyRing, "currentKey" | "crypto">;
   /** Install RLS from the read rules on boot; postgres drivers only. */
   readonly rls?: boolean;
   readonly now: () => Temporal.Instant;

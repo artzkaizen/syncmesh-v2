@@ -21,6 +21,7 @@ import type { Listeners, OpenedRoomLog, Outcome, RoomsHub } from "./room-slice.j
 import type { WaitingBudget, WaitingStore } from "./waiting-store.js";
 
 import { createBlankLog } from "./blank-log.js";
+import { openCarrierLog } from "./carrier-log.js";
 import { type Arriving, createJudge } from "./room-judge.js";
 import { createStanding } from "./room-rows.js";
 import { createRoomSlice, sliceRuns } from "./room-slice.js";
@@ -74,6 +75,11 @@ export interface ServerRoomsOptions {
    * stand and keeps its whole history, since those rows do not carry the document.
    */
   readonly documented?: ReadonlySet<string> | undefined;
+  /**
+   * Whether a room's events are sealed to this server: it serves no rows as they stand for such
+   * a room and keeps its whole history, since it folds nothing of a write it cannot read.
+   */
+  readonly sealed?: ((room: string) => boolean) | undefined;
 }
 
 /** The authors with a write waiting in `room`. */
@@ -201,10 +207,13 @@ export async function openServerRooms(
   // a write a stop left listed as waiting though the log took it: it waits for nothing
   const reconciled = await kept.value.reconcile((id) => events.has(id));
   if (reconciled.isErr()) return Result.err(reconciled.error);
-  const { judge, answered } = createJudge({
+  const carriers = await openCarrierLog(driver);
+  if (carriers.isErr()) return Result.err(carriers.error);
+  const { judge, answered, failed, owed } = createJudge({
     engine,
     waiting: kept.value,
     blanks,
+    carriers: carriers.value,
     holder: options.holder,
     now: options.now,
     answers,
@@ -275,6 +284,8 @@ export async function openServerRooms(
     authors,
     run,
     answered,
+    owed,
+    carriers: carriers.value,
     blanks,
     withheld: options.withheld,
     standing: createStanding({
@@ -285,9 +296,11 @@ export async function openServerRooms(
       stamp: (room) => stamps.get(room) ?? 0,
       withheld: options.withheld,
       documented: options.documented,
+      sealed: options.sealed,
     }),
     position: () => position,
     inTurns,
+    failed,
     hear: (listeners) => {
       open.add(listeners);
       return () => void open.delete(listeners);

@@ -12,6 +12,7 @@ import type { FrameLink } from "./link.js";
 import { decodeFrame, grantFrame } from "./frame.js";
 import { framed } from "./framing.js";
 import { secureLink } from "./session.js";
+import { createVersionGate, type VersionGate, type VersionMismatch } from "./version-gate.js";
 
 /**
  * Everything that happens between "the medium handed me a channel" and "the bridge is talking
@@ -66,6 +67,12 @@ export interface UpgradeOptions {
    * is the price of not knowing; a thousand is a bug.
    */
   readonly onRefused?: (peer: PeerId) => void;
+  /**
+   * The peer speaks a protocol version past this build's (plan/api-redesign.md, 15.0 part 1), and
+   * the door would have admitted it: this device needs an update before the two can sync.
+   * {@link onRefused} and {@link onClosed} follow.
+   */
+  readonly onOutdated?: (peer: PeerId, theirs: number) => void;
   /** A per-link frame cap, where the medium wants one tighter than the default. */
   readonly maxFrameBytes?: number;
 }
@@ -91,6 +98,8 @@ export interface UpgraderDeps {
    */
   readonly grants?: Pick<GrantRegistry, "register" | "wire">;
   readonly onDropped?: (why: string) => void;
+  /** The protocol version this build says it speaks. Default `PROTOCOL_VERSION`. */
+  readonly version?: number;
 }
 
 /**
@@ -169,12 +178,15 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
      * got far enough to have anything to close.
      */
     let session: ReturnType<typeof secureLink> | undefined;
+    /** The version exchange on that session; `undefined` for as long as the session is. */
+    let gate: VersionGate | undefined;
 
     const close = (why: string): void => {
       if (closed) return;
       closed = true;
       peer = undefined;
       bridge?.close();
+      gate?.close();
       session?.close?.();
       options.onClosed?.(why);
     };
@@ -189,7 +201,11 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
          * one here would put two sessions on one link, and asking the door again would be asking
          * it to answer twice about a device that never left.
          */
-        onSuperseded: options.onSuperseded,
+        onSuperseded: (again: PeerId) => {
+          // the far side started over, and its new session waits to hear our version as its first did
+          gate?.announce();
+          options.onSuperseded?.(again);
+        },
       }),
       /**
        * The peer signed for its id, so this link now reaches it — and only now is it attachable
@@ -199,11 +215,39 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
       onEstablished: (proven) => {
         peer = proven;
         options.onProven?.(proven);
+        // the version first, so nothing else is read by a far side that speaks another
+        gate?.announce();
         present();
         void admitted(proven);
       },
       onFailed: (cause) => close(`the session with ${who} failed: ${String(cause)}`),
     });
+
+    /** The link is over for the version the far side speaks: remembered, like any refusal. */
+    const outversioned = async (found: VersionMismatch): Promise<void> => {
+      const proven = peer;
+      if (proven === undefined) return close(found.why);
+      // only a peer the door would take is believed about an update: a stranger claims any number
+      const known = found.newer !== undefined && ((await deps.admits?.(ask(proven))) ?? true);
+      if (closed) return;
+      if (known && found.newer !== undefined) options.onOutdated?.(proven, found.newer);
+      options.onRefused?.(proven);
+      close(found.why);
+    };
+    const ask = (proven: PeerId) => ({ peer: proven, transport: deps.transport });
+
+    /**
+     * The version exchange, over the sealed link: its frames never reach the session, and no
+     * other frame of the far side does until it has said the version this build speaks.
+     */
+    const versions = createVersionGate(session, {
+      version: deps.version,
+      peer: () => peer,
+      onMismatch: (found) => void outversioned(found),
+    });
+    gate = versions;
+    // a medium that delivered the far side's hello inside our own send proved it before this line
+    if (peer !== undefined) versions.announce();
 
     /** Our own grant, first, so a door that has not heard of us can read it (see `PRESENTATION_WAIT`). */
     const present = (): void => {
@@ -236,7 +280,7 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
     };
 
     /** The held end, so nothing the far side says between the handshake and the door is lost. */
-    const buffered = heldUntilRead(session, heard);
+    const buffered = heldUntilRead(versions.link, heard);
 
     /** Whether the peer presented a grant that verifies, before {@link PRESENTATION_WAIT} ran out. */
     const presentation = (): Promise<boolean> =>
@@ -253,14 +297,14 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
       });
 
     const admitted = async (proven: PeerId): Promise<void> => {
-      const ask = { peer: proven, transport: deps.transport };
-      let allowed = await deps.admits?.(ask);
+      let allowed = await deps.admits?.(ask(proven));
       // a peer whose grant this device holds was refused for what the grant says, not for
       // lacking one: only a stranger to the registry is waited on
       const grants = deps.grants;
       if (allowed === false && !closed && grants !== undefined && grants.wire(proven) === undefined)
-        allowed = (await presentation()) && ((await deps.admits?.(ask)) ?? true);
-      if (closed) return;
+        allowed = (await presentation()) && ((await deps.admits?.(ask(proven))) ?? true);
+      // a far side found to speak another version is being hung up on: nothing is attached to it
+      if (closed || gate?.barred() === true) return;
       // deny is retry-after-backoff and never a verdict: the next sighting asks again, and a
       // grant or a policy that lands a moment later heals the mesh with no rendezvous
       if (allowed === false) {

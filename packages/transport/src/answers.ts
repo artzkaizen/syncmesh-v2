@@ -29,19 +29,55 @@ export interface AnswerCarrierOptions {
   readonly onAnswer: (answer: Answer) => void;
   /** The most answers carried for other devices. Default 1024; the oldest goes first. */
   readonly most?: number;
+  /**
+   * Where what is carried for others is kept across a restart: read once as the carrier is made,
+   * and written as each answer is taken. Absent, a carrier that restarts carries nothing.
+   */
+  readonly kept?: CarriedAnswers;
+}
+
+/** A device's durable record of the answers it carries for others. */
+export interface CarriedAnswers {
+  readonly keep: (answer: Answer, wire: Uint8Array) => void;
+  /** Every answer kept, as signed, oldest first. */
+  readonly all: () => Promise<readonly Uint8Array[]>;
 }
 
 const DEFAULT_CARRIED = 1024;
 
 /**
- * A device's carrier of answers. What it carries for others is kept in memory: a carrier that
- * restarts carries nothing, and the author learns its answer from the next device that has it or
- * from the key holder itself.
+ * A device's carrier of answers. What it carries for others is held here and, where the device
+ * keeps a record of them (`kept`), there too: a carrier that restarts still hands an author the
+ * answer it was told for it.
  */
 export function createAnswerCarrier(options: AnswerCarrierOptions): AnswerCarrier {
-  const { self, keyHolder, onAnswer, most = DEFAULT_CARRIED } = options;
+  const { self, keyHolder, onAnswer, kept, most = DEFAULT_CARRIED } = options;
   /** Insertion-ordered, one entry per author and run: a newer answer to the same run replaces. */
-  const held = new Map<string, { readonly author: PeerId; readonly wire: Uint8Array }>();
+  const held = new Map<
+    string,
+    { readonly author: PeerId; readonly wire: Uint8Array; readonly issuedMs: number }
+  >();
+  const run = (answer: Answer) => `${answer.author}:${answer.seq}:${answer.through}`;
+  const hold = (answer: Answer, wire: Uint8Array): void => {
+    const key = run(answer);
+    held.delete(key);
+    held.set(key, { author: answer.author, wire, issuedMs: answer.issuedAt.epochMilliseconds });
+    while (held.size > most) {
+      const oldest = held.keys().next().value;
+      if (oldest === undefined) break;
+      held.delete(oldest);
+    }
+  };
+  // what the last run of this device carried, unless a link has said something newer since
+  void kept?.all().then((wires) => {
+    for (const wire of wires) {
+      const answer = verifyAnswer(wire).unwrapOr(undefined);
+      if (answer === undefined || answer.signer !== keyHolder || answer.author === self) continue;
+      const before = held.get(run(answer));
+      if (before === undefined || before.issuedMs < answer.issuedAt.epochMilliseconds)
+        hold(answer, wire);
+    }
+  });
   return {
     keyHolder,
     take: (wire) => {
@@ -56,14 +92,8 @@ export function createAnswerCarrier(options: AnswerCarrierOptions): AnswerCarrie
         onAnswer(answer);
         return undefined;
       }
-      const key = `${answer.author}:${answer.seq}:${answer.through}`;
-      held.delete(key);
-      held.set(key, { author: answer.author, wire });
-      while (held.size > most) {
-        const oldest = held.keys().next().value;
-        if (oldest === undefined) break;
-        held.delete(oldest);
-      }
+      hold(answer, wire);
+      kept?.keep(answer, wire);
       return undefined;
     },
     carried: (author) =>
