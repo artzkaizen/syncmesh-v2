@@ -28,7 +28,7 @@ import { KIND } from "./frame-parts.js";
 import { decodeFrame, grantFrame, grantRequestFrame, presenceFrame } from "./frame.js";
 import { blanksBelow } from "./hand-over.js";
 import { createHoldback } from "./holdback.js";
-import { createOutbound, outboundDeps } from "./outbound.js";
+import { announceProgress, createOutbound, outboundDeps } from "./outbound.js";
 import { presenceSlot } from "./presence.js";
 import { createRepage } from "./repage.js";
 import { createRouteExchange } from "./route-exchange.js";
@@ -314,10 +314,7 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
   const offOutbound = engine.onOutbound((event: SyncEvent) =>
     offerEvent(event, options, reader(), send),
   );
-  /** A remote fold means this engine now holds more than its other neighbors may: announce, so they request. */
-  const offFolds = engine.onFoldBatch((batch) => {
-    if (batch.source === "remote") sendCursors();
-  });
+  const offProgress = announceProgress(engine, sendCursors);
 
   /**
    * Queued, so the events that arrived with the digest are folded before it is answered — which
@@ -376,7 +373,7 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
       offFrame();
       offRegistered();
       offOutbound();
-      offFolds();
+      offProgress();
       offRoutes();
       rejoin.close();
       // this link is gone, so every route that went through it is: the next attempt re-routes

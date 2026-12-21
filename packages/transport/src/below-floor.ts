@@ -1,7 +1,7 @@
 import type { Cursors } from "@syncmesh/engine";
 import type { PeerId, SeqNum } from "@syncmesh/kernel";
 
-import { belowFloor } from "@syncmesh/engine";
+import { belowFloor, higherFloor } from "@syncmesh/engine";
 
 /**
  * Per author, the sender's floor this device is below: its contiguous cursor `c` is under the
@@ -108,3 +108,35 @@ export interface BelowInstalledFloor {
  * tells them apart.
  */
 export type BelowFloor = BelowPeerFloor | BelowRelayFloor | BelowInstalledFloor;
+
+/** A late answer may cover an earlier floor. Keep any newer claim visible for fresh consent. */
+export const outstanding = (ours: Cursors, floor: Cursors, prior?: BelowPeerFloor) =>
+  belowFloor(ours, prior === undefined ? floor : higherFloor(prior.floor, floor));
+
+/** After an incomplete install, only the operator can ask again on this link. */
+export function refreshStopped(
+  peer: PeerId,
+  below: Cursors,
+  prior: BelowPeerFloor | undefined,
+  ours: () => Cursors,
+  raise: (peer: PeerId, floor: Cursors, reason: BelowFloorReason, ours: () => Cursors) => void,
+): void {
+  const next = outstanding(ours(), below, prior);
+  if (prior === undefined || belowFloor(prior.floor, next).size > 0)
+    raise(peer, next, prior?.reason ?? "incomplete", ours);
+}
+
+export const MESSAGES = {
+  untrusted:
+    "this mesh has no trust anchor, so nothing can vouch for that peer's state; accept it to take the state and adopt up to its floor",
+  unvouched:
+    "the peer's state carried no certificate this device trusts: its rows merged, the coverage did not move",
+  incomplete:
+    "the peer's state did not cover these authors up to its floor (withheld tables, a scope it does not hold, or document columns)",
+  unanswered: "asked for state in three sessions and no install completed",
+  relayed:
+    "this peer's floor reached this device through a relay, which carries no state, and no link of this device's own reaches the peer: take state from a peer link to it (accept it to adopt up to its floor once one opens) or $recovery.rebuild",
+} satisfies Record<BelowFloorReason, string>;
+
+export const RETENTION =
+  "the relay has trimmed its history below these cursors and refused the join: take state from a peer that folds (a peer link, or $recovery.rebuild); the link dials that room again once this device holds the floor, or when it is woken";

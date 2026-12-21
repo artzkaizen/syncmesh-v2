@@ -1,6 +1,7 @@
-import type { Engine, Hub, Interest, StoredEvent } from "@syncmesh/engine";
+import type { Engine, Hub, Interest, StoredEvent, Unsubscribe } from "@syncmesh/engine";
 import type { EventCrypto, Identity } from "@syncmesh/wire";
 
+import { belowFloor } from "@syncmesh/engine";
 import { TaggedError, omitUndefined } from "@syncmesh/result";
 import { relayEnvelope, outgoingEvent } from "@syncmesh/wire";
 
@@ -144,4 +145,25 @@ export function createOutbound(deps: OutboundDeps) {
     });
 
   return { send, drain, encodeEnvelope, sendDigest, cursorsAfter };
+}
+
+/** Tell existing links when another link brings events or installs state in their place. */
+export function announceProgress(engine: Engine, sendCursors: () => void): Unsubscribe {
+  const offFolds = engine.onFoldBatch((batch) => {
+    if (batch.source === "remote") sendCursors();
+  });
+
+  // A snapshot can advance the floor without a remote fold, even on an empty final page
+  // after documents. Already connected neighbours need that floor to request state (D46).
+  let announced = engine.floor();
+  const offAdopt = engine.onAdopt(({ floor }) => {
+    if (floor === undefined || belowFloor(announced, floor).size === 0) return;
+    announced = floor;
+    sendCursors();
+  });
+
+  return () => {
+    offFolds();
+    offAdopt();
+  };
 }

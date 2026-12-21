@@ -12,7 +12,14 @@ import type {
 } from "./below-floor.js";
 import type { JoinOutcome, JoinPolicy } from "./join.js";
 
-import { REBUILT, belowPeerFloor } from "./below-floor.js";
+import {
+  MESSAGES,
+  RETENTION,
+  REBUILT,
+  belowPeerFloor,
+  outstanding,
+  refreshStopped,
+} from "./below-floor.js";
 
 /**
  * Rejoining from state (D46). A peer that compacted says how far on every cursors frame — its
@@ -125,21 +132,6 @@ const floorKey = (peer: PeerId, floor: Cursors): string =>
     .sort()
     .join(",")}`;
 
-const MESSAGES = {
-  untrusted:
-    "this mesh has no trust anchor, so nothing can vouch for that peer's state; accept it to take the state and adopt up to its floor",
-  unvouched:
-    "the peer's state carried no certificate this device trusts: its rows merged, the coverage did not move",
-  incomplete:
-    "the peer's state did not cover these authors up to its floor (withheld tables, a scope it does not hold, or document columns)",
-  unanswered: "asked for state in three sessions and no install completed",
-  relayed:
-    "this peer's floor reached this device through a relay, which carries no state, and no link of this device's own reaches the peer: take state from a peer link to it (accept it to adopt up to its floor once one opens) or $recovery.rebuild",
-} satisfies Record<BelowFloorReason, string>;
-
-const RETENTION =
-  "the relay has trimmed its history below these cursors and refused the join: take state from a peer that folds (a peer link, or $recovery.rebuild); the link dials that room again once this device holds the floor, or when it is woken";
-
 /** What {@link relayedFloorRule} reads and writes of the mesh's record. */
 interface RelayedFloorDeps {
   readonly raised: ReadonlyMap<PeerId, Raised<BelowPeerFloor>>;
@@ -186,6 +178,12 @@ const relayedFloorRule = ({
   };
 };
 
+/** Whether any author of the issue is still below its floor. */
+const stillBelow = ({ issue, ours }: Raised<BelowFloor>): boolean => {
+  const held = ours();
+  return [...issue.floor].some(([author, seq]) => (held.get(author) ?? 0) < seq);
+};
+
 export function createRejoins(): Rejoins {
   const changes = createHub<void>();
   /** Raised issues, one per peer, with the coverage reader of the session that raised it. */
@@ -215,12 +213,6 @@ export function createRejoins(): Rejoins {
   };
   /** Open sessions per peer, each able to send an accepted request now. */
   const live = new Map<PeerId, Set<(floor: Cursors) => void>>();
-
-  /** Whether any author of the issue is still below its floor. */
-  const stillBelow = ({ issue, ours }: Raised<BelowFloor>): boolean => {
-    const held = ours();
-    return [...issue.floor].some(([author, seq]) => (held.get(author) ?? 0) < seq);
-  };
 
   const raise = (peer: PeerId, floor: Cursors, reason: BelowFloorReason, ours: () => Cursors) => {
     raised.set(peer, { issue: { peer, floor, reason, message: MESSAGES[reason] }, ours });
@@ -260,6 +252,7 @@ export function createRejoins(): Rejoins {
 
     const ask = (peer: PeerId, below: Cursors, adoptUnvouched: boolean): void => {
       const key = floorKey(peer, below);
+      const approval = accepted.get(peer);
       inflight.set(key, adoptUnvouched);
       mine.add(key);
       const settled = (outcome: JoinOutcome): void => {
@@ -268,8 +261,8 @@ export function createRejoins(): Rejoins {
         // a refused install merged nothing and completed nothing: it stays an unanswered ask
         if (outcome.kind === "refused") return;
         attempts.delete(key);
-        if (adoptUnvouched) accepted.delete(peer);
-        const left = belowPeerFloor(self, ours(), below, below);
+        if (adoptUnvouched && approval === accepted.get(peer)) accepted.delete(peer);
+        const left = outstanding(ours(), below, raised.get(peer)?.issue);
         if (left.size === 0) return clear(peer);
         stopped.add(peer);
         halted.add(key);
@@ -299,7 +292,7 @@ export function createRejoins(): Rejoins {
       register(peer);
       const held = raised.get(peer);
       if (held !== undefined && !stillBelow(held)) clear(peer);
-      if (floor === undefined || floor.size === 0) return;
+      if (floor === undefined) return;
       const below = belowPeerFloor(self, ours(), theirs, floor);
       // nothing below, or every entry ignored (a repage frame carries no cursors): no guard used
       if (below.size === 0) return;
@@ -310,7 +303,8 @@ export function createRejoins(): Rejoins {
         acted.add(key);
         return ask(peer, below, true);
       }
-      if (stopped.has(peer) || halted.has(key)) return;
+      if (stopped.has(peer)) return refreshStopped(peer, below, held?.issue, ours, raise);
+      if (halted.has(key)) return;
       acted.add(key);
       if (!trusted) return raise(peer, below, "untrusted", ours);
       const asked = attempts.get(key) ?? 0;

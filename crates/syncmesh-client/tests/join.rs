@@ -527,6 +527,56 @@ fn trust_and_no_certificate_merges_the_rows_and_raises_unvouched_once() {
     assert_eq!(at(&peer)(&x_engine), 0);
 }
 
+#[test]
+fn a_stopped_session_reports_a_new_floor_and_waits_for_fresh_consent() {
+    let mut holder = side(engine(1), JoinOptions::new("holder"));
+    for k in ["a", "b", "c"] {
+        write(&mut holder.engine, k, None);
+    }
+    let mut rejoins = Rejoins::new();
+    let mut engine = engine(2);
+    let (peer, theirs, floor) = claim(&holder.engine, 1);
+    let mut options = JoinOptions::new("x");
+    options.trust = Some(identity(9).peer_id().clone());
+    let mut x = PeerJoin::open(&mut rejoins, JoinExchange::new(options), None);
+    let mut answer =
+        |asks: Vec<Vec<u8>>, x: &mut PeerJoin, rejoins: &mut Rejoins, engine: &mut Engine| {
+            assert_eq!(asks.len(), 1);
+            for bytes in asks {
+                let back = holder
+                    .join
+                    .dispatch(&mut holder.engine, snapshot_frame(&bytes))
+                    .unwrap();
+                for frame in back.send {
+                    x.on_snapshot(rejoins, engine, snapshot_frame(&frame))
+                        .unwrap();
+                }
+            }
+        };
+    let ask = x.on_cursors(&mut rejoins, &engine, &peer, &theirs, Some(&floor));
+    answer(ask, &mut x, &mut rejoins, &mut engine);
+    let ours = engine.coverage().synced;
+    assert_eq!(rejoins.accept(&peer, &ours), Accepted::Requested);
+    let old = x.flush(&mut rejoins);
+    let next = Cursors::from([(peer.clone(), seq(3))]);
+    for claim in [&next, &Cursors::from([(peer.clone(), seq(2))])] {
+        assert!(
+            x.on_cursors(&mut rejoins, &engine, &peer, &theirs, Some(claim))
+                .is_empty()
+        );
+    }
+    assert_eq!(rejoins.issues(&ours)[0].floor, next);
+    answer(old, &mut x, &mut rejoins, &mut engine);
+    assert_eq!(at(&peer)(&engine), 1);
+    let ours = engine.coverage().synced;
+    assert_eq!(rejoins.issues(&ours)[0].floor, next);
+    assert_eq!(rejoins.accept(&peer, &ours), Accepted::Requested);
+    answer(x.flush(&mut rejoins), &mut x, &mut rejoins, &mut engine);
+    assert_eq!(at(&peer)(&engine), 3);
+    assert!(rejoins.issues(&engine.coverage().synced).is_empty());
+    x.close(&mut rejoins);
+}
+
 fn options_like(o: &JoinOptions) -> JoinOptions {
     let mut next = JoinOptions::new(o.id_prefix.clone());
     next.trust = o.trust.clone();

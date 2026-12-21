@@ -440,6 +440,39 @@ describe("delete-resurrection — plan §3.5, D15, RFC-0015 §3", () => {
     yx.close();
   });
 
+  test("an open link learns a new floor even when documents delayed adoption until an empty page", async () => {
+    const author = peerWithState(40, "acct_x", 100);
+    const carrier = peerWithState(80, "acct_b", 500);
+    const nearby = peerWithState(120, "acct_c", 900);
+    const rejoins = createRejoins();
+    const link = bridge(
+      nearby,
+      carrier,
+      () => T0,
+      () => undefined,
+      {
+        x: () => ({ rejoins }),
+      },
+    );
+    await link.settle();
+    (await write(author, "n1", "from the relay")).unwrap();
+    const { rows, coverage } = author.engine.snapshot();
+    (await carrier.engine.installSnapshot({ rows, coverage: carrier.engine.coverage() })).unwrap();
+    await link.settle();
+    expect(rejoins.issues()).toEqual([]);
+    (await carrier.engine.installSnapshot({ rows: [], coverage })).unwrap();
+    await link.settle();
+    expect(rejoins.issues()).toMatchObject([
+      { peer: carrier.identity.peerId, reason: "untrusted" },
+    ]);
+    expect(rejoins.accept(carrier.identity.peerId)).toBe("requested");
+    await link.settle();
+    expect(cursorFor(nearby, author)).toBe(1);
+    expect(visible(nearby)).toBe(true);
+    expect(link.asked).toHaveLength(1);
+    link.close();
+  });
+
   /**
    * With `trust` set and nothing vouching for b's state, x asks once, merges the rows — the
    * deleted row goes — adopts nothing, and says why it is still stalled.

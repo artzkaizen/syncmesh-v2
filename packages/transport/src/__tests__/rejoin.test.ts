@@ -138,6 +138,38 @@ describe("a session below a peer's floor", () => {
     session.close();
   });
 
+  test.each([
+    { change: "higher sequence", newer: cursors([author, 8]) },
+    { change: "another author", newer: cursors([author, 5], [far, 4]) },
+  ])("a stopped session needs fresh consent for a $change", ({ newer }) => {
+    const rejoins = createRejoins();
+    const asked: Parameters<typeof sessionWith>[2] = [];
+    const session = sessionWith(rejoins, true, asked);
+    const incomplete = {
+      kind: "installed",
+      installed: { rows: 0, provisional: false },
+      vouched: false,
+    } as const;
+    session.onCursors(far, theirs, floor);
+    asked[0]?.policy.settled?.(incomplete);
+    expect(rejoins.accept(far)).toBe("requested");
+    session.onCursors(far, newer, newer);
+    session.onCursors(far, theirs, cursors([author, 4]));
+    session.onCursors(far, newer, newer);
+    expect(asked).toHaveLength(2);
+    expect(asked[1]?.policy.floor).toEqual(floor);
+    expect(rejoins.issues()[0]?.floor).toEqual(newer);
+    expect(rejoins.accept(far)).toBe("requested");
+    expect(asked[2]?.policy.floor).toEqual(newer);
+    asked[1]?.policy.settled?.(incomplete);
+    expect(rejoins.issues()[0]?.floor).toEqual(newer);
+    session.close();
+    const next = sessionWith(rejoins, true, asked);
+    next.onCursors(far, newer, newer);
+    expect(asked[3]?.policy.adoptUnvouched).toBe(true);
+    next.close();
+  });
+
   test("untrusted: nothing is asked until the app accepts, and an accepted floor asks on the next session", () => {
     const rejoins = createRejoins();
     const asked: Parameters<typeof sessionWith>[2] = [];

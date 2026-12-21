@@ -35,6 +35,7 @@ use syncmesh_core::event::PeerId;
 use syncmesh_core::frames::SnapshotFrame;
 use syncmesh_core::rejoin::below_peer_floor;
 
+use crate::coverage::higher_floor;
 use crate::engine::Engine;
 use crate::interest::Interest;
 use crate::join::{JoinExchange, JoinOutcome, JoinPolicy, JoinStep, Settled, Ticket};
@@ -160,7 +161,7 @@ struct Asked {
     key: String,
     peer: PeerId,
     below: Cursors,
-    adopt_unvouched: bool,
+    approval: Option<Cursors>,
 }
 
 /// An ask the record decided on, waiting for its session's exchange to send it.
@@ -168,7 +169,7 @@ struct Asked {
 struct Ask {
     peer: PeerId,
     below: Cursors,
-    adopt_unvouched: bool,
+    approval: Option<Cursors>,
 }
 
 #[derive(Debug, Default)]
@@ -352,9 +353,22 @@ impl Rejoins {
             s.pending.push(Ask {
                 peer: peer.clone(),
                 below,
-                adopt_unvouched,
+                approval: if adopt_unvouched {
+                    self.accepted.get(peer).cloned()
+                } else {
+                    None
+                },
             });
         }
+    }
+
+    /// A delayed answer cannot lower the floor the operator is being asked to accept.
+    fn outstanding(&self, peer: &PeerId, own: &PeerId, ours: &Cursors, floor: &Cursors) -> Cursors {
+        let next = match self.raised.get(peer) {
+            Some(issue) => higher_floor(&issue.floor, floor),
+            None => floor.clone(),
+        };
+        below_floor(own, ours, &next, &next)
     }
 
     fn on_cursors(
@@ -393,7 +407,16 @@ impl Rejoins {
             self.acted(session, key);
             return self.ask(session, peer, below, true);
         }
-        if state.stopped.contains(peer) || self.halted.contains(&key) {
+        if state.stopped.contains(peer) {
+            let next = self.outstanding(peer, context.own, context.ours, &below);
+            let held = self.raised.get(peer);
+            if held.is_none_or(|issue| issue.floor != next) {
+                let reason = held.map_or(BelowFloorReason::Incomplete, |issue| issue.reason);
+                self.raise(peer, next, reason);
+            }
+            return;
+        }
+        if self.halted.contains(&key) {
             return;
         }
         self.acted(session, key.clone());
@@ -429,10 +452,10 @@ impl Rejoins {
             JoinOutcome::Installed { vouched, .. } => *vouched,
         };
         self.attempts.remove(&asked.key);
-        if asked.adopt_unvouched {
+        if asked.approval.is_some() && self.accepted.get(&asked.peer) == asked.approval.as_ref() {
             self.accepted.remove(&asked.peer);
         }
-        let left = below_floor(own, ours, &asked.below, &asked.below);
+        let left = self.outstanding(&asked.peer, own, ours, &asked.below);
         if left.is_empty() {
             return self.clear(&asked.peer);
         }
@@ -440,7 +463,7 @@ impl Rejoins {
             s.stopped.insert(asked.peer.clone());
         }
         self.halted.insert(asked.key);
-        let reason = if vouched || asked.adopt_unvouched {
+        let reason = if vouched || asked.approval.is_some() {
             BelowFloorReason::Incomplete
         } else {
             BelowFloorReason::Unvouched
@@ -537,7 +560,7 @@ impl PeerJoin {
         let mut out = Vec::new();
         for ask in std::mem::take(&mut state.pending) {
             let policy = JoinPolicy {
-                adopt_unvouched: ask.adopt_unvouched,
+                adopt_unvouched: ask.approval.is_some(),
                 floor: Some(ask.below.clone()),
             };
             let (ticket, frame) = self.exchange.request_under(self.interest.as_ref(), policy);
@@ -547,7 +570,7 @@ impl PeerJoin {
                     key: floor_key(&ask.peer, &ask.below),
                     peer: ask.peer,
                     below: ask.below,
-                    adopt_unvouched: ask.adopt_unvouched,
+                    approval: ask.approval,
                 },
             );
             out.push(frame);
