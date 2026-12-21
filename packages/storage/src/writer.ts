@@ -10,9 +10,8 @@ import type {
 import type { Change, EventId, PartitionKey, Procedure, SyncEvent } from "@syncmesh/kernel";
 import type { Table } from "@syncmesh/schema";
 
-import { createPolicyDenied, can, why, type PolicyDenied } from "@syncmesh/engine";
-import { getRecord } from "@syncmesh/kernel";
-import { Result, TaggedError } from "@syncmesh/result";
+import { createPolicyDenied, can, readKeys, why, type PolicyDenied } from "@syncmesh/engine";
+import { Result, TaggedError, omitUndefined } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { SqlDriver } from "./driver.js";
@@ -126,7 +125,7 @@ export function createWriter(deps: WriterDeps): Write {
   );
   const before: StateLookup = {
     row: engine.row,
-    partition: (table, key) => getRecord(engine.state(), table, key)?.partition,
+    partition: engine.rowPartition,
   };
   /**
    * The actor's verdict on one change — the same AST the device's own validator runs, for another
@@ -165,26 +164,41 @@ export function createWriter(deps: WriterDeps): Write {
     return mutateOptions;
   };
   /** The verdict on one transaction's changes: the actor's rules, then the schema's ladder. */
+  const verdictOn = (
+    options: WriteOptions,
+    captured: readonly Change[],
+  ): Result<void, WriteError> => {
+    if (captured.length === 0) return Result.ok(undefined);
+    const denied = captured
+      .map((change) => actorDenies(change, options.partition))
+      .find((d) => d !== undefined);
+    if (denied !== undefined) return Result.err(denied);
+    return validate.validate(
+      { peerId: engine.peerId, changes: captured, ...mutateSettings(options, captured) },
+      before,
+    );
+  };
+  /**
+   * {@link verdictOn}, with the rows it reads in memory first: an engine that loads rows on
+   * demand reads the ones the changes touch in one read, inside the write's transaction.
+   */
   const judge =
     (options: WriteOptions) =>
-    (captured: readonly Change[]): Result<void, WriteError> => {
+    (captured: readonly Change[]): Promise<Result<void, WriteError>> => {
       deps.check?.();
-      if (captured.length === 0) return Result.ok(undefined);
-      const denied = captured
-        .map((change) => actorDenies(change, options.partition))
-        .find((d) => d !== undefined);
-      if (denied !== undefined) return Result.err(denied);
-      return validate.validate(
-        { peerId: engine.peerId, changes: captured, ...mutateSettings(options, captured) },
-        before,
-      );
+      const event = omitUndefined({
+        peerId: engine.peerId,
+        changes: captured,
+        partition: options.partition,
+      });
+      return engine.read(() => verdictOn(options, captured), readKeys([event]));
     };
 
   const rehearse: Write["rehearse"] = async (fn, options = {}) => {
     let verdict: Result<void, WriteError> = Result.ok(undefined);
     const captureOptions = {
-      check: (captured: readonly Change[]) => {
-        verdict = judge(options)(captured);
+      check: async (captured: readonly Change[]) => {
+        verdict = await judge(options)(captured);
         // the verdict is in hand; refusing here is what rolls the whole rehearsal back
         return Result.err(new Rehearsed({ message: "rehearsal rolls back" }));
       },

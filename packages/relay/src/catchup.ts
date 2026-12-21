@@ -1,5 +1,5 @@
 import type { Coverage, StoredEvent } from "@syncmesh/engine";
-import type { PeerId, SeqNum, SyncEvent } from "@syncmesh/kernel";
+import type { PartitionKey, PeerId, SeqNum, SyncEvent } from "@syncmesh/kernel";
 
 import { timed, trackCoverage } from "@syncmesh/engine";
 import { isRelayable, relayEnvelope } from "@syncmesh/wire";
@@ -8,6 +8,7 @@ import type { Conversation } from "./state.js";
 
 import { pageFrame } from "./frames.js";
 import { refusedBelowFloor } from "./retention.js";
+import { claimedCoverage } from "./shared-log.js";
 
 /**
  * What a filtered catch-up hands over at its end (D23): per author, how far the *unfiltered* run
@@ -55,8 +56,13 @@ export interface CatchUpViewer {
   readonly wants: (event: SyncEvent) => boolean;
   /** The slice the scan is true for — interest and entitlement — or `undefined` when nothing was filtered. */
   readonly scope: () => string | undefined;
-  /** The pages are on the socket: from here a pass-over can no longer outrun them. */
-  readonly paged: () => void;
+  /**
+   * The pages are on the socket: from here a pass-over can no longer outrun them. `claimed` is the
+   * coverage they ended with, where there was one.
+   */
+  readonly paged: (claimed?: Coverage) => void;
+  /** The partitions the socket's access names, in a grant-gated room; absent in an open one. */
+  readonly partitions?: readonly PartitionKey[];
   /** The socket was refused, possibly by {@link wants} itself, so nothing scanned may be sent. */
   readonly closed: () => boolean;
 }
@@ -139,13 +145,18 @@ export function sendCatchUp(
   const { room, sender, refuse } = conversation;
   const scan = async (): Promise<void> => {
     if (refusedBelowFloor(refuse, theirs, room.floor())) return;
+    const { shared } = room.store;
     const [sizes, duration] = await timed(async () => {
-      const entries = await room.store.allSince(theirs);
-      if (entries.isErr()) {
-        refuse("store", entries.error.message);
+      // a shared log answers the reader's own slice, and how far each author's run went as of it
+      const scanned =
+        shared === undefined
+          ? (await room.store.allSince(theirs)).map((entries) => ({ entries, runs: undefined }))
+          : await shared.scan(theirs, viewer.partitions);
+      if (scanned.isErr()) {
+        refuse("store", scanned.error.message);
         return undefined;
       }
-      const found = entries.value;
+      const { entries: found, runs } = scanned.value;
       // narrowed at the sender: an event this device did not ask for, or was not admitted to,
       // never becomes a page
       const scope = viewer.scope();
@@ -158,7 +169,11 @@ export function sendCatchUp(
       // can never leave is a hole in the scan, not a refusal: the coverage stops below it, as the
       // room's advertised cursors do, so a re-paged device never reads it as withheld (D45)
       const scoped =
-        scope === undefined ? undefined : scannedCoverage(passable(found, admitted), theirs, scope);
+        scope === undefined
+          ? undefined
+          : runs === undefined
+            ? scannedCoverage(passable(found, admitted), theirs, scope)
+            : claimedCoverage(runs, theirs, admitted, scope);
       const { pages, unsendable } = paged(
         admitted,
         room.grants.all(),
@@ -167,7 +182,7 @@ export function sendCatchUp(
         scoped,
       );
       for (const page of pages) sender.send(page);
-      viewer.paged();
+      viewer.paged(scoped);
       return { found: found.length, admitted: admitted.length, unsendable, pages: pages.length };
     });
     if (sizes !== undefined) room.report({ type: "relay.catchup", sizes, duration });

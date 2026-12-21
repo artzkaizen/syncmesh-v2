@@ -10,6 +10,8 @@ import type { Projection } from "./projection.js";
 
 import { driverDialect } from "./dialect.js";
 import { insertRows } from "./many-rows.js";
+import { serverLogSql } from "./server-log-sql.js";
+import { loadRows, loadTables, placedRow } from "./server-log.js";
 import {
   CURSOR_FLOOR,
   CURSOR_HELD,
@@ -76,6 +78,59 @@ export interface SqlStateStoreOptions {
   readonly nested?: boolean;
   /** Cached rows per read when the state loads. Default 50,000. */
   readonly loadPage?: number;
+  /**
+   * Keeps the rows in the one-copy layout (`installServerLog`): each is written with its
+   * partition, the store answers `load` by key, and a commit writes only the cursors that moved
+   * since this store last wrote them. What a server's state is opened with.
+   */
+  readonly placed?: boolean;
+  /**
+   * What the cursor table was last written with, for two `placed` stores over one connection to
+   * share: the one a transaction writes through and the one outside it.
+   */
+  readonly written?: WrittenCursors;
+}
+
+/** What one process last wrote to the cursor table; see {@link SqlStateStoreOptions.written}. */
+export interface WrittenCursors {
+  readonly cursors: Map<string, number>;
+  /** The held run as it was last written, so an unchanged one is not written again. */
+  held?: string | undefined;
+  scope?: string | null | undefined;
+}
+
+export const createWrittenCursors = (): WrittenCursors => ({ cursors: new Map() });
+
+/**
+ * The cursors of a coverage as `(peer, kind, seq)` rows, less the ones `written` already holds;
+ * `written` is brought up to date. One process writes a server's state, so what it last wrote is
+ * what the table holds, until a transaction fails: {@link SqlStateStore.forgetWritten}.
+ */
+const movedCursors = (
+  coverage: Coverage,
+  written: Map<string, number> | undefined,
+): (readonly [string, number, number])[] => {
+  const all: (readonly [string, number, number])[] = [
+    ...[...coverage.synced].map(([peer, seq]) => [peer, 0, seq] as const),
+    ...[...coverage.local].map(([peer, seq]) => [peer, 1, seq] as const),
+    ...[...(coverage.floor ?? [])].map(([peer, seq]) => [peer, CURSOR_FLOOR, seq] as const),
+  ];
+  if (written === undefined) return all;
+  return all.filter(([peer, kind, seq]) => {
+    const slot = `${kind}:${peer}`;
+    if (written.get(slot) === seq) return false;
+    written.set(slot, seq);
+    return true;
+  });
+};
+
+/** A SQL state store, with what a store in the one-copy layout adds. */
+export interface SqlStateStore extends StateStore {
+  /**
+   * Forgets which cursors this store has written, so the next commit writes them all: what a
+   * transaction that did not commit calls for. Present on a `placed` store.
+   */
+  readonly forgetWritten?: () => void;
 }
 
 /**
@@ -90,15 +145,27 @@ export interface SqlStateStoreOptions {
 export function sqlStateStore(
   driver: SqlDriver,
   options: SqlStateStoreOptions = {},
-): Promise<Result<StateStore, StoreFailure>> {
+): Promise<Result<SqlStateStore, StoreFailure>> {
   const { projection, loadPage = LOAD_PAGE } = options;
   const { state: SQL, migrate } = driverDialect(driver);
+  const placed = options.placed === true ? serverLogSql(driver) : undefined;
+  const written = placed === undefined ? undefined : (options.written ?? createWrittenCursors());
   const transaction = <T>(fn: () => Promise<T>): Promise<T> =>
     options.nested === true ? fn() : inTransaction(driver, fn);
   const query = (message: string, sql: string, values: readonly SqlValue[] = []) =>
     attempt(message, () => driver.all(sql, values));
 
-  const store: StateStore = {
+  const store: SqlStateStore = {
+    ...(placed !== undefined && {
+      load: (keys) => loadRows(driver, keys),
+      loadTables: (tables) => loadTables(driver, tables),
+      forgetWritten: () => {
+        if (written === undefined) return;
+        written.cursors.clear();
+        written.held = undefined;
+        written.scope = undefined;
+      },
+    }),
     isEmpty: () =>
       query("isEmpty failed", SQL.anyCursor).then((r) => r.map((rows) => rows.length === 0)),
     loadAll: () =>
@@ -138,26 +205,37 @@ export function sqlStateStore(
     commit: (rows, coverage) =>
       attempt("commit failed", () =>
         transaction(async () => {
-          await insertRows(
-            driver,
-            SQL.upsertRow,
-            onePerKey(rows).map(({ table, key, record }) => [table, key, packRecord(record)]),
-          );
-          for (const [peer, seq] of coverage.synced)
-            await driver.run(SQL.upsertCursor, [peer, 0, seq]);
-          for (const [peer, seq] of coverage.local)
-            await driver.run(SQL.upsertCursor, [peer, 1, seq]);
-          for (const [peer, seq] of coverage.floor ?? [])
-            await driver.run(SQL.upsertCursor, [peer, CURSOR_FLOOR, seq]);
+          if (placed === undefined)
+            await insertRows(
+              driver,
+              SQL.upsertRow,
+              onePerKey(rows).map(({ table, key, record }) => [table, key, packRecord(record)]),
+            );
+          else
+            await insertRows(
+              driver,
+              placed.upsertRow,
+              onePerKey(rows).map((row) => placedRow(row, packRecord)),
+            );
+          await insertRows(driver, SQL.upsertCursor, movedCursors(coverage, written?.cursors));
           // replaced whole: a held run lowered by a torn log, or dropped with the scope, must not
           // load back as one still held
-          await driver.run(`${SQL.clearCursors} WHERE local = ${CURSOR_HELD}`);
-          for (const [peer, seq] of coverage.held ?? [])
-            await driver.run(SQL.upsertCursor, [peer, CURSOR_HELD, seq]);
+          const held = [...(coverage.held ?? [])];
+          const heldNow = JSON.stringify(held);
+          if (written === undefined || heldNow !== written.held) {
+            await driver.run(`${SQL.clearCursors} WHERE local = ${CURSOR_HELD}`);
+            for (const [peer, seq] of held)
+              await driver.run(SQL.upsertCursor, [peer, CURSOR_HELD, seq]);
+            if (written !== undefined) written.held = heldNow;
+          }
           // in the same transaction as the numbers: a scope that survived a commit the cursors
           // did not, or the other way round, is exactly the mismatch D23 exists to prevent
-          if (coverage.scope === undefined) await driver.run(SQL.clearScope);
-          else await driver.run(SQL.upsertScope, [coverage.scope]);
+          const scope = coverage.scope ?? null;
+          if (written === undefined || scope !== written.scope) {
+            if (scope === null) await driver.run(SQL.clearScope);
+            else await driver.run(SQL.upsertScope, [scope]);
+            if (written !== undefined) written.scope = scope;
+          }
           await projection?.apply(onePerKey(rows));
         }),
       ),

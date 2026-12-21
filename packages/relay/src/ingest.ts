@@ -1,4 +1,4 @@
-import type { StoreFailure } from "@syncmesh/engine";
+import type { NotTaken, StoreFailure, StoredEvent } from "@syncmesh/engine";
 import type { EventId } from "@syncmesh/kernel";
 import type { BlobHash } from "@syncmesh/storage";
 import type { WireError } from "@syncmesh/wire";
@@ -31,6 +31,11 @@ export interface Absorbed {
   readonly receivers: number;
   /** Every frame it put on a socket: the sends, and the pass-overs they caused. */
   readonly frames: number;
+  /**
+   * The holder of the room's log judged the event and did not store it (`RoomEventLog.shared`): it is
+   * not held, so it is neither acknowledged nor sent on.
+   */
+  readonly refused?: NotTaken;
 }
 
 /**
@@ -45,22 +50,60 @@ export interface Absorbed {
 export const absorbEvent = async (
   room: RoomState,
   wire: Uint8Array,
-): Promise<Result<Absorbed, WireError | StoreFailure>> => {
+): Promise<Result<Absorbed, WireError | StoreFailure>> =>
+  (await storeEvent(room, wire)).map((taken) => fanOut(room, wire, taken));
+
+/** What the log made of one arriving event: the entry, when it is new to the log. */
+export interface Taken {
+  readonly id: EventId;
+  /** The verified entry, when the log stored it now; absent for a copy, and for one refused. */
+  readonly entry?: StoredEvent;
+  readonly refused?: NotTaken;
+}
+
+/**
+ * The first half of {@link absorbEvent}: verified, deduped by id and appended. Over a shared log
+ * (`RoomEventLog.shared`) the append is the log's holder judging and storing the event, and
+ * several may be in flight at once: the holder takes them in batches.
+ */
+export const storeEvent = async (
+  room: RoomState,
+  wire: Uint8Array,
+): Promise<Result<Taken, WireError | StoreFailure>> => {
   const verified = decodeAndVerify(wire);
   if (verified.isErr()) return Result.err(verified.error);
   // locality never reaches the wire: the envelope has no field for it, so a local event
   // cannot arrive here — the device-side writer and codec enforce that (D20)
   const entry = verified.value;
   const id = entry.event.id;
-  const held = await room.store.has(id);
-  if (held.isErr()) return Result.err(held.error);
-  if (held.value) return Result.ok({ id, receivers: 0, frames: 0 });
+  // a shared log's holder answers both questions in one: its `append` says "held" for a copy
+  if (room.store.shared === undefined) {
+    const held = await room.store.has(id);
+    if (held.isErr()) return Result.err(held.error);
+    if (held.value) return Result.ok({ id });
+  }
   const stored = await room.store.append(entry);
-  if (stored.isErr()) return Result.err(stored.error);
+  if (stored.isErr()) {
+    if (stored.error._tag === "StoreFailure") return Result.err(stored.error);
+    return Result.ok({ id, refused: stored.error });
+  }
+  return Result.ok(stored.value === "held" ? { id } : { id, entry });
+};
+
+/** The second half: an entry the log stored now is counted and handed to whoever asked for it. */
+export const fanOut = (room: RoomState, wire: Uint8Array, taken: Taken): Absorbed => {
+  const { id, entry, refused } = taken;
+  // over a shared log the room sends an event on when the log says it is stored
+  if (entry === undefined || room.store.shared !== undefined)
+    return refused === undefined
+      ? { id, receivers: 0, frames: 0 }
+      : { id, receivers: 0, frames: 0, refused };
   room.appended(entry);
   const relayed = relayedFrame(wire, room.offset());
-  return Result.ok({ id, relayed, ...room.toInterested(relayed, entry.event, entry.event.peerId) });
+  return { id, relayed, ...room.toInterested(relayed, entry.event, entry.event.peerId) };
 };
+
+const ZERO = Temporal.Duration.from({ seconds: 0 });
 
 /** How long events held for the room's fan-out debt wait before the room is asked again. */
 export const ROOM_DEBT_RETRY = Temporal.Duration.from({ milliseconds: 50 });
@@ -100,7 +143,8 @@ export function eventIntake(
       if (room.budget.owes("fanout")) break;
       held.shift();
       heldBytes -= next.byteLength;
-      await absorbAndAck(conversation, next);
+      if (room.store.shared === undefined) await absorbAndAck(conversation, next);
+      else ingestEvent(conversation, next);
     }
     if (closed()) {
       held.length = 0;
@@ -146,19 +190,56 @@ export function eventIntake(
  * traffic the room absorbed.
  */
 export function ingestEvent(conversation: Conversation, wire: Uint8Array): void {
-  conversation.room.enqueue(() => absorbAndAck(conversation, wire));
+  const { room } = conversation;
+  if (room.store.shared === undefined) {
+    room.enqueue(() => absorbAndAck(conversation, wire));
+    return;
+  }
+  // over a shared log the append is not held behind the room's queue: the log's holder takes
+  // what arrives in batches, in the order it arrived, and the room sends an event on when the
+  // log says it is stored (`SharedLog.onStored`). What is left here is the sender's answer
+  if (conversation.authorized?.() === false) return;
+  void storeEvent(room, wire).then((taken) => {
+    // stored now: the room acknowledges it as it sends it on, when the log says it is stored
+    if (taken.isOk() && taken.value.entry !== undefined) return;
+    room.enqueue(async () =>
+      answer(
+        conversation,
+        wire,
+        taken.map(({ id, refused }) => omitUndefined({ id, receivers: 0, frames: 0, refused })),
+        ZERO,
+      ),
+    );
+  });
 }
 
 /** {@link ingestEvent}'s work, run from inside the room's queue. */
 async function absorbAndAck(conversation: Conversation, wire: Uint8Array): Promise<void> {
   if (conversation.authorized?.() === false) return;
+  const [outcome, duration] = await timed(() => absorbEvent(conversation.room, wire));
+  answer(conversation, wire, outcome, duration);
+}
+
+/** What the socket and the room are told of one event the room has finished with. */
+function answer(
+  conversation: Conversation,
+  wire: Uint8Array,
+  outcome: Result<Absorbed, WireError | StoreFailure>,
+  duration: Temporal.Duration,
+): void {
   const { room, refuse } = conversation;
-  const [outcome, duration] = await timed(() => absorbEvent(room, wire));
   if (outcome.isErr()) {
     refuse(outcome.error._tag === "StoreFailure" ? "store" : "bad-event", outcome.error.message);
     return;
   }
-  const { id, relayed, receivers, frames } = outcome.value;
+  const { id, relayed, receivers, frames, refused } = outcome.value;
+  // not held, so not acknowledged: the holder's own signed refusal is what tells the author why
+  if (refused !== undefined) {
+    room.said.log.debug("relay.notice", "the log's holder did not take an event", {
+      fields: room.said.named(omitUndefined({ event: id })),
+    });
+    return;
+  }
   if (relayed !== undefined) {
     room.publish(relayed);
     // the sender pays for the sends it caused (gap audit №7). After the fact, because how many

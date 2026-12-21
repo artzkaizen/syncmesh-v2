@@ -17,6 +17,7 @@ import { cuttableDial } from "./dial.js";
 import { short } from "./ledger.js";
 import { chance } from "./random.js";
 import { chaosSchema, NOTE, WORKSPACE } from "./schema.js";
+import { oneCopyTopology, startOneCopyServer } from "./server.js";
 
 /**
  * A mesh of devices that can actually be broken.
@@ -175,7 +176,14 @@ export async function createWorld(options: WorldOptions) {
     Object.assign(relayOptions, {
       retention: { keepEventsFor: KEEP_EVENTS, sweepEvery: SWEEP_EVERY },
     });
-  const relay = await startRelay(0, relayOptions);
+  // the relay as it has always been, or, when the run asks for it, a server that keeps one copy:
+  // the room's log is then that server's database and nothing is written under `relay/`
+  const topology = oneCopyTopology();
+  const relay =
+    topology === undefined
+      ? await startRelay(0, relayOptions)
+      : await startOneCopyServer({ ...relayOptions, dir, issuer: issuer.peerId, topology });
+  ledger.write({ kind: "note", text: `topology: ${topology ?? "relay"}` });
   const air = virtualAir(185, { random });
   const room = "chaos";
 

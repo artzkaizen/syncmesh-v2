@@ -1,11 +1,11 @@
-import type { Cursors, Engine, StoredEvent, Unsubscribe } from "@syncmesh/engine";
+import type { Cursors, StoredEvent, Unsubscribe } from "@syncmesh/engine";
 import type { PeerId, SeqNum } from "@syncmesh/kernel";
 import type { BlobRefusal, TransportContext } from "@syncmesh/transport";
 import type { Grant } from "@syncmesh/wire";
 
 import { ownPositionWarning } from "@syncmesh/engine";
 import { Temporal } from "@syncmesh/temporal";
-import { createHoldback, cursorsFrame, eventFrame, grantFrame } from "@syncmesh/transport";
+import { createHoldback, eventFrame, grantFrame } from "@syncmesh/transport";
 import { decodeAndVerify, outgoingEvent } from "@syncmesh/wire";
 
 import type { RelayFrame } from "./frames.js";
@@ -20,6 +20,12 @@ import { sendOutstanding } from "./outstanding.js";
 import { createRelayedFloors } from "./relayed-floors.js";
 import { createRoomCustody } from "./room-custody.js";
 import { scopedCoverage } from "./scoped.js";
+import {
+  caughtUpAnnounced,
+  heldParked,
+  ownCursorsFrame,
+  positionFrame,
+} from "./session-position.js";
 
 /**
  * A grant this device registered goes to the room; when it is our own and changes what we may
@@ -101,6 +107,8 @@ export interface SessionHooks {
    * (D23). The pages coming back are a repair, not a tail.
    */
   readonly repaging?: () => boolean;
+  /** This device's engine keeps the room's log; see `RelayTransportOptions.holds`. */
+  readonly holds?: { readonly cursors: () => Cursors } | undefined;
 }
 
 /** The four frames that answer a blob fetch or put (D18). */
@@ -144,30 +152,6 @@ const adoptOwnRun = async (
   if (warning !== undefined) dropped(warning);
 };
 
-/**
- * Our contiguous position, for every other peer's `delivered`, with the schema this build
- * declares (D31) for their fleet reading. Index 5 needs index 3 written, so a versioned frame
- * says what is held above the cursors too, truthfully; an undeclared one is the frame it was.
- * The floor this device's log was compacted below rides at index 4 (D46), as on a peer link, so
- * a device below it that reaches this one only through the room is told (gaps U52).
- *
- * Sent after every fold of a remote batch, and once each join has caught up: the room's join
- * frame for us carries no version, and a device that only writes folds nothing remote.
- */
-const ownCursorsFrame = (engine: Engine, self: PeerId): Uint8Array => {
-  const { schemaVersion } = engine;
-  const floor = engine.floor();
-  return floor.size === 0 && schemaVersion === undefined
-    ? cursorsFrame(self, engine.coverage().synced)
-    : cursorsFrame(self, engine.coverage().synced, engine.ahead(), floor, schemaVersion);
-};
-
-/** A join that has caught up: our position and build go out, then the hook fires. */
-const caughtUpAnnounced = (engine: Engine, self: PeerId, hooks: SessionHooks): void => {
-  hooks.sendSafe(ownCursorsFrame(engine, self));
-  hooks.onCaughtUp();
-};
-
 /** Everything the holdback can let go of for these authors, in run order. */
 const releaseHeld = async (
   holdback: ReturnType<typeof createHoldback>,
@@ -189,7 +173,8 @@ export function wireSession(
   const { engine, identity, grants } = context;
   const now = context.now ?? (() => Temporal.Now.instant());
   const holdback = createHoldback(engine, 512);
-  const custody = createRoomCustody(context, hooks, now);
+  const holds = hooks.holds !== undefined;
+  const custody = createRoomCustody(context, hooks, now, holds);
   let chain: Promise<unknown> = Promise.resolve();
   let caughtUp = false;
   /** Set once this session has been found to hold cursors from another entitlement; nothing after it is acted on. */
@@ -273,7 +258,8 @@ export function wireSession(
    */
   const pushOutstanding = (then?: Uint8Array): void => {
     chain = chain.then(async () => {
-      relayCursors = await sendOutstanding(context, relayCursors, hooks.sendSafe);
+      // the room's log is this device's own: there is nothing the room lacks
+      if (!holds) relayCursors = await sendOutstanding(context, relayCursors, hooks.sendSafe);
       if (then !== undefined) hooks.sendSafe(then);
     });
   };
@@ -362,8 +348,9 @@ export function wireSession(
   });
 
   const offOutbound = engine.onOutbound((event) => {
-    // pre-catch-up writes are already in the store; the push after the last page covers them
-    if (!caughtUp) return;
+    // pre-catch-up writes are already in the store; the push after the last page covers them.
+    // A held log's room hears of a write from the log itself
+    if (!caughtUp || holds) return;
     const wire = outgoingEvent(event, identity, context.crypto);
     if (wire) hooks.sendSafe(eventFrame(wire));
   });
@@ -385,7 +372,7 @@ export function wireSession(
     custody.moved();
     pushOutstanding();
     // our contiguous position, for every other peer's `delivered`; the relay passes it on
-    hooks.sendSafe(ownCursorsFrame(engine, identity.peerId));
+    hooks.sendSafe(positionFrame(engine, identity.peerId, hooks));
   });
-  return [offFrame, offOutbound, offRegistered, offFolds];
+  return [offFrame, offOutbound, offRegistered, offFolds, heldParked(engine, custody, holds)];
 }

@@ -45,6 +45,11 @@ export interface RoomCustody {
    * is about this device's writes. Whether the frame was one of the two.
    */
   readonly take: (frame: RelayFrame) => boolean;
+  /**
+   * An event of `author` was parked here by a path other than this room's frames: what of theirs
+   * is parked and not yet said to their seating is said, when they are seated in this room.
+   */
+  readonly parked: (author: PeerId) => void;
 }
 
 /** The hooks a room's custody needs from the session around it. */
@@ -57,6 +62,11 @@ export function createRoomCustody(
   context: TransportContext,
   hooks: RoomCustodyHooks,
   now: () => Temporal.Instant,
+  /**
+   * Sign only for authors seated in this room: what a device that holds a room's whole log does,
+   * since it is seated in every room and a receipt for an author who is elsewhere reaches nobody.
+   */
+  seatedOnly = false,
 ): RoomCustody {
   const { engine } = context;
   const send: CustodyDeps["send"] = (_cls, _what, frame) => hooks.sendSafe(frame);
@@ -84,8 +94,18 @@ export function createRoomCustody(
   const sign = (author: PeerId, at: SeqNum): void => {
     if (custody.vouch(author)) signed.set(author, at);
   };
+  /** The peers this room has said are here: seated, or heard through it. */
+  const present = new Set<PeerId>();
   const moved = (): void => {
-    for (const [author, at] of heldRuns(engine.coverage()))
+    const runs = heldRuns(engine.coverage());
+    if (seatedOnly) {
+      for (const author of present) {
+        const at = runs.get(author);
+        if (at !== undefined && author !== self && signed.get(author) !== at) sign(author, at);
+      }
+      return;
+    }
+    for (const [author, at] of runs)
       if (author !== self && signed.get(author) !== at) sign(author, at);
   };
   /** Signs `peer`'s run to its seating, unless this seating was already sent that position. */
@@ -107,7 +127,11 @@ export function createRoomCustody(
       custody.refuse(batch);
     },
     moved,
+    parked: (author) => {
+      if (present.has(author)) custody.repeat(author);
+    },
     heard: (peer) => {
+      present.add(peer);
       // a write folded while its author was away was signed to nobody: signed again now it is
       // here, once per position, because every peer's cursors would otherwise re-sign every run
       signToSeated(peer, false);
@@ -116,6 +140,7 @@ export function createRoomCustody(
       custody.repeat(peer);
     },
     seated: (peer) => {
+      present.add(peer);
       custody.reseat(peer);
       signToSeated(peer, true);
       custody.repeat(peer);

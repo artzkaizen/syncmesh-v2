@@ -13,6 +13,7 @@ import { docCases } from "./docs.js";
 import { eventCases } from "./events.js";
 import { holeCases } from "./holes.js";
 import { journalCases } from "./journal.js";
+import { oneCopyCases } from "./one-copy.js";
 import { readFilterCases } from "./read-filter.js";
 import { stagedCases } from "./staged.js";
 import { strictCases } from "./strict.js";
@@ -59,6 +60,7 @@ export function storeTests(openDriver: OpenDriver): readonly SuiteCase[] {
     ...blobLedgerCases(openDriver),
     ...docCases(openDriver),
     ...custodyCases(openDriver),
+    ...oneCopyCases(openDriver),
   ];
 }
 

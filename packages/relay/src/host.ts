@@ -1,4 +1,4 @@
-import type { EventStore, Log } from "@syncmesh/engine";
+import type { EventStore, Log, RoomEventLog } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 import type { BlobHomes, BlobLedger, BlobStore, Stores } from "@syncmesh/storage";
 import type { Identity } from "@syncmesh/wire";
@@ -45,7 +45,8 @@ export type RoomTuning = Partial<
 
 /** One room's durable log, however the host keeps it: a file, a DO's SQLite, memory. */
 export interface RoomStore {
-  readonly store: EventStore;
+  /** An event store of the room's own, or a slice of a log a server's engine keeps. */
+  readonly store: RoomEventLog;
   readonly epoch: string;
   /**
    * Whether this log outlives the process (D42): a file or a platform's database does, memory does

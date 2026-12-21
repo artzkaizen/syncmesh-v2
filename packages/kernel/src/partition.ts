@@ -30,6 +30,13 @@ export function parsePartitionKey(input: string): Result<PartitionKey, InvalidPa
 export const partitionKind = (partition: PartitionKey): string =>
   partition.slice(0, partition.indexOf(":"));
 
+/**
+ * The partition at the top of the one this is within: the unit a server serves on one
+ * connection and files its log under. Itself today, because a partition's id does not yet carry
+ * what it is within.
+ */
+export const topPartition = (partition: PartitionKey): PartitionKey => partition;
+
 /** The id half of a partition key: `ward-3` out of `clinic:ward-3`. */
 export const partitionId = (partition: PartitionKey): string =>
   partition.slice(partition.indexOf(":") + 1);

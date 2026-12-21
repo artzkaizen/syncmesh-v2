@@ -130,6 +130,10 @@ export { sqlEpochStore } from "./epoch-store.js";
 
 export { sqlNoticeArchive } from "./notice-store.js";
 
+export { OldLogLayout, eventRoom, installServerLog, readLogEpoch } from "./server-log.js";
+export type { OpenedRoomLog, ServerRooms, ServerRoomsOptions } from "./room-store.js";
+export { openServerRooms } from "./room-store.js";
+
 // the log seam is the engine's; a driver package that depends on storage alone reports through it
 export type { Log, LogEntry } from "@syncmesh/engine";
 export { consoleLog, consoleWarning } from "@syncmesh/engine";

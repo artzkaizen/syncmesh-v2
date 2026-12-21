@@ -14,7 +14,6 @@ import type {
   UserFields,
 } from "@syncmesh/schema";
 
-import { createMemoryEventStore } from "@syncmesh/engine";
 import { createServer, sqlite } from "@syncmesh/procedures";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 import { bytesToHex, randomBytes } from "@syncmesh/wire";
@@ -70,16 +69,9 @@ export async function createTestServer<
   const heard = { recheck: (_userId: string): Promise<void> => Promise.resolve() };
   const server = await createServer({
     ...options,
-    storage: sqlite({ driver: memory() }),
+    // as a server an app runs: its database is its only store, here one in memory
+    storage: sqlite({ driver: memory(), oneCopy: true }),
     secret: bytesToHex(randomBytes(32)),
-    custody: {
-      openRoomStore: () =>
-        Promise.resolve({
-          store: createMemoryEventStore(),
-          epoch: crypto.randomUUID(),
-          release: () => undefined,
-        }),
-    },
     auth: {
       user: (request) => members.get(token(request))?.user,
       memberships: (user) =>

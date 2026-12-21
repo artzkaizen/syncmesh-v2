@@ -76,5 +76,6 @@ export {
   partitionId,
   partitionKind,
   parsePartitionKey,
+  topPartition,
 } from "./partition.js";
 export { readRows, readRowsIn } from "./state.js";

@@ -233,6 +233,13 @@ export interface SqliteStorage {
    */
   readonly strict?: StrictCapture;
   /**
+   * This database is a server's only store (plan/api-redesign.md, 15.1): its log is kept by room
+   * and in arrival order with every event signed as it is written, its rows are read when a
+   * batch needs them and never loaded whole, and a database that holds a log in the earlier
+   * layout is refused in a sentence. For a server; a device keeps every row in memory.
+   */
+  readonly oneCopy?: boolean;
+  /**
    * Stores someone else opened — what `scopedStores().open(scope)` hands back (D07).
    *
    * This is how a device runs **one mesh per top-level instance, over one database each**: an
@@ -301,6 +308,13 @@ export interface PostgresStorage {
    * `pg_restore` or a `COPY` into a synced table needs `--disable-triggers`.
    */
   readonly strict?: StrictCapture;
+  /**
+   * This database is a server's only store (plan/api-redesign.md, 15.1): its log is kept by room
+   * and in arrival order with every event signed as it is written, its rows are read when a
+   * batch needs them and never loaded whole, and a database that holds a log in the earlier
+   * layout is refused in a sentence. For a server; a device keeps every row in memory.
+   */
+  readonly oneCopy?: boolean;
   /** Protect draft values using a host-provisioned local key. */
   readonly draftProtection?: LocalProtection;
   /** Where fetched bytes are cached (D18); absent, an in-memory cache for the process. */

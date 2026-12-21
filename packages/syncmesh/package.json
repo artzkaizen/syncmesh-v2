@@ -80,6 +80,7 @@
     "@syncmesh/engine": "workspace:*",
     "@syncmesh/loro": "workspace:*",
     "@syncmesh/otel": "workspace:*",
+    "@syncmesh/postgres": "workspace:*",
     "@syncmesh/procedures": "workspace:*",
     "@syncmesh/react": "workspace:*",
     "@syncmesh/relay": "workspace:*",

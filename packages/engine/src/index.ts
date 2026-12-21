@@ -58,6 +58,15 @@ export type {
 } from "./engine.js";
 export { createEngine } from "./engine.js";
 export type { RowReadApi } from "./row-reads.js";
+export type { HoldOptions, OnDemandRows, RowSource } from "./on-demand.js";
+export { RowNotHeld, TableNotHeld, readKeys, rowNotHeld } from "./on-demand.js";
+export { roomRun } from "./author-runs.js";
+export type { Appended, RoomEventLog, SharedLog } from "./room-log.js";
+export { NotTaken } from "./room-log.js";
+export type { TurnOptions, Turns, TurnsOptions } from "./turns.js";
+export { createTurns } from "./turns.js";
+export type { RunMarks } from "./author-runs.js";
+export type { JudgedReport } from "./engine.js";
 export type { CaptureSettings, CapturedWrite } from "./writes.js";
 export type {
   Parked,

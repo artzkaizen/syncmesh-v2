@@ -9,7 +9,9 @@ import type {
   StartRelayOptions,
 } from "@syncmesh/relay";
 
-import { panic } from "@syncmesh/result";
+import { omitUndefined, panic } from "@syncmesh/result";
+
+import type { OneCopy } from "./one-copy.js";
 
 /**
  * The pure-custody configuration: a node that keeps a copy and is always on, and decides nothing.
@@ -102,12 +104,20 @@ export const serveCustody = async (
  * transport per room, named `custody:<room>`, so `$status` and `$recovery` say which room a
  * reading is about.
  */
-const createRoomJoiner = (transports: Mesh["transports"], host: RelayHost) => {
+const createRoomJoiner = (
+  transports: Mesh["transports"],
+  host: RelayHost,
+  oneCopy: OneCopy | undefined,
+) => {
   const joining = new Map<string, Promise<void>>();
   const join = async (room: string): Promise<void> => {
     const relay = await import("@syncmesh/relay");
+    // over one copy the room's log is this node's own: no event crosses the link either way
+    const holds = oneCopy === undefined ? undefined : { cursors: () => oneCopy.runs(room) };
     const joined = await transports.add(
-      relay.relayTransport({ dial: relay.hostDial(host, room), name: `custody:${room}` }),
+      relay.relayTransport(
+        omitUndefined({ dial: relay.hostDial(host, room), name: `custody:${room}`, holds }),
+      ),
     );
     if (joined.isErr())
       panic(
@@ -136,11 +146,14 @@ const createHangUp =
 export const inlineCustody = async (
   { port: _port, join: _join, openRoomStore, ...given }: Custody,
   log?: Log,
+  oneCopy?: OneCopy,
 ): Promise<InlineCustody> => {
   const relay = await import("@syncmesh/relay");
   const options = withLog(given, log);
+  // a server that keeps one copy opens no room file: its rooms are slices of its own log
   const open =
     openRoomStore ??
+    oneCopy?.openRoomStore ??
     relay.bunRoomStore(options.dataDir ?? ".syncmesh/relay", options.blobs !== false);
   const host = relay.createRelayHost(relay.hostTuning(options, open));
   return {
@@ -166,6 +179,7 @@ export const openCustody = async (
   custody: Custody | undefined,
   log: Log | undefined,
   transports: Mesh["transports"],
+  oneCopy?: OneCopy,
 ): Promise<{
   readonly serving?: Serving;
   readonly inline?: InlineCustody;
@@ -175,9 +189,9 @@ export const openCustody = async (
   if (custody === undefined) return {};
   // custody on its own port is the relay as it was; custody with none rides the host's server
   if (custody.port !== undefined) return { serving: await serveCustody(custody, log) };
-  const inline = await inlineCustody(custody, log);
+  const inline = await inlineCustody(custody, log, oneCopy);
   // this node holds what its rooms hold, through a link that never leaves the process
-  const hold = createRoomJoiner(transports, inline.host);
+  const hold = createRoomJoiner(transports, inline.host, oneCopy);
   await Promise.all((custody.join ?? []).map(hold));
   return { inline, hold, hangUp: createHangUp(inline.host) };
 };

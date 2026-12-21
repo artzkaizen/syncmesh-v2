@@ -12,3 +12,5 @@
 export { meshApi } from "./api.js";
 export type { ServerStatus, StuckEvent } from "./server-api.js";
 export { serverApi, serverStatus } from "./server-api.js";
+export type { OneCopy, OneCopyDeps } from "./one-copy.js";
+export { openOneCopy } from "./one-copy.js";

@@ -1,11 +1,10 @@
-import { createMemoryEventStore } from "@syncmesh/engine";
-import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/bun-sqlite";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { partition, ranked, syncSchema } from "syncmesh";
-import { sqlite } from "syncmesh/advanced";
 import { createServer } from "syncmesh/server";
 import { z } from "zod";
 
@@ -47,14 +46,6 @@ const procedures = {
 };
 
 const SECRET = "07".repeat(32);
-const rooms = {
-  openRoomStore: () =>
-    Promise.resolve({
-      store: createMemoryEventStore(),
-      epoch: crypto.randomUUID(),
-      release: () => undefined,
-    }),
-};
 const auth = {
   user: () => ({ id: "ada" }),
   memberships: () => [organization.membership("acme", "member")],
@@ -62,8 +53,8 @@ const auth = {
 const built = () => ({
   schema,
   procedures,
-  storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
-  custody: rooms,
+  // the Drizzle database an app already has: here one in memory
+  database: drizzle({ client: new Database(":memory:") }),
   secret: SECRET,
   log: () => undefined,
 });
@@ -148,6 +139,14 @@ describe("what createServer returns (plan/api-redesign.md, 5.4)", () => {
       createServer({ ...built(), auth, now: () => T0 }),
       // @ts-expect-error a clock's drift is a duration, never a bare number
       createServer({ ...built(), auth, clock: { drift: 300 } }),
+      // @ts-expect-error the database is the server's only store: it is told no other
+      createServer({ ...built(), auth, storage: { dialect: "sqlite" } }),
+      // @ts-expect-error a server with a database has no rooms to configure
+      createServer({ ...built(), auth, custody: { dataDir: ".data/rooms" } }),
+      // @ts-expect-error kept answers live in the database, and are not handed in
+      createServer({ ...built(), auth, idempotency: { get: () => undefined } }),
+      // @ts-expect-error `database` is required
+      createServer({ schema, procedures, auth }),
     ];
     expect(typed).toBeFunction();
   });

@@ -1,6 +1,10 @@
 import type { PartitionKey, Row, RowKey, Stamp, State, TableName } from "@syncmesh/kernel";
 
-import { readRow, readRowsIn } from "@syncmesh/kernel";
+import { getRecord, readRow, readRowsIn } from "@syncmesh/kernel";
+
+import type { OnDemandRows } from "./on-demand.js";
+import type { WriteKeys } from "./state-store.js";
+import type { StateLookup } from "./validate.js";
 
 import { deleteStamp } from "./tombstones.js";
 
@@ -34,13 +38,43 @@ export interface RowReadApi {
    * this is that the row was deleted — the rest wants the event log to join against.
    */
   readonly deletedAt: (table: TableName, key: RowKey) => Stamp | undefined;
+  /**
+   * Runs a read of this engine's rows where the engine may not hold them in memory
+   * (`EngineOptions.rows`): each row `fn` reads and the engine does not hold is loaded, and `fn`
+   * is run again. `fn` may run more than once, so it only reads. On an engine that holds every
+   * row it runs `fn` once. `rows` names rows `fn` is known to read, loaded first in one read.
+   */
+  readonly read: <T>(fn: () => T | Promise<T>, rows?: WriteKeys) => Promise<T>;
+  /** The partition the row was first written in; `undefined` when absent or in none. */
+  readonly rowPartition: (table: TableName, key: RowKey) => PartitionKey | undefined;
 }
 
 /** The row reads over one engine's state. */
-export const createRowReads = (getState: () => State) =>
+export const createRowReads = (
+  getState: () => State,
+  onDemand?: Pick<OnDemandRows, "read" | "hold">,
+) =>
   ({
     state: getState,
+    read: async (fn, rows) => {
+      if (onDemand === undefined) return fn();
+      const release = rows === undefined ? undefined : await onDemand.hold(rows);
+      try {
+        return await onDemand.read(fn);
+      } finally {
+        release?.();
+      }
+    },
+    rowPartition: (table, key) => getRecord(getState(), table, key)?.partition,
     row: (table, key) => readRow(getState(), table, key),
     rowsIn: (table, partition) => readRowsIn(getState(), table, partition),
     deletedAt: (table, key) => deleteStamp(getState(), table, key),
   }) satisfies RowReadApi;
+
+/** What validation reads of the rows an event touches, over one engine's state. */
+export const stateLookup = (reads: Pick<RowReadApi, "row">, getState: () => State) =>
+  ({
+    row: reads.row,
+    records: (table) => getState().get(table),
+    partition: (table, key) => getRecord(getState(), table, key)?.partition,
+  }) satisfies StateLookup;

@@ -1,4 +1,4 @@
-import type { Interest, Unsubscribe } from "@syncmesh/engine";
+import type { Cursors, Interest, Unsubscribe } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 import type { Transport } from "@syncmesh/transport";
 
@@ -55,6 +55,14 @@ export interface RelayTransportOptions {
    * and a machine in the middle; `RunningRelay.peerId` is what a host hands out to be pinned.
    */
   readonly relayKey?: PeerId;
+  /**
+   * This device's engine keeps the log the room serves (`RoomEventLog.shared`): the room sends it
+   * no event and it sends the room none, since each is stored once, by that engine. What still
+   * crosses is everything else a seat carries: grants, presence, receipts, refusals, files and
+   * served pages. `cursors` is what this device says it holds to the room's other sockets: the
+   * runs of that room's authors, never every author it has heard of.
+   */
+  readonly holds?: { readonly cursors: () => Cursors };
 }
 
 /**

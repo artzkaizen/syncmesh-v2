@@ -1,4 +1,4 @@
-import type { Cursors, EventStore, StoredEvent } from "@syncmesh/engine";
+import type { Cursors, RoomEventLog, StoredEvent } from "@syncmesh/engine";
 import type { PeerId, SyncEvent } from "@syncmesh/kernel";
 import type { BlobStore } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
@@ -29,6 +29,16 @@ export interface Client {
   readonly granted?: Grant;
   /** Hangs up on this socket with a typed reason — how a revocation reaches it from elsewhere. */
   readonly refuse: (code: string, message: string) => void;
+  /**
+   * An author's run may have moved with no event for this socket, in a room over a shared log:
+   * the socket is told how far it goes now. Absent where the room keeps its own log.
+   */
+  readonly nudge?: (author: PeerId) => void;
+  /**
+   * Charges this socket for the sends one of its events caused, where the room sends an event on
+   * after the socket's own frame has been answered: over a shared log.
+   */
+  readonly charge?: (frames: number) => void;
 }
 
 /** What one live event cost one socket. */
@@ -48,7 +58,18 @@ export interface Fanned {
 
 /** The room as one connection sees it: shared state, and the three ways to reach the others. */
 export interface RoomState {
-  readonly store: EventStore;
+  readonly store: RoomEventLog;
+  /**
+   * The top-level partitions, beside the room's own, that a socket seated here may read: what an
+   * event stored elsewhere in a shared log (`RoomEventLog.shared`) is checked against before it is
+   * offered here.
+   */
+  readonly entitled: Set<string>;
+  /**
+   * Per author, the sequences a shared log has stored that this room has yet to hand its
+   * sockets: no socket is told a run reaches one of these before the event itself has gone out.
+   */
+  readonly unsent: Map<PeerId, Set<number>>;
   readonly epoch: string;
   /** Whether the log outlives this process; every `hello` says so (D42). */
   readonly durable: boolean;

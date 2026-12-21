@@ -40,7 +40,7 @@ const ENTRIES = {
   "syncmesh/testing": ["createTestDevice", "createTestServer"],
   "syncmesh/loro": ["loro"],
   "syncmesh/otel": ["otelLog", "otelMetrics"],
-  "syncmesh/advanced": ["postgres", "sqlIdempotency", "sqlite", "sqliteReplica", "syncedColumns"],
+  "syncmesh/advanced": ["sqlite", "sqliteReplica", "syncedColumns"],
 } as const;
 
 describe("the one package", () => {

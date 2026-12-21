@@ -28,8 +28,8 @@ import { createClient } from "./client.js";
 import { contractJson, openApi } from "./contract.js";
 import { openCustody } from "./custody.js";
 import { createHandler } from "./http.js";
-import { memoryIdempotency } from "./idempotency.js";
 import { mounted } from "./mount.js";
+import { keptAnswers, oneCopyRooms, withRoomOptions } from "./one-copy.js";
 import { openRequestDoor } from "./origin.js";
 import { leaves, resolveRoutes } from "./routes.js";
 import { serveDocuments } from "./served-face.js";
@@ -99,9 +99,20 @@ export interface ServerOptions<
   /**
    * Where answers are kept by request id, so a retried call is answered and not run twice.
    * Memory when absent, which a restart forgets; `sqlIdempotency(driver)` keeps them in this
-   * node's own database.
+   * node's own database. A server whose database is its only store (`storage.oneCopy`) keeps
+   * them there when told nothing.
    */
   readonly idempotency?: IdempotencyStore;
+  /**
+   * What one connection may send and hold, and how many there may be; what
+   * `custody.limits` says where this is absent.
+   */
+  readonly limits?: Custody["limits"];
+  /**
+   * How long the server keeps what it has taken in servable to a device that was away; what
+   * `custody.retention` says where this is absent.
+   */
+  readonly retention?: Custody["retention"];
 }
 
 /**
@@ -243,6 +254,8 @@ export async function createServer<
     auth,
     access: lifetime,
     secret,
+    limits,
+    retention,
     ...given
   } = options;
   // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
@@ -289,11 +302,16 @@ export async function createServer<
     join: (room) => rooms.join(room),
     hangUp: (device, named) => rooms.hangUp(device, named),
   });
-  const custody = signing.custody(given.custody);
+  const custody = signing.custody(
+    withRoomOptions(given.custody, omitUndefined({ limits, retention })),
+  );
 
+  // a server whose database is its only store: its rooms keep no log, and what it remembers of
+  // answered calls is in that database too (plan/api-redesign.md, 15.1)
+  const oneCopy = await oneCopyRooms(clientOptions.storage, client.$mesh.engine, custody, log);
   const call = rememberAnswers(
     createCaller(callerOptions(options, procedures, client.$mesh)),
-    idempotency ?? memoryIdempotency(),
+    idempotency ?? keptAnswers(clientOptions.storage),
   );
   const names = leaves(procedures).flatMap(([name, def]) =>
     def.kind === "authority" && def.legacy !== true ? [name] : [],
@@ -322,7 +340,7 @@ export async function createServer<
     panic(
       "custody.identity is this server's own key and custody.custody signs with it: a room's receipt means a write arrived, the server's means it was accepted, so give the rooms a key of their own",
     );
-  const opened = await openCustody(custody, options.log, client.$transports);
+  const opened = await openCustody(custody, options.log, client.$transports, oneCopy);
   const { serving, inline, hold } = opened;
   Object.assign(rooms, omitUndefined({ join: hold, hangUp: opened.hangUp }));
   await signing.start();
@@ -352,6 +370,7 @@ export async function createServer<
     await serving?.stop();
     await client.$close();
     await inline?.stop();
+    oneCopy?.close();
   };
   // assigned onto the client rather than spread: the client is a walked tree of callables, and
   // spreading one would copy the leaves off their own group objects

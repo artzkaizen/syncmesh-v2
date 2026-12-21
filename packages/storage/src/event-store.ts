@@ -15,6 +15,8 @@ import { evictEvents } from "./evict.js";
 import { createFloorReads } from "./floor-reads.js";
 import { createHolding, parsePlaced } from "./held-events.js";
 import { insertRows } from "./many-rows.js";
+import { placedSince } from "./placed-reads.js";
+import { insertPlaced } from "./server-log.js";
 import { attempt, failure, headerRow, hlcRow, inTransaction } from "./sql.js";
 import { parseCoverage, parseSeqCell } from "./sql.js";
 import { readWhole } from "./whole-read.js";
@@ -117,6 +119,12 @@ export interface SqlEventStoreOptions {
    * one of its own. What `openStores(...).atomic` builds, so the log and the state commit together.
    */
   readonly nested?: boolean;
+  /**
+   * Keeps the log in the one-copy layout (`installServerLog`): each event is written with its
+   * room and arrival number, and a read above cursors walks the authors of the rooms asked for
+   * in place of the whole table. What a server's log is opened with.
+   */
+  readonly placed?: boolean;
 }
 
 const asStoreFailure = (e: StoreFailure | StateCorrupt): StoreFailure =>
@@ -178,7 +186,8 @@ export function sqlEventStore(
     await hold(driver, GAPS.lock, entries);
     const heads = new Map<string, number>();
     for (const entry of entries) await placeInRun(entry, heads);
-    await insertRows(driver, SQL.insert, entries.map(params));
+    if (options.placed === true) await insertPlaced(driver, entries);
+    else await insertRows(driver, SQL.insert, entries.map(params));
   };
 
   const store: EventStore = {
@@ -204,6 +213,8 @@ export function sqlEventStore(
         return decodeRows(rows);
       }),
     allSince: (cursors, scope = "synced", partitions) => {
+      if (options.placed === true)
+        return placedSince(driver, { whole, decode: decodeRows }, cursors, scope, partitions);
       const bind = [scope === "local" ? 1 : 0, JSON.stringify(Object.fromEntries(cursors))];
       const read = () => query("allSince failed", SQL.selectSince, bind);
       const start = (peer: PeerId) => cursors.get(peer) ?? 0;

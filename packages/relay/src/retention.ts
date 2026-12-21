@@ -143,7 +143,7 @@ const MARK_STEPS = 8;
  * next boot advertised as zero while the log below it was already gone.
  */
 export async function trimLog(
-  store: EventStore,
+  store: Pick<EventStore, "compactBelow" | "compactedBelow">,
   ceiling: Cursors,
 ): Promise<Result<Cursors, StoreFailure>> {
   const removed = await store.compactBelow(ceiling, "synced", ANY_STAMP);
@@ -265,7 +265,7 @@ export function handsOver(
 
 /** What a room lends its retention: the log, the bytes, where its ceiling is, and its clock. */
 export interface RoomRetentionOptions {
-  readonly store: EventStore;
+  readonly store: Pick<EventStore, "compactBelow" | "compactedBelow">;
   readonly policy: RelayRetention | undefined;
   /** The room's blob store, returned capped when there is a byte ceiling to apply to it. */
   readonly blobs: BlobStore | undefined;

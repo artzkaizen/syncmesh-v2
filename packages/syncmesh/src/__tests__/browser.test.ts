@@ -1,10 +1,10 @@
 import type { BlobHash } from "@syncmesh/storage";
 import type { Browser, BrowserContext, Page } from "playwright";
 
-import { sqlite } from "@syncmesh/procedures";
-import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { syncmesh as plugin } from "@syncmesh/vite";
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { drizzle } from "drizzle-orm/bun-sqlite";
 import { Elysia } from "elysia";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -71,8 +71,7 @@ beforeAll(async () => {
   const server = await createServer({
     schema,
     procedures,
-    storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
-    custody: { dataDir: join(scratch, "rooms") },
+    database: drizzle({ client: new Database(":memory:") }),
     // everyone on this machine is one member: each browser context is another of their devices
     auth: devAuth(),
     log: (entry) => void logs.push(`[server] ${entry.level} ${entry.event}: ${entry.message}`),

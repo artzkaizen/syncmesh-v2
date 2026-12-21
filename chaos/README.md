@@ -62,6 +62,17 @@ One process per run (`src/soak.ts`), so a hang is one red row (`--timeout` secon
 parallel is replayed alone. Prints a table, writes it to `.chaos/soak.txt`, and exits non-zero if
 any run did. Switch sets: `none`, `grants`, `blobs`, `retention`, `all`.
 
+## Against a server that keeps one copy
+
+`CHAOS_ONE_COPY=sqlite` or `CHAOS_ONE_COPY=postgres` in the environment replaces the relay with a
+server whose engine judges every event and whose database is the only copy
+(plan/api-redesign.md 15.1, trial T1; `src/server.ts`). The room keeps its sockets and its
+fan-out, its six store calls are answered from that database, and nothing is written under
+`relay/`: the run fails if anything is. On SQLite the database is `server.db` in the run's
+directory; on Postgres it is a database made for the run on the server at `SYNCMESH_PG_URL` and
+dropped after it. The schedule, the faults and the oracle are the same, and a soak inherits the
+variable. A run's directory is named for it (`run-13-one-copy-sqlite`).
+
 ## What is real and what is faked
 
 Real: the relay, over a real socket. The relay transport, with its own reconnect. The BLE

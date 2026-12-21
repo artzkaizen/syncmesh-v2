@@ -4,6 +4,7 @@ import type {
   MergeSpec,
   PartitionKey,
   PeerId,
+  TableName,
   SchemaVersion,
   SyncEvent,
 } from "@syncmesh/kernel";
@@ -17,7 +18,7 @@ import type { Log } from "./log.js";
 import type { NoticeArchive } from "./notices.js";
 import type { UnknownHandling } from "./quarantine.js";
 import type { DerivedRow, StateStore } from "./state-store.js";
-import type { EventStore } from "./store.js";
+import type { EventStore, StoredEvent } from "./store.js";
 import type { Validator } from "./validate.js";
 
 /**
@@ -82,6 +83,30 @@ export interface EngineOptions extends DocEngineOptions {
    * every boot (gaps U33).
    */
   readonly stateStore?: StateStore;
+  /**
+   * Where the engine keeps the rows it has folded while it runs. `"memory"`, the default, holds
+   * every row: what a device does. `"on-demand"` holds only the rows of the batch in progress,
+   * read from `stateStore` in one query and written back in the batch's transaction, so what the
+   * engine uses does not grow with the rows it has folded: what a server over a database does.
+   *
+   * On demand needs a `stateStore` that declares `load`, and `atomic`. Every read by key of a row
+   * the engine does not hold throws `RowNotHeld`, which `Engine.read` answers by loading it; a
+   * walk of a whole table throws `TableNotHeld`. Snapshots, digests, repair, purge and the
+   * tombstone sweep read the whole state and are not available.
+   */
+  readonly rows?: "memory" | "on-demand";
+  /**
+   * With rows on demand, the tables kept whole in memory all the same: small ones that are read
+   * by walking them, or by key from code that cannot wait for a read. Loaded when the engine
+   * opens. Absent, the reserved tables the ladder reads: `_policy`, `_revocations` and `_links`.
+   */
+  readonly resident?: readonly TableName[];
+  /**
+   * Signs an event this engine writes, as the write is made: the entry is stored with the core
+   * bytes and the signature beside it, as an event that arrived is. Absent, an own event is
+   * stored unsigned and signed as it leaves. Answering `undefined` leaves one event unsigned.
+   */
+  readonly sign?: (event: SyncEvent) => StoredEvent | undefined;
   /** What to start from; `openEngine` builds it. Absent, the engine starts empty. */
   readonly boot?: Boot;
   /**

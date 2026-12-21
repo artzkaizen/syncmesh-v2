@@ -326,4 +326,27 @@ describe.if(root !== "")("the notes server, end to end", () => {
     await bens.close();
     await carols.close();
   }, 60_000);
+
+  test("the server kept one copy: every event is a row of the app's own Postgres, and it wrote no file", async () => {
+    const { pg } = server;
+    // by room and in arrival order, each with the signature it was written or arrived under
+    const logged = z
+      .array(z.object({ room: z.string(), arrival: z.coerce.number(), signed: z.boolean() }))
+      .parse([
+        ...(await pg`select room, arrival, sig is not null as signed from syncmesh.events where local = 0 order by arrival`),
+      ]);
+    expect(logged.length).toBeGreaterThan(0);
+    expect(logged.every((event) => event.signed)).toBe(true);
+    expect(logged.some((event) => event.room.startsWith("organization:"))).toBe(true);
+    const arrivals = logged.map((event) => event.arrival);
+    expect(arrivals).toEqual(arrivals.toSorted((a, b) => a - b));
+    // the rows it kept say which partition each is in
+    const kept = z
+      .array(z.object({ partition: z.string() }))
+      .parse([...(await pg`select partition from syncmesh.state_rows where tbl = 'notes'`)]);
+    expect(kept.length).toBeGreaterThan(0);
+    expect(kept.every((row) => row.partition.startsWith("organization:"))).toBe(true);
+    // and where it runs, there is nothing: no room file, no data directory
+    expect(server.written()).toEqual([]);
+  });
 });

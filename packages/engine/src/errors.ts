@@ -22,7 +22,7 @@ export class CannotRevert extends TaggedError("CannotRevert")<{
 export class CompactionRefused extends TaggedError("CompactionRefused")<{ message: string }> {}
 
 export class ListenerFailure extends TaggedError("ListenerFailure")<{
-  hook: "onFoldBatch" | "onOutbound" | "onAcknowledge" | "onAdopt";
+  hook: "onFoldBatch" | "onOutbound" | "onAcknowledge" | "onAdopt" | "onStored";
   message: string;
   cause: unknown;
 }> {}

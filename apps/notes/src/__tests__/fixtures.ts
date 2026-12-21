@@ -1,6 +1,6 @@
 import { SQL } from "bun";
 import { expect } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -22,7 +22,8 @@ export const until = async (holds: () => boolean | Promise<boolean>, ms = 15_000
 export async function startServer(port: number) {
   const base = `http://localhost:${String(port)}`;
   const database = `notes_test_${Date.now().toString(36)}_${String(port)}`;
-  const rooms = mkdtempSync(join(tmpdir(), "notes-rooms-"));
+  // where the server runs: an empty directory, so anything it wrote beside itself is seen
+  const workdir = mkdtempSync(join(tmpdir(), "notes-server-"));
   const appDir = join(import.meta.dir, "../..");
   const admin = new SQL(root);
   await admin.unsafe(`CREATE DATABASE "${database}"`);
@@ -35,14 +36,15 @@ export async function startServer(port: number) {
     BETTER_AUTH_URL: base,
     BETTER_AUTH_SECRET: "a".repeat(64),
     // no key for syncmesh: outside production the server makes one and keeps it in this database
-    SYNC_DATA_DIR: rooms,
+    WEB_DIR: join(appDir, "dist"),
     PORT: String(port),
   };
   // the app's own migrations, as a deploy runs them
   const migrated = Bun.spawnSync(["bunx", "--bun", "drizzle-kit", "migrate"], { cwd: appDir, env });
   expect(migrated.exitCode).toBe(0);
-  const child = Bun.spawn(["bun", "--conditions=@syncmesh/source", "src/server/index.ts"], {
-    cwd: appDir,
+  const entry = join(appDir, "src/server/index.ts");
+  const child = Bun.spawn(["bun", "--conditions=@syncmesh/source", entry], {
+    cwd: workdir,
     env,
     stdout: "ignore",
     stderr: "inherit",
@@ -54,6 +56,8 @@ export async function startServer(port: number) {
     port,
     /** The app's own database, read directly: what any other service would see. */
     pg,
+    /** Every file the server has written where it runs: none, since Postgres is its only store. */
+    written: (): readonly string[] => readdirSync(workdir, { recursive: true }).map(String),
     stop: async () => {
       await pg.close();
       child.kill("SIGTERM");
@@ -61,7 +65,7 @@ export async function startServer(port: number) {
       const dropper = new SQL(root);
       await dropper.unsafe(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
       await dropper.close();
-      rmSync(rooms, { recursive: true, force: true });
+      rmSync(workdir, { recursive: true, force: true });
     },
   };
 }

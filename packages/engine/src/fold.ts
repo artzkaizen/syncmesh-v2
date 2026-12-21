@@ -82,6 +82,11 @@ export interface FoldDeps {
    * (RFC-0023 §6.1).
    */
   readonly docs?: DocColumns | undefined;
+  /**
+   * The state holds only the rows of the work in progress (`EngineOptions.rows`): which rows are
+   * tombstones is then not kept, because the rows that would say so are not here.
+   */
+  readonly onDemand?: boolean;
 }
 
 /** Where a fold's persist step writes: the state cache and the doc log, whichever the engine has. */
@@ -179,8 +184,9 @@ export function createFoldPath(deps: FoldDeps): FoldPath {
   let state = packState(initial);
   // the tombstones as the fold leaves them; `undefined` until a walk of a state set whole
   let tombstones = initial.size === 0 ? new Map<TableName, Set<RowKey>>() : undefined;
+  const onDemand = deps.onDemand === true;
   const noteTombstones = (keys: WriteKeys) => {
-    if (tombstones === undefined) return;
+    if (tombstones === undefined || onDemand) return;
     for (const [table, set] of keys)
       for (const key of set) {
         const record = getRecord(state, table, key);
@@ -238,7 +244,7 @@ export function createFoldPath(deps: FoldDeps): FoldPath {
     getState: () => state,
     setState: (next) => {
       state = packState(next);
-      tombstones = undefined;
+      if (!onDemand) tombstones = undefined;
     },
     fold,
     persist: async (batch, into) => {
@@ -283,6 +289,7 @@ export function createFoldPath(deps: FoldDeps): FoldPath {
       if (writes.length > 0 && write !== undefined) report(await write(writes));
     },
     tombstones: () => {
+      if (onDemand) return new Map();
       if (tombstones === undefined) {
         tombstones = new Map();
         for (const [table, rows] of state)

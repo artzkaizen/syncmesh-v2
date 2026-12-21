@@ -8,8 +8,7 @@ import { SEAL_OVERHEAD, cursorsFrame, presenceFrame, presenceSlot } from "@syncm
 import { decodeAndVerifyPresence } from "@syncmesh/wire";
 
 import type { RelayFrame } from "./frames.js";
-import type { TrafficClass } from "./limits.js";
-import type { LinkOffer, LinkSession, SecureLink } from "./secure.js";
+import type { LinkOffer, LinkSession } from "./secure.js";
 import type { RelaySocket } from "./sender.js";
 import type { Client, Conversation, RoomState } from "./state.js";
 
@@ -34,6 +33,8 @@ import { belowFloor, handsOver } from "./retention.js";
 import { createSeat, type Seat } from "./seat.js";
 import { secureLink } from "./secure.js";
 import { createSender } from "./sender.js";
+import { UNOFFERED, greetHolder, sharedSeat } from "./shared-log.js";
+import { sealing, trafficClass } from "./socket-traffic.js";
 import { admitGrant } from "./trust.js";
 
 /** What the host wires each accepted socket to. */
@@ -83,18 +84,6 @@ export interface ConnectionOptions {
   readonly label?: string;
 }
 
-/** A socket that seals what the room sends once the link has a key, and passes the hello before. */
-const sealing = (socket: RelaySocket, link: SecureLink): RelaySocket => ({
-  // before the key exists the only things the room says are its hello and a handshake refusal,
-  // both of which have to be readable by an end that cannot open anything yet
-  send: (frame) => socket.send(link.seal(frame) ?? frame),
-  close: socket.close,
-});
-
-/** Which bucket a frame spends from: bulk is priced apart from everything else. */
-const trafficClass = (kind: RelayFrame["kind"]): TrafficClass =>
-  kind === "blob-put" || kind === "blob-get" ? "blob" : "event";
-
 /**
  * A proven, admitted joiner takes its seat: the old socket for the same key goes, the hello and
  * who is here go out, and the catch-up is queued under the grant it sat down with (D40). One
@@ -116,28 +105,34 @@ function sitDown(
   if (belowFloor(theirs, room.floor())) return handsOver(conversation, join);
   // what this socket is sent, withheld and told it was passed over: its interest, its grant and
   // the authority's gate, one view for the catch-up and the live fan-out alike (D23, D24, D40)
+  const at = sharedSeat(room, peer, grant);
   const view = createViewer(room, sender, {
     peer,
     interest: wanted,
+    cursors: theirs,
     closed,
     refuse: conversation.refuse,
     ...omitUndefined({
       seat: grant === undefined ? undefined : { wants: seat.wants, partitions: grant.partitions },
     }),
   });
-  const client = { peer, sender, socket, offer: view.offer, refuse };
+  // the log's holder has every event before the room does: it is sent none, and paged nothing
+  const seen = at.holds ? UNOFFERED : { offer: view.offer, nudge: view.nudge };
+  const charge = (frames: number): void => conversation.budget.charge("fanout", frames);
+  const client = { peer, sender, socket, refuse, charge, ...seen };
   const [greeted, duration] = timed(() => {
     // one socket per peer, never a silent room switch: the old socket goes first
     room.clients.get(peer)?.socket.close("superseded by a newer join");
     room.clients.delete(peer);
     room.clients.set(peer, grant === undefined ? client : { ...client, granted: grant });
     const { keepaliveMs, epoch, durable } = room;
-    sender.send(helloFrame(selected, keepaliveMs, epoch, room.cursors(), room.floor(), durable));
+    sender.send(helloFrame(selected, keepaliveMs, epoch, at.cursors, room.floor(), durable));
     // who is here now — never how they got here: presence has no history to page through
     const here = room.presence.all();
     for (const entry of here)
       sender.sendLatest(presenceSlot(entry.wire), presenceFrame(entry.wire));
-    sendCatchUp(conversation, theirs, view.catchUp);
+    if (at.holds) greetHolder(room, sender, peer);
+    else sendCatchUp(conversation, theirs, view.catchUp);
     // what the room holds of the joiner's writes, signed to it (U38)
     room.receipts?.seated(peer);
     // a new seating, here and on every other instance: each holder says again, once, what of the

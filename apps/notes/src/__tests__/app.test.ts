@@ -249,4 +249,8 @@ describe.if(root !== "")("the notes app in a browser", () => {
       await until(async () => (await bens.getByRole("button", { name: "Sign in" }).count()) === 1),
     ).toBe(true);
   }, 120_000);
+
+  test("the server wrote no file: the browser's rooms are served from the app's Postgres", () => {
+    expect(server.written()).toEqual([]);
+  });
 });

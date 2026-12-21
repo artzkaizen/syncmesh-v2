@@ -208,26 +208,20 @@ export class RelayLink {
       rearm: this.liveness.rearm,
       rejoin: () => this.join(),
       joined: () => this.joined,
+      holds: this.options.holds,
       refusals: this.refusals.session(),
       regranted: () =>
         this.ctx !== undefined &&
         interestText(entitledScope(this.ctx, this.options.interest)) !==
           interestText(this.joined.entitled),
       onChallenge: (nonce) => {
-        // a challenge is a v2 room; a build offering only the sealed link has nothing to sign it with
-        if (!this.versions.includes(2)) {
-          this.refused();
-          return;
-        }
+        if (!this.versions.includes(2)) return this.refused();
         this.sealing.challenged(nonce);
         this.join();
       },
       onHello: ({ keepaliveMs: announcedMs, epoch, durable, cursors }) => {
         this.visibility.lineage(epoch);
         this.durability.hello(epoch, durable, cursors);
-        // the room's key, the lineage of its log and what that log holds, all proven: what it
-        // signed out of any other lineage, or above what it holds now, stops counting ahead of any
-        // receipt it signs on this link (D28 §2)
         const relay = this.sealing.relay();
         if (relay !== undefined) this.ctx?.onLineage?.(relay, epoch, cursors);
         this.report.proven();

@@ -20,8 +20,9 @@ import { journalPosition, journalingDriver, recoverJournal } from "./journal.js"
 import { tablesProjection } from "./projection.js";
 import { rowSyncTable, type RowSync } from "./row-sync.js";
 import { installSchema } from "./schema-install.js";
+import { installServerLog } from "./server-log.js";
 import { attempt, inTransaction } from "./sql.js";
-import { sqlStateStore } from "./state-store.js";
+import { createWrittenCursors, sqlStateStore } from "./state-store.js";
 
 /** The log, the state and the doc log as one transaction sees them: what `Stores.atomic` hands its callback. */
 export interface ScopedStores {
@@ -90,6 +91,13 @@ export interface OpenStoresOptions extends ProjectionOptions {
    * {@link StrictCapture}. Changing it is installed at the next open.
    */
   readonly strict?: StrictCapture;
+  /**
+   * Keeps the log and the rows in the one-copy layout (plan/api-redesign.md, 15.1): events with
+   * their room and arrival order, rows with their partition, read by key. What a server whose
+   * database is its only store opens with. A database that holds events in the earlier layout is
+   * refused, in a sentence.
+   */
+  readonly oneCopy?: boolean;
 }
 
 /**
@@ -190,6 +198,18 @@ export function openStores(
     // and whose log entry did not is finished here, so no reader sees a cursor past the log
     // (RFC-0022)
     yield* Result.await(sqlEventStore(connection));
+    const placed = options.oneCopy === true;
+    if (placed) {
+      // the state half's base tables first: the layout adds a column to them
+      yield* Result.await(sqlStateStore(connection));
+      const laid = await installServerLog(connection);
+      if (laid.isErr())
+        return Result.err(
+          laid.error._tag === "OldLogLayout"
+            ? new StoreFailure({ message: laid.error.message, cause: laid.error })
+            : laid.error,
+        );
+    }
     const replayed = yield* Result.await(recoverJournal(connection));
     if (replayed > 0)
       log.warn(
@@ -198,11 +218,11 @@ export function openStores(
         { fields: { statements: replayed } },
       );
     const driver = journalingDriver(connection, yield* Result.await(journalPosition(connection)));
-    const events = yield* Result.await(sqlEventStore(driver));
+    const events = yield* Result.await(sqlEventStore(driver, { placed }));
     // once, and only after a session that never reached `close`: a torn page a read cannot see
     // is refused here rather than folded around (D39)
     yield* Result.await(openSession(driver));
-    const stateOptions = {};
+    const stateOptions = placed ? { placed, written: createWrittenCursors() } : {};
     let rowSync: RowSync | undefined;
     if (options.tables !== undefined) {
       yield* Result.await(installSchema(driver, options.tables, events, options.strict));
@@ -221,7 +241,7 @@ export function openStores(
     const state = yield* Result.await(sqlStateStore(driver, stateOptions));
     const docs = yield* Result.await(sqlDocStore(driver));
     const scoped: ScopedStores = {
-      events: yield* Result.await(sqlEventStore(driver, { nested: true })),
+      events: yield* Result.await(sqlEventStore(driver, { nested: true, placed })),
       state: yield* Result.await(sqlStateStore(driver, { ...stateOptions, nested: true })),
       docs: yield* Result.await(sqlDocStore(driver, { nested: true })),
     };
@@ -263,7 +283,13 @@ export function openStores(
       };
     const atomic: Stores["atomic"] = async (fn) => {
       await openBeforeWrite();
-      return inTransaction(driver, () => fn(scoped));
+      try {
+        return await inTransaction(driver, () => fn(scoped));
+      } catch (cause) {
+        // what the transaction wrote is not in the table: the next commit writes every cursor
+        state.forgetWritten?.();
+        throw cause;
+      }
     };
     const writesState = {
       ...state,

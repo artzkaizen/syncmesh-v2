@@ -1,7 +1,7 @@
 import type {
   Cursors,
-  EventStore,
   Log,
+  RoomEventLog,
   StoreFailure,
   TelemetryEvent,
   TelemetryListener,
@@ -9,7 +9,7 @@ import type {
 import type { PeerId, SyncEvent } from "@syncmesh/kernel";
 import type { BlobHomes, BlobLedger, BlobStore } from "@syncmesh/storage";
 
-import { createHub, heldRuns, type Unsubscribe } from "@syncmesh/engine";
+import { createHub, type Unsubscribe } from "@syncmesh/engine";
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 import { createPresenceStore } from "@syncmesh/transport";
@@ -34,16 +34,20 @@ import { createGrantCache } from "./grant-cache.js";
 import { DEFAULT_LIMITS, createBudget } from "./limits.js";
 import { protectedConnection, type RoomAuthorization } from "./protected.js";
 import { roomRetention } from "./retention.js";
-import { roomCoverage, servable } from "./room-coverage.js";
 import { createRoomLog, reportUnbounded, watchedConnection } from "./room-log.js";
+import { readRoomPosition } from "./room-position.js";
 import { assertTruthfulCustody, createRoomReceipts } from "./room-receipts.js";
+import { hearSharedLog } from "./shared-log.js";
 
 export type { ConnectionOptions, RelayConnection } from "./connection.js";
 
 export interface RelayRoomOptions {
   readonly name: string;
-  /** The durable room log — the same port the engine persists through (RFC-0004). */
-  readonly store: EventStore;
+  /**
+   * The room's log: an event store the room keeps for itself (RFC-0004), or a slice of a log a
+   * server's engine keeps (`RoomEventLog.shared`), where the room holds no log of its own.
+   */
+  readonly store: RoomEventLog;
   /** The log's lineage id: persisted with it, sent in every `hello`. A new log is a new epoch. */
   readonly epoch: string;
   /**
@@ -217,18 +221,10 @@ export async function openRelayRoom(
     throw new RangeError("Protected rooms require the signed handshake");
   const identity = roomIdentity(options.identity);
   assertTruthfulCustody(options.custody, options, `relay room ${name}`);
-  const boot = await store.all();
-  if (boot.isErr()) return boot;
-  // read before the log is walked, because it is what the walk starts from: a log already trimmed
-  // holds no entry below the floor, and a coverage seeded at zero would find every author's run
-  // beginning past a gap and advertise nothing at all
-  const trimmed = await store.compactedBelow();
-  if (trimmed.isErr()) return Result.err(trimmed.error);
-
-  const coverage = roomCoverage(trimmed.value, boot.value);
-  const cursors = () => coverage.current().synced;
-  const held = () => heldRuns(coverage.current());
-  let offset = boot.value.length;
+  const read = await readRoomPosition(store, options.blobs !== undefined);
+  if (read.isErr()) return Result.err(read.error);
+  const position = read.value;
+  const { trimmed, cursors, offset } = position;
 
   /** One grant per device, newest mint wins, so a revocation retires what it replaces. */
   const grants = options.grants ?? createGrantCache();
@@ -249,9 +245,9 @@ export async function openRelayRoom(
     homes: options.blobHomes,
     ledger: options.blobLedger,
     report: said.report,
-    ceiling: () => coverage.current().synced,
-    booted: trimmed.value.synced,
-    held: boot.value,
+    ceiling: cursors,
+    booted: trimmed.synced,
+    held: position.log,
     now,
     // caught rather than left on the queue: a rejected `queue` is a room that silently stops
     // appending, and a retention pass must never be able to do that to the traffic beside it
@@ -299,12 +295,14 @@ export async function openRelayRoom(
       : createRoomReceipts(
           // compaction removed the start of these authors' runs before this open: their cursors
           // are advertised, so nobody is sent the trimmed events again, but never signed (U38)
-          { clients, held, trimmed: trimmed.value.synced, identity, epoch, now },
+          { clients, held: position.held, trimmed: trimmed.synced, identity, epoch, now },
           options.custody,
         );
 
   const state: RoomState = {
     store,
+    entitled: new Set(),
+    unsent: new Map(),
     epoch,
     durable: options.durable === true,
     keepaliveMs,
@@ -328,13 +326,10 @@ export async function openRelayRoom(
     toClientsLatest,
     toInterested,
     publish: (frame) => fan?.publish(frame),
-    offset: () => offset,
+    offset,
     appended: (entry) => {
-      offset += 1;
       retention.keeper?.note(entry.event);
-      if (!servable(entry)) return;
-      coverage.note(entry.event);
-      receipts?.appended(entry.event.peerId);
+      if (position.note(entry)) receipts?.appended(entry.event.peerId);
     },
     // a task that throws must not leave the queue rejected: every later frame would be skipped
     // and the room would stop taking events until a restart, with nothing said
@@ -346,6 +341,7 @@ export async function openRelayRoom(
   };
   // subscribed after the state exists, because a fanned-in frame is ingested through it
   const offFan = await hearFleet(fan, state);
+  const offLog = hearSharedLog(state);
 
   // said once, at open, and never again: which rooms grow forever is a thing an operator should
   // learn from a dashboard rather than from a disk alert (gap audit №8)
@@ -360,7 +356,7 @@ export async function openRelayRoom(
           ? protectedConnection(raw, state, given, authorize, name)
           : createConnection(raw, state, given),
       ),
-    offset: () => offset,
+    offset,
     clients: () => clients.size,
     floor: retention.floor,
     sweep: retention.sweep,
@@ -373,6 +369,7 @@ export async function openRelayRoom(
       receipts?.close();
       retention.stop();
       offFan?.();
+      offLog();
       fan?.close();
       for (const client of clients.values()) client.socket.close("room closed");
       clients.clear();

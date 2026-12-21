@@ -152,6 +152,41 @@ What the numbers say, besides the fold:
 - **About 1.6 KB per row on SQLite.** The log keeps each event's core, the sidecar keeps every
   record and stamp, and the app's table keeps the row, so a row is stored about three times.
 
+## one-copy (`src/one-copy/`): a server whose database is its only store
+
+`SYNCMESH_PG_URL=postgres://… bun run --cwd bench one-copy` runs the two trials of
+plan/api-redesign.md 15.1 that are measurements, on that Postgres server, each phase in its own
+process and each database made for the run and dropped after it. It writes `.bench/one-copy.json`.
+`-- --rows 10000,100000,1000000 --events 20000` are the defaults.
+
+- **T4, memory after start.** `seed.ts` fills a database through the path a server takes rows by
+  (signed events of ten rows, judged, stored and folded in batches, 100 organizations). `start.ts`
+  then opens a server on it in a fresh process and reads resident memory before, after the start
+  and after one more batch.
+- **T5, throughput.** `throughput.ts` times what a room does with an arriving event, from the
+  signed bytes to the commit its acknowledgement follows: the signature is checked, the event is
+  handed to the room's log, and the server's engine judges it against the rows it reads for it,
+  stores it and folds it in one transaction. No socket, and no reader to send it on to. Four
+  devices an organization, each with 64 events in flight; inserts first, then an update of each
+  row, whose rule reads the row.
+
+### First run: Apple M4 Pro (14 cores, 24 GB), bun 1.5.0, PostgreSQL 17.11 on the same machine, `fsync` and `synchronous_commit` on, 2026-12-20
+
+| rows      | events  | start  | resident before | after start | after one more batch | rows in memory |
+| --------- | ------- | ------ | --------------- | ----------- | -------------------- | -------------- |
+| 10,000    | 1,000   | 113 ms | 45.6 MB         | 50.5 MB     | 51.3 MB              | 0              |
+| 100,000   | 10,000  | 140 ms | 45.5 MB         | 50.6 MB     | 51.0 MB              | 0              |
+| 1,000,000 | 100,000 | 247 ms | 45.8 MB         | 50.9 MB     | 51.3 MB              | 0              |
+
+| organizations | devices | inserts, events a second | updates, events a second |
+| ------------- | ------- | ------------------------ | ------------------------ |
+| 1             | 4       | 1,757                    | 1,616                    |
+| 100           | 400     | 1,569                    | 1,498                    |
+
+20,000 events a phase, none refused. One run on one machine with the database beside the
+process: read it as that, and not as what a server on another machine does. Where the time goes
+inside a transaction has not been profiled.
+
 ## storage (`src/storage.ts`)
 
 Apple M4 Pro, bun 1.4.0, `bun:sqlite` on disk with WAL and `synchronous = NORMAL` — 2026-08-25.

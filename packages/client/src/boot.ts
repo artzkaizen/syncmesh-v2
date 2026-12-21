@@ -39,6 +39,7 @@ import { sqlNoticeArchive, installRls, openStores, operationStore } from "@syncm
 
 import { NoDefaultStore } from "./errors.js";
 import { deviceIncarnation } from "./identity.js";
+import { oneCopyEngine, storeSettings } from "./one-copy.js";
 import { createRefusalCorrections } from "./refusal-corrections.js";
 
 export type MeshOpenError = StoreFailure | StateCorrupt | NoDefaultStore | StoreLocked;
@@ -79,6 +80,10 @@ export interface BootOptions {
   readonly dataDir: string;
   /** Refuse a write to a synced table outside a captured transaction (gaps U5); default `true`. */
   readonly strict?: StrictCapture;
+  /** The database is a server's only store; see `Storage.oneCopy`. */
+  readonly oneCopy?: boolean;
+  /** The partition kinds whose events are sealed: one of these is signed as it leaves, never as it is written. */
+  readonly sealedKinds?: ReadonlySet<string>;
   /** Install RLS from the read rules on boot; postgres drivers only. */
   readonly rls?: boolean;
   readonly now: () => Temporal.Instant;
@@ -225,7 +230,7 @@ function resolveStores(
 ): Promise<Result<Stores | undefined, MeshOpenError>> {
   if (options.store !== undefined) return Promise.resolve(Result.ok(undefined));
   if (options.stores !== undefined) return Promise.resolve(Result.ok(options.stores));
-  const opened = omitUndefined({ tables, strict: options.strict, log: options.log });
+  const opened = storeSettings(options, tables);
   if (options.driver !== undefined) return openStores(options.driver, opened);
   return defaultStores(options.dataDir, String(options.identity.peerId), opened);
 }
@@ -276,7 +281,7 @@ function engineSettings(
   if (options.log !== undefined) Object.assign(engineOptions, { log: options.log });
   if (options.traceparent !== undefined)
     Object.assign(engineOptions, { traceparent: options.traceparent });
-  return engineOptions;
+  return Object.assign(engineOptions, oneCopyEngine(options));
 }
 
 /** Opens the stores the options name (or the platform default) and boots the engine over them (D05). */

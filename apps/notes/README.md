@@ -56,9 +56,13 @@ starts the server as its own process and drives it twice: with scripted members 
 
 ## Known edges
 
-- The sync rooms still keep their own event log on disk: one SQLite file per organization under
-  `SYNC_DATA_DIR`, beside the same events in Postgres. The server should need only Postgres; see
-  section 8 of `plan/api-gaps.md`.
+- The server keeps one copy, in Postgres, and writes no file. syncmesh's own tables (the
+  `syncmesh` schema) are created when the server starts; `bunx syncmesh generate`, which would
+  hand them to drizzle-kit, is not built yet.
+- A write the server refuses is not stored and not sent on to other devices. On the device that
+  made it, it reads `refused` or `waiting` from the server's signed refusal, then `corrected` once
+  the server's correction of it arrives. Until the server can hand out a blank for such a write,
+  that device's later writes do not read `accepted`, and other devices hold them back.
 - Bun 1.4.5 or newer: Elysia 2's socket route does not open on Bun 1.4.0.
 
 - `notes.organizationId` is a foreign key to better-auth's `organization`, with no cascade: an

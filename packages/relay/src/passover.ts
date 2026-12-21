@@ -1,4 +1,5 @@
 import type { Interest } from "@syncmesh/engine";
+import type { Cursors } from "@syncmesh/engine";
 import type { PartitionKey, PeerId, SeqNum, SyncEvent } from "@syncmesh/kernel";
 
 import { entitledInterest, matchesInterest, scopeText } from "@syncmesh/engine";
@@ -10,11 +11,14 @@ import type { Offered, RoomState } from "./state.js";
 
 import { admitted } from "./admission.js";
 import { pageFrame } from "./frames.js";
+import { createRunClaims } from "./shared-log.js";
 
 /** What one join asked for, and how the socket says no when the authority cannot answer. */
 export interface Viewing {
   readonly peer: PeerId;
   readonly interest: Interest | undefined;
+  /** What the socket said it holds at its join; read by a room over a shared log. */
+  readonly cursors?: Cursors;
   /** Whether the socket has already hung up, so an answer arriving after it is dropped. */
   readonly closed: () => boolean;
   readonly refuse: (code: string, message: string, fatal?: boolean) => void;
@@ -123,6 +127,34 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
       ? undefined
       : scopeText(served, entitlement?.scope);
 
+  const { shared } = room.store;
+  /** Over a shared log: how far each author's run goes, said to this socket as it moves. */
+  const claims =
+    shared === undefined
+      ? undefined
+      : createRunClaims({
+          shared,
+          partitions: seat?.partitions,
+          scope,
+          send: (frame) => sender.send(frame),
+          offset: room.offset,
+          unsent: (author) => room.unsent.get(author),
+        });
+  /** The authors whose run is to be said on the room's queue, over a shared log. */
+  const moved = new Set<PeerId>();
+  const nudge = (author: PeerId): void => {
+    if (claims === undefined || !paged || viewing.closed()) return;
+    moved.add(author);
+    if (queued) return;
+    queued = true;
+    room.enqueue(async () => {
+      queued = false;
+      const authors = [...moved];
+      moved.clear();
+      if (!viewing.closed()) for (const each of authors) claims.claim(each);
+    });
+  };
+
   const catchUp: CatchUpViewer = {
     entitle: () => {
       const gate = room.gate;
@@ -141,8 +173,13 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
     // only a filtered run needs the coverage: an unfiltered one leaves the joiner's own fold able
     // to compute the same number
     scope,
-    paged: () => void (paged = true),
+    paged: (claimed) => {
+      paged = true;
+      claims?.seed(viewing.cursors ?? new Map());
+      claims?.seed(claimed?.synced ?? new Map());
+    },
     closed: viewing.closed,
+    ...(seat !== undefined && { partitions: seat.partitions }),
   };
 
   return {
@@ -156,7 +193,18 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
      * event of an owed author sends it straight away, behind itself, so that event never waits in
      * the device's holdback for the queue to drain.
      */
+    nudge,
     offer: (frame: Uint8Array, event: SyncEvent): Offered => {
+      if (claims !== undefined) {
+        // over a shared log nothing is withheld to be passed over: the socket is sent its own
+        // slice, and told how far a run goes when an event does not follow what it holds
+        if (!wants(event)) {
+          nudge(event.peerId);
+          return { sent: false, frames: 0 };
+        }
+        sender.send(frame);
+        return { sent: true, frames: 1 + (paged ? claims.sent(event) : 0) };
+      }
       if (wants(event)) {
         sender.send(frame);
         if (paged) fills(event);

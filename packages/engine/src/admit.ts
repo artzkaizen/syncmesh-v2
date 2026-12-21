@@ -153,7 +153,7 @@ export const admit = (entries: readonly StoredEvent[], deps: AdmitDeps) =>
     const floors =
       entries.length === 0 ? EMPTY_COVERAGE : yield* Result.await(deps.store.compactedBelow());
     const held = yield* Result.await(holding(deps.store, entries));
-    let quarantined = 0;
+    const refused: Quarantined[] = [];
     for (const entry of entries) {
       const { event } = entry;
       const own = event.peerId === deps.peerId;
@@ -167,14 +167,14 @@ export const admit = (entries: readonly StoredEvent[], deps: AdmitDeps) =>
       if (event.seqNum <= floor && (yield* Result.await(deps.store.compacted(event)))) continue;
       const verdict = unfoldable(event) ?? refusal(deps, event, overlay);
       if (verdict !== undefined) {
-        quarantined++;
+        refused.push({ event, reason: verdict });
         park(deps, entry, verdict);
         continue;
       }
       overlay.took(event);
       fresh.push(entry);
     }
-    return Result.ok({ fresh, quarantined });
+    return Result.ok({ fresh, quarantined: refused.length, refused });
   });
 
 /**

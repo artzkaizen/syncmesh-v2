@@ -1,6 +1,6 @@
 import type { PeerId } from "@syncmesh/kernel";
 
-import { emptyState, getRecord, mergeRecord } from "@syncmesh/kernel";
+import { emptyState, mergeRecord } from "@syncmesh/kernel";
 import { type EventId, type Procedure, type SyncEvent } from "@syncmesh/kernel";
 import { Result, omitUndefined } from "@syncmesh/result";
 
@@ -13,12 +13,12 @@ import type { NoticeArchive } from "./notices.js";
 import type { EngineOptions, MutateOptions } from "./options.js";
 import type { Parked } from "./quarantine.js";
 import type { EventHeader, RecentEvents } from "./recent.js";
+import type { JudgedApi, Quarantined, ReceiveReport } from "./reports.js";
 import type { SnapshotApi } from "./snapshot.js";
 import type { StoreFailure, StoredEvent } from "./store.js";
 import type { Ahead, Coverage, Cursors } from "./sync.js";
 import type { Tx } from "./tx.js";
 import type { Reverted, Undo } from "./undo.js";
-import type { StateLookup } from "./validate.js";
 
 import { admit } from "./admit.js";
 import { createCompaction } from "./compaction.js";
@@ -27,13 +27,7 @@ import { trackCoverage } from "./coverage.js";
 import { createRepairPath } from "./digest.js";
 import { createDocEditor } from "./doc-editor.js";
 import { createDocPath, settleWindow } from "./doc-path.js";
-import {
-  ListenerFailure,
-  type ValidationError,
-  type EngineError,
-  type MutateError,
-  type RevertError,
-} from "./errors.js";
+import { ListenerFailure, type EngineError, type MutateError, type RevertError } from "./errors.js";
 import { createFeedPath, trackFeeds } from "./feed.js";
 import { createFleet } from "./fleet.js";
 import { createFoldPath, type FoldBatch } from "./fold.js";
@@ -44,8 +38,10 @@ import { saidResumed } from "./own-position.js";
 import { type PurgeApi, createPurge } from "./purge.js";
 import { createQuarantine, createRetries, withRetry } from "./quarantine.js";
 import { recentHeaders } from "./recent.js";
+import { counted } from "./reports.js";
+import { residency, unfold } from "./residency.js";
 import { createRevert, type DocCompensator } from "./revert.js";
-import { createRowReads, type RowReadApi } from "./row-reads.js";
+import { createRowReads, stateLookup, type RowReadApi } from "./row-reads.js";
 import { createSnapshotPath } from "./snapshot.js";
 import { strandedWrites, type StrandedWrites } from "./stranded.js";
 import { mergeAhead } from "./sync.js";
@@ -57,18 +53,7 @@ export type { AtomicStores, EngineOptions, MutateOptions } from "./options.js";
 
 export type { FoldBatch, FoldSource } from "./fold.js";
 
-export interface ReceiveReport {
-  readonly folded: number;
-  /** Unsigned own events, duplicates within the batch, and events already stored. */
-  readonly skipped: number;
-  /** Refused by validation; parked in the quarantine with the verdict, and never folded. */
-  readonly quarantined: number;
-}
-
-export interface Quarantined {
-  readonly event: SyncEvent;
-  readonly reason: ValidationError;
-}
+export type { JudgedApi, JudgedReport, Quarantined, ReceiveReport } from "./reports.js";
 
 export interface Engine
   extends
@@ -80,6 +65,7 @@ export interface Engine
     WritePathApi,
     PurgeApi,
     FleetApi,
+    JudgedApi,
     RowReadApi {
   readonly getGrant?: EngineOptions["getGrant"];
   readonly notices?: NoticeArchive;
@@ -233,8 +219,10 @@ export function createEngine(options: EngineOptions): Engine {
     initial: boot?.state ?? emptyState(),
     hasAdapter,
     docs: options.docs,
+    onDemand: options.rows === "on-demand",
   });
-  const { getState, setState, persist, persistCoverage, notify } = foldPath;
+  const { setState, persist, persistCoverage, notify } = foldPath;
+  const { onDemand, getState, surface, writing } = residency(options, foldPath);
   const fold: typeof foldPath.fold = (entries, source) => {
     for (const { event } of entries) fleet.note(event);
     return foldPath.fold(entries, source);
@@ -243,22 +231,19 @@ export function createEngine(options: EngineOptions): Engine {
     { coverage, store, turn, errors, installed: boot?.installed },
     () => persistCoverage(plain),
   );
-  docPath.bind({ ...foldPath, coverage: coverage.current, atomically });
+  docPath.bind({ ...foldPath, getState, coverage: coverage.current, atomically });
   fold(boot?.replay ?? [], "boot");
 
-  const reads = createRowReads(getState);
-  const before = {
-    row: reads.row,
-    records: (table) => getState().get(table),
-    partition: (table, key) => getRecord(getState(), table, key)?.partition,
-  } satisfies StateLookup;
+  const reads = createRowReads(getState, onDemand);
+  const stored = createHub<readonly StoredEvent[]>(report("onStored"));
+  const before = stateLookup(reads, getState);
 
   // what the snapshot install and the purge both read and replace, and revert reads; the clock
   // a snapshot install tells of every stamp it brings
   const held = { getState, setState, coverageNow: coverage.current, merge, receive: clock.receive };
   const purging = { ...held, unhold: coverage.evict, peerId, parked, folds, hasAdapter };
   const authors = () => coverage.current().synced;
-  const collected = { ...foldPath, store, exclusive, docs: options.docs, authors };
+  const collected = { ...foldPath, getState, store, exclusive, docs: options.docs, authors };
   const collect = () => collectTombstones(collected);
   const compactDeps = { store, stateStore, acks: fleet.acks, ...docPath.compaction, collect };
   const compaction = createCompaction(compactDeps, coverage, boot?.compacted);
@@ -283,11 +268,14 @@ export function createEngine(options: EngineOptions): Engine {
     receive: clock.receive,
   });
 
-  const { receiveBatch, ...writes } = createWritePath({
+  const { receiveBatch, replay, ...writes } = createWritePath({
     // `getState`, `persist`, `notify` and `derive`, as `docPath.bind` takes them; `fold` notes
     // each event's schema stamp first (D31)
     ...foldPath,
+    ...writing,
     fold,
+    stored,
+    unfold: (entries) => unfold(coverage, entries),
     peerId,
     schemaVersion: options.schemaVersion,
     clock,
@@ -317,8 +305,8 @@ export function createEngine(options: EngineOptions): Engine {
 
   const revert = createRevert({ ...held, undo, undoDepth, validate, mutate: writes.mutate });
 
-  const receiveAndRetry = withRetry(receiveBatch, parked);
-
+  const receiveJudged = withRetry(receiveBatch, parked);
+  const receiveAndRetry: Engine["receiveBatch"] = (e) => receiveJudged(e).then(counted);
   return {
     peerId,
     ...(options.getGrant && { getGrant: options.getGrant }),
@@ -327,8 +315,9 @@ export function createEngine(options: EngineOptions): Engine {
     ...writes,
     adoptOwnPosition: saidResumed(log, writes.adoptOwnPosition),
     receiveBatch: receiveAndRetry,
+    receiveJudged,
     receive: (entry) => receiveAndRetry([entry]),
-    ...createFeedPath({ store, feeds, receiveBatch }),
+    ...createFeedPath({ store, feeds, receiveBatch: (e) => receiveBatch(e).then(counted) }),
     ...reads,
     revert,
     canRevert: (id) => undo.some((u) => u.event.id === id),
@@ -344,9 +333,11 @@ export function createEngine(options: EngineOptions): Engine {
     ...repair,
     onFoldBatch: folds.subscribe,
     onOutbound: outbound.subscribe,
+    onStored: stored.subscribe,
+    ...surface(replay),
     onError: errors.subscribe,
     quarantine: parked.list,
-    ...createRetries(parked, receiveAndRetry),
+    ...createRetries(parked, receiveJudged),
     onQuarantine: quarantine.subscribe,
     stranded: () => strandedWrites(store, peerId),
     purge: createPurge({ ...purging, exclusive }),

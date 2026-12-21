@@ -50,8 +50,10 @@ async function correctRefused(
     if (RESERVED_TABLE_NAMES.has(String(table))) continue;
     // an event parked once is reported each time it is offered again: one correction answers it
     const filed = correctionKey(event.id, table, key);
-    if (engine.row(RESERVED.corrections, filed) !== undefined) continue;
-    const fix = restoring(engine, change);
+    // read through the engine: an authority that loads rows on demand holds neither row now
+    const fix = await engine.read(() =>
+      engine.row(RESERVED.corrections, filed) === undefined ? restoring(engine, change) : undefined,
+    );
     if (fix === undefined) continue;
     const written = await correct(
       engine,

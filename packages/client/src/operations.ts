@@ -303,8 +303,13 @@ export function openOperations(deps: {
     );
   };
 
-  /** A folded `_corrections` row naming one of this device's writes marks its record superseded. */
+  /**
+   * A folded `_corrections` row naming one of this device's writes marks its record superseded.
+   * An engine that loads rows on demand is the key holder's own: nobody overrules what it wrote,
+   * and it does not hold the table to walk.
+   */
   const overruled = (): void => {
+    if (engine["~rows"] !== undefined) return;
     for (const row of corrections(engine)) {
       if (!row.event.startsWith(`${self}-`)) continue;
       const parsed = parseEventId(row.event);

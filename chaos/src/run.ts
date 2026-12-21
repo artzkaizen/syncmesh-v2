@@ -20,6 +20,7 @@ import { seeded } from "./random.js";
 import { reachOver, stateOnlyOver } from "./reach.js";
 import { SMALL, runPlan, type Plan } from "./schedule.js";
 import { NOTE } from "./schema.js";
+import { oneCopyTopology } from "./server.js";
 import { createWorld } from "./world.js";
 
 /**
@@ -57,6 +58,13 @@ const switchWords = (switches: Switches): readonly string[] => [
   ...(switches.blobs ? ["blobs"] : []),
   ...(switches.retention ? ["retention"] : []),
 ];
+
+/** Where a run's files go; a run against a one-copy server keeps apart from the same seed's against a relay. */
+const runDirectory = (seed: number, words: readonly string[]): string => {
+  const topology = oneCopyTopology();
+  const placed = topology === undefined ? words : [...words, `one-copy-${topology}`];
+  return `.chaos/run-${String(seed)}${placed.map((word) => `-${word}`).join("")}`;
+};
 
 /**
  * Who has which radio, and always a path between them.
@@ -179,7 +187,7 @@ const main = async () => {
   const words = switchWords(switches);
   const random = seeded(seed);
   const plan: Plan = { ...SMALL, ticks: arg("ticks", SMALL.ticks) };
-  const dir = `.chaos/run-${seed}${words.map((word) => `-${word}`).join("")}`;
+  const dir = runDirectory(seed, words);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
 

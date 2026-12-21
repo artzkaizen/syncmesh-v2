@@ -1,4 +1,4 @@
-import type { Cursors, EngineOptions, Interest } from "@syncmesh/engine";
+import type { Cursors, EngineOptions, Interest, RoomEventLog } from "@syncmesh/engine";
 import type { TransportContext } from "@syncmesh/transport";
 
 import {
@@ -6,6 +6,7 @@ import {
   createMemoryEventStore,
   createMemoryStateStore,
   createValidator,
+  openEngine,
 } from "@syncmesh/engine";
 import {
   createHlcClock,
@@ -21,6 +22,8 @@ import {
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { omitUndefined } from "@syncmesh/result";
 import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
+import { openServerRooms, openStores } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
 import {
   createGrantRegistry,
@@ -218,6 +221,32 @@ export const fakeSocket = () => {
 };
 
 /**
+ * The log a fixture room is opened over. A memory log of the room's own, as every relay keeps
+ * one; or, with `SYNCMESH_ROOM_LOG=one-copy` in the environment, the whole log of a server's
+ * engine over one-copy stores in memory (plan/api-redesign.md, 15.1, trial T1): the room's six
+ * store calls are then answered from that server's event table, `append` hands each event to an
+ * engine that judges nothing, and the room keeps no log of its own.
+ */
+export const roomLog = async (): Promise<RoomEventLog> => {
+  if (process.env["SYNCMESH_ROOM_LOG"] !== "one-copy") return createMemoryEventStore();
+  const stores = (await openStores(bunSqliteDriver(":memory:"), { oneCopy: true })).unwrap();
+  const engine = (
+    await openEngine({
+      peerId: createIdentity(seed(250)).unwrap().peerId,
+      clock: createHlcClock({ now: () => T0 }),
+      store: stores.events,
+      stateStore: stores.state,
+      atomic: stores.atomic,
+      rows: "on-demand",
+    })
+  ).unwrap();
+  const rooms = (
+    await openServerRooms({ driver: stores.driver, events: stores.events, engine })
+  ).unwrap();
+  return rooms.open(undefined);
+};
+
+/**
  * A room on a fresh memory log at this build's own protocol — the sealed link (D36) — for every
  * test that drives it through a real `relayTransport`; every option a test cares about is an
  * override.
@@ -226,7 +255,7 @@ export const openRoom = async (overrides: Partial<RelayRoomOptions> = {}) =>
   (
     await openRelayRoom({
       name: "main",
-      store: createMemoryEventStore(),
+      store: await roomLog(),
       epoch: "epoch-1",
       keepaliveMs: 60_000,
       pageSize: 2,
