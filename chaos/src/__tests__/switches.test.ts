@@ -50,16 +50,31 @@ describe("--grants fault", () => {
 
 describe("--blobs", () => {
   test("every referenced blob reads back byte-identical wherever a medium carries bytes", async () => {
-    const { code, out, entries } = await runChaos(small(5, "--blobs"));
-    const puts = entries.filter((entry) => entry.kind === "blob" && entry.op === "put");
-    const reads = entries.flatMap((entry) =>
-      entry.kind === "blob" && entry.op === "read" ? [`${entry.device} ${entry.outcome}`] : [],
+    // With radio loss on its own random stream, the first eight ticks only try
+    // puts on Bluetooth. Continue the same schedule until both relay devices put.
+    const { code, out, entries } = await runChaos([
+      "--seed",
+      "5",
+      "--devices",
+      "4",
+      "--ticks",
+      "16",
+      "--blobs",
+    ]);
+    const puts = entries.flatMap((entry) =>
+      entry.kind === "blob" && entry.op === "put" && entry.outcome === "ok" ? [entry.hash] : [],
     );
     expect(puts.length).toBeGreaterThan(0);
-    // a and b are on the relay and read the bytes; c and d have only Bluetooth, which carries none
-    expect(new Set(reads)).toEqual(
-      new Set(["a ok", "b ok", "c NoSuchCapability", "d NoSuchCapability"]),
-    );
+    for (const hash of puts) {
+      const reads = entries.flatMap((entry) =>
+        entry.kind === "blob" && entry.op === "read" && entry.hash === hash
+          ? [`${entry.device} ${entry.outcome}`]
+          : [],
+      );
+      expect(new Set(reads)).toEqual(
+        new Set(["a ok", "b ok", "c NoSuchCapability", "d NoSuchCapability"]),
+      );
+    }
     expect(out).toContain("0 failed read(s)");
     expect(code).toBe(0);
   }, 60_000);
