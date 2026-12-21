@@ -1,6 +1,7 @@
 import type { PartitionKey, PeerId } from "@syncmesh/kernel";
 
-import { eventFrame, grantFrame } from "@syncmesh/transport";
+import { parseSchemaVersion, parseSeqNum } from "@syncmesh/kernel";
+import { cursorsFrame, eventFrame, grantFrame } from "@syncmesh/transport";
 import { hexToBytes, verifyAnswer } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
@@ -127,6 +128,51 @@ describe("two organizations on one server (15.1 T3)", () => {
     }
     acme.close();
     globex.close();
+  });
+
+  test("a device in both organizations shares only the reader's authors on join and in live cursor reports", async () => {
+    const server = await openServer();
+    const acme = (await server.room(ACME)).room;
+    const anna = member(71, [ACME]);
+    const gus = member(72, [GLOBEX]);
+    const known = member(74, [ACME]);
+    const both = member(73, [ACME, GLOBEX]);
+    const reader = await seated(acme, anna);
+    await seated(acme, known);
+    const writer = await secureProbe(dialTo(acme).dial, both.identity);
+    const one = parseSeqNum(1).unwrap();
+    const three = parseSeqNum(3).unwrap();
+    const version = parseSchemaVersion(12).unwrap();
+    const peers = [anna.identity.peerId, gus.identity.peerId, known.identity.peerId];
+    const held = new Map(peers.map((peer) => [peer, one]));
+    writer.join(held);
+    writer.send(grantFrame(both.grant));
+    const reports = () =>
+      reader
+        .ofKind("session")
+        .flatMap(({ frame }) =>
+          frame.kind === "cursors" && frame.from === both.identity.peerId ? [frame] : [],
+        );
+    expect(await until(() => reports().length === 1)).toBe(true);
+    writer.send(
+      cursorsFrame(
+        both.identity.peerId,
+        held,
+        new Map(peers.map((peer) => [peer, [three]])),
+        held,
+        version,
+      ),
+    );
+    expect(await until(() => reports().length === 2)).toBe(true);
+    const [joined, live] = reports();
+    expect(joined?.cursors.get(anna.identity.peerId)).toBe(one);
+    expect(joined?.cursors.get(known.identity.peerId)).toBe(one);
+    expect(live?.schemaVersion).toBe(version);
+    expect(live?.cursors.get(anna.identity.peerId)).toBe(one);
+    expect(live?.ahead?.get(anna.identity.peerId)).toEqual([three]);
+    expect(live?.floor?.get(anna.identity.peerId)).toBe(one);
+    expect(naming(reader.frames, gus.identity.peerId)).toEqual([]);
+    acme.close();
   });
 
   test("a person in both, with one write waiting in one, does not stall the other", async () => {

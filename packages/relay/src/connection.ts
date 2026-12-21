@@ -3,7 +3,7 @@ import type { Grant } from "@syncmesh/wire";
 
 import { timed } from "@syncmesh/engine";
 import { omitUndefined } from "@syncmesh/result";
-import { SEAL_OVERHEAD, cursorsFrame, presenceFrame, presenceSlot } from "@syncmesh/transport";
+import { SEAL_OVERHEAD, presenceFrame, presenceSlot } from "@syncmesh/transport";
 import { decodeAndVerifyPresence } from "@syncmesh/wire";
 
 import type { RelayFrame } from "./frames.js";
@@ -11,6 +11,7 @@ import type { LinkOffer, LinkSession } from "./secure.js";
 import type { RelaySocket } from "./sender.js";
 import type { Client, Conversation, RoomState } from "./state.js";
 
+import { forwardCursors } from "./access-view.js";
 import { sendCatchUp } from "./catchup.js";
 import { forwardCustody } from "./custody-route.js";
 import { decodeRelayFrame } from "./frame-decode.js";
@@ -141,7 +142,7 @@ function sitDown(
     room.toClientsLatest(seatedSlot(peer), seated, peer);
     room.publish(seated);
     // what the joiner holds, in its own words, for everyone else's `delivered`
-    room.toClients(cursorsFrame(peer, theirs), peer);
+    forwardCursors(room, { kind: "cursors", from: peer, cursors: theirs });
     return here.length;
   });
   room.report(
@@ -290,12 +291,10 @@ export function createConnection(
       room.toClients(bytes, me);
       room.publish(bytes);
     }
-    // peer-to-peer facts pass through byte-identical, cursors only from the key that joined: a
-    // peer's cursors make every holder say again what of theirs it parked (D32), so one naming
-    // somebody else is dropped
-    else if (frame.frame.kind === "cursors") {
-      if (frame.frame.from === me) room.toClients(bytes, me);
-    }
+    // Only the key that joined can announce its progress. A shared room also cuts
+    // the list of authors to the ones each recipient already knows.
+    else if (frame.frame.kind === "cursors" && frame.frame.from === me)
+      forwardCursors(room, frame.frame, bytes);
     // a signed receipt goes to the author it is about, here and across the fleet (D32)
     else if (frame.frame.kind === "receipt") forwardCustody(room, bytes, frame.frame, me);
   };
