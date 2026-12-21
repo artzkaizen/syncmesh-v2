@@ -169,6 +169,9 @@ export function sendCatchUp(
     const from = stood ?? theirs;
     const [sizes, duration] = await timed(async () => {
       // a shared log answers the reader's own slice, and how far each author's run went as of it
+      // Another room can commit while this scan awaits the database. Only advertise a
+      // position the scan and the blank lookup below are both certain to cover.
+      const offset = room.offset();
       const scanned =
         shared === undefined
           ? (await room.store.allSince(theirs)).map((entries) => ({ entries, runs: undefined }))
@@ -195,12 +198,26 @@ export function sendCatchUp(
           : runs === undefined
             ? scannedCoverage(passable(found, admitted), theirs, scope)
             : claimedCoverage(runs, from, admitted, scope);
+      // A reconnect repeats only the blanks above the last offset the reader heard.
+      // Send repairs first, so losing the socket before a repair cannot skip it forever.
+      const { partitions, wants } = viewer;
+      const repaired = await sendBlanks(room, sender, {
+        theirs,
+        heard: seat.heard?.() ?? 0,
+        partitions,
+        wants,
+      });
+      if (repaired.isErr()) {
+        refuse("store", repaired.error.message, true);
+        return undefined;
+      }
+      if (viewer.closed()) return undefined;
       const authors = new Set(admitted.map(({ event }) => event.peerId));
       const { pages, unsendable } = paged(
         admitted,
         seat.access?.paged(authors) ?? room.grants.all(),
         room.pageSize,
-        room.offset(),
+        offset,
         scoped,
       );
       for (const page of pages) sender.send(page);
@@ -209,10 +226,6 @@ export function sendCatchUp(
     });
     if (sizes === undefined) return;
     room.report({ type: "relay.catchup", sizes, duration });
-    // the blanks stored since this reader was last here, at or below its own positions: it may
-    // hold the write one of them rules out, and no page above its positions brings the blank
-    const { partitions, wants } = viewer;
-    await sendBlanks(room, sender, { theirs, heard: seat.heard?.() ?? 0, partitions, wants });
   };
   const entitled = viewer.entitle();
   // an ungated room queues the scan where the join stood, exactly as it did before there was a gate

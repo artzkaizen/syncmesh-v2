@@ -83,29 +83,22 @@ export interface GatheredStanding {
  * Installs rows as they stand and adopts the positions they stand for. With documents the rows
  * go in first under this device's own positions, since a checkpoint is checked against the
  * lineage its row names, then every document, and the positions last and only with all of them
- * held. Answers nothing when it was done, and otherwise why not: `unsound` when a document was
- * refused, so the pages behind it start from positions this device does not hold.
+ * held. Any refusal means the pages behind the set start beyond what the device holds.
  */
 export async function installStanding(
   context: DocsContext,
   holder: PeerId | undefined,
   { rows, documents, adopted }: GatheredStanding,
-): Promise<{ readonly why: string; readonly unsound: boolean } | undefined> {
+): Promise<string | undefined> {
   const { engine } = context;
   const first = documents.length === 0 ? adopted : engine.coverage();
   const installed = await engine.installSnapshot({ rows, coverage: first });
-  if (installed.isErr())
-    return { why: `rows as they stand were refused: ${installed.error.message}`, unsound: false };
+  if (installed.isErr()) return `rows as they stand were refused: ${installed.error.message}`;
   if (documents.length === 0) return undefined;
   const held =
     holder !== undefined && (await installStandingDocs(context, holder, rows, documents));
   if (!held)
-    return {
-      why: "a document that came with rows as they stand was refused: no position is adopted",
-      unsound: true,
-    };
+    return "a document that came with rows as they stand was refused: no position is adopted";
   const claimed = await engine.installSnapshot({ rows: [], coverage: adopted });
-  return claimed.isErr()
-    ? { why: `rows as they stand were refused: ${claimed.error.message}`, unsound: false }
-    : undefined;
+  return claimed.isErr() ? `rows as they stand were refused: ${claimed.error.message}` : undefined;
 }

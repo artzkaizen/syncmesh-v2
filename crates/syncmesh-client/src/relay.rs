@@ -46,7 +46,9 @@ use crate::blobs::{BLOB_ANSWER_WAIT, PutRefusal, put_answer};
 use crate::engine::{Engine, FoldBatch, FoldSource};
 use crate::grants::GrantRegistry;
 use crate::holdback::Holdback;
-use crate::interest::{Interest, interest_text, narrows, same_interest, scope_from};
+use crate::interest::{
+    Interest, interest_text, matches_interest, narrows, same_interest, scope_from,
+};
 use crate::rejoin::below_floor;
 use crate::snapshot::Snapshot;
 use crate::store::{Coverage, Cursors, StoredEvent};
@@ -904,6 +906,9 @@ impl RelayLink {
                 self.backoff_ms = self.options.reconnect_ms;
                 self.online = true;
                 out.push(Action::Online(true));
+                // A missed blank can replace the original write before the last page.
+                // Ask for its signed answer while the device still holds those bytes.
+                self.offer_unanswered(engine, out);
             }
             RelayFrame::Page {
                 grants,
@@ -951,7 +956,6 @@ impl RelayLink {
                     }
                     live.paging = false;
                     live.caught_up = true;
-                    self.offer_unanswered(engine, out);
                     self.push_outstanding(engine, out);
                     // our position and build (D31), once per catch-up: the room's join frame for
                     // us carries no version, and a device that only writes folds nothing remote
@@ -1165,7 +1169,7 @@ impl RelayLink {
         // a set with a page missing is not the rows the statement signed, and is not merged
         if std::mem::take(&mut live.standing_broken) {
             if statement.is_some() {
-                live.sets_unsound = true;
+                self.abandon_rows(out);
             }
             return;
         }
@@ -1179,13 +1183,12 @@ impl RelayLink {
                 "rows as they stand hold {}/{} of a partition this device's access does not name: the set is dropped",
                 stray.table, stray.key
             )));
-            if statement.is_some()
-                && let Some(live) = self.live.as_mut()
-            {
-                live.sets_unsound = true;
+            if statement.is_some() {
+                self.abandon_rows(out);
             }
             return;
         }
+        let signed = statement.is_some();
         let installed = match (statement, role) {
             (None, Some(RowsRole::Gated)) => self.join_gated(engine, rows),
             (None, _) => self.join_blank_rows(engine, rows),
@@ -1200,10 +1203,21 @@ impl RelayLink {
         match installed {
             Ok(batch) if batch.event_count > 0 => out.push(Action::Folded(batch)),
             Ok(_) => {}
-            Err(why) => out.push(Action::Dropped(format!(
-                "rows as they stand were refused: {why}"
-            ))),
+            Err(why) => {
+                out.push(Action::Dropped(format!(
+                    "rows as they stand were refused: {why}"
+                )));
+                if signed {
+                    self.abandon_rows(out);
+                }
+            }
         }
+    }
+
+    /// Later pages start above the missing rows. Ask from the beginning next time.
+    fn abandon_rows(&mut self, out: &mut Vec<Action>) {
+        self.reentitled = true;
+        self.hang_up(UNSOUND_ROWS, out);
     }
 
     /// The partitions this device's own access names; `None` where it holds no access record.
@@ -1385,8 +1399,7 @@ impl RelayLink {
         // claim, and the pages behind them start from positions this device holds no rows for.
         // The session is abandoned, and the next join asks from nothing
         if std::mem::take(&mut live.sets_unsound) {
-            self.reentitled = true;
-            self.hang_up(UNSOUND_ROWS, out);
+            self.abandon_rows(out);
             return Ok(FoldBatch {
                 source: FoldSource::Repair,
                 event_count: 0,
@@ -1419,13 +1432,17 @@ impl RelayLink {
             out.push(Action::Dropped(format!(
                 "rows as they stand came with no set for {what}: no position is adopted"
             )));
-            synced.clear();
+            self.abandon_rows(out);
         }
-        // the positions are true for the slice the room served this device, and adopted as that
-        let coverage = Coverage {
-            synced,
-            scope,
-            ..Coverage::default()
+        // A partial set may contribute its rows, but it earns no new scope or position.
+        let coverage = if missing.is_some() {
+            engine.coverage()
+        } else {
+            Coverage {
+                synced,
+                scope,
+                ..Coverage::default()
+            }
         };
         let mut rows = Vec::new();
         let mut documents = Vec::new();
@@ -1465,8 +1482,7 @@ impl RelayLink {
             out.push(Action::Dropped(format!(
                 "a document that came with rows as they stand was refused ({why}): no position is adopted"
             )));
-            self.reentitled = true;
-            self.hang_up(UNSOUND_ROWS, out);
+            self.abandon_rows(out);
             return Ok(batch);
         }
         engine
@@ -1734,7 +1750,7 @@ impl RelayLink {
             self.reentitle(out);
             return;
         }
-        let coverage = Coverage {
+        let mut coverage = Coverage {
             synced: cursors_to_map(&scoped.synced),
             local: Cursors::new(),
             scope: Some(scoped.scope),
@@ -1748,6 +1764,30 @@ impl RelayLink {
             if !held.is_empty() {
                 Self::receive(engine, held, out);
             }
+        }
+        // A pass-over only accounts for withheld events. A write this device
+        // quarantined needs a fresh signed snapshot or a successful retry.
+        let ours = engine.cursors();
+        let mut blocked = false;
+        for parked in engine.quarantine() {
+            let event = &parked.entry.event;
+            if !parked.entry.local
+                && matches_interest(offered.interest.as_ref(), event)
+                && ours
+                    .get(&event.peer_id)
+                    .is_none_or(|seq| *seq < event.seq_num)
+                && coverage
+                    .synced
+                    .get(&event.peer_id)
+                    .is_some_and(|seq| event.seq_num <= *seq)
+            {
+                coverage.synced.remove(&event.peer_id);
+                blocked = true;
+            }
+        }
+        if blocked && !repaging && self.live.as_ref().is_some_and(|live| live.answering) {
+            self.reentitle(out);
+            return;
         }
         engine.adopt_coverage(&coverage);
         let authors: Vec<PeerId> = coverage.synced.keys().cloned().collect();
@@ -2424,6 +2464,24 @@ mod tests {
             Some(syncmesh_core::CellValue::text("acme's"))
         );
         assert!(engine.coverage().synced.is_empty());
+
+        assert!(
+            out.iter()
+                .any(|action| matches!(action, Action::Close { reason } if reason == UNSOUND_ROWS))
+        );
+
+        // A broken closing frame has no next set to trigger validation.
+        let mut engine = believing(4);
+        let mut link = seated(&mut engine, 4, "e");
+        let out = link.on_bytes(
+            &mut engine,
+            &rows_frame(&[0xff], false, Some(&acme), None, closing),
+            1,
+        );
+        assert!(
+            out.iter()
+                .any(|action| matches!(action, Action::Close { reason } if reason == UNSOUND_ROWS))
+        );
 
         // both sets: per author the lowest either names
         let mut engine = believing(2);

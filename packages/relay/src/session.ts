@@ -16,7 +16,7 @@ import type { RelayDial } from "./transport.js";
 import { uploadRefusal } from "./blob-channel.js";
 import { decodeRelayFrame } from "./frame-decode.js";
 import { heldPosition } from "./held-position.js";
-import { sendOutstanding } from "./outstanding.js";
+import { sendOutstanding, sendUnanswered } from "./outstanding.js";
 import { createRelayedFloors } from "./relayed-floors.js";
 import { createRoomCustody } from "./room-custody.js";
 import { scopedCoverage } from "./scoped.js";
@@ -180,8 +180,7 @@ export function wireSession(
   dialed: RelayDial,
   hooks: SessionHooks,
 ): readonly Unsubscribe[] {
-  const { engine, identity, grants } = context;
-  const now = context.now ?? (() => Temporal.Now.instant());
+  const { engine, identity, grants, now = () => Temporal.Now.instant() } = context;
   const holdback = createHoldback(engine, 512);
   const holds = hooks.holds !== undefined;
   /**
@@ -209,6 +208,7 @@ export function wireSession(
    */
   const fold = (wires: readonly Uint8Array[], direct = false): void => {
     chain = chain.then(async () => {
+      if (fate.abandoned()) return;
       const authors = new Set<PeerId>();
       const straight: StoredEvent[] = [];
       for (const wire of wires) {
@@ -260,6 +260,7 @@ export function wireSession(
     after,
     release,
     reentitled: fate.abandon,
+    answering: () => hooks.answering?.() === true,
     repaged: hooks.refusals.repaged,
   });
 
@@ -268,19 +269,12 @@ export function wireSession(
    * with what is sent — the relay says where it is on `hello`, and between two of those this is
    * what we know it has.
    */
-  const pushOutstanding = (then?: Uint8Array, again = false): void => {
+  const pushOutstanding = (then?: Uint8Array): void => {
     chain = chain.then(async () => {
-      // the room's log is this device's own: there is nothing the room lacks. `again` also
-      // offers this device's writes the key holder has yet to answer for good
-      if (!holds) relayCursors = await sendOutstanding(context, relayCursors, hooks, again);
+      // the room's log is this device's own: there is nothing the room lacks
+      if (!holds) relayCursors = await sendOutstanding(context, relayCursors, hooks);
       if (then !== undefined) hooks.sendSafe(then);
     });
-  };
-
-  /** The room's run of our own author, on the chain ahead of the pages its hello precedes. */
-  const adoptOwn = (cursors: Cursors): void => {
-    const own = cursors.get(identity.peerId);
-    if (own !== undefined) chain = chain.then(() => adoptOwnRun(engine, own, hooks.onDropped));
   };
 
   const onSession = (frame: Extract<RelayFrame, { kind: "session" }>["frame"]): void => {
@@ -312,13 +306,24 @@ export function wireSession(
       // a pass-over (an empty last page after the first) moves a cursor and nothing else
       if (caughtUp && frame.events.length === 0 && frame.grants.length === 0) return;
       caughtUp = true;
-      pushOutstanding(undefined, hooks.answering?.() === true);
+      pushOutstanding();
       // behind the chain, not beside it: `fold` and `pushOutstanding` queue their work, so
       // announcing here would announce a pass that has not folded a single event of its last
       // page. What the hook means is "nothing more to hand over right now", and the moment that
       // becomes true is the moment this chain drains
       after(() => caughtUpAnnounced(engine, identity.peerId, hooks));
     }
+  };
+
+  const onHello: SessionHooks["onHello"] = (frame) => {
+    relayCursors = frame.cursors;
+    const own = frame.cursors.get(identity.peerId);
+    if (own !== undefined) after(() => adoptOwnRun(engine, own, hooks.onDropped));
+    hooks.onHello(frame);
+    // Ask while we still hold the original bytes. A missed blank can replace them
+    // before the last page, and only the original write can earn a signed refusal.
+    if (holds || !hooks.answering?.() || own === undefined) return;
+    after(() => sendUnanswered(context, own, hooks.sendSafe));
   };
 
   const offFrame = dialed.onFrame((bytes) => {
@@ -331,11 +336,8 @@ export function wireSession(
     }
     const frame = decoded.value;
     if (frame.kind === "challenge") hooks.onChallenge(frame.nonce);
-    else if (frame.kind === "hello") {
-      relayCursors = frame.cursors;
-      adoptOwn(frame.cursors);
-      hooks.onHello(frame);
-    } else if (frame.kind === "page") onPage(frame);
+    else if (frame.kind === "hello") onHello(frame);
+    else if (frame.kind === "page") onPage(frame);
     else if (isBlobAnswer(frame)) answerBlob(hooks, frame);
     else if (frame.kind === "relayed") {
       fold([frame.wire]);

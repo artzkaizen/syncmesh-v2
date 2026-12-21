@@ -6,7 +6,7 @@ import type {
   TelemetryEvent,
   TelemetryListener,
 } from "@syncmesh/engine";
-import type { PeerId, SyncEvent } from "@syncmesh/kernel";
+import type { PeerId } from "@syncmesh/kernel";
 import type { BlobHomes, BlobLedger, BlobStore } from "@syncmesh/storage";
 
 import { createHub, type Unsubscribe } from "@syncmesh/engine";
@@ -23,7 +23,7 @@ import type { RelayLimits } from "./limits.js";
 import type { RelayRetention } from "./retention.js";
 import type { RoomCustodyOptions } from "./room-receipts.js";
 import type { RelaySocket } from "./sender.js";
-import type { Client, Fanned, RoomState } from "./state.js";
+import type { Client, RoomState } from "./state.js";
 import type { RoomTrust } from "./trust.js";
 
 import { createGate } from "./admission.js";
@@ -270,12 +270,12 @@ export async function openRelayRoom(
       if (client.peer !== except) client.sender.sendLatest(slot, frame);
     }
   };
-  const toInterested = (frame: Uint8Array, event: SyncEvent, except?: PeerId): Fanned => {
+  const toInterested: RoomState["toInterested"] = (frame, event, except, repair) => {
     let receivers = 0;
     let frames = 0;
     for (const client of clients.values()) {
       if (client.peer === except) continue;
-      const offered = client.offer(frame, event);
+      const offered = client.offer(frame, event, repair);
       if (offered.sent) receivers += 1;
       frames += offered.frames;
     }

@@ -24,18 +24,12 @@ const outgoingEnvelope = (entry: StoredEvent, ctx: TransportContext): Uint8Array
  * Not only what this device authored: a peer with a radio and a network is the only way an event
  * written where there is no network ever reaches one, and forwarding is the whole of carrying it.
  * A log that cannot be read sends nothing and leaves the cursors where they were.
- *
- * @param again Also offers, first, this device's own writes at or below the room's run that the
- *   key holder has not answered for good ({@link sendUnanswered}).
  */
 export async function sendOutstanding(
   context: TransportContext,
   relayCursors: Cursors,
   { sendSafe: send }: { readonly sendSafe: (frame: Uint8Array) => void },
-  again = false,
 ): Promise<Cursors> {
-  // before anything above the room's run goes: what it already holds is what is offered again
-  if (again) await sendUnanswered(context, relayCursors.get(context.identity.peerId), send);
   const entries = await context.engine.eventsSince(relayCursors);
   if (entries.isErr()) return relayCursors;
   const sent = new Map(relayCursors);
@@ -53,16 +47,16 @@ export async function sendOutstanding(
 /**
  * This device's own writes the key holder has not answered for good, at or below `held`, the run
  * the room said it holds of this device: offered again, so the room answers each one. A write
- * above `held` has just been sent by {@link sendOutstanding} and is answered as it lands
+ * above `held` will be sent by {@link sendOutstanding} and is answered as it lands
  * (plan/api-redesign.md, 15.1 T6: "devices send the rest again").
  */
-async function sendUnanswered(
+export async function sendUnanswered(
   context: TransportContext,
-  held: number | undefined,
+  held: number,
   send: (frame: Uint8Array) => void,
 ): Promise<void> {
   for (const entry of (await context.unanswered?.()) ?? []) {
-    if (entry.event.seqNum > (held ?? 0)) continue;
+    if (entry.event.seqNum > held) continue;
     const wire = outgoingEnvelope(entry, context);
     if (wire !== undefined) send(eventFrame(wire));
   }

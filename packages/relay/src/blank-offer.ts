@@ -1,13 +1,44 @@
-import type { Cursors } from "@syncmesh/engine";
 import type { PartitionKey, SyncEvent } from "@syncmesh/kernel";
 
+import { StoreFailure, type Cursors, type StateCorrupt } from "@syncmesh/engine";
+import { Result } from "@syncmesh/result";
 import { relayEnvelope } from "@syncmesh/wire";
 
 import type { RelayFrame } from "./frames.js";
 import type { Sender } from "./sender.js";
-import type { RoomState } from "./state.js";
+import type { Repair, RoomState } from "./state.js";
 
 import { relayedFrame, rowsFrame } from "./frames.js";
+
+/** When a blank needs repair, the position follows the repair on the same socket. */
+export async function liveRepair(
+  room: RoomState,
+  event: SyncEvent,
+  position: number,
+): Promise<Repair | undefined> {
+  const standing = await room.store.shared?.standing?.(event);
+  if (standing === undefined) return undefined;
+  if (standing.isErr()) return Result.err(standing.error);
+  if (standing.value === undefined) return undefined;
+  return Result.ok({
+    rows: rowsFrame(standing.value),
+    position,
+  });
+}
+
+/** Sends a blank without advancing the socket's position, followed by any repair it needs. */
+export async function sendBlank(
+  room: RoomState,
+  sender: Sender,
+  event: SyncEvent,
+  wire: Uint8Array,
+) {
+  const standing = await room.store.shared?.standing?.(event);
+  if (standing !== undefined && standing.isErr()) return Result.err(standing.error);
+  sender.send(relayedFrame(wire, 0));
+  if (standing?.value !== undefined) sender.send(rowsFrame(standing.value));
+  return Result.ok(undefined);
+}
 
 /** What handing a reader the blanks it was not offered needs of the socket. */
 export interface BlankReader {
@@ -34,18 +65,20 @@ export async function sendBlanks(
   room: RoomState,
   sender: Sender,
   reader: BlankReader,
-): Promise<void> {
+): Promise<Result<void, StoreFailure | StateCorrupt>> {
   const { shared } = room.store;
-  if (shared?.blanksSince === undefined || reader.theirs.size === 0) return;
+  if (shared?.blanksSince === undefined || reader.theirs.size === 0) return Result.ok(undefined);
   const found = await shared.blanksSince(reader.heard, reader.theirs, reader.partitions);
-  for (const entry of found.unwrapOr([])) {
-    const wire = reader.wants(entry.event) ? relayEnvelope(entry) : undefined;
-    if (wire === undefined) continue;
-    // no position is said with it: the pages that follow say how far the log runs
-    sender.send(relayedFrame(wire, 0));
-    const standing = await shared.standing?.(entry.event);
-    if (standing !== undefined) sender.send(rowsFrame(standing));
+  if (found.isErr()) return Result.err(found.error);
+  for (const entry of found.value) {
+    if (!reader.wants(entry.event)) continue;
+    const wire = relayEnvelope(entry);
+    if (wire === undefined)
+      return Result.err(new StoreFailure({ message: "a stored blank has no signed envelope" }));
+    const sent = await sendBlank(room, sender, entry.event, wire);
+    if (sent.isErr()) return Result.err(sent.error);
   }
+  return Result.ok(undefined);
 }
 
 /**

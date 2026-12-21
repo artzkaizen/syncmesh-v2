@@ -2,7 +2,14 @@ import type { Coverage, Engine, Interest } from "@syncmesh/engine";
 import type { PeerId, SeqNum } from "@syncmesh/kernel";
 import type { TransportContext, createHoldback } from "@syncmesh/transport";
 
-import { entitledInterest, interestText, narrows, sameInterest, scopeFrom } from "@syncmesh/engine";
+import {
+  entitledInterest,
+  interestText,
+  matchesInterest,
+  narrows,
+  sameInterest,
+  scopeFrom,
+} from "@syncmesh/engine";
 
 /**
  * What one join may be served, as the scopes a coverage for it can name (D23): the interest it
@@ -54,6 +61,8 @@ export interface ScopedDeps {
   readonly release: (authors: Iterable<PeerId>) => Promise<void>;
   /** The cursors are from another entitlement: stop acting on this session and re-page. */
   readonly reentitled: () => void;
+  /** A one-copy server can answer a fresh join with signed rows. */
+  readonly answering: () => boolean;
   /**
    * A re-page from nothing ended with a coverage naming an entitlement (D24): everything the room
    * scanned for this device has now been sent or withheld, so what this device holds inside that
@@ -120,9 +129,14 @@ export function scopedCoverage(deps: ScopedDeps) {
         // a fold that did not store is a claim the coverage must not make: the next join asks again
         if (held.length > 0 && (await engine.receiveBatch(held)).isErr()) return;
       }
-      engine.adoptCoverage(scoped);
+      // A filtered page can account for withheld events. It cannot turn a delivered
+      // event that failed validation into one we hold. Ask once for signed state.
+      const synced = verifiedRuns(engine, scoped, offered.interest);
+      if (synced.size !== scoped.synced.size && !repaging && deps.answering())
+        return deps.reentitled();
+      engine.adoptCoverage({ ...scoped, synced });
       // and then whatever sat above it, which the moved cursor has just made contiguous
-      await release(scoped.synced.keys());
+      await release(synced.keys());
       if (repaging && offered.entitlement !== undefined) await deps.repaged(scoped, asked);
     });
   };
@@ -184,3 +198,20 @@ export const joinPosition = (
   const repaging = reentitled || !covers(context, interest, scopeFrom(coverage.scope).interest);
   return { cursors: repaging ? new Map<PeerId, SeqNum>() : coverage.synced, repaging };
 };
+
+/** A filtered position cannot cover an event still waiting on this device's validator. */
+function verifiedRuns(engine: Engine, scoped: Coverage, interest: Interest | undefined) {
+  const synced = new Map(scoped.synced);
+  const ours = engine.coverage().synced;
+  for (const {
+    entry: { event },
+  } of engine.quarantine()) {
+    if (event.local || !matchesInterest(interest, event)) continue;
+    if (
+      (ours.get(event.peerId) ?? 0) < event.seqNum &&
+      event.seqNum <= (synced.get(event.peerId) ?? 0)
+    )
+      synced.delete(event.peerId);
+  }
+  return synced;
+}

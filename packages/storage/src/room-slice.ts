@@ -139,8 +139,10 @@ export function createRoomSlice(hub: RoomsHub, room: string | undefined): Opened
       if (hub.withheld?.has(table) !== true)
         keys.set(table, (keys.get(table) ?? new Set()).add(key));
     const held = await inTurn(() => loadRows(driver, keys));
-    const own = held.unwrapOr([]).filter(({ record }) => record.partition === blank.partition);
-    return own.length === 0 ? undefined : encodeSnapshotRows(own);
+    return held.map((rows) => {
+      const own = rows.filter(({ record }) => record.partition === blank.partition);
+      return own.length === 0 ? undefined : encodeSnapshotRows(own);
+    });
   };
   const release = hub.hear(listeners);
   const readers = (partitions: readonly PartitionKey[] | undefined) =>

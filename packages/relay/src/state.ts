@@ -1,5 +1,12 @@
-import type { Cursors, RoomEventLog, StoredEvent } from "@syncmesh/engine";
+import type {
+  Cursors,
+  RoomEventLog,
+  StateCorrupt,
+  StoreFailure,
+  StoredEvent,
+} from "@syncmesh/engine";
 import type { PeerId, SyncEvent } from "@syncmesh/kernel";
+import type { Result } from "@syncmesh/result";
 import type { BlobStore } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
 import type { PresenceStore } from "@syncmesh/transport";
@@ -16,6 +23,9 @@ import type { RelaySocket, Sender } from "./sender.js";
 import type { RelayTelemetry } from "./telemetry.js";
 import type { RoomTrust } from "./trust.js";
 
+/** A live blank's repair and the position the reader reaches only after taking it. */
+export type Repair = Result<{ rows: Uint8Array; position: number }, StoreFailure | StateCorrupt>;
+
 export interface Client {
   readonly peer: PeerId;
   readonly sender: Sender;
@@ -25,7 +35,7 @@ export interface Client {
    * — and a withheld one remembered, so the client is told the relay passed over it and the
    * author's later events are not held behind a hole nothing will fill (D23, D24, D40).
    */
-  readonly offer: (frame: Uint8Array, event: SyncEvent) => Offered;
+  readonly offer: (frame: Uint8Array, event: SyncEvent, repair?: Repair) => Offered;
   /** The grant this socket was seated under, in a grant-gated room (D40); absent in an open one. */
   readonly granted?: Grant;
   /** Which access records this seat is handed, in a gated room; absent, every one. */
@@ -136,7 +146,12 @@ export interface RoomState {
    */
   readonly toClientsLatest: (slot: string | undefined, frame: Uint8Array, except?: PeerId) => void;
   /** The same, minus every client whose interest or entitlement excludes this event. */
-  readonly toInterested: (frame: Uint8Array, event: SyncEvent, except?: PeerId) => Fanned;
+  readonly toInterested: (
+    frame: Uint8Array,
+    event: SyncEvent,
+    except?: PeerId,
+    repair?: Repair,
+  ) => Fanned;
   /** The same frame to the other instances serving this room; best-effort by design (D09-B). */
   readonly publish: (frame: Uint8Array) => void;
   readonly offset: () => number;

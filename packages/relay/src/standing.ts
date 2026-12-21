@@ -193,17 +193,19 @@ export function createStandingRows(
       );
     // the positions are true for the slice the room served this device, and adopted as that:
     // unscoped, they would claim every write of those authors, in rooms this one never serves
-    const adopted: Coverage = {
-      synced: missing === undefined ? synced : new Map(),
-      local: new Map(),
-      ...(scope !== undefined && { scope }),
-    };
+    const adopted: Coverage =
+      missing !== undefined
+        ? engine.coverage()
+        : {
+            synced,
+            local: new Map(),
+            ...(scope !== undefined && { scope }),
+          };
     const rows = gathered.flatMap((set) => set.rows);
     const documents = gathered.flatMap((set) => set.documents);
     const refused = await installStanding(context, holder(), { rows, documents, adopted });
-    if (refused === undefined) return;
-    dropped(refused.why);
-    if (refused.unsound) abandon();
+    if (refused !== undefined) dropped(refused);
+    if (missing !== undefined || refused !== undefined) abandon();
   };
 
   /** Joins rows the server's gate admitted: only of tables this device knows the server decides. */
@@ -245,6 +247,7 @@ export function createStandingRows(
       dropped(
         `rows as they stand hold ${stray.table}/${stray.key} of ${stray.record.partition}, which this device's access does not name: the set is dropped`,
       );
+      if (frame.statement !== undefined) abandon();
       return;
     }
     if (frame.role === "gated") await gated(rows);
@@ -299,8 +302,10 @@ export function takingAnswers(
     },
     take: (frame, behind = (work) => void work()) => {
       if (frame.kind === "rows") {
-        const failed = (cause: unknown) =>
+        const failed = (cause: unknown) => {
           hooks.onDropped(`rows as they stand failed: ${String(cause)}`);
+          if (frame.statement !== undefined) hooks.onUnsound?.();
+        };
         behind(() => standing.take(frame).catch(failed));
         return true;
       }

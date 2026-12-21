@@ -21,7 +21,7 @@ use syncmesh_core::identity::Identity;
 use syncmesh_core::record::CellValue;
 use syncmesh_core::relay_frames::{
     PageScope, RelayFrame, blob_get_frame, blob_put_frame, decode_relay_frame, hello_frame,
-    page_frame, relayed_frame, retention_error_frame,
+    hello_frame_saying, page_frame, relayed_frame, retention_error_frame,
 };
 
 fn identity(n: u8) -> Identity {
@@ -980,6 +980,40 @@ fn a_window_dropped_repages_the_rows_a_windowed_snapshot_left_out() {
 /// What a gated TypeScript relay sends (D24): a pass-over whose scope names the entitlement as
 /// well as the interest, exactly as `scopeText` writes it.
 #[test]
+fn a_pass_over_does_not_cover_a_quarantined_event_in_the_requested_partition() {
+    let mut net = Net::new(room_with(vec![1, 2], 15_000));
+    let b = net.add(
+        2,
+        RelayOptions {
+            interest: Some(Interest::partitions([acme()])),
+            ..v2_options()
+        },
+    );
+    net.dial(b);
+    let mut author = engine(9);
+    let mut pending = write(&mut author, "future", "x", Some(acme()));
+    pending.event.changes = vec![Change::Unknown {
+        tag: 91,
+        table: "notes".into(),
+        key: "future".into(),
+        data: None,
+    }];
+    let scope = PageScope {
+        synced: vec![(author.peer_id().clone(), pending.event.seq_num)],
+        scope: r#"{"partitions":["org:acme"]}"#.to_owned(),
+    };
+    net.devices[b].engine.receive_batch(vec![pending]).unwrap();
+    assert_eq!(net.devices[b].engine.quarantine().len(), 1);
+    net.feed(b, &page_frame(&[], &[], false, 1, Some(&scope)));
+    assert!(
+        !net.devices[b]
+            .engine
+            .cursors()
+            .contains_key(author.peer_id())
+    );
+}
+
+#[test]
 fn a_pass_over_naming_an_entitlement_is_adopted_and_a_changed_one_repages_from_nothing() {
     let mut net = Net::new(room_with(vec![1, 2], 15_000));
     let b = net.add(
@@ -1515,6 +1549,35 @@ fn a_blob_put_with_no_live_link_goes_out_on_the_next_join() {
     net.advance(1_000);
     assert!(net.devices[a].socket.is_some(), "redialled");
     assert_eq!(puts(&net), 1);
+}
+
+#[test]
+fn the_author_offers_an_unanswered_write_before_a_blank_can_replace_it() {
+    let mut net = Net::new(room_with(vec![1, 2], 15_000));
+    let a = net.add(2, v2_options());
+    net.dial(a);
+    let entry = write(&mut net.devices[a].engine, "n1", "offline", None);
+    let held = [(entry.event.peer_id, entry.event.seq_num)];
+    net.devices[a].sent.clear();
+    let events = |net: &Net| {
+        net.devices[a]
+            .sent
+            .iter()
+            .filter(|bytes| {
+                matches!(
+                    decode_relay_frame(bytes),
+                    Ok(RelayFrame::Session(Frame::Event { .. }))
+                )
+            })
+            .count()
+    };
+    net.feed(
+        a,
+        &hello_frame_saying((2, 15_000, "epoch"), &held, &[], true, true),
+    );
+    assert_eq!(events(&net), 1);
+    net.feed(a, &page_frame(&[], &[], false, 1, None));
+    assert_eq!(events(&net), 1);
 }
 
 /// A room below whose floor this device has fallen still takes what the device hands it before it

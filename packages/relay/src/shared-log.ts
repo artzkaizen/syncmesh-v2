@@ -9,13 +9,13 @@ import { isRelayable, relayEnvelope, type Grant } from "@syncmesh/wire";
 import type { Sender } from "./sender.js";
 import type { Client, RoomState } from "./state.js";
 
+import { liveRepair, sendBlank } from "./blank-offer.js";
 import {
   ackFrame,
   helloFrame,
   pageFrame,
   relayedFrame,
   roomAnswerFrame,
-  rowsFrame,
   seatedFrame,
 } from "./frames.js";
 
@@ -57,14 +57,17 @@ export function hearSharedLog(room: RoomState): () => void {
       room.appended(entry);
       // the log's position at this entry, never its tail: a reader that has folded this frame
       // has folded what the log held up to here, and nothing stored since
-      const frame = relayedFrame(wire, position);
       const { blank } = entry.event;
+      const repair =
+        blank === undefined ? undefined : await liveRepair(room, entry.event, position);
+      const frame = relayedFrame(wire, repair === undefined ? position : 0);
       // the author already holds what it wrote, on whichever socket it is here with; a blank is
       // the key holder's, and its author is sent it like everyone else
       const fanned = room.toInterested(
         frame,
         entry.event,
         blank === undefined ? author : undefined,
+        repair,
       );
       // the sender pays for the sends it caused, and the room does too (gap audit №7)
       room.clients.get(author)?.charge?.(fanned.frames);
@@ -77,9 +80,6 @@ export function hearSharedLog(room: RoomState): () => void {
       // the author's answer: its `append` said nothing of an event the log stored
       if (author !== shared.holder && blank === undefined)
         room.clients.get(author)?.sender.send(ackFrame(id, position));
-      // with a blank go the rows it names, as they now stand (plan/api-redesign.md, 15.0 part 3)
-      const standing = blank === undefined ? undefined : await shared.standing?.(entry.event);
-      if (standing !== undefined) room.toInterested(rowsFrame(standing), entry.event);
     });
   });
   const offAnswer = shared.onAnswer?.((answer) =>
@@ -146,16 +146,14 @@ export async function sayAnswer(
 ): Promise<void> {
   if (sender === undefined) return;
   if (signed) sender.send(roomAnswerFrame(answer.wire));
-  const wire = answer.blank === undefined ? undefined : relayEnvelope(answer.blank);
+  if (answer.blank === undefined || !readsPartition(room, sender, answer.blank.event)) return;
+  const wire = relayEnvelope(answer.blank);
   if (wire === undefined) return;
-  // the rows go only to a seat that may read the blank's partition, and so does the blank
-  if (!readsPartition(room, sender, answer.blank?.event)) return;
-  sender.send(relayedFrame(wire, room.offset()));
-  const standing =
-    answer.blank === undefined
-      ? undefined
-      : await room.store.shared?.standing?.(answer.blank.event);
-  if (standing !== undefined) sender.send(rowsFrame(standing));
+  // A repeated answer makes no claim about later entries in the log.
+  const sent = await sendBlank(room, sender, answer.blank.event, wire);
+  if (sent.isErr())
+    for (const client of room.clients.values())
+      if (client.sender === sender) client.refuse("store", sent.error.message);
 }
 
 /**
@@ -264,7 +262,6 @@ export interface RunClaimsDeps {
   /** The slice the socket is served, as its coverage names it; `undefined` when nothing is filtered. */
   readonly scope: () => string | undefined;
   readonly send: (frame: Uint8Array) => void;
-  readonly offset: () => number;
   /** The sequences of an author the log has stored and the room has yet to send (`RoomState.unsent`). */
   readonly unsent: (author: PeerId) => ReadonlySet<number> | undefined;
 }
@@ -276,7 +273,7 @@ export interface RunClaimsDeps {
  * with the same empty last page a filtered catch-up ends with (D23).
  */
 export function createRunClaims(deps: RunClaimsDeps) {
-  const { shared, partitions, scope, send, offset } = deps;
+  const { shared, partitions, scope, send } = deps;
   /** Per author, the sequence this socket is known to hold everything it is owed below. */
   const told = new Map<PeerId, SeqNum>();
   const raise = (author: PeerId, seq: SeqNum): void => {
@@ -290,7 +287,9 @@ export function createRunClaims(deps: RunClaimsDeps) {
     if (run === undefined || run <= (told.get(author) ?? 0)) return 0;
     told.set(author, run);
     send(
-      pageFrame([], [], false, offset(), {
+      // This is a claim for one author. The log tail can include a different
+      // author's repair still waiting on the room queue.
+      pageFrame([], [], false, 0, {
         synced: new Map([[author, run]]),
         local: new Map(),
         scope: named,

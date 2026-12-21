@@ -8,12 +8,28 @@ import { grantFrame } from "@syncmesh/transport";
 import type { Entitlement } from "./admission.js";
 import type { CatchUpViewer } from "./catchup.js";
 import type { Sender } from "./sender.js";
-import type { Offered, RoomState } from "./state.js";
+import type { Offered, Repair, RoomState } from "./state.js";
 
 import { createAccessView } from "./access-view.js";
 import { admitted } from "./admission.js";
 import { pageFrame } from "./frames.js";
 import { createRunClaims } from "./shared-log.js";
+
+/** An empty page after a repair keeps the seat's scope and advances no author's run. */
+const repairPosition = (position: number, scope: string | undefined) =>
+  pageFrame(
+    [],
+    [],
+    false,
+    position,
+    scope === undefined
+      ? undefined
+      : {
+          synced: new Map<PeerId, SeqNum>(),
+          local: new Map<PeerId, SeqNum>(),
+          scope,
+        },
+  );
 
 /** What one join asked for, and how the socket says no when the authority cannot answer. */
 export interface Viewing {
@@ -147,7 +163,6 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
           partitions: seat?.partitions,
           scope,
           send: (frame) => sender.send(frame),
-          offset: room.offset,
           unsent: (author) => room.unsent.get(author),
         });
   /** The authors whose run is to be said on the room's queue, over a shared log. */
@@ -166,6 +181,23 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
     });
     // charged now, for the frame the queue will send: by then the write that caused it is gone
     return 1;
+  };
+
+  /** Sends a live event and its repair together. Zero means the read failed and the socket closed. */
+  const deliver = (frame: Uint8Array, event: SyncEvent, repair?: Repair) => {
+    if (repair !== undefined && repair.isErr()) {
+      viewing.refuse("store", repair.error.message, true);
+      return 0;
+    }
+    handRecord(event.peerId);
+    sender.send(frame);
+    if (repair === undefined) return 1;
+    sender.send(repair.value.rows);
+    // Before catch-up the real last page carries the offset. An empty last page here
+    // would tell the session to start pushing outstanding writes too soon.
+    if (!paged) return 2;
+    sender.send(repairPosition(repair.value.position, scope()));
+    return 3;
   };
 
   const catchUp: CatchUpViewer = {
@@ -209,15 +241,15 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
      * the device's holdback for the queue to drain.
      */
     nudge,
-    offer: (frame: Uint8Array, event: SyncEvent): Offered => {
+    offer: (frame: Uint8Array, event: SyncEvent, repair?: Repair): Offered => {
       if (claims !== undefined) {
         // over a shared log nothing is withheld to be passed over: the socket is sent its own
         // slice, and told how far a run goes when an event does not follow what it holds
         // a run said to a socket that is not sent the event is a send its writer caused
         if (!wants(event)) return { sent: false, frames: nudge(event.peerId) };
-        handRecord(event.peerId);
-        sender.send(frame);
-        return { sent: true, frames: 1 + (paged ? claims.sent(event) : 0) };
+        const frames = deliver(frame, event, repair);
+        if (frames === 0) return { sent: false, frames: 1 };
+        return { sent: true, frames: frames + (paged ? claims.sent(event) : 0) };
       }
       if (wants(event)) {
         handRecord(event.peerId);

@@ -1,5 +1,7 @@
 import type { KeyedRecord, RowKey, TableName } from "@syncmesh/kernel";
 
+import { LineageCellRefused } from "@syncmesh/kernel";
+import { Result } from "@syncmesh/result";
 import {
   checkpointHash,
   encodeRecord,
@@ -190,11 +192,51 @@ describe("a signed set that is dropped", () => {
     expect(device.engine.coverage().synced.size).toBe(0);
   });
 
+  test("a missing set or a row outside the grant stops the pages behind the set", async () => {
+    const missing = watched(38);
+    const { rows } = await noteRows(39, "n1", "one");
+    await missing.standing.take(closing(rows, statement(rows, ACME)));
+    expect(missing.abandoned()).toBe(1);
+    expect(missing.engine.coverage().synced.size).toBe(0);
+    const outside = watched(40);
+    const other = await noteRows(41, "g1", "two", GLOBEX);
+    await outside.standing.take(closing(other.rows, statement(other.rows, GLOBEX)));
+    expect(outside.abandoned()).toBe(1);
+    expect(relayNoteBody(outside, "g1")).toBeUndefined();
+  });
+
+  test("a device that cannot install a signed row stops the pages behind it", async () => {
+    const device = reader(42);
+    const { rows } = await noteRows(43, "n1", "one");
+    const refused = new LineageCellRefused({
+      table: "notes",
+      key: "n1",
+      column: "content",
+      version: null,
+      message: "unsupported lineage",
+    });
+    let abandoned = false;
+    const engine = { ...device.engine, installSnapshot: async () => Result.err(refused) };
+    const standing = createStandingRows(
+      { ...device.context, engine },
+      (why) => device.dropped.push(why),
+      () => {
+        abandoned = true;
+      },
+    );
+    await standing.take({ ...page([]), statement: statement([]) });
+    await standing.take(closing(rows, statement(rows, ACME)));
+    expect(device.dropped.at(-1)).toContain("unsupported lineage");
+    expect(abandoned).toBe(true);
+  });
+
   test("a sound set abandons nothing, and neither does an unsigned set that is dropped", async () => {
     const device = watched(36);
     const { rows } = await noteRows(37, "n1", "one");
-    await device.standing.take(closing([], statement([])));
+    await device.standing.take({ ...page([]), statement: statement([]) });
     await device.standing.take(closing(rows, statement(rows, ACME)));
+    expect(device.dropped).toEqual([]);
+    expect(relayNoteBody(device, "n1")).toBe("one, edited");
     // rows with no statement and no blank naming them: dropped, and no position was at stake
     await device.standing.take(page(rows));
     expect(device.abandoned()).toBe(0);

@@ -12,6 +12,7 @@ import { TaggedError } from "@syncmesh/result";
 
 import type { ValidationError } from "./errors.js";
 import type { Unsubscribe } from "./listeners.js";
+import type { StateCorrupt } from "./state-store.js";
 import type { EventStore, StoreFailure, StoredEvent } from "./store.js";
 import type { Cursors } from "./sync.js";
 
@@ -157,7 +158,7 @@ export interface SharedLog {
    */
   readonly standing?: (
     blank: Pick<SyncEvent, "partition" | "blank">,
-  ) => Promise<Uint8Array | undefined>;
+  ) => Promise<Result<Uint8Array | undefined, StoreFailure | StateCorrupt>>;
   /**
    * The blanks the log stored after position `at` that stand at or below a reader's own
    * positions, in the rooms its slice covers: the ones no catch-up above its positions would

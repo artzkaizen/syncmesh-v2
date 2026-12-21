@@ -1,3 +1,4 @@
+import { eventFrame, grantFrame } from "@syncmesh/transport";
 import { signEvent } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
@@ -10,6 +11,7 @@ import {
   editNote,
   peer,
   relayNoteBody,
+  secureProbe,
   tick,
   until,
   write,
@@ -29,6 +31,74 @@ const start = async (who: ReturnType<typeof mk>, room: Room) => {
 };
 
 describe("a device that holds a refused write and was not connected when it was blanked", () => {
+  const refuseEdit = async () => {
+    const server = await openServer();
+    const { room } = await server.room(ACME);
+    const author = mk(24);
+    await start(author, room);
+    await write(author, "a1", "kept");
+    expect(await until(() => author.told.some((a) => a.verdict === "accepted"))).toBe(true);
+    server.forbidden.add("forbidden");
+    await editNote(author, "a1", "forbidden");
+    expect(await until(() => author.told.some((a) => a.verdict === "refused"))).toBe(true);
+    return { server, room, author };
+  };
+
+  test("the last page follows the missed blank and its repair rows", async () => {
+    const { room, author } = await refuseEdit();
+    const reader = mk(25);
+    const probe = await secureProbe(dialTo(room).dial, reader.identity);
+    probe.join(author.engine.coverage().synced);
+    probe.send(grantFrame(createRelayGrant(reader.identity, "acct_25")));
+    expect(
+      await until(() => probe.ofKind("rows").length > 0 && probe.ofKind("page").length > 0),
+    ).toBe(true);
+    expect(
+      probe.frames
+        .map((f) => f.kind)
+        .filter((kind) => kind === "relayed" || kind === "rows" || kind === "page"),
+    ).toEqual(["relayed", "rows", "page"]);
+    expect(probe.ofKind("relayed")[0]?.offset).toBe(0);
+    expect(probe.ofKind("page")[0]?.offset).toBe(2);
+    room.close();
+  });
+
+  test("a live blank carries no progress until its repair is sent", async () => {
+    const server = await openServer();
+    const { room } = await server.room(ACME);
+    const author = mk(27);
+    const probe = await secureProbe(dialTo(room).dial, author.identity);
+    probe.join();
+    probe.send(grantFrame(createRelayGrant(author.identity, "acct_27")));
+    expect(await until(() => probe.ofKind("page").length === 1)).toBe(true);
+    probe.send(eventFrame(await write(author, "a1", "kept")));
+    expect(await until(() => probe.ofKind("ack").length === 1)).toBe(true);
+    server.forbidden.add("forbidden");
+    const edit = await editNote(author, "a1", "forbidden");
+    probe.send(eventFrame(signEvent(edit, author.identity).wire));
+    expect(await until(() => probe.ofKind("rows").length > 0)).toBe(true);
+    expect(probe.ofKind("relayed")[0]?.offset).toBe(0);
+    const after = probe.frames.slice(probe.frames.findIndex((frame) => frame.kind === "rows") + 1);
+    expect(after.some((frame) => frame.kind === "page" && frame.offset === 2)).toBe(true);
+    room.close();
+  });
+
+  for (const table of ["syncmesh.blanks", "syncmesh_state_rows"])
+    test(`a failed read of ${table} stops catch-up before it advertises progress`, async () => {
+      const { server, room, author } = await refuseEdit();
+      const reader = mk(26);
+      await server.stores.driver.run(`DROP TABLE ${table}`);
+      const probe = await secureProbe(dialTo(room).dial, reader.identity);
+      probe.join(author.engine.coverage().synced);
+      probe.send(grantFrame(createRelayGrant(reader.identity, "acct_26")));
+      expect(
+        await until(() => probe.ofKind("error").length > 0 || probe.ofKind("page").length > 0),
+      ).toBe(true);
+      expect(probe.ofKind("page")).toHaveLength(0);
+      expect(probe.ofKind("error")[0]?.code).toBe("store");
+      room.close();
+    });
+
   test("is handed the blank when it reaches the server, and loses the write", async () => {
     const server = await openServer();
     const { room } = await server.room(ACME);
