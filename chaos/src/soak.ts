@@ -19,6 +19,14 @@ const SWITCHES = {
   grants: ["--grants", "fault"],
   blobs: ["--blobs"],
   retention: ["--retention"],
+  // documents edited by every device, with the trim and the sleeper that make a device join by state
+  docs: ["--docs", "--retention"],
+  // over one copy, a room that seats by access and so serves rows as they stand, with and without documents
+  standing: ["--retention", "--gated"],
+  "standing-docs": ["--docs", "--retention", "--gated"],
+  recovery: ["--retention", "--gated", "--accept-state"],
+  "recovery-docs": ["--docs", "--retention", "--gated", "--accept-state"],
+  "docs-accepted": ["--docs", "--retention", "--accept-state"],
   all: ["--grants", "fault", "--blobs", "--retention"],
 } as const satisfies Record<string, readonly string[]>;
 

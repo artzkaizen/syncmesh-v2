@@ -2,7 +2,7 @@ import type { Transport } from "@syncmesh/transport";
 
 import { bleTransport } from "@syncmesh/ble";
 import { virtualAir, type VirtualAir } from "@syncmesh/ble/testing";
-import { sqlite, type Mesh } from "@syncmesh/client";
+import { sqlite } from "@syncmesh/client";
 import { createMesh } from "@syncmesh/client/internal";
 import { parsePartitionKey } from "@syncmesh/kernel";
 import { relayTransport, startRelay } from "@syncmesh/relay";
@@ -14,8 +14,9 @@ import { createIdentity, issueGrant } from "@syncmesh/wire";
 import type { Ledger } from "./ledger.js";
 
 import { cuttableDial } from "./dial.js";
-import { short } from "./ledger.js";
+import { documentsUnder } from "./documents.js";
 import { chance } from "./random.js";
+import { report } from "./report.js";
 import { chaosSchema, NOTE, WORKSPACE } from "./schema.js";
 import { ONE_COPY_SERVER, oneCopyTopology, startOneCopyServer } from "./server.js";
 
@@ -51,12 +52,21 @@ export interface Switches {
   readonly blobs: boolean;
   /** Devices compact mid-run, the relay trims, and one device sleeps past the floor. */
   readonly retention: boolean;
+  /** A second table with a document column, which every device edits mid-fault. */
+  readonly docs: boolean;
+  /** Over one copy, the room seats only devices with access: it then serves rows as they stand. */
+  readonly gated: boolean;
+  /** During heal the operator accepts snapshots from the other radios in this run. */
+  readonly acceptState: boolean;
 }
 
 export const NO_SWITCHES = {
   grants: "boot",
   blobs: false,
   retention: false,
+  docs: false,
+  gated: false,
+  acceptState: false,
 } as const satisfies Switches;
 
 /** How long the relay keeps an event under `retention`: short enough that a sleeper falls below it. */
@@ -71,92 +81,6 @@ export interface WorldOptions {
   readonly dir: string;
   /** Seeded, so the packet lost at the awkward moment is lost again on replay. */
   readonly random: () => number;
-}
-
-/**
- * Everything one device says about itself, into the ledger: what each medium says about its own
- * links, what it quarantined, what it folded and from where, and the relay's `retention` refusal
- * as the device itself reports it — a `$recovery` issue (gaps U30).
- */
-function report(mesh: Mesh, name: string, ledger: Ledger): void {
-  // what each medium says about its own links — a refusal at the door, a session replaced
-  mesh.transports.onLinkEvent((event) =>
-    ledger.write({
-      kind: "medium",
-      device: name,
-      transport: event.transport,
-      event: event.kind,
-      peer: event.peer === undefined ? "" : short(event.peer),
-      why: event.why ?? "",
-    }),
-  );
-  // the relay's `retention` refusal as the device itself reports it: a `$recovery` issue
-  // (gaps U30), raised whether or not the room also closed the socket with the code — and a
-  // peer's floor it is below, however that floor reached it (D46, gaps U52)
-  const told = new Set<string>();
-  const below = new Map<string, string>();
-  mesh.recovery.onBelowFloor(() => {
-    const standing = new Set<string>();
-    const peers = new Set<string>();
-    for (const issue of mesh.recovery.belowFloor()) {
-      // the device's own lost install names no peer and excuses nothing another device holds
-      if (issue.reason === "rebuilt") continue;
-      if (issue.reason !== "retention") {
-        const peer = short(issue.peer);
-        const floor = Object.fromEntries(issue.floor);
-        const key = `${issue.reason} ${JSON.stringify(floor)}`;
-        peers.add(peer);
-        if (below.get(peer) === key) continue;
-        below.set(peer, key);
-        ledger.write({ kind: "below", device: name, peer, reason: issue.reason, floor });
-        continue;
-      }
-      standing.add(issue.relay);
-      if (told.has(issue.relay)) continue;
-      told.add(issue.relay);
-      ledger.write({
-        kind: "refused",
-        device: name,
-        transport: issue.relay,
-        code: issue.reason,
-        message: issue.message,
-      });
-    }
-    // served since, or stopped: the oracle holds this device to everything again
-    for (const relay of [...told].filter((relay) => !standing.has(relay))) {
-      told.delete(relay);
-      ledger.write({ kind: "cleared", device: name, transport: relay });
-    }
-    for (const peer of [...below.keys()].filter((peer) => !peers.has(peer))) {
-      below.delete(peer);
-      ledger.write({ kind: "above", device: name, peer });
-    }
-  });
-  mesh.engine.onQuarantine(({ event, reason }) =>
-    ledger.write({
-      kind: "quarantined",
-      device: name,
-      author: event.peerId.slice(0, 8),
-      seqNum: event.seqNum,
-      reason: reason.message,
-    }),
-  );
-  mesh.engine.onFoldBatch((batch) => {
-    ledger.write({
-      kind: "folded",
-      device: name,
-      count: batch.eventCount,
-      source: batch.source,
-    });
-    // state taken without its events: what the device now claims, for the invariant to read
-    if (batch.source === "snapshot")
-      ledger.write({
-        kind: "covered",
-        device: name,
-        source: batch.source,
-        cursors: Object.fromEntries(mesh.engine.coverage().synced),
-      });
-  });
 }
 
 export async function createWorld(options: WorldOptions) {
@@ -179,10 +103,18 @@ export async function createWorld(options: WorldOptions) {
   // the relay as it has always been, or, when the run asks for it, a server that keeps one copy:
   // the room's log is then that server's database and nothing is written under `relay/`
   const topology = oneCopyTopology();
+  // the issuer's own key goes with a gated run: its room seats by access, the server's own too
+  const asked = { docs: switches.docs, seats: switches.gated ? issuer : undefined };
   const relay =
     topology === undefined
-      ? await startRelay(0, relayOptions)
-      : await startOneCopyServer({ ...relayOptions, dir, issuer: issuer.peerId, topology });
+      ? { ...(await startRelay(0, relayOptions)), admit: undefined }
+      : await startOneCopyServer({
+          ...relayOptions,
+          ...asked,
+          dir,
+          issuer: issuer.peerId,
+          topology,
+        });
   ledger.write({ kind: "note", text: `topology: ${topology ?? "relay"}` });
   const air = virtualAir(185, { random });
   const room = "chaos";
@@ -234,11 +166,12 @@ export async function createWorld(options: WorldOptions) {
       });
       const mesh = (
         await createMesh({
-          schema: chaosSchema(),
+          schema: chaosSchema(switches.docs),
           identity,
           storage: sqlite({ driver }),
           trust,
           transports,
+          ...documentsUnder(switches.docs),
           knocks: [
             (wake) => {
               const once = () => wake();
@@ -280,7 +213,9 @@ export async function createWorld(options: WorldOptions) {
         now: Temporal.Now.instant(),
       }),
     );
-  for (const device of built) for (const wire of wires) device.mesh.grants.register(wire).unwrap();
+  // a room that seats by access seats its own server so, and every device holds that access too
+  const seated = [...wires, ...(relay.admit?.(wires) ?? [])];
+  for (const device of built) for (const wire of seated) device.mesh.grants.register(wire).unwrap();
 
   const authority = built[0];
 

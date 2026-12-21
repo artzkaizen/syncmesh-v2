@@ -7,9 +7,17 @@ import type { Outcome, SwitchState } from "./switches.js";
 import type { Device, Switches, World } from "./world.js";
 
 import { key as rowKey, row } from "./cells.js";
+import { writeDocument } from "./documents.js";
 import { stampText } from "./ledger.js";
 import { between, chance, pick } from "./random.js";
-import { advertises, attach, beforeHeal, chooseSleeper, duringTick } from "./switches.js";
+import {
+  acceptNearby,
+  advertises,
+  attach,
+  beforeHeal,
+  chooseSleeper,
+  duringTick,
+} from "./switches.js";
 
 /**
  * The run itself: writes, and the faults that happen while they are being made.
@@ -217,6 +225,7 @@ function prepare(
     sleeper,
     granted: new Set(),
     blobs: new Map(),
+    documents: new Map(),
   };
   for (const device of world.devices) state.relayUp.set(device.name, device.wiring.relay);
   world.air.setLoss(plan.loss);
@@ -236,6 +245,7 @@ async function heal(world: World, ledger: Ledger, state: State): Promise<void> {
   }
   for (let round = 0; round < 12; round += 1) {
     if (advertises(state.switches)) world.air.readvertise();
+    if (state.switches.acceptState) acceptNearby(world, ledger);
     await settle(world, 250);
   }
 }
@@ -263,13 +273,15 @@ export async function runPlan(
     // a dark device keeps writing: that is the whole point of it being dark
     for (let n = 0; n < plan.writesPerTick; n += 1)
       await writeOnce(world, tick, n, random, ledger, table, state);
+    // and, under `docs`, into a document: drawn after the rows, so a run without it is unchanged
+    if (switches.docs) await writeDocument(world, tick, random, ledger, state.documents);
 
     await settle(world, 40);
   }
 
   if (await beforeHeal(world, ledger, state)) await settle(world, 500);
   await heal(world, ledger, state);
-  return { blobs: state.blobs };
+  return { blobs: state.blobs, documents: state.documents };
 }
 
 const settle = async (world: World, ms: number) => {

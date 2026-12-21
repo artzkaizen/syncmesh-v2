@@ -175,7 +175,7 @@ export interface BlobFact extends Base {
 /** A check run after heal found something false: which check, on which device, and what. */
 export interface Violation extends Base {
   readonly kind: "violation";
-  readonly check: "held" | "digest" | "blob";
+  readonly check: "held" | "digest" | "blob" | "document";
   readonly device: string;
   readonly detail: string;
 }

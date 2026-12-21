@@ -1,11 +1,13 @@
 import type { PeerId } from "@syncmesh/kernel";
 import type { RelayRetention, RunningRelay, SocketData } from "@syncmesh/relay";
 import type { SqlDriver } from "@syncmesh/storage";
+import type { Identity } from "@syncmesh/wire";
 
 import { postgres, sqlite } from "@syncmesh/client";
 import { createMesh } from "@syncmesh/client/internal";
+import { parsePartitionKey } from "@syncmesh/kernel";
 import { bunSqlDriver } from "@syncmesh/postgres";
-import { openOneCopy } from "@syncmesh/procedures/internal";
+import { openOneCopy, standingDocs } from "@syncmesh/procedures/internal";
 import {
   asksUpgrade,
   bunWebSocket,
@@ -18,10 +20,11 @@ import {
 import { panic } from "@syncmesh/result";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
-import { createIdentity } from "@syncmesh/wire";
+import { createIdentity, issueGrant } from "@syncmesh/wire";
 import { SQL } from "bun";
 import { existsSync } from "node:fs";
 
+import { documentsUnder } from "./documents.js";
 import { WORKSPACE, chaosSchema } from "./schema.js";
 
 /**
@@ -68,6 +71,22 @@ export interface OneCopyServerOptions {
   readonly database?: string;
   /** The port to listen on. Default: any free one. */
   readonly port?: number;
+  /** The run has a table with a document column (`Switches.docs`): the server runs a document runtime. */
+  readonly docs?: boolean;
+  /**
+   * The issuer's own key, in a gated run (`Switches.gated`): the room seats only devices with
+   * access, the server's own node among them, which is what lets it serve rows as they stand.
+   */
+  readonly seats?: Identity | undefined;
+}
+
+/** A one-copy server as the world holds it: a relay to dial, and the way to hand it access. */
+export interface OneCopyServer extends RunningRelay {
+  /**
+   * Registers the devices' access records on the server, and answers the server's own where its
+   * room seats by access: what every device of the run then holds of it.
+   */
+  readonly admit: (wires: readonly Uint8Array[]) => readonly Uint8Array[];
 }
 
 /** The server's database, and how to be rid of it after the run. */
@@ -83,11 +102,11 @@ const openDatabase = async (
   const url = Bun.env["SYNCMESH_PG_URL"] ?? "";
   if (url === "") panic("CHAOS_ONE_COPY=postgres needs the server at SYNCMESH_PG_URL");
   const name = `chaos_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  const admin = new SQL(url);
+  const admin = new SQL(url, { max: 1 });
   await admin.unsafe(`CREATE DATABASE "${name}"`);
   const at = new URL(url);
   at.pathname = `/${name}`;
-  const sql = new SQL(at.toString());
+  const sql = new SQL(at.toString(), { max: 4 });
   return {
     driver: bunSqlDriver(sql),
     drop: async () => {
@@ -102,7 +121,7 @@ const openDatabase = async (
  * Starts the server and the one room it serves, on a port of its own. What it answers with is
  * what `startRelay` answers with, so the world dials it as it dials a relay.
  */
-export async function startOneCopyServer(options: OneCopyServerOptions): Promise<RunningRelay> {
+export async function startOneCopyServer(options: OneCopyServerOptions): Promise<OneCopyServer> {
   const { driver, drop } = await openDatabase(options);
   const identity = SERVER;
   const storage =
@@ -111,13 +130,17 @@ export async function startOneCopyServer(options: OneCopyServerOptions): Promise
         postgres({ driver: driver as SqlDriver & { readonly dialect: "postgres" }, oneCopy: true })
       : sqlite({ driver, oneCopy: true });
   // a node that judges and stores and writes nothing of its own: it corrects nobody
+  const docs = options.docs === true;
+  const { seats } = options;
+  const schema = chaosSchema(docs);
   const mesh = (
     await createMesh({
-      schema: chaosSchema(),
+      schema,
       identity,
       storage,
       // its own key is the key holder's: what its blanks and its answers are signed with
       trust: { issuer: options.issuer, authority: identity.peerId },
+      ...documentsUnder(docs),
     })
   ).unwrap();
   const oneCopy = await openOneCopy({
@@ -127,12 +150,19 @@ export async function startOneCopyServer(options: OneCopyServerOptions): Promise
     identity,
     grants: mesh.grants,
     now: () => Temporal.Now.instant(),
+    ...(docs && {
+      docs: standingDocs(new Set(schema.docs?.keys()), mesh.docs, identity, mesh.engine.log),
+    }),
   });
   const host = createRelayHost({
     // whatever the room is called, its log is the workspace's slice of the server's
     openRoomStore: () => oneCopy.openRoomStore(WORKSPACE),
     ...(options.keepaliveMs !== undefined && { keepaliveMs: options.keepaliveMs }),
     ...(options.retention !== undefined && { retention: options.retention }),
+    // seats only granted devices: the posture under which a room serves rows as they stand
+    ...(seats !== undefined && {
+      posture: { trust: { issuers: [options.issuer, identity.peerId] } },
+    }),
   });
   const server = Bun.serve<SocketData>({
     port: options.port ?? 0,
@@ -156,6 +186,26 @@ export async function startOneCopyServer(options: OneCopyServerOptions): Promise
     port,
     url: `ws://localhost:${String(port)}`,
     peerId: host.peerId,
+    admit: (wires) => {
+      const own =
+        seats === undefined
+          ? []
+          : [
+              issueGrant(seats, {
+                account: "acct_server",
+                device: identity.peerId,
+                role: "admin",
+                partitions: [parsePartitionKey(WORKSPACE).unwrap()],
+                validFor: Temporal.Duration.from({ hours: 4 }),
+                now: Temporal.Now.instant(),
+              }),
+            ];
+      for (const wire of [...wires, ...own]) {
+        const registered = mesh.grants.register(wire);
+        if (registered.isErr()) panic(`the server refused access: ${registered.error.message}`);
+      }
+      return own;
+    },
     stop: async () => {
       await mesh.stop();
       await host.close();

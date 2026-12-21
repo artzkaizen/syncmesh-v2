@@ -36,6 +36,23 @@ describe("chaos against a one-copy server", () => {
     expect(existsSync(join(dir, "relay"))).toBe(false);
   }, 60_000);
 
+  test("a Bluetooth neighbour can recover documents after the server trims history", async () => {
+    const { code, out } = await run("sqlite", [
+      "--seed",
+      "4",
+      "--ticks",
+      "25",
+      "--retention",
+      "--docs",
+      "--gated",
+      "--accept-state",
+    ]);
+    expect(out).toContain("documents: 3 page(s)");
+    expect(out).toContain("0 device/page mismatch(es)");
+    expect(out).toContain("0 violation(s); digests agree");
+    expect(code).toBe(0);
+  }, 60_000);
+
   test.if((Bun.env["SYNCMESH_PG_URL"] ?? "") !== "")(
     "on Postgres: the same run converges with the log in a database of the server at SYNCMESH_PG_URL",
     async () => {

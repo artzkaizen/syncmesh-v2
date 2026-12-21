@@ -6,6 +6,7 @@ import type { Switches, Wiring, World } from "./world.js";
 
 import { analyze, render, type Held } from "./analyze.js";
 import { key, table } from "./cells.js";
+import { checkDocuments } from "./documents.js";
 import {
   checkDigests,
   checkHeld,
@@ -49,6 +50,9 @@ const switchesFromArgs = () => {
     grants: at !== -1 && process.argv[at + 1] === "fault" ? "fault" : "boot",
     blobs: flag("blobs"),
     retention: flag("retention"),
+    docs: flag("docs"),
+    gated: flag("gated"),
+    acceptState: flag("accept-state"),
   } satisfies Switches;
 };
 
@@ -57,6 +61,9 @@ const switchWords = (switches: Switches): readonly string[] => [
   ...(switches.grants === "fault" ? ["grants-fault"] : []),
   ...(switches.blobs ? ["blobs"] : []),
   ...(switches.retention ? ["retention"] : []),
+  ...(switches.docs ? ["docs"] : []),
+  ...(switches.gated ? ["gated"] : []),
+  ...(switches.acceptState ? ["accept-state"] : []),
 ];
 
 /** Where a run's files go; a run against a one-copy server keeps apart from the same seed's against a relay. */
@@ -118,6 +125,7 @@ async function rereadIssues(world: World): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/** What every device holds at the end, read from its engine. */
 async function holdings(world: World): Promise<readonly Holding[]> {
   return Promise.all(
     world.devices.map(async (device) => {
@@ -244,7 +252,7 @@ const main = async () => {
       });
     }
 
-    const blobFailures = switches.blobs ? await readBlobs(world, outcome, ledger) : 0;
+    const blobsUnread = switches.blobs ? await readBlobs(world, outcome, ledger) : 0;
 
     // the durability invariant, from each engine's own log and cursors rather than its rows
     const holding = await holdings(world);
@@ -267,20 +275,24 @@ const main = async () => {
     const report = analyze(ledger.entries(), converging, (write, device) =>
       heldTo(write, device, { reaches, stateOnly }, floors),
     );
+    // every device reads, in every document, each word its own position covers
+    const documents = await checkDocuments(world, outcome.documents, ledger, invariant.refused);
     const text = [
       render(report, ledger.entries()),
       renderInvariant(invariant, digests),
       ...(switches.blobs
-        ? [`blobs: ${outcome.blobs.size} put, ${blobFailures} failed read(s)`]
+        ? [`blobs: ${outcome.blobs.size} put, ${blobsUnread} failed read(s)`]
         : []),
+      ...documents.said,
     ].join("\n");
     writeFileSync(`${dir}/ledger.jsonl`, ledger.text());
     writeFileSync(`${dir}/report.txt`, `${text}\n`);
     console.log(text);
     console.log(`\nledger: ${dir}/ledger.jsonl`);
     if (!report.converged) process.exitCode = 1;
-    if (invariant.violations.length > 0 || digests.length > 0 || blobFailures > 0)
-      process.exitCode = 1;
+    // what a device could not read back after heal: a blob, or a document as it was written
+    const unread = blobsUnread + documents.failures;
+    if (invariant.violations.length > 0 || digests.length > 0 || unread > 0) process.exitCode = 1;
 
     // the epilogue's leak check (book ch. 12): the scenario released everything it took, on
     // every device — a held observer here is a leak the run just proved, not a maybe

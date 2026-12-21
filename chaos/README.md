@@ -73,6 +73,36 @@ directory; on Postgres it is a database made for the run on the server at `SYNCM
 dropped after it. The schedule, the faults and the oracle are the same, and a soak inherits the
 variable. A run's directory is named for it (`run-13-one-copy-sqlite`).
 
+### Recovering documents after retention
+
+Build the workspace first with `vp run -r build`. The simulator starts a fresh Bun process for
+each seed. For example, from the repository root run
+
+```sh
+CHAOS_ONE_COPY=sqlite vp exec bun run --cwd chaos soak --seeds 1..20 --switches recovery,recovery-docs,docs-accepted --jobs 3
+```
+
+For PostgreSQL set `SYNCMESH_PG_URL` to a test server where the account can create databases
+and replace `sqlite` with `postgres`. Run the following scenarios separately to observe the
+effect of operator approval.
+
+| Without approval | With approval   | Conditions during the run                       |
+| ---------------- | --------------- | ----------------------------------------------- |
+| `standing`       | `recovery`      | Retention and access checks at the room         |
+| `standing-docs`  | `recovery-docs` | Same, with concurrent document edits            |
+| `docs`           | `docs-accepted` | Retention and document edits in an ungated room |
+
+For a single run, `--gated` lets the one-copy room check access and offer current rows.
+`--docs` adds three shared pages. `--accept-state` simulates an operator during the twelve
+heal rounds. It accepts an unvouched or incomplete offer only from a known simulated radio
+peer. The ledger records each request. The receiver still verifies document completeness.
+Without that flag a device can remain below an unsigned floor and the run can fail.
+
+The document check compares every device's position with the words it can read. A covered
+word can count as pending only when the adapter actually holds the operation in its waiting
+list and the durability check independently reports a missing prerequisite for that device.
+The report counts these separately. A lost word or a word nobody wrote fails the run.
+
 ## What is real and what is faked
 
 Real: the relay, over a real socket. The relay transport, with its own reconnect. The BLE
