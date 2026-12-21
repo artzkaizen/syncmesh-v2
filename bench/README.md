@@ -215,6 +215,23 @@ latency exceeded six seconds.
 | 1             | 1,682     | 1,578     | 136 ms     | 146.2 ms   |
 | 100           | 1,520     | 1,442     | 6,504.4 ms | 6,766.1 ms |
 
+### Throughput with per-room counters
+
+On 2026-12-21 the same machine ran the throughput phase with the database trigger that
+counts committed events for each room. Bun 1.4.5 and PostgreSQL 17.11 ran locally with
+`fsync` and `synchronous_commit` on. Each device kept up to 64 events in flight.
+Both configurations accepted all 20,000 inserts and all 20,000 updates.
+
+| Organizations | Devices | Inserts/s | Updates/s | Insert p50 | Update p50 |
+| ------------- | ------- | --------- | --------- | ---------- | ---------- |
+| 1             | 4       | 1,713     | 1,615     | 133.7 ms   | 142.9 ms   |
+| 100           | 400     | 1,563     | 1,463     | 6,279.9 ms | 6,684.6 ms |
+
+With 400 devices the 99th percentile reached 10.37 seconds for inserts and 9.83 seconds
+for updates. This trial measures the time from submitting signed bytes to a committed
+write. It excludes socket delivery and fan-out. The earlier run used a different Bun
+version, so the two runs cannot isolate the cost of the trigger.
+
 ## storage (`src/storage.ts`)
 
 Apple M4 Pro, bun 1.4.0, `bun:sqlite` on disk with WAL and `synchronous = NORMAL` — 2026-08-25.
