@@ -218,6 +218,7 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
     // only a filtered run needs the coverage: an unfiltered one leaves the joiner's own fold able
     // to compute the same number
     scope,
+    buffered: (entries) => claims?.paged(entries),
     paged: (claimed, admitted) => {
       paged = true;
       claims?.seed(viewing.cursors ?? new Map());

@@ -10,6 +10,7 @@ import type { Conversation } from "./state.js";
 
 import { sendBlanks } from "./blank-offer.js";
 import { pageFrame } from "./frames.js";
+import { RELAY_GAP_LIMIT } from "./gap-limit.js";
 import { readerCaughtUp, readerOffset } from "./reader-position.js";
 import { refusedBelowFloor } from "./retention.js";
 import { claimedCoverage, servesStanding } from "./shared-log.js";
@@ -66,6 +67,8 @@ export interface CatchUpViewer {
    * coverage they ended with, where there was one.
    */
   readonly paged: (claimed: Coverage | undefined, admitted: readonly StoredEvent[]) => void;
+  /** A non-final page has delivered these entries beyond a gap, without claiming coverage. */
+  readonly buffered?: (entries: readonly StoredEvent[]) => void;
   /** The partitions the socket's access names, in a grant-gated room; absent in an open one. */
   readonly partitions?: readonly PartitionKey[];
   /** The socket was refused, possibly by {@link wants} itself, so nothing scanned may be sent. */
@@ -117,6 +120,52 @@ export function paged(
     pages.push(pageFrame(grantsForPage, slice, more, offset, more ? undefined : scoped));
   } while (index < wires.length);
   return { pages, unsendable: entries.length - wires.length };
+}
+
+/**
+ * A shared scan is in author and sequence order. A long run behind a gap
+ * must reach the validator before the next page can overflow the holdback.
+ * The final page alone claims coverage and finishes catch-up.
+ */
+function sendPages(
+  { room, sender }: Conversation,
+  viewer: CatchUpViewer,
+  {
+    admitted,
+    grants,
+    offset,
+    from,
+    scoped,
+  }: {
+    readonly admitted: readonly StoredEvent[];
+    readonly grants: readonly Uint8Array[];
+    readonly offset: number;
+    readonly from: ReadonlyMap<PeerId, SeqNum>;
+    readonly scoped: Coverage | undefined;
+  },
+) {
+  const chunked =
+    room.store.shared?.partitionRun !== undefined && admitted.length > RELAY_GAP_LIMIT;
+  const size = chunked ? Math.min(room.pageSize, RELAY_GAP_LIMIT) : room.pageSize;
+  const history = paged(admitted, grants, size, offset, scoped);
+  const sent = chunked && history.unsendable > 0 ? admitted.filter(isRelayable) : admitted;
+  const contiguous = new Map<PeerId, SeqNum>();
+  let start = 0;
+  for (const [index, page] of history.pages.entries()) {
+    sender.send(page);
+    if (!chunked || index === history.pages.length - 1) continue;
+    const behind = sent.slice(start, start + size).filter(({ event }) => {
+      const { peerId, seqNum } = event;
+      if (seqNum > (contiguous.get(peerId) ?? from.get(peerId) ?? 0) + 1) return true;
+      contiguous.set(peerId, seqNum);
+      return false;
+    });
+    if (behind.length > 0) viewer.buffered?.(behind);
+    start += size;
+  }
+  readerCaughtUp(sender);
+  viewer.paged(scoped, start === 0 ? sent : sent.slice(start));
+  return history;
 }
 
 /**
@@ -215,16 +264,13 @@ export function sendCatchUp(
       }
       if (viewer.closed()) return undefined;
       const authors = new Set(admitted.map(({ event }) => event.peerId));
-      const { pages, unsendable } = paged(
+      const { pages, unsendable } = sendPages(conversation, viewer, {
         admitted,
-        seat.access?.paged(authors) ?? room.grants.all(),
-        room.pageSize,
+        grants: seat.access?.paged(authors) ?? room.grants.all(),
         offset,
+        from,
         scoped,
-      );
-      for (const page of pages) sender.send(page);
-      readerCaughtUp(sender);
-      viewer.paged(scoped, admitted);
+      });
       return { found: found.length, admitted: admitted.length, unsendable, pages: pages.length };
     });
     if (sizes === undefined) return;

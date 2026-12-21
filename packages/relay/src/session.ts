@@ -15,6 +15,7 @@ import type { RelayDial } from "./transport.js";
 
 import { uploadRefusal } from "./blob-channel.js";
 import { decodeRelayFrame } from "./frame-decode.js";
+import { RELAY_GAP_LIMIT } from "./gap-limit.js";
 import { heldPosition } from "./held-position.js";
 import { sendOutstanding, sendUnanswered } from "./outstanding.js";
 import { createRelayedFloors } from "./relayed-floors.js";
@@ -181,7 +182,7 @@ export function wireSession(
   hooks: SessionHooks,
 ): readonly Unsubscribe[] {
   const { engine, identity, grants, now = () => Temporal.Now.instant() } = context;
-  const holdback = createHoldback(engine, 512);
+  const holdback = createHoldback(engine, RELAY_GAP_LIMIT);
   const holds = hooks.holds !== undefined;
   /**
    * Abandoned once this session has been found to hold cursors from another entitlement, or was

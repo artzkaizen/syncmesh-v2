@@ -2,7 +2,7 @@ import type { PartitionKey, PeerId } from "@syncmesh/kernel";
 
 import { parseSchemaVersion, parseSeqNum } from "@syncmesh/kernel";
 import { cursorsFrame, eventFrame, grantFrame } from "@syncmesh/transport";
-import { hexToBytes, verifyAnswer } from "@syncmesh/wire";
+import { decodeAndVerify, hexToBytes, verifyAnswer } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
 import type { RelayFrame } from "../frames.js";
@@ -286,4 +286,48 @@ describe("two organizations on one server (15.1 T3)", () => {
       acme.close();
     },
   );
+
+  test("a long catch-up releases another organization's writes before the buffer fills", async () => {
+    const server = await openServer();
+    const writer = member(68, [ACME, GLOBEX]);
+    server.grants.register(writer.grant).unwrap();
+    const log = server.rooms.open(String(ACME));
+    server.refusing.add(GLOBEX);
+    const first = await write(writer, "first", "waiting", GLOBEX);
+    expect((await log.append(decodeAndVerify(first).unwrap())).isErr()).toBe(true);
+    const later = [];
+    for (let n = 0; n < 513; n++)
+      later.push(decodeAndVerify(await write(writer, `a${n}`, "accepted", ACME)).unwrap());
+    for (const result of await Promise.all(later.map((entry) => log.append(entry))))
+      result.unwrap();
+    expect(await server.stored()).toBe(513);
+    log.release();
+    const { room } = await server.room(ACME, { pageSize: 2000 });
+    const other = member(69, [ACME, GLOBEX]);
+    const probe = await seated(room, other);
+    expect(await until(() => probe.ofKind("page").at(-1)?.more === false)).toBe(true);
+    const frames = probe.frames.filter((f) => f.kind === "partition-ready" || f.kind === "page");
+    expect(frames.map((frame) => frame.kind)).toEqual([
+      "page",
+      "partition-ready",
+      "page",
+      "partition-ready",
+    ]);
+    expect(probe.ofKind("page")[0]?.more).toBe(true);
+    expect(probe.ofKind("partition-ready")[0]?.partition).toBe(ACME);
+    const reader = relayTransport({ dial: dialTo(room).dial, reconnectMs: 10 });
+    await reader.start(other.context);
+    await reader.whenReady();
+    const author = writer.identity.peerId;
+    expect(await until(() => relayNoteBody(other, "a512") === "accepted", 2000)).toBe(true);
+    expect(other.engine.ahead().get(author)).toHaveLength(513);
+    expect(other.engine.coverage().synced.has(author)).toBe(false);
+    server.refusing.delete(GLOBEX);
+    await server.rooms.retry({ author });
+    expect(await until(() => Number(other.engine.coverage().synced.get(author)) === 514)).toBe(
+      true,
+    );
+    await reader.stop();
+    room.close();
+  });
 });
