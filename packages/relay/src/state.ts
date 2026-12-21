@@ -33,7 +33,7 @@ export interface Client {
    * An author's run may have moved with no event for this socket, in a room over a shared log:
    * the socket is told how far it goes now. Absent where the room keeps its own log.
    */
-  readonly nudge?: (author: PeerId) => void;
+  readonly nudge?: (author: PeerId) => number;
   /**
    * Charges this socket for the sends one of its events caused, where the room sends an event on
    * after the socket's own frame has been answered: over a shared log.
@@ -70,6 +70,13 @@ export interface RoomState {
    * sockets: no socket is told a run reaches one of these before the event itself has gone out.
    */
   readonly unsent: Map<PeerId, Set<number>>;
+  /**
+   * Over a shared log, the sockets that carried in a write its author did not send itself, by
+   * event id: where the key holder's answer goes when the author is not seated here, so the
+   * carrier can take it back to an author with no path to the server
+   * (plan/api-redesign.md, 15.0 part 3). Bounded; the oldest goes first.
+   */
+  readonly carried: Map<string, Sender>;
   readonly epoch: string;
   /** Whether the log outlives this process; every `hello` says so (D42). */
   readonly durable: boolean;
@@ -161,7 +168,12 @@ export interface Conversation {
    * A typed refusal on the wire; `fatal` also hangs up, for a client there is no point talking to.
    * `floor` rides a `retention` refusal: what the client's cursors were below (gaps U30).
    */
-  readonly refuse: (code: string, message: string, fatal?: boolean, floor?: Cursors) => void;
+  readonly refuse: (
+    code: string,
+    message: string,
+    fatal?: boolean,
+    floor?: Cursors | readonly number[],
+  ) => void;
   /** This socket's label in the log; absent on a conversation nothing is logged for. */
   readonly socket?: string;
 }

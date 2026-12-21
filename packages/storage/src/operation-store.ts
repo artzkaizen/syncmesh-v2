@@ -4,6 +4,7 @@ import type { Result as ResultType } from "@syncmesh/result";
 import { StoreFailure } from "@syncmesh/engine";
 import { Result } from "@syncmesh/result";
 
+import type { AnswerRow } from "./answer-store.js";
 import type { SqlDriver, SqlRow } from "./driver.js";
 import type { OperationRefusal, RefusalRow } from "./operation-refusals.js";
 
@@ -42,6 +43,14 @@ export interface OperationRow {
    * Information only — nothing may gate on it, and a peer can sign one for any event it has seen.
    */
   readonly refusals?: readonly OperationRefusal[];
+  /**
+   * The key holder's answer to this write, where the device keeps one
+   * (plan/api-redesign.md, 15.1 part 4). Read from the answers kept beside the ledger, never
+   * written by this store.
+   */
+  readonly answer?: AnswerRow;
+  /** With a refused answer: the write as its author signed it, kept when its blank displaced it. */
+  readonly refused?: Uint8Array;
 }
 
 export type { OperationRefusal, RefusalRow } from "./operation-refusals.js";

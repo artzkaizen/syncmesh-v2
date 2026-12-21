@@ -219,9 +219,10 @@ export class RelayLink {
         this.sealing.challenged(nonce);
         this.join();
       },
-      onHello: ({ keepaliveMs: announcedMs, epoch, durable, cursors }) => {
+      answering: this.durability.answering,
+      onHello: ({ keepaliveMs: announcedMs, epoch, durable, cursors, answers }) => {
         this.visibility.lineage(epoch);
-        this.durability.hello(epoch, durable, cursors);
+        this.durability.hello(epoch, durable, cursors, answers);
         const relay = this.sealing.relay();
         if (relay !== undefined) this.ctx?.onLineage?.(relay, epoch, cursors);
         this.report.proven();
@@ -231,9 +232,11 @@ export class RelayLink {
         this.status.emit(true);
         this.readiness.hello();
       },
-      onRefused: (code) => {
+      onRefused: (code, _floor, spoken) => {
         if (code !== "version") return;
-        this.report.refused(said.REFUSED);
+        // every version the room speaks is past this build's: only an update helps (15.0 part 1)
+        if (said.outdated(this.versions, spoken)) this.report.outdated(said.OUTDATED);
+        else this.report.refused(said.REFUSED);
         this.fatal = true;
       },
       onDropped: this.report.dropped,

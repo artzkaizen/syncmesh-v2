@@ -346,6 +346,7 @@ mod tests {
             action: None,
             undo_of: None,
             schema_version: None,
+            blank: None,
         };
         let acme = Interest::partitions([key("org:acme")]);
         assert!(matches_interest(

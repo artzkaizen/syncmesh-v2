@@ -20,6 +20,7 @@ import type {
 } from "@syncmesh/kernel";
 import type { DocColumnEntry, Table } from "@syncmesh/schema";
 import type {
+  AnswerStore,
   OpenStoresOptions,
   OperationStore,
   RowSync,
@@ -33,13 +34,14 @@ import type { Grant, Identity } from "@syncmesh/wire";
 
 import { createValidator, openEngine } from "@syncmesh/engine";
 import { DEFAULT_MAX_DRIFT, createHlcClock, parseAdapterId } from "@syncmesh/kernel";
-import { Result, omitUndefined, panic } from "@syncmesh/result";
+import { Result, panic } from "@syncmesh/result";
 import { syncedTables } from "@syncmesh/schema";
-import { sqlNoticeArchive, installRls, openStores, operationStore } from "@syncmesh/storage";
+import { sqlNoticeArchive, installRls, openStores } from "@syncmesh/storage";
 
+import { openLedger } from "./answered.js";
 import { NoDefaultStore } from "./errors.js";
 import { deviceIncarnation } from "./identity.js";
-import { oneCopyEngine, storeSettings } from "./one-copy.js";
+import { correctingAuthority, keyHolding, oneCopyEngine, storeSettings } from "./one-copy.js";
 import { createRefusalCorrections } from "./refusal-corrections.js";
 
 export type MeshOpenError = StoreFailure | StateCorrupt | NoDefaultStore | StoreLocked;
@@ -118,6 +120,8 @@ export interface Booted {
   readonly driver?: SqlDriver;
   /** The write ledger's store, on that same connection; present exactly when `driver` is. */
   readonly operations?: OperationStore;
+  /** The key holder's answers to this device's writes, kept beside the ledger. */
+  readonly answers?: AnswerStore;
   /**
    * This store's lineage, minted into it on the first boot (D28) — what this device's custody
    * receipts sign over. Present exactly when `driver` is: a mesh over a bare event store has no
@@ -281,7 +285,7 @@ function engineSettings(
   if (options.log !== undefined) Object.assign(engineOptions, { log: options.log });
   if (options.traceparent !== undefined)
     Object.assign(engineOptions, { traceparent: options.traceparent });
-  return Object.assign(engineOptions, oneCopyEngine(options));
+  return Object.assign(engineOptions, oneCopyEngine(options, docs), keyHolding(options));
 }
 
 /** Opens the stores the options name (or the platform default) and boots the engine over them (D05). */
@@ -307,8 +311,10 @@ export function openMeshEngine(options: BootOptions): Promise<Result<Booted, Mes
       Object.assign(settings, { notices });
     }
     const engine = yield* Result.await(openEngine(settings));
-    // the authority answers what it refuses for good, so no device keeps a write it turned down
-    const correcting = createRefusalCorrections(engine, options.authority);
+    // the authority answers what it refuses for good, so no device keeps a write it turned down:
+    // with a correction, or where its database is its only store with a blank and the rows as
+    // they stand (plan/api-redesign.md, 15.0 part 3), which its rooms issue
+    const correcting = createRefusalCorrections(engine, correctingAuthority(options));
     const booted = { engine, store, validate };
     if (owned?.rowSync !== undefined) Object.assign(booted, { rowSync: owned.rowSync });
     // the stores' own connection over yours: on a device it journals a write across both files,
@@ -318,10 +324,7 @@ export function openMeshEngine(options: BootOptions): Promise<Result<Booted, Mes
     if (driver !== undefined) {
       Object.assign(booted, { driver });
       // the ledger lives in the log's file: a receipt that lands in the background opens it (D39)
-      const operations = yield* Result.await(
-        operationStore(driver, omitUndefined({ beforeWrite: owned?.beforeWrite })),
-      );
-      Object.assign(booted, { operations });
+      Object.assign(booted, yield* Result.await(openLedger(driver, owned?.beforeWrite)));
       /*
        * Beside the device key, in the same table and for the same reason: both are true of this
        * database and neither may outlive it.

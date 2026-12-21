@@ -1,112 +1,28 @@
-import type { Engine, ValidationError, Validator } from "@syncmesh/engine";
-import type { PartitionKey } from "@syncmesh/kernel";
-import type { TransportContext } from "@syncmesh/transport";
-
-import { PartitionNotGranted, createValidator, openEngine } from "@syncmesh/engine";
-import { createHlcClock } from "@syncmesh/kernel";
-import { seed } from "@syncmesh/kernel/test-fixtures";
-import { Result } from "@syncmesh/result";
-import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
-import { openServerRooms, openStores } from "@syncmesh/storage";
 import { eventFrame, grantFrame } from "@syncmesh/transport";
-import { createGrantRegistry, createIdentity } from "@syncmesh/wire";
+import { verifyAnswer } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
-import { relayTransport } from "../transport.js";
 import {
   ACME,
   GLOBEX,
-  ISSUER,
-  T0,
   createRelayGrant,
   dialTo,
   gatedRoom,
   peer,
   relayNoteBody,
-  schema,
   secureProbe,
   tick,
   until,
   write,
 } from "./fixtures.js";
+import { HOLDER, join, openServer } from "./one-copy-server.js";
 
 /**
  * A room over a slice of a server's one log (plan/api-redesign.md, 15.1): the room keeps its
  * sockets, seats and fan-out and no log. Everything here is the real room, the real engine and
  * the real event table, on a database in memory.
  */
-const HOLDER = createIdentity(seed(90)).unwrap();
-
-/** A server: an engine that judges, over one-copy stores, and the rooms that are slices of its log. */
-const openServer = async () => {
-  const stores = (await openStores(bunSqliteDriver(":memory:"), { oneCopy: true })).unwrap();
-  const grants = createGrantRegistry({ issuer: ISSUER.peerId, now: () => T0 });
-  grants.register(createRelayGrant(HOLDER, "server")).unwrap();
-  /** The partitions the server turns away for now: a stand-in for any verdict that can change. */
-  const refusing = new Set<PartitionKey>();
-  const ladder = createValidator({ schema, getGrant: (p) => grants.get(p) });
-  const validate: Validator = {
-    ...ladder,
-    validate: (event, before) =>
-      event.partition !== undefined && refusing.has(event.partition)
-        ? Result.err<void, ValidationError>(
-            new PartitionNotGranted({
-              table: "notes",
-              partition: event.partition,
-              message: "the server is not taking writes here yet",
-            }),
-          )
-        : ladder.validate(event, before),
-  };
-  let ms = 1_000;
-  const engine: Engine = (
-    await openEngine({
-      peerId: HOLDER.peerId,
-      clock: createHlcClock({ now: () => T0.add({ milliseconds: ms++ }) }),
-      store: stores.events,
-      stateStore: stores.state,
-      atomic: stores.atomic,
-      rows: "on-demand",
-      validate,
-    })
-  ).unwrap();
-  const rooms = (
-    await openServerRooms({ driver: stores.driver, events: stores.events, engine })
-  ).unwrap();
-  const context: TransportContext = { engine, identity: HOLDER, grants, now: () => T0 };
-  const stored = async () =>
-    Number((await stores.driver.all("SELECT COUNT(*) FROM syncmesh.events"))[0]?.[0]);
-  /** One organization's room, with the server's own node seated in it as the log's holder. */
-  const room = async (partition: PartitionKey, overrides = {}) => {
-    const log = rooms.open(String(partition));
-    const opened = await gatedRoom({ name: String(partition), store: log, ...overrides });
-    const seat = relayTransport({
-      dial: dialTo(opened).dial,
-      reconnectMs: 10,
-      name: `custody:${String(partition)}`,
-      holds: { cursors: () => rooms.runs(String(partition)) },
-    });
-    await seat.start(context);
-    await seat.whenReady();
-    return { room: opened, log };
-  };
-  return { engine, grants, rooms, room, stored, refusing, stores };
-};
-
-/** A device on a room, over a real relay transport. */
-const join = async (
-  room: Awaited<ReturnType<typeof gatedRoom>>,
-  n: number,
-  account: string,
-  partitions: readonly PartitionKey[] = [ACME, GLOBEX],
-) => {
-  const device = peer(n, account, 100 + n * 1_000, { partitions });
-  const transport = relayTransport({ dial: dialTo(room).dial, reconnectMs: 10 });
-  await transport.start(device.context);
-  await transport.whenReady();
-  await tick(20);
-  return device;
-};
+const { peerId: HOLDER_ID } = HOLDER;
 
 describe("a room over a server's one log (plan/api-redesign.md, 15.1)", () => {
   test("an event is stored once, by the server's engine, and reaches the other devices of the room", async () => {
@@ -173,15 +89,20 @@ describe("a room over a server's one log (plan/api-redesign.md, 15.1)", () => {
     expect(probe.ofKind("ack")).toHaveLength(0);
     expect(await server.stored()).toBe(0);
     expect(relayNoteBody(reader, "g1")).toBeUndefined();
-    expect(server.engine.quarantine().map((parked) => parked.verdict._tag)).toEqual([
-      "PartitionNotGranted",
+    // it waits in the server's database, and its author is told what for, under the server's key
+    expect(server.rooms.kept.counts().get(String(GLOBEX))?.events).toBe(1);
+    const said = () => probe.ofKind("answer").map((frame) => verifyAnswer(frame.wire).unwrap());
+    expect(said().map((a) => [a.verdict, a.tag, a.signer])).toEqual([
+      ["waiting", "access", HOLDER_ID],
     ]);
     // what it waited for arrives: judged again, stored, sent on, and answered
     server.refusing.delete(GLOBEX);
-    (await server.engine.retryQuarantined()).unwrap();
+    await server.rooms.retry({ author: author.identity.peerId });
     expect(await until(() => relayNoteBody(reader, "g1") === "globex one")).toBe(true);
     expect(await server.stored()).toBe(1);
     expect(await until(() => probe.ofKind("ack").length === 1)).toBe(true);
+    expect(said().at(-1)?.verdict).toBe("accepted");
+    expect(server.rooms.kept.counts().size).toBe(0);
     room.close();
   });
 

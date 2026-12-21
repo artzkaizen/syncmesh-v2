@@ -213,6 +213,7 @@ mod tests {
             action: None,
             undo_of: None,
             schema_version: None,
+            blank: None,
         }
     }
 

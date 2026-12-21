@@ -73,7 +73,7 @@ const dataDir = mkdtempSync(join(tmpdir(), "syncmesh-interop-"));
 const sealed = Bun.argv.includes("--sealed");
 const relay = await startRelay(0, {
   dataDir,
-  ...(sealed && { versions: [4] }),
+  ...(sealed && { versions: [6] }),
   keepaliveMs: 1000,
   pageSize: 2,
 });

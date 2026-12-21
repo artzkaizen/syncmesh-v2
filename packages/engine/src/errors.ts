@@ -22,7 +22,7 @@ export class CannotRevert extends TaggedError("CannotRevert")<{
 export class CompactionRefused extends TaggedError("CompactionRefused")<{ message: string }> {}
 
 export class ListenerFailure extends TaggedError("ListenerFailure")<{
-  hook: "onFoldBatch" | "onOutbound" | "onAcknowledge" | "onAdopt" | "onStored";
+  hook: "onFoldBatch" | "onOutbound" | "onAcknowledge" | "onAdopt" | "onStored" | "onDisplaced";
   message: string;
   cause: unknown;
 }> {}
@@ -44,7 +44,19 @@ export type EngineError =
   | QuarantineEvicted
   | UnreadableEvent
   | StrandedWrites
-  | LineageCellRefused;
+  | LineageCellRefused
+  | BlankRefused;
+
+/**
+ * A blank arrived that this device does not believe: signed by a device that is not the key
+ * holder it was configured with, or with none configured. Dropped, and nothing it names is
+ * touched.
+ */
+export class BlankRefused extends TaggedError("BlankRefused")<{
+  id: EventId;
+  signer: PeerId;
+  message: string;
+}> {}
 
 export class NoGrant extends TaggedError("NoGrant")<{ peer: PeerId; message: string }> {}
 export class GrantDeviceMismatch extends TaggedError("GrantDeviceMismatch")<{

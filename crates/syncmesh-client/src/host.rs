@@ -573,6 +573,9 @@ impl Device {
                 Action::CaughtUp => out.caught_up = true,
                 Action::Folded(batch) => self.folded(&batch, now, &mut out),
                 Action::Dropped(why) => out.notes.push(why),
+                Action::UpdateNeeded { versions } => out.notes.push(format!(
+                    "update-needed: the server speaks protocol {versions:?}, which this build does not"
+                )),
                 // a floor this device is below (gaps U37, U52) waits for state from a peer, which
                 // this one-link device has none of: said, so the host can show it
                 Action::BelowFloor { floor } => out.notes.push(format!(
@@ -592,6 +595,8 @@ impl Device {
                 | Action::BlobPutAnswer { .. }
                 | Action::BlobPutUnsent { .. }
                 | Action::FloorCleared
+                // read through the link's `write_status`, which already holds it
+                | Action::Answered(_)
                 | Action::PeerHeard(_) => {}
             }
         }

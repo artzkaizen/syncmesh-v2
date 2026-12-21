@@ -18,6 +18,7 @@ use syncmesh_core::relay_frames::{blob_get_frame, blob_put_frame};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::answers::Answers;
 use crate::blobs::{
     BLOB_ANSWER_WAIT, BlobError, BlobStore, MemoryBlobStore, PutRefusal, hash_of, verify_blob,
 };
@@ -88,6 +89,13 @@ pub enum MeshEvent {
         invite: Option<String>,
     },
     PeerHeard(PeerId),
+    /// The key holder's verified answer to one of this device's own writes
+    /// (plan/api-redesign.md, 15.1 part 4): `accepted`, `refused` with the reason, `waiting`
+    /// with what it waits for, or `later`.
+    Answered(syncmesh_core::answer::Answer),
+    /// The server speaks only protocol versions past this build's: the device has to be updated
+    /// before it syncs again (`client.status`'s `update-needed`).
+    UpdateNeeded(Vec<u64>),
     /// Open documents a peer's update moved.
     DocsChanged(Vec<DocAddress>),
     Dropped(String),
@@ -298,6 +306,8 @@ pub struct Mesh {
     blobs: Arc<Mutex<Box<dyn BlobStore + Send>>>,
     waits: BlobWaits,
     rejoins: Arc<Mutex<Rejoins>>,
+    /// The key holder's answers every link of this device keeps and carries.
+    answers: Arc<Mutex<Answers>>,
     docs: Arc<Mutex<DocSet>>,
     commands: mpsc::Sender<LinkCommand>,
     events: mpsc::Receiver<MeshEvent>,
@@ -363,6 +373,9 @@ impl Mesh {
         let (event_tx, events) = mpsc::channel(256);
         let peers = Peers::new(event_tx.clone());
         let link = RelayLink::new(identity.clone(), relay).with_grants(grants.clone());
+        // one set of the key holder's answers for every link: what the relay hands this device
+        // for another, a peer link hands that device
+        let answers = link.answers();
         let relay_name = link.name().to_owned();
         let tasks = vec![
             handle.spawn(run_link(link, engine.clone(), url, command_rx, link_tx)),
@@ -398,6 +411,7 @@ impl Mesh {
             blobs,
             waits,
             rejoins,
+            answers,
             docs: doc_set,
             commands,
             events,
@@ -440,6 +454,10 @@ impl Mesh {
             .session
             .rejoins
             .get_or_insert_with(|| self.rejoins.clone());
+        options
+            .session
+            .answers
+            .get_or_insert_with(|| self.answers.clone());
         let (commands, command_rx) = mpsc::channel(256);
         let (fact_tx, facts) = mpsc::channel(256);
         lock(&self.peers.links).push((id, commands.clone()));
@@ -960,6 +978,8 @@ async fn pump(
                 vec![MeshEvent::Online(on)]
             }
             LinkEvent::CaughtUp => vec![MeshEvent::CaughtUp],
+            LinkEvent::Answered(answer) => vec![MeshEvent::Answered(answer)],
+            LinkEvent::UpdateNeeded(versions) => vec![MeshEvent::UpdateNeeded(versions)],
             LinkEvent::Folded(batch) => {
                 peers.hand(None, &PeerCommand::RemoteFold);
                 let mut out = vec![MeshEvent::Folded(batch.clone())];

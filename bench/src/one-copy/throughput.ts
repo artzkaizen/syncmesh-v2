@@ -1,10 +1,18 @@
 import type { StoredEvent } from "@syncmesh/engine";
 
 import { openOneCopy } from "@syncmesh/procedures/internal";
+import { Temporal } from "@syncmesh/temporal";
 import { decodeAndVerify } from "@syncmesh/wire";
 import { cpus, totalmem } from "node:os";
 
-import { createDatabase, createDevice, dropDatabase, openServer, organization } from "./world.js";
+import {
+  SERVER,
+  createDatabase,
+  createDevice,
+  dropDatabase,
+  openServer,
+  organization,
+} from "./world.js";
 
 /**
  * How many events a second one server process accepts on a Postgres server
@@ -37,6 +45,9 @@ const oneCopy = await openOneCopy({
   engine: server.mesh.engine,
   files: false,
   log: server.mesh.engine.log,
+  identity: SERVER,
+  grants: server.mesh.grants,
+  now: () => Temporal.Now.instant(),
 });
 
 const each = Math.ceil(total / (organizations * perOrganization));

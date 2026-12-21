@@ -47,9 +47,11 @@ export { compareValue, counterDelta, counterValue, strategies } from "./strategy
 export type { KeyedRecord, State, TableState } from "./state.js";
 export { emptyState, getRecord, keyedRecords, readRow } from "./state.js";
 export { applyChange, mergeRecord } from "./apply.js";
+export { recordWithout } from "./unwrite.js";
 export type { Packing } from "./persistent-map.js";
 export { createPackedMap, isPackedMap, withoutEntries } from "./persistent-map.js";
 export type {
+  Blank,
   EventId,
   ParsedEventId,
   Procedure,

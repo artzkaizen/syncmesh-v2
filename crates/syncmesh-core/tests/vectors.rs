@@ -212,6 +212,7 @@ fn a_rust_signed_event_round_trips_through_the_envelope() {
         action: None,
         undo_of: None,
         schema_version: None,
+        blank: None,
     };
     let signed = sign_event(event.clone(), &id);
     let back = decode_and_verify(&signed.wire).unwrap();

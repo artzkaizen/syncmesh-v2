@@ -1,5 +1,7 @@
 import type { Cursors, EngineOptions, Interest, RoomEventLog } from "@syncmesh/engine";
+import type { PeerId } from "@syncmesh/kernel";
 import type { TransportContext } from "@syncmesh/transport";
+import type { Answer } from "@syncmesh/wire";
 
 import {
   createEngine,
@@ -25,6 +27,7 @@ import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { openServerRooms, openStores } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
+import { createAnswerCarrier } from "@syncmesh/transport";
 import {
   createGrantRegistry,
   createIdentity,
@@ -105,12 +108,15 @@ export const peer = (
     granted = true,
     schemaVersion,
     compacts = false,
+    keyHolder,
   }: {
     readonly partitions?: readonly PartitionKey[];
     readonly granted?: boolean;
     readonly schemaVersion?: SchemaVersion;
     /** Gives the engine a state store, which compaction needs: state is then not only the log. */
     readonly compacts?: boolean;
+    /** The key holder this device believes: whose blanks it takes, and whose answers it keeps. */
+    readonly keyHolder?: PeerId;
   } = {},
 ) => {
   const identity = createIdentity(seed(n)).unwrap();
@@ -126,15 +132,40 @@ export const peer = (
     validate: createValidator({ schema, getGrant: (p) => grants.get(p) }),
     ...omitUndefined({
       schemaVersion,
+      keyHolder,
       stateStore: compacts ? createMemoryStateStore() : undefined,
     }),
   };
   const engine = createEngine(options);
-  const context: TransportContext = { engine, identity, grants, now: () => T0 };
-  return { identity, grants, engine, context };
+  /** The key holder's answers to this device's own writes, in the order they arrived. */
+  const told: Answer[] = [];
+  const answers = createAnswerCarrier({
+    self: identity.peerId,
+    keyHolder,
+    onAnswer: (answer) => told.push(answer),
+  });
+  /** This device's writes with no answer for good yet: what a join offers again. */
+  const unanswered = async () => {
+    const settled = (seq: number) =>
+      told.some(
+        (a) => a.seq <= seq && seq <= a.through && ["accepted", "refused"].includes(a.verdict),
+      );
+    const held = (await engine.eventsSince(new Map())).unwrapOr([]);
+    return held.filter(({ event }) => event.peerId === identity.peerId && !settled(event.seqNum));
+  };
+  const context: TransportContext = {
+    engine,
+    identity,
+    grants,
+    now: () => T0,
+    answers,
+    // a device that believes no key holder keeps no answers, and has none to ask for again
+    ...(keyHolder !== undefined && { unanswered }),
+  };
+  return { identity, grants, engine, context, told };
 };
 
-export type Peer = ReturnType<typeof peer>;
+export type Peer = Pick<ReturnType<typeof peer>, "identity" | "grants" | "engine" | "context">;
 
 /** One write on a peer, and the signed wire a relay would carry for it. */
 export const write = async (
@@ -171,6 +202,14 @@ export const remove = async (p: Peer, id: string, partition = ACME): Promise<Uin
 
 export const relayNoteBody = (p: Peer, id: string): CellValue | undefined =>
   p.engine.row(NOTES, key(id))?.get(BODY);
+
+/** One edit of a note's body on a peer: the event, for a test that signs or sends it itself. */
+export const editNote = async (p: Peer, id: string, body: string, partition = ACME) =>
+  (
+    await p.engine.mutate(CREATE, (tx) => tx.update(NOTES, key(id), new Map([[BODY, body]])), {
+      partition,
+    })
+  ).unwrap();
 
 /** The relay-side stored entry for a signed wire. */
 export const decodeTestEntry = (wire: Uint8Array) => decodeAndVerify(wire).unwrap();
@@ -230,18 +269,26 @@ export const fakeSocket = () => {
 export const roomLog = async (): Promise<RoomEventLog> => {
   if (process.env["SYNCMESH_ROOM_LOG"] !== "one-copy") return createMemoryEventStore();
   const stores = (await openStores(bunSqliteDriver(":memory:"), { oneCopy: true })).unwrap();
+  const holder = createIdentity(seed(250)).unwrap();
   const engine = (
     await openEngine({
-      peerId: createIdentity(seed(250)).unwrap().peerId,
+      peerId: holder.peerId,
       clock: createHlcClock({ now: () => T0 }),
       store: stores.events,
       stateStore: stores.state,
       atomic: stores.atomic,
       rows: "on-demand",
+      parks: "caller",
     })
   ).unwrap();
   const rooms = (
-    await openServerRooms({ driver: stores.driver, events: stores.events, engine })
+    await openServerRooms({
+      driver: stores.driver,
+      events: stores.events,
+      engine,
+      holder,
+      now: () => T0,
+    })
   ).unwrap();
   return rooms.open(undefined);
 };
@@ -325,7 +372,7 @@ export const secureProbe = async (
     },
     join: (cursors: Cursors = new Map(), interest?: Interest) =>
       (() => {
-        const sealed = link.seal(joinFrame([3], identity.peerId, cursors, interest));
+        const sealed = link.seal(joinFrame([5], identity.peerId, cursors, interest));
         if (sealed === undefined) throw new Error("the probe's link is not secured");
         dialed.send(sealed);
       })(),

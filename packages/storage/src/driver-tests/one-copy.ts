@@ -2,6 +2,7 @@ import type { SuiteCase } from "@syncmesh/engine";
 
 import { check, equal, openEngine } from "@syncmesh/engine";
 import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
+import { createIdentity } from "@syncmesh/wire";
 
 import type { SqlDriver } from "../driver.js";
 import type { OpenDriver } from "./index.js";
@@ -12,6 +13,9 @@ import { openServerRooms } from "../room-store.js";
 import { A, ACME, B, BODY, N1, NOTES, at, entry, ids2, seq } from "./fixtures.js";
 
 const GLOBEX = parsePartitionKey("org:globex").unwrap();
+/** The key the server's answers and blanks are signed with. */
+const HOLDER = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => i + 7)).unwrap();
+const signing = { holder: HOLDER, now: () => at(1_000) };
 const events = (driver: SqlDriver) => logTable("events", logPlacement(driver));
 
 const openOneCopy = async (driver: SqlDriver) =>
@@ -28,10 +32,12 @@ const openServer = async (driver: SqlDriver) => {
       stateStore: stores.state,
       atomic: stores.atomic,
       rows: "on-demand",
+      parks: "caller",
+      keyHolder: HOLDER.peerId,
     })
   ).unwrap();
   const rooms = (
-    await openServerRooms({ driver: stores.driver, events: stores.events, engine })
+    await openServerRooms({ driver: stores.driver, events: stores.events, engine, ...signing })
   ).unwrap();
   return { stores, engine, rooms };
 };
@@ -195,10 +201,12 @@ const atomicCase = (openDriver: OpenDriver): SuiteCase => ({
             }),
           ),
         rows: "on-demand",
+        parks: "caller",
+        keyHolder: HOLDER.peerId,
       })
     ).unwrap();
     const rooms = (
-      await openServerRooms({ driver: stores.driver, events: stores.events, engine })
+      await openServerRooms({ driver: stores.driver, events: stores.events, engine, ...signing })
     ).unwrap();
     const acme = rooms.open(String(ACME));
     const first = entry(A, 1, 10, { partition: ACME });

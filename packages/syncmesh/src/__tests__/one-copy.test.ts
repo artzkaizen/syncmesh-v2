@@ -196,7 +196,7 @@ describe.if(url !== "")("createServer({ database }) on Postgres", () => {
 });
 
 describe("what a device observes of a write, on a server that keeps one copy", () => {
-  test("a write the server takes reads accepted; one it refuses is not stored, not sent on, and is corrected", async () => {
+  test("a write the server takes reads accepted; one it refuses reads refused, is blanked and taken back out, and the next is accepted", async () => {
     const server = await createTestServer({ schema, procedures, log: quiet });
     const hers = await createTestDevice(server, {
       user: ada,
@@ -216,6 +216,8 @@ describe("what a device observes of a write, on a server that keeps one copy", (
     const kept = (await hers.api.notes.add({ ...about, id: "n1", body: "Ada's" })).unwrap();
     expect((await kept.accepted({ within: { seconds: 5 } })).isOk()).toBe(true);
     expect(kept.status().server).toBe("accepted");
+    // said after the commit: by the time it reads so, the row is in the server's own table
+    expect(await server.$mesh.query?.("SELECT id, body FROM notes")).toEqual([["n1", "Ada's"]]);
     const held = async (device: typeof hers) =>
       (await device.api.notes.list(about)).unwrap().data.map((note) => note.id);
     expect(await until(async () => (await held(his)).length === 1)).toBe(true);
@@ -239,28 +241,39 @@ describe("what a device observes of a write, on a server that keeps one copy", (
 
     // back in reach: his device sends the delete, and the server, who knows better, refuses it
     reachable = true;
-    // what his device observes: the server's correction of the write, with the verdict as its reason
-    expect(await until(() => removed.status().server === "corrected")).toBe(true);
-    expect(removed.status().reason?.tag).toBe("PolicyDenied");
-    // it is no row of the server's log, and Ada's device is never sent it
+    // what his device observes: the server's signed answer, with the rule's refusal as its reason
+    expect(await until(() => removed.status().server === "refused")).toBe(true);
+    expect(removed.status().reason?.tag).toBe("NotAllowed");
+    expect((await removed.accepted({ within: { seconds: 1 } })).isErr()).toBe(true);
+    // in the server's log the write is a blank under the server's own signature, never the event
     const bobs = mesh.engine.peerId;
-    expect(
-      await server.$mesh.query?.(`select count(*) from syncmesh.events where peer = '${bobs}'`),
-    ).toEqual([[0]]);
+    const blanks = `select count(*) from syncmesh.blanks where peer = '${bobs}'`;
+    expect(await server.$mesh.query?.(blanks)).toEqual([[1]]);
     expect(await held(hers)).toEqual(["n1"]);
-    // and the server takes the change back out on Bob's own device
+    // and the change is taken back out on Bob's own device: the blank displaces his write, and
+    // the row as the server holds it comes with it
     expect(await until(async () => (await held(his)).length === 1)).toBe(true);
+    // the refused write stays in his list with the row it wrote, until the app dismisses it
+    const listed = (await his.writes.refused()).unwrap();
+    expect(listed.map((write) => write.id)).toEqual([removed.id]);
+    expect(
+      await until(async () => {
+        const [entry] = (await his.writes.refused()).unwrap();
+        return (
+          entry?.changes.some((change) => change.kind === "delete" && change.key === "n1") === true
+        );
+      }),
+    ).toBe(true);
 
-    // Until the server can hand out a blank for a write it refused for good (15.0, the other
-    // half of this step), the refused write stays a hole in Bob's run: the server stores his next
-    // write, his device never reads `accepted` for it (H2, as before), and another device is
-    // sent it and holds it back behind the hole.
+    // the blank counts as held: the same device's next write is judged, stored and accepted, and
+    // another device is sent it past the blank (H2)
     const next = (await his.api.notes.add({ ...about, id: "n2", body: "Bob's next" })).unwrap();
-    const theirs = `select count(*) from syncmesh.events where peer = '${bobs}'`;
-    expect(await until(async () => String(await server.$mesh.query?.(theirs)) === "1")).toBe(true);
-    expect((await next.accepted({ within: { seconds: 1 } })).isErr()).toBe(true);
-    expect(next.status().server).toBe("not-reached");
-    expect(await held(hers)).toEqual(["n1"]);
+    expect((await next.accepted({ within: { seconds: 5 } })).isOk()).toBe(true);
+    expect(next.status().server).toBe("accepted");
+    expect(await until(async () => (await held(hers)).length === 2)).toBe(true);
+    const [refused] = (await his.writes.refused()).unwrap();
+    expect((await refused?.dismiss())?.isOk()).toBe(true);
+    expect((await his.writes.refused()).unwrap()).toEqual([]);
     await hers.close();
     await his.close();
     await server.close();

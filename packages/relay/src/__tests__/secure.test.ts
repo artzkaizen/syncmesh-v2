@@ -73,7 +73,7 @@ describe("the relay socket is a sealed link (D36)", () => {
     const room = await openRoom();
     const a = peer(40, "acct_a");
     const s = fakeSocket();
-    room.connect(s.socket).receive(joinFrame([3], a.identity.peerId, new Map()));
+    room.connect(s.socket).receive(joinFrame([5], a.identity.peerId, new Map()));
     expect(said(s).map((f) => (f.kind === "error" ? f.code : f.kind))).toEqual(["handshake"]);
     expect(s.closedWith).toEqual(["handshake"]);
     expect(room.clients()).toBe(0);
@@ -86,12 +86,12 @@ describe("the relay socket is a sealed link (D36)", () => {
     const conn = room.connect(s.socket);
     const { identity, link } = shake(s, conn, 40);
     expect(s.sent).toHaveLength(1); // the handshake itself is silent on the room's side
-    conn.receive(link.seal(joinFrame([3], identity.peerId, new Map())) ?? new Uint8Array());
+    conn.receive(link.seal(joinFrame([5], identity.peerId, new Map())) ?? new Uint8Array());
     expect(room.clients()).toBe(1);
     // every byte after the hello is a sealed frame: nothing on this socket reads without the key
     for (const bytes of s.sent.slice(1)) expect(bytes[0]).toBe(SEALED);
     const hello = said(s, link).find((f) => f.kind === "hello");
-    expect(hello?.kind === "hello" && hello.version).toBe(3);
+    expect(hello?.kind === "hello" && hello.version).toBe(5);
     room.close();
   });
 
@@ -102,14 +102,14 @@ describe("the relay socket is a sealed link (D36)", () => {
     const seated = room.connect(seat.socket);
     const mine = shake(seat, seated, 40);
     seated.receive(
-      mine.link.seal(joinFrame([3], a.identity.peerId, new Map())) ?? new Uint8Array(),
+      mine.link.seal(joinFrame([5], a.identity.peerId, new Map())) ?? new Uint8Array(),
     );
     expect(room.clients()).toBe(1);
 
     const s = fakeSocket();
     const conn = room.connect(s.socket);
     const { link } = shake(s, conn, 80); // a different device on the link…
-    conn.receive(link.seal(joinFrame([3], a.identity.peerId, new Map())) ?? new Uint8Array()); // …asking for a's seat
+    conn.receive(link.seal(joinFrame([5], a.identity.peerId, new Map())) ?? new Uint8Array()); // …asking for a's seat
     expect(said(s, link).map((f) => (f.kind === "error" ? f.code : f.kind))).toEqual(["impostor"]);
     expect(s.closedWith).toEqual(["impostor"]);
     expect(seat.closedWith).toEqual([]); // the real device was not hung up on
@@ -123,13 +123,13 @@ describe("the relay socket is a sealed link (D36)", () => {
     const clear = fakeSocket();
     const c1 = room.connect(clear.socket);
     shake(clear, c1, 40);
-    c1.receive(joinFrame([3], a.identity.peerId, new Map()));
+    c1.receive(joinFrame([5], a.identity.peerId, new Map()));
     expect(clear.closedWith).toEqual(["handshake"]);
 
     const tampered = fakeSocket();
     const c2 = room.connect(tampered.socket);
     const { identity, link } = shake(tampered, c2, 40);
-    const sealed = link.seal(joinFrame([3], identity.peerId, new Map())) ?? new Uint8Array();
+    const sealed = link.seal(joinFrame([5], identity.peerId, new Map())) ?? new Uint8Array();
     sealed[sealed.length - 1] = (sealed[sealed.length - 1] ?? 0) ^ 1;
     c2.receive(sealed);
     expect(tampered.closedWith).toEqual(["handshake"]);
@@ -137,9 +137,9 @@ describe("the relay socket is a sealed link (D36)", () => {
     room.close();
   });
 
-  test("a room that lists 3 beside an older version is a definition mistake", async () => {
-    await expect(openRoom({ versions: [2, 3] })).rejects.toThrow(/lists 3 alone/);
-    await expect(openRoom({ versions: [1, 3] })).rejects.toThrow(/lists 3 alone/);
+  test("a room that lists 5 beside an older version is a definition mistake", async () => {
+    await expect(openRoom({ versions: [2, 5] })).rejects.toThrow(/lists 5 alone/);
+    await expect(openRoom({ versions: [1, 5] })).rejects.toThrow(/lists 5 alone/);
   });
 
   test("two devices converge through the sealed room, and a sniffer on the socket sees no frame in the clear after the hellos", async () => {
@@ -261,14 +261,14 @@ test("protected sockets cannot drain a queued hello, resume or ignore a lost aut
     const conn = room.connect(socket.socket);
     const { link, identity } = shake(socket, conn, 40);
     socket.setMode("dropped");
-    const join = link.seal(joinFrame([3], identity.peerId, new Map()))!;
+    const join = link.seal(joinFrame([5], identity.peerId, new Map()))!;
     conn.receive(join);
     expect(room.clients()).toBe(1);
     connected = false;
     socket.setMode("sent");
     conn.drain();
     conn.receive(join);
-    conn.replay(joinFrame([3], identity.peerId, new Map()));
+    conn.replay(joinFrame([5], identity.peerId, new Map()));
     expect(socket.sent).toHaveLength(1);
     expect(socket.closedWith).toHaveLength(1);
     expect(room.clients()).toBe(0);
@@ -277,7 +277,7 @@ test("protected sockets cannot drain a queued hello, resume or ignore a lost aut
     const old = room.connect(resumed.socket, {
       session: { peer: identity.peerId, keys: session.keys },
     });
-    old.replay(joinFrame([3], identity.peerId, new Map()));
+    old.replay(joinFrame([5], identity.peerId, new Map()));
     expect(resumed.closedWith).toHaveLength(1);
     expect(resumed.sent).toHaveLength(0);
   } finally {
@@ -328,7 +328,7 @@ test("a pending blob response and held presence cannot cross a withdrawn socket"
     const conn = room.connect(socket.socket);
     const { link, identity } = shake(socket, conn, n);
     const send = (bytes: Uint8Array) => conn.receive(link.seal(bytes)!);
-    send(joinFrame([3], identity.peerId, new Map()));
+    send(joinFrame([5], identity.peerId, new Map()));
     return { socket, conn, send, identity };
   };
   try {
@@ -367,10 +367,10 @@ test("a pending blob response and held presence cannot cross a withdrawn socket"
   }
 });
 
-test("version 4 sealed rooms and legacy rooms reject mismatched readers before catch-up", async () => {
+test("version 6 sealed rooms and clear rooms reject mismatched readers before catch-up", async () => {
   for (const [roomVersion, clientVersion] of [
-    [4, 3],
-    [3, 4],
+    [6, 5],
+    [5, 6],
   ] as const) {
     const room = await openRoom({ versions: [roomVersion] });
     try {
@@ -384,8 +384,8 @@ test("version 4 sealed rooms and legacy rooms reject mismatched readers before c
       room.close();
     }
   }
-  await assert.rejects(openRoom({ versions: [3, 4] }));
-  expect(clientVersions([4, 3]).isErr()).toBe(true);
+  await assert.rejects(openRoom({ versions: [5, 6] }));
+  expect(clientVersions([6, 5]).isErr()).toBe(true);
   expect(clientVersions([3], true).isErr()).toBe(true);
-  expect(clientVersions(undefined, true).unwrap()).toEqual([4]);
+  expect(clientVersions(undefined, true).unwrap()).toEqual([6]);
 });

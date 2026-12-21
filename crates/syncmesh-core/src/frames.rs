@@ -33,8 +33,11 @@ pub mod tag {
     pub const REFUSAL: u8 = 9;
     /// Sequences the sender may not send this peer, which its grant does not cover (D40).
     pub const WITHHELD: u8 = 10;
+    /// The key holder's signed answer to a write (plan/api-redesign.md, 15.1 part 4), carried
+    /// to the author it names by whoever holds it.
+    pub const ANSWER: u8 = 11;
 
-    pub const ALL: [u8; 11] = [
+    pub const ALL: [u8; 12] = [
         GRANT,
         GRANT_REQUEST,
         CURSORS,
@@ -46,6 +49,7 @@ pub mod tag {
         ROUTES,
         REFUSAL,
         WITHHELD,
+        ANSWER,
     ];
 }
 
@@ -210,6 +214,10 @@ pub enum Frame {
     Refusal {
         wire: Vec<u8>,
     },
+    /// The key holder's signed answer to a write, on its way to the author it names.
+    Answer {
+        wire: Vec<u8>,
+    },
     Routes {
         ads: Vec<RouteAd>,
     },
@@ -236,6 +244,7 @@ impl Frame {
             Frame::Digest { .. } => "digest",
             Frame::Receipt { .. } => "receipt",
             Frame::Refusal { .. } => "refusal",
+            Frame::Answer { .. } => "answer",
             Frame::Routes { .. } => "routes",
             Frame::Withheld { .. } => "withheld",
             Frame::Snapshot(SnapshotFrame::Request { .. }) => "snap-req",
@@ -276,6 +285,7 @@ impl Frame {
             } => digest_frame(scope, at, digests, ahead.as_deref()),
             Frame::Receipt { wire } => bytes_frame(tag::RECEIPT, wire),
             Frame::Refusal { wire } => bytes_frame(tag::REFUSAL, wire),
+            Frame::Answer { wire } => bytes_frame(tag::ANSWER, wire),
             Frame::Routes { ads } => routes_frame(ads),
             Frame::Withheld { scope, withheld } => withheld_frame(scope, withheld),
             Frame::Snapshot(SnapshotFrame::Request { interest }) => {
@@ -375,6 +385,11 @@ pub fn receipt_frame(wire: &[u8]) -> Vec<u8> {
 /// One signed refusal, on its way back to the author whose event was parked.
 pub fn refusal_frame(wire: &[u8]) -> Vec<u8> {
     bytes_frame(tag::REFUSAL, wire)
+}
+
+/// One signed answer of the key holder's, on its way to the author whose write it answers.
+pub fn answer_frame(wire: &[u8]) -> Vec<u8> {
+    bytes_frame(tag::ANSWER, wire)
 }
 
 pub fn grant_request_frame(peer_id: &PeerId, invite: Option<&str>) -> Vec<u8> {
@@ -650,7 +665,7 @@ pub fn decode_frame(frame: &[u8]) -> Result<Frame, MalformedFrame> {
     let t = t as u8;
     if matches!(
         t,
-        tag::GRANT | tag::EVENT | tag::PRESENCE | tag::RECEIPT | tag::REFUSAL
+        tag::GRANT | tag::EVENT | tag::PRESENCE | tag::RECEIPT | tag::REFUSAL | tag::ANSWER
     ) {
         let Some(Value::Bytes(wire)) = payload else {
             return shape("payload is not bytes");
@@ -661,6 +676,7 @@ pub fn decode_frame(frame: &[u8]) -> Result<Frame, MalformedFrame> {
             tag::EVENT => Frame::Event { wire },
             tag::RECEIPT => Frame::Receipt { wire },
             tag::REFUSAL => Frame::Refusal { wire },
+            tag::ANSWER => Frame::Answer { wire },
             _ => Frame::Presence { wire },
         });
     }

@@ -1,6 +1,6 @@
 import type { MeshStatus, PeerGraph } from "@syncmesh/client";
 import type { Log, Principal } from "@syncmesh/engine";
-import type { EventId } from "@syncmesh/kernel";
+import type { EventId, PeerId, SeqNum } from "@syncmesh/kernel";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { PresenceMap } from "@syncmesh/schema";
 import type { OperationRow } from "@syncmesh/storage";
@@ -69,6 +69,10 @@ export type Ledger = StatusLedger & {
   readonly unsettled: () => Promise<ResultType<readonly OperationRow[], Error>>;
   /** Every write no device has signed for holding. */
   readonly soleCustody: () => Promise<ResultType<readonly OperationRow[], Error>>;
+  /** Every write the server refused, until dismissed, where the ledger keeps the server's answers. */
+  readonly refused?: () => Promise<ResultType<readonly OperationRow[], Error>>;
+  /** Forgets a refused write the app has dismissed, where the ledger keeps refused writes. */
+  readonly dismiss?: (peer: PeerId, seq: SeqNum) => Promise<ResultType<void, Error>>;
 };
 
 /** What both a device's own mesh and a tab's view of one can say. */
@@ -195,12 +199,16 @@ export function assembleClient<
   const status: Watched<ClientStatus> = {
     get: () => {
       const facts = seat.facts();
-      const next = clientStatus(facts?.status.get().health, {
+      const mesh = facts?.status.get();
+      const next = clientStatus(mesh?.health, {
         signedIn: acting() !== undefined,
         expectsServer: deps.expectsServer,
         refused: seat.refused(),
         waitingOn: seat.waitingOn?.(),
         access: access?.get(),
+        outdated: [...(mesh?.sources.values() ?? [])].some(
+          (source) => source.condition === "update-needed",
+        ),
       });
       if (next.state !== reading.state || next.message !== reading.message) reading = next;
       return reading;

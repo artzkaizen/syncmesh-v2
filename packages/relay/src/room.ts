@@ -303,6 +303,7 @@ export async function openRelayRoom(
     store,
     entitled: new Set(),
     unsent: new Map(),
+    carried: new Map(),
     epoch,
     durable: options.durable === true,
     keepaliveMs,
@@ -386,7 +387,7 @@ function roomVersions(listed: readonly number[] | undefined): readonly number[] 
   const versions = listed ?? RELAY_PROTOCOL_VERSIONS;
   if (speaksHandshake(versions) && new Set(versions).size !== 1)
     throw new RangeError(
-      `a relay room lists ${HANDSHAKE_VERSION} alone for ordinary events or 4 alone for sealed events (got ${versions.join(", ")})`,
+      `a relay room lists ${HANDSHAKE_VERSION} alone for ordinary events or ${HANDSHAKE_VERSION + 1} alone for sealed events (got ${versions.join(", ")})`,
     );
   return versions;
 }

@@ -204,6 +204,45 @@ impl Change {
     }
 }
 
+/// Why the key holder ruled an event out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlankReason {
+    Refused,
+    Erased,
+}
+
+impl BlankReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            BlankReason::Refused => "refused",
+            BlankReason::Erased => "erased",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "refused" => Some(BlankReason::Refused),
+            "erased" => Some(BlankReason::Erased),
+            _ => None,
+        }
+    }
+}
+
+/// What stands in a log at an event's id when the key holder has ruled that event out: an event
+/// id a device will never hold, with the key holder's reason (plan/api-redesign.md, 15.0 part
+/// 3). The event that carries it has no changes, keeps the stamp and the partition of the one it
+/// stands for, and is signed by `signer` and not by its author.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blank {
+    /// The key holder that ruled the event out, and whose signature the envelope carries.
+    pub signer: PeerId,
+    pub reason: BlankReason,
+    /// Why, as a tag: the verdict the event was refused under.
+    pub tag: String,
+    /// The rows the event wrote, by table and key.
+    pub touched: Vec<(String, String)>,
+}
+
 /// One local write as every peer will see it. Unsigned: the envelope carries the signature.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SyncEvent {
@@ -223,6 +262,9 @@ pub struct SyncEvent {
     /// The app schema the author's build declared (key 9, D31); `None` from a build that declared
     /// none. A reading: nothing refuses an event for it.
     pub schema_version: Option<SchemaVersion>,
+    /// This entry is a blank (key 12): it stands where the event of this id would, and `changes`
+    /// is empty because the key holder ruled that event out.
+    pub blank: Option<Blank>,
 }
 
 impl SyncEvent {

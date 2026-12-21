@@ -4,6 +4,8 @@ import type { PeerId } from "@syncmesh/kernel";
 /** Out-of-order holdback, per author: the gap rule. Max-based cursors would jump a lost frame. */
 export function createHoldback(engine: Engine, gapLimit: number) {
   const held = new Map<PeerId, Map<number, StoredEvent>>();
+  /** Blanks that arrived at a position already passed, per author, until the next drain. */
+  const passed = new Map<PeerId, StoredEvent[]>();
   /**
    * Per author, the top of the run the buffer holds without a hole above {@link through}: events
    * that are ready and only wait for the next drain. Remembered so a long run costs one step per
@@ -43,6 +45,10 @@ export function createHoldback(engine: Engine, gapLimit: number) {
     put: ({ event, core, sig }: StoredEvent): boolean => {
       const seq = Number(event.seqNum);
       const from = through(event.peerId);
+      // a blank stands at the id of a write this device may hold: kept for the next drain, where
+      // an event at a position already passed is dropped as held (plan/api-redesign.md, 15.0)
+      if (seq <= from && event.blank !== undefined)
+        passed.set(event.peerId, [...(passed.get(event.peerId) ?? []), { event, core, sig }]);
       if (seq <= from) return false;
       const buffer = held.get(event.peerId) ?? new Map<number, StoredEvent>();
       // the three fields a store keeps, and not the envelope they arrived in: a `VerifiedEvent`
@@ -101,9 +107,10 @@ export function createHoldback(engine: Engine, gapLimit: number) {
     /** The contiguous run above what the engine holds, in order. */
     drain: (author: PeerId): readonly StoredEvent[] => {
       const buffer = held.get(author);
-      if (buffer === undefined) return [];
+      const ready: StoredEvent[] = passed.get(author) ?? [];
+      passed.delete(author);
+      if (buffer === undefined) return ready;
       runTop.delete(author);
-      const ready: StoredEvent[] = [];
       let next = through(author) + 1;
       for (;;) {
         const entry = buffer.get(next);

@@ -64,6 +64,8 @@ export type Frame =
   | { readonly kind: "receipt"; readonly wire: Uint8Array }
   /** A signed refusal of one event (D32): parked, never folded — information, never a veto. */
   | { readonly kind: "refusal"; readonly wire: Uint8Array }
+  /** The key holder's signed answer to a write, on its way to the author it names. */
+  | { readonly kind: "answer"; readonly wire: Uint8Array }
   /** What the sender can reach and how far: one advertisement per destination (book ch. 17). */
   | { readonly kind: "routes"; readonly ads: readonly RouteAdWire[] }
   /**
@@ -90,6 +92,9 @@ export const receiptFrame = (wire: Uint8Array): Uint8Array => encodeCbor([KIND.r
 
 /** One signed refusal, on its way back to the author whose event was parked. */
 export const refusalFrame = (wire: Uint8Array): Uint8Array => encodeCbor([KIND.refusal, wire]);
+
+/** One signed answer of the key holder's, on its way to the author whose write it answers. */
+export const answerFrame = (wire: Uint8Array): Uint8Array => encodeCbor([KIND.answer, wire]);
 
 /** What a route advertisement carries on the wire: where to, how far, and until when. */
 export interface RouteAdWire {
@@ -176,13 +181,15 @@ export function decodeFrame(frame: Uint8Array): Result<Frame, MalformedFrame> {
       kind === KIND.event ||
       kind === KIND.presence ||
       kind === KIND.receipt ||
-      kind === KIND.refusal
+      kind === KIND.refusal ||
+      kind === KIND.answer
     ) {
       if (!(payload instanceof Uint8Array)) return malformedFrame("payload is not bytes");
       if (kind === KIND.grant) return Result.ok({ kind: "grant", wire: payload } as const);
       if (kind === KIND.event) return Result.ok({ kind: "event", wire: payload } as const);
       if (kind === KIND.receipt) return Result.ok({ kind: "receipt", wire: payload } as const);
       if (kind === KIND.refusal) return Result.ok({ kind: "refusal", wire: payload } as const);
+      if (kind === KIND.answer) return Result.ok({ kind: "answer", wire: payload } as const);
       return Result.ok({ kind: "presence", wire: payload } as const);
     }
     return decodeTagged(kind, payload, extra, outer);

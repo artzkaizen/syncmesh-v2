@@ -33,4 +33,9 @@ export type TransportCondition =
   | "no-hardware"
   | "backgrounded"
   | "temporarily-unavailable"
+  /**
+   * The far side speaks only protocol versions past this build's (plan/api-redesign.md, 15.0
+   * part 1): no reconnect helps, and the device has to be updated.
+   */
+  | "update-needed"
   | "unknown";

@@ -31,14 +31,15 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use syncmesh_core::answer::Answer;
 use syncmesh_core::envelope::decode_and_verify;
 use syncmesh_core::event::{PeerId, SeqNum};
 use syncmesh_core::fragment::{
     DEFAULT_MAX_ASSEMBLIES, DEFAULT_MAX_MESSAGE_BYTES, Reassembler, fragment,
 };
 use syncmesh_core::frames::{
-    Frame, SnapshotFrame, cursors_frame, decode_frame, digest_frame, event_frame, grant_frame,
-    grant_request_frame, presence_frame, receipt_frame, refusal_frame, tag,
+    Frame, SnapshotFrame, answer_frame, cursors_frame, decode_frame, digest_frame, event_frame,
+    grant_frame, grant_request_frame, presence_frame, receipt_frame, refusal_frame, tag,
 };
 use syncmesh_core::framing::{DEFAULT_MAX_FRAME_BYTES, FrameReader, frame_with_length};
 use syncmesh_core::handshake::{
@@ -48,6 +49,7 @@ use syncmesh_core::identity::Identity;
 use syncmesh_core::receipt::{CustodyReceipt, ReceiptRequest, issue_receipt, verify_receipt};
 use syncmesh_core::refusal::{RefusalReceipt, RefusalRequest, issue_refusal, verify_refusal};
 
+use crate::answers::Answers;
 use crate::digest::{OurDigest, TheirDigest, digest_pairs, divergence_against, table_digests};
 use crate::engine::{Engine, FoldBatch};
 use crate::grants::GrantRegistry;
@@ -140,6 +142,10 @@ pub struct SessionOptions {
     /// The authority-visibility tables (D24), which no peer link carries: their events are not
     /// sent, their rows not served, their tables not digested.
     pub withheld: Option<Withheld>,
+    /// The key holder's answers this device keeps and carries (plan/api-redesign.md, 15.1 part
+    /// 4), shared with its other links so what one took another hands over. `None`, the session
+    /// keeps its own.
+    pub answers: Option<Arc<Mutex<Answers>>>,
 }
 
 impl Default for SessionOptions {
@@ -154,6 +160,7 @@ impl Default for SessionOptions {
             rejoins: None,
             grants: None,
             withheld: None,
+            answers: None,
         }
     }
 }
@@ -230,6 +237,9 @@ pub enum PeerAction {
     Receipt(CustodyReceipt),
     /// A verified refusal of one of this device's own writes: the far side parked it (D32).
     Refusal(RefusalReceipt),
+    /// The key holder's verified answer to one of this device's own writes, carried here by the
+    /// far side (plan/api-redesign.md, 15.1 part 4).
+    Answered(Answer),
     /// The far side's fingerprints disagree with ours for these tables over a slice both counted
     /// at the same position (RFC-0014). Repair is the host's.
     Divergence {
@@ -325,6 +335,9 @@ pub struct PeerSession {
     holdback: Holdback,
     /// Per author, the refusals already said to it on this link: once per refusal per seating.
     said: BTreeMap<PeerId, BTreeSet<String>>,
+    answers: Arc<Mutex<Answers>>,
+    /// The blanks already handed their author on this link.
+    handed: BTreeSet<String>,
 }
 
 impl std::fmt::Debug for PeerSession {
@@ -375,6 +388,8 @@ impl PeerSession {
             join: Some(join),
             holdback: Holdback::new(options.gap_limit),
             said: BTreeMap::new(),
+            answers: options.answers.unwrap_or_default(),
+            handed: BTreeSet::new(),
         };
         let mut out = Vec::new();
         let mut turn = Turn::default();
@@ -442,6 +457,18 @@ impl PeerSession {
                     "a refusal did not verify: {e}"
                 ))),
             },
+            Frame::Answer { wire } => {
+                let taken = self
+                    .answers
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take(&wire, self.identity.peer_id(), engine.key_holder());
+                match taken {
+                    Ok(Some(answer)) => out.push(PeerAction::Answered(answer)),
+                    Ok(None) => {}
+                    Err(dropped) => out.push(PeerAction::Dropped(dropped.to_string())),
+                }
+            }
             Frame::Snapshot(frame) => self.on_snapshot(engine, frame, &mut out),
             // no read gate and no route table here: a withheld frame is taken only under a gate
             // (D40), and routes only by a device that keeps a table (book ch. 17)
@@ -495,6 +522,24 @@ impl PeerSession {
             }
         }
         turn.push(tag::DIGEST, self.digest(engine));
+        // what this device carries for the peer about the peer's own writes: the key holder's
+        // answers, and the blanks that stand for writes of its that were refused. The peer holds
+        // those writes, so no exchange of positions would ever offer it either (15.0 part 3)
+        let carried = self
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .carried(&from);
+        for wire in carried {
+            turn.push(tag::ANSWER, answer_frame(&wire));
+        }
+        for blank in engine.blanks_by(&from).unwrap_or_default() {
+            if self.handed.insert(blank.id())
+                && let Some(wire) = blank.envelope()
+            {
+                turn.push(tag::EVENT, event_frame(&wire));
+            }
+        }
         // still parked, said again: a peer told we hold it above our cursor never re-offers it
         let author = from;
         let parked: Vec<_> = engine
@@ -585,7 +630,19 @@ impl PeerSession {
         };
         let entry = StoredEvent::from_verified(verified);
         let author = entry.event.peer_id.clone();
-        if self.holdback.put(entry, engine) {
+        // a blank stands at an id this device may have passed: the holdback would drop it as
+        // held, so it goes to the engine ahead of whatever the run then lets go of
+        if entry.event.blank.is_some() {
+            match engine.receive_batch(vec![entry]) {
+                Ok(received) if received.batch.event_count > 0 => {
+                    out.push(PeerAction::Folded(received.batch));
+                }
+                Ok(_) => {}
+                Err(e) => out.push(PeerAction::Dropped(format!(
+                    "the store refused a blank: {e}"
+                ))),
+            }
+        } else if self.holdback.put(entry, engine) {
             // the run overflowed the holdback: ask again from where we stand
             self.send_cursors(engine, out);
             return;

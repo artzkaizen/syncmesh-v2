@@ -5,8 +5,9 @@ import type { AccessReading } from "./access.js";
 /**
  * Whether this device is up to date, and why not: one word and one sentence.
  *
- * `update-needed`, `fork` and `group-moved` are in the list of plan/api-redesign.md 15.16 and
- * nothing reports them yet. `keys-changed` is reported, and nothing accepts the new keys yet.
+ * `fork` and `group-moved` are in the list of plan/api-redesign.md 15.16 and nothing reports
+ * them yet. `keys-changed` is reported, and nothing accepts the new keys yet. `update-needed` is
+ * read when the server refuses this build's protocol version and speaks only newer ones.
  */
 export interface ClientStatus {
   readonly state:
@@ -44,6 +45,11 @@ const READINGS = {
   blocked: {
     state: "blocked",
     message: "Something this device received cannot be applied; client.recovery says what.",
+  },
+  "update-needed": {
+    state: "update-needed",
+    message:
+      "The server speaks a newer version of the sync protocol than this build. Reads and writes go on here; update the app to sync them.",
   },
 } as const satisfies Readonly<Record<string, ClientStatus>>;
 
@@ -119,6 +125,8 @@ export const clientStatus = (
     readonly waitingOn?: string | undefined;
     /** What the device's own keeper of access says, on a client that keeps its access itself. */
     readonly access?: AccessReading | undefined;
+    /** A connection was refused for this build's protocol version by a server that speaks newer ones. */
+    readonly outdated?: boolean | undefined;
   },
 ): ClientStatus => {
   if (facts.refused !== undefined)
@@ -127,6 +135,8 @@ export const clientStatus = (
       message: `This device's copy could not open: ${facts.refused.message}`,
     };
   if (health === undefined || health === "opening") return unopened(facts.waitingOn);
+  // no connection will carry until the build changes: said before anything a connection says
+  if (facts.outdated === true) return READINGS["update-needed"];
   if (health === "blocked-recovery") return READINGS.blocked;
   const { access } = facts;
   if (access !== undefined && access.state !== "absent")

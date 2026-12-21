@@ -169,7 +169,7 @@ describe("what an eviction may not lose on a sealed link (D36)", () => {
     object.evict();
     a.answer();
     await tick(60);
-    a.send(joinFrame([3], a.identity.peerId, new Map()));
+    a.send(joinFrame([5], a.identity.peerId, new Map()));
     await tick(60);
     expect(a.frames.filter((f) => f.kind === "hello")).toHaveLength(1);
     expect(a.frames.filter((f) => f.kind === "error")).toHaveLength(0);
@@ -186,7 +186,7 @@ describe("what an eviction may not lose on a sealed link (D36)", () => {
     await tick(60);
     late.answer();
     await tick(60);
-    late.send(joinFrame([3], late.identity.peerId, new Map()));
+    late.send(joinFrame([5], late.identity.peerId, new Map()));
     await tick(60);
     expect(late.frames.flatMap((f) => (f.kind === "page" ? f.grants : []))).toHaveLength(1);
     dialed.close();

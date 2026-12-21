@@ -7,6 +7,7 @@ import { omitUndefined } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 import { decodeAndVerify } from "@syncmesh/wire";
 
+import type { AnswerCarrier } from "./answers.js";
 import type { CustodyDeps } from "./custody.js";
 import type { Divergence } from "./divergence.js";
 import type { FrameClass } from "./frame-parts.js";
@@ -117,6 +118,11 @@ export interface BridgeOptions {
   /** Whose checkpoint this device will believe; absent, every snapshot install stays provisional. */
   readonly trust?: PeerId;
   /**
+   * The key holder's answers this device takes and carries (plan/api-redesign.md, 15.1 part 4).
+   * Absent, an answer that arrives is dropped and none is handed on.
+   */
+  readonly answers?: AnswerCarrier;
+  /**
    * The mesh's record of peers this device is below the compaction floor of (D46), shared so the
    * count of requests outlives each session. Absent, this bridge keeps its own.
    */
@@ -211,8 +217,9 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
       errors.emit(verified.error);
       return;
     }
-    // a re-page's answer below the cursor: the holdback would drop it as already held (D40)
-    const direct = repage.direct(verified.value.event);
+    // a re-page's answer below the cursor: the holdback would drop it as already held (D40).
+    // So it would a blank of a write this device holds, which stands at an id it has passed
+    const direct = repage.direct(verified.value.event) || verified.value.event.blank !== undefined;
     if (!direct && holdback.put(verified.value)) {
       resync();
       return;

@@ -1,14 +1,24 @@
-import type { Coverage, Cursors, SharedLog, StoredEvent } from "@syncmesh/engine";
+import type { Coverage, Cursors, LogAnswer, SharedLog, StoredEvent } from "@syncmesh/engine";
 import type { PartitionKey, PeerId, SeqNum, SyncEvent } from "@syncmesh/kernel";
 
-import { topPartition } from "@syncmesh/kernel";
+import { eventId, topPartition } from "@syncmesh/kernel";
+import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 import { isRelayable, relayEnvelope, type Grant } from "@syncmesh/wire";
 
 import type { Sender } from "./sender.js";
 import type { Client, RoomState } from "./state.js";
 
-import { ackFrame, pageFrame, relayedFrame, seatedFrame } from "./frames.js";
+import {
+  ackFrame,
+  helloFrame,
+  pageFrame,
+  relayedFrame,
+  roomAnswerFrame,
+  rowsFrame,
+  seatedFrame,
+} from "./frames.js";
+import { belowFloor } from "./retention.js";
 
 /**
  * A room over a slice of a log its holder keeps (`RoomEventLog.shared`; plan/api-redesign.md, 15.1):
@@ -36,7 +46,7 @@ const offeredHere = (room: RoomState, shared: SharedLog, event: SyncEvent): bool
 export function hearSharedLog(room: RoomState): () => void {
   const { shared } = room.store;
   if (shared === undefined) return () => undefined;
-  const offStored = shared.onStored((entry) => {
+  const offStored = shared.onStored((entry, position) => {
     if (!offeredHere(room, shared, entry.event)) return;
     const { id, peerId: author, seqNum } = entry.event;
     // counted from the commit until it has gone out: a run said meanwhile stops below it
@@ -46,9 +56,17 @@ export function hearSharedLog(room: RoomState): () => void {
       const wire = relayEnvelope(entry);
       if (wire === undefined) return;
       room.appended(entry);
-      const frame = relayedFrame(wire, room.offset());
-      // the author already holds what it wrote, on whichever socket it is here with
-      const fanned = room.toInterested(frame, entry.event, author);
+      // the log's position at this entry, never its tail: a reader that has folded this frame
+      // has folded what the log held up to here, and nothing stored since
+      const frame = relayedFrame(wire, position);
+      const { blank } = entry.event;
+      // the author already holds what it wrote, on whichever socket it is here with; a blank is
+      // the key holder's, and its author is sent it like everyone else
+      const fanned = room.toInterested(
+        frame,
+        entry.event,
+        blank === undefined ? author : undefined,
+      );
       // the sender pays for the sends it caused, and the room does too (gap audit №7)
       room.clients.get(author)?.charge?.(fanned.frames);
       room.budget.charge("fanout", fanned.frames);
@@ -58,17 +76,73 @@ export function hearSharedLog(room: RoomState): () => void {
         duration: ZERO,
       });
       // the author's answer: its `append` said nothing of an event the log stored
-      if (author !== shared.holder)
-        room.clients.get(author)?.sender.send(ackFrame(id, room.offset()));
+      if (author !== shared.holder && blank === undefined)
+        room.clients.get(author)?.sender.send(ackFrame(id, position));
+      // with a blank go the rows it names, as they now stand (plan/api-redesign.md, 15.0 part 3)
+      const standing = blank === undefined ? undefined : await shared.standing?.(blank.touched);
+      if (standing !== undefined) room.toInterested(rowsFrame(standing), entry.event);
     });
   });
+  const offAnswer = shared.onAnswer?.((answer) =>
+    room.enqueue(async () => {
+      for (const sender of answerSeats(room, answer)) await sayAnswer(room, sender, answer);
+    }),
+  );
   const offRun = shared.onRun((author) => {
     for (const client of room.clients.values()) client.nudge?.(author);
   });
   return () => {
     offStored();
     offRun();
+    offAnswer?.();
   };
+}
+
+/** The most carried writes a room remembers the carrier of. */
+const MOST_CARRIED = 4096;
+
+/** Notes the socket that carried in a write its author did not send itself (`RoomState.carried`). */
+export function noteCarrier(room: RoomState, event: SyncEvent, sender: Sender): void {
+  if (room.store.shared === undefined || room.clients.get(event.peerId)?.sender === sender) return;
+  room.carried.set(event.id, sender);
+  const oldest = room.carried.size > MOST_CARRIED ? room.carried.keys().next().value : undefined;
+  if (oldest !== undefined) room.carried.delete(oldest);
+}
+
+/**
+ * The sockets here an answer is for: its author's when it is seated, or else whichever carried
+ * the writes it answers in. A carrier is told once, and forgotten.
+ */
+function answerSeats(room: RoomState, answer: LogAnswer): readonly Sender[] {
+  const own = room.clients.get(answer.author)?.sender;
+  const carriers = new Set<Sender>();
+  for (let seq = Number(answer.seq); seq <= answer.through; seq += 1) {
+    // SAFETY: a number between two sequence numbers of one answer is a sequence number
+    const id = eventId(answer.author, seq as SeqNum);
+    const carrier = room.carried.get(id);
+    if (carrier !== undefined) carriers.add(carrier);
+    room.carried.delete(id);
+  }
+  return own === undefined ? [...carriers] : [own];
+}
+
+/**
+ * Tells one socket the key holder's answer to a write (plan/api-redesign.md, 15.1 part 4). An
+ * answer given again to a refused write brings the blank that stands for it, and the rows the
+ * blank names as they now stand: the socket may never have been sent either.
+ */
+export async function sayAnswer(
+  room: RoomState,
+  sender: Sender | undefined,
+  answer: LogAnswer,
+): Promise<void> {
+  if (sender === undefined) return;
+  sender.send(roomAnswerFrame(answer.wire));
+  const wire = answer.blank === undefined ? undefined : relayEnvelope(answer.blank);
+  if (wire === undefined) return;
+  sender.send(relayedFrame(wire, room.offset()));
+  const standing = await room.store.shared?.standing?.(answer.blank?.event.blank?.touched ?? []);
+  if (standing !== undefined) sender.send(rowsFrame(standing));
 }
 
 /** What the holder of a shared log is offered of an event the room fans out: nothing, it has it. */
@@ -83,9 +157,15 @@ export function sharedSeat(room: RoomState, peer: PeerId, grant: Grant | undefin
   const { shared } = room.store;
   for (const partition of grant?.partitions ?? [])
     room.entitled.add(String(topPartition(partition)));
+  const cursors = shared?.runs(grant?.partitions) ?? room.cursors();
+  const { keepaliveMs, epoch, durable } = room;
+  const answers = shared?.onAnswer !== undefined;
   return {
     holds: shared?.holder === peer,
-    cursors: shared?.runs(grant?.partitions) ?? room.cursors(),
+    cursors,
+    /** The hello this seat is greeted with, at the version the join selected. */
+    hello: (version: number) =>
+      helloFrame(version, keepaliveMs, epoch, cursors, room.floor(), durable, answers),
   };
 }
 
@@ -200,4 +280,47 @@ export function createRunClaims(deps: RunClaimsDeps) {
     },
     claim,
   };
+}
+
+/**
+ * Whether a room serves rows as they stand: its log is a slice that keeps rows, and the log's
+ * holder is an issuer the room admits devices by. The statement over those rows is the holder's,
+ * and a device seated by another issuer's word has nothing to check it against: such a room
+ * refuses a joiner below its floor as a room with its own log does.
+ */
+export const servesStanding = (room: Pick<RoomState, "store" | "trust">): boolean => {
+  const { shared } = room.store;
+  return shared?.standingSet !== undefined && room.trust?.issuers.includes(shared.holder) === true;
+};
+
+/** Whether a reader holds nothing of what a room's log holds: no position for any author in it. */
+const holdsNothing = (theirs: Cursors, runs: Cursors): boolean =>
+  runs.size > 0 && [...runs.keys()].every((author) => !theirs.has(author));
+
+/**
+ * What a reader with nothing, or one below the room's floor, is sent before any event
+ * (plan/api-redesign.md, 15.1 part 7): the room's rows as they stand, in pages, the last with
+ * the holder's signed statement over all of them. Answers the positions the catch-up after them
+ * starts from: the statement's, where they are past the reader's own; `theirs` when no rows
+ * were owed, or the log could not be read.
+ */
+export async function sendStanding(
+  room: RoomState,
+  sender: Sender,
+  theirs: Cursors,
+  scope: string | undefined,
+): Promise<Cursors> {
+  const { shared } = room.store;
+  if (shared === undefined || !servesStanding(room)) return theirs;
+  if (!belowFloor(theirs, room.floor()) && !holdsNothing(theirs, shared.runs())) return theirs;
+  const set = (await shared.standingSet?.()) ?? Result.ok(undefined);
+  if (set.isErr() || set.value === undefined) return theirs;
+  const { pages, statement, coverage } = set.value;
+  for (const [at, page] of pages.entries()) {
+    const last = at === pages.length - 1;
+    sender.send(rowsFrame(page, !last, last ? statement : undefined, last ? scope : undefined));
+  }
+  const from = new Map(theirs);
+  for (const [author, seq] of coverage) if (seq > (from.get(author) ?? 0)) from.set(author, seq);
+  return from;
 }

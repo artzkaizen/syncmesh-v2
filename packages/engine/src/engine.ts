@@ -21,6 +21,7 @@ import type { Tx } from "./tx.js";
 import type { Reverted, Undo } from "./undo.js";
 
 import { admit } from "./admit.js";
+import { blankingReceive } from "./blanks.js";
 import { createCompaction } from "./compaction.js";
 import { type CoverageApi, createCoveragePath, persistInstall } from "./coverage-path.js";
 import { trackCoverage } from "./coverage.js";
@@ -36,7 +37,7 @@ import { createHub, type Unsubscribe } from "./listeners.js";
 import { createEngineLog, saidFolds, type Logger } from "./log.js";
 import { saidResumed } from "./own-position.js";
 import { type PurgeApi, createPurge } from "./purge.js";
-import { createQuarantine, createRetries, withRetry } from "./quarantine.js";
+import { createQuarantine, createRetries, parkSettings, withRetry } from "./quarantine.js";
 import { recentHeaders } from "./recent.js";
 import { counted } from "./reports.js";
 import { residency, unfold } from "./residency.js";
@@ -202,11 +203,7 @@ export function createEngine(options: EngineOptions): Engine {
   const fleet = createFleet(options.schemaVersion, report("onAcknowledge"));
   // declared before the fold path, which advances an author's chain as its events land
   const feeds = trackFeeds();
-  const parked = createQuarantine({
-    limit: options.quarantineLimit,
-    onEvict: errors.emit,
-    cursors: () => coverage.current().synced,
-  });
+  const parked = createQuarantine(parkSettings(options, errors.emit, coverage));
 
   const foldPath = createFoldPath({
     merge,
@@ -305,7 +302,9 @@ export function createEngine(options: EngineOptions): Engine {
 
   const revert = createRevert({ ...held, undo, undoDepth, validate, mutate: writes.mutate });
 
-  const receiveJudged = withRetry(receiveBatch, parked);
+  const blanks = { ...purging, coverage, exclusive, stored, errors, options };
+  const blanking = blankingReceive(blanks, withRetry(receiveBatch, parked));
+  const { receiveJudged } = blanking;
   const receiveAndRetry: Engine["receiveBatch"] = (e) => receiveJudged(e).then(counted);
   return {
     peerId,
@@ -315,7 +314,7 @@ export function createEngine(options: EngineOptions): Engine {
     ...writes,
     adoptOwnPosition: saidResumed(log, writes.adoptOwnPosition),
     receiveBatch: receiveAndRetry,
-    receiveJudged,
+    ...blanking,
     receive: (entry) => receiveAndRetry([entry]),
     ...createFeedPath({ store, feeds, receiveBatch: (e) => receiveBatch(e).then(counted) }),
     ...reads,

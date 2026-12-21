@@ -950,7 +950,10 @@ impl Validator {
         } else {
             &[op]
         };
-        match judged.iter().find(|as_op| !evaluate(rules.resolve(as_op), &ctx)) {
+        match judged
+            .iter()
+            .find(|as_op| !evaluate(rules.resolve(as_op), &ctx))
+        {
             None => Ok(()),
             Some(refused) => Err(ValidationError::PolicyDenied {
                 table: table.to_owned(),

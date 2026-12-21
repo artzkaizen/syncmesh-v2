@@ -48,3 +48,20 @@ export const watermarkCells = (source: string, at: Watermark): Row =>
     [cdcTable.columnNames.id, source],
     [cdcTable.columnNames.watermark, String(at)],
   ]);
+
+/**
+ * A place for a source's position outside the event log: a table of the database the events are
+ * stored in. What a server whose database is its only store gives capture
+ * (plan/api-redesign.md, 15.1): there the `_cdc` row would be an event in no partition, served
+ * to every organization for each transaction captured.
+ *
+ * The position is written after the events it covers are stored, and never with them, so it can
+ * only be behind: a start after a crash between the two captures that transaction again, and the
+ * same values under later stamps join to the same rows.
+ */
+export interface CaptureMarks {
+  /** Where the source was last read to; `null` when it has never been read. */
+  readonly read: (source: string) => Promise<Watermark | null>;
+  /** @throws When the position cannot be stored. */
+  readonly write: (source: string, at: Watermark) => Promise<void>;
+}

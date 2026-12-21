@@ -102,9 +102,9 @@ test("a v4 forwarder cannot upload a peer's legacy clear history for a sealed pa
     frames.push(frame);
   };
   const ctx = { ...carrier.context, crypto: { requiresSeal: () => true } };
-  const sent = await sendOutstanding(ctx, new Map(), send);
+  const sent = await sendOutstanding(ctx, new Map(), { sendSafe: send });
   expect(sent.size).toBe(0);
   expect(frames).toHaveLength(0);
-  await sendOutstanding(carrier.context, new Map(), send);
+  await sendOutstanding(carrier.context, new Map(), { sendSafe: send });
   expect(frames).toHaveLength(1);
 });

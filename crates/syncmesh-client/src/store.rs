@@ -133,6 +133,10 @@ pub trait EventStore {
     /// Raises [`EventStore::installed_below`] to `floor`, per author; never lowers it.
     fn record_installed(&mut self, floor: &Cursors) -> Result<(), StoreError>;
     /// One event by author and sequence. The default scans; stores with an index override it.
+    /// Stores `entry` at its id whatever the log holds there: what a blank does to the event it
+    /// rules out (plan/api-redesign.md, 15.0 part 3).
+    fn replace(&mut self, entry: &StoredEvent) -> Result<(), StoreError>;
+
     fn get(&self, peer: &PeerId, seq: SeqNum) -> Result<Option<StoredEvent>, StoreError> {
         Ok(self
             .all()?
@@ -158,6 +162,11 @@ pub trait StateStore {
     fn load_coverage(&self) -> Result<Coverage, StoreError>;
     /// Rows and coverage land together or not at all.
     fn commit(&mut self, rows: &[RowWrite], coverage: &Coverage) -> Result<(), StoreError>;
+    /// Drops these rows as if no event had ever written them; a key with no row is skipped. A
+    /// store that keeps no row it was not handed has nothing to drop.
+    fn remove(&mut self, _rows: &[(TableName, RowKey)]) -> Result<(), StoreError> {
+        Ok(())
+    }
     fn clear(&mut self) -> Result<(), StoreError>;
 }
 
@@ -261,6 +270,11 @@ impl EventStore for MemoryEventStore {
         Ok(())
     }
 
+    fn replace(&mut self, entry: &StoredEvent) -> Result<(), StoreError> {
+        self.events.insert(entry.id(), entry.clone());
+        Ok(())
+    }
+
     fn has(&self, id: &str) -> Result<bool, StoreError> {
         Ok(self.events.contains_key(id))
     }
@@ -344,6 +358,15 @@ impl StateStore for MemoryStateStore {
                 .insert(row.key.clone(), row.record.clone());
         }
         self.coverage = coverage.clone();
+        Ok(())
+    }
+
+    fn remove(&mut self, rows: &[(TableName, RowKey)]) -> Result<(), StoreError> {
+        for (table, key) in rows {
+            if let Some(records) = self.state.tables.get_mut(table) {
+                records.remove(key);
+            }
+        }
         Ok(())
     }
 

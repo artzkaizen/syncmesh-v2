@@ -45,6 +45,7 @@ interface Waiter {
 export function createDurability() {
   let epoch: string | undefined;
   let durable = false;
+  let answers = false;
   let held = trackCoverage();
   const waiters = new Set<Waiter>();
 
@@ -99,8 +100,12 @@ export function createDurability() {
         waiters.add(waiter);
       });
     },
-    /** The room said hello: its lineage, whether its log is durable, and what it holds unbroken. */
-    hello: (said: string, saidDurable: boolean, cursors: Cursors): void => {
+    /**
+     * The room said hello: its lineage, whether its log is durable, what it holds unbroken, and
+     * whether the log's holder answers every write.
+     */
+    hello: (said: string, saidDurable: boolean, cursors: Cursors, saidAnswers = false): void => {
+      answers = saidAnswers;
       if (said !== epoch || !saidDurable) held = trackCoverage();
       epoch = said;
       replaced(said);
@@ -109,6 +114,8 @@ export function createDurability() {
       held.adopt({ synced: cursors, local: new Map() });
       sweep();
     },
+    /** Whether the room last joined said its log's holder answers every write. */
+    answering: (): boolean => answers,
     /** The room acked one event by id; a duplicate is acked too, and counts the same. */
     acked: (id: string): void => {
       if (!durable) return;

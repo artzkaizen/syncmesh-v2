@@ -112,7 +112,7 @@ describe("how far a read was answered", () => {
     await server.close();
   });
 
-  test("a device that holds something it cannot apply does not read settled", async () => {
+  test("a device that first connects is sent the rows as they stand, signed for by the server, and reads settled", async () => {
     const time = createTime();
     const server = await createTestServer({ schema, procedures, now: time.now });
     const mixed = [member("acme"), organization.membership("globex", "admin")];
@@ -122,15 +122,19 @@ describe("how far a read was answered", () => {
     (await hers.api.notes.add({ organizationId: "acme", id: "a1", body: "in acme" })).unwrap();
     await server.settled();
     // her access is signed again for the other role, and no longer names where she wrote: a
-    // device that first connects now cannot judge that write (one role per access, until step 6)
+    // device that first connects now could not judge that write as an event (one role per access,
+    // until step 6). It is not sent the event: it is sent the row as the server holds it, under
+    // the server's signed statement over the organization's rows (15.1 part 7)
     time.advance(hours(1));
     hers.active.set({ organizationId: "globex" });
     const there = () => hers.api.notes.add.can({ id: "g1", body: "x" });
     expect(await until(async () => (await there()).isOk())).toBe(true);
     const late = await createTestDevice(server, { user: ben, membership: member("acme") });
-    expect(await until(() => late.status.get().state === "blocked")).toBe(true);
-    const read = (await late.api.notes.list({ organizationId: "acme" })).unwrap();
-    expect(read).toEqual({ data: [], answered: "local" });
+    const held = async () => (await late.api.notes.list({ organizationId: "acme" })).unwrap();
+    expect(await until(async () => (await held()).data.length === 1)).toBe(true);
+    expect(await until(async () => (await held()).answered === "settled")).toBe(true);
+    expect((await held()).data.map((note) => note.id)).toEqual(["a1"]);
+    expect(late.status.get().state).toBe("up-to-date");
     await hers.close();
     await late.close();
     await server.close();

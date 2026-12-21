@@ -26,6 +26,7 @@ import {
   ownCursorsFrame,
   positionFrame,
 } from "./session-position.js";
+import { takingAnswers } from "./standing.js";
 
 /**
  * A grant this device registered goes to the room; when it is our own and changes what we may
@@ -52,6 +53,11 @@ export interface SessionHooks {
    * whether that log is durable and what it holds unbroken — what `synced()` starts from (D42).
    */
   readonly onHello: (hello: Extract<RelayFrame, { kind: "hello" }>) => void;
+  /**
+   * Whether the room's hello said its log's holder answers every write: this device then offers
+   * again, at each join, its own writes that have no answer for good.
+   */
+  readonly answering?: () => boolean;
   /** The room holds one event this session sent — a duplicate as much as a first (D42). */
   readonly onAck?: (id: string) => void;
   /**
@@ -66,8 +72,11 @@ export interface SessionHooks {
    * the next join must ask from nothing.
    */
   readonly onReentitled?: () => void;
-  /** A typed refusal: `version` is permanent, and `retention` (with its floor) waits for state (gaps U30). */
-  readonly onRefused: (code: string, floor?: Cursors) => void;
+  /**
+   * A typed refusal: `version` is permanent, with the versions the room speaks where it named
+   * them, and `retention` (with its floor) waits for state (gaps U30).
+   */
+  readonly onRefused: (code: string, floor?: Cursors, versions?: readonly number[]) => void;
   /** The relay answered a fetch: the bytes, or `undefined` when it holds none under that hash. */
   readonly onBlobAnswer: (hash: string, bytes: Uint8Array | undefined) => void;
   /**
@@ -174,7 +183,7 @@ export function wireSession(
   const now = context.now ?? (() => Temporal.Now.instant());
   const holdback = createHoldback(engine, 512);
   const holds = hooks.holds !== undefined;
-  const custody = createRoomCustody(context, hooks, now, holds);
+  const custody = takingAnswers(createRoomCustody(context, hooks, now, holds), context, hooks);
   let chain: Promise<unknown> = Promise.resolve();
   let caughtUp = false;
   /** Set once this session has been found to hold cursors from another entitlement; nothing after it is acted on. */
@@ -256,10 +265,11 @@ export function wireSession(
    * with what is sent — the relay says where it is on `hello`, and between two of those this is
    * what we know it has.
    */
-  const pushOutstanding = (then?: Uint8Array): void => {
+  const pushOutstanding = (then?: Uint8Array, again = false): void => {
     chain = chain.then(async () => {
-      // the room's log is this device's own: there is nothing the room lacks
-      if (!holds) relayCursors = await sendOutstanding(context, relayCursors, hooks.sendSafe);
+      // the room's log is this device's own: there is nothing the room lacks. `again` also
+      // offers this device's writes the key holder has yet to answer for good
+      if (!holds) relayCursors = await sendOutstanding(context, relayCursors, hooks, again);
       if (then !== undefined) hooks.sendSafe(then);
     });
   };
@@ -299,7 +309,7 @@ export function wireSession(
       // a pass-over (an empty last page after the first) moves a cursor and nothing else
       if (caughtUp && frame.events.length === 0 && frame.grants.length === 0) return;
       caughtUp = true;
-      pushOutstanding();
+      pushOutstanding(undefined, hooks.answering?.() === true);
       // behind the chain, not beside it: `fold` and `pushOutstanding` queue their work, so
       // announcing here would announce a pass that has not folded a single event of its last
       // page. What the hook means is "nothing more to hand over right now", and the moment that
@@ -332,7 +342,7 @@ export function wireSession(
       hooks.onAck?.(frame.id);
       position(frame.offset);
     } else if (frame.kind === "error") {
-      hooks.onRefused(frame.code, frame.floor);
+      hooks.onRefused(frame.code, frame.floor, frame.versions);
       // below the room's floor, served nothing, and still heard: what this device holds above
       // the hello's cursors goes over before it hangs up, carried writes too (`refusedBelowFloor`),
       // then its position, whose floor tells a device below it that only state will do (U52)

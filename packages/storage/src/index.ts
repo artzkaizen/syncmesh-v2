@@ -23,6 +23,7 @@ export type {
   VouchRow,
 } from "./operation-store.js";
 export { operationStore } from "./operation-store.js";
+export { openCaptureMarks } from "./capture-marks.js";
 export type { StoreLock } from "./lock.js";
 export { acquireStoreLock, StoreLocked } from "./lock.js";
 export type {
@@ -133,6 +134,12 @@ export { sqlNoticeArchive } from "./notice-store.js";
 export { OldLogLayout, eventRoom, installServerLog, readLogEpoch } from "./server-log.js";
 export type { OpenedRoomLog, ServerRooms, ServerRoomsOptions } from "./room-store.js";
 export { openServerRooms } from "./room-store.js";
+export type { Dropped, WaitingBudget, WaitingStore } from "./waiting-store.js";
+export { WAITING_BUDGET, openWaitingStore } from "./waiting-store.js";
+export type { AnswerRow, AnswerStore, AnswerStoreOptions } from "./answer-store.js";
+export { answerStore } from "./answer-store.js";
+export type { BlankLog } from "./blank-log.js";
+export { createBlankLog } from "./blank-log.js";
 
 // the log seam is the engine's; a driver package that depends on storage alone reports through it
 export type { Log, LogEntry } from "@syncmesh/engine";

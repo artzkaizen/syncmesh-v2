@@ -410,6 +410,9 @@ impl EventStore for Flaky {
         }
         self.inner.append(entry)
     }
+    fn replace(&mut self, entry: &StoredEvent) -> Result<(), StoreError> {
+        self.inner.replace(entry)
+    }
     fn has(&self, id: &str) -> Result<bool, StoreError> {
         self.inner.has(id)
     }

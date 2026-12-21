@@ -95,6 +95,36 @@ impl RowRecord {
         }
     }
 
+    /// The record without what the write stamped `stamp` left in it: every cell that write set,
+    /// and its write or delete mark (plan/api-redesign.md, 15.17 row 11). A value the write
+    /// overwrote is not put back: joining the row as its other writes left it restores it.
+    /// `None` when nothing of the record is left.
+    pub fn without(&self, stamp: &Stamp) -> Option<RowRecord> {
+        let wrote = self.write_stamp.as_ref() == Some(stamp);
+        let cells: BTreeMap<ColumnName, Cell> = self
+            .cells
+            .iter()
+            .filter(|(_, cell)| &cell.stamp != stamp)
+            .map(|(column, cell)| (column.clone(), cell.clone()))
+            .collect();
+        let write_stamp = if wrote {
+            // the write mark was this write's: the latest write left is the latest cell left
+            cells.values().map(|cell| cell.stamp.clone()).max()
+        } else {
+            self.write_stamp.clone()
+        };
+        let delete_stamp = self.delete_stamp.clone().filter(|held| held != stamp);
+        if cells.is_empty() && write_stamp.is_none() && delete_stamp.is_none() {
+            return None;
+        }
+        Some(RowRecord {
+            cells,
+            write_stamp,
+            delete_stamp,
+            partition: self.partition.clone(),
+        })
+    }
+
     /// The row's current values, whether or not it is visible.
     pub fn values(&self) -> Row {
         self.cells

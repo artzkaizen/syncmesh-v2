@@ -7,8 +7,9 @@ import { Result } from "@syncmesh/result";
 import type { CaptureError } from "./errors.js";
 import type { HeldRows, PlannedEvent } from "./plan.js";
 import type { Watermark } from "./source.js";
+import type { CaptureMarks } from "./watermark.js";
 
-import { EventRefused } from "./errors.js";
+import { EventRefused, SourceFailed } from "./errors.js";
 import { CDC_TABLE, watermarkCells, watermarkKey } from "./watermark.js";
 
 export interface ApplyDeps {
@@ -16,6 +17,8 @@ export interface ApplyDeps {
   /** The source's name: the `_cdc` row's key, and what a refusal is reported against. */
   readonly source: string;
   readonly procedure: Procedure;
+  /** Where the source's position is kept in place of the `_cdc` row; see {@link CaptureMarks}. */
+  readonly marks?: CaptureMarks | undefined;
 }
 
 const applyChange = (tx: Tx, change: Change): void => {
@@ -86,6 +89,13 @@ export async function writeWatermark(
   deps: ApplyDeps,
   at: Watermark,
 ): Promise<Result<void, CaptureError>> {
+  const { marks, source } = deps;
+  if (marks !== undefined)
+    return Result.tryPromise({
+      try: () => marks.write(source, at),
+      catch: (cause) =>
+        new SourceFailed({ source, message: `${source}: its position could not be stored`, cause }),
+    });
   const written = await deps.engine.mutate(deps.procedure, (tx) =>
     tx.insert(CDC_TABLE, watermarkKey(deps.source), watermarkCells(deps.source, at)),
   );

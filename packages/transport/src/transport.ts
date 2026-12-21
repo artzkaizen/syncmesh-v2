@@ -1,4 +1,4 @@
-import type { Cursors } from "@syncmesh/engine";
+import type { Cursors, StoredEvent } from "@syncmesh/engine";
 import type { Engine, Interest, Narrowed, PurgeScope, Unsubscribe } from "@syncmesh/engine";
 import type { EventId, PeerId } from "@syncmesh/kernel";
 import type { Result } from "@syncmesh/result";
@@ -58,6 +58,16 @@ export interface TransportContext {
    * why. Absent, refusals are still checked on arrival and then dropped.
    */
   readonly onRefusal?: BridgeOptions["onRefusal"];
+  /**
+   * The key holder's answers this device takes for its own writes and carries for others'
+   * (plan/api-redesign.md, 15.1 part 4). Absent, an answer that arrives is dropped.
+   */
+  readonly answers?: BridgeOptions["answers"];
+  /**
+   * This device's own writes the key holder has not answered for good, as the log holds them: a
+   * link to the key holder offers them again when it opens, and is told each one's answer.
+   */
+  readonly unanswered?: () => Promise<readonly StoredEvent[]>;
   /**
    * A holder proved, on a link, which lineage of its store it speaks from now and what that store
    * holds (D28 §2): a relay room's `hello` names its epoch and its cursors under its key. What it
@@ -452,6 +462,7 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
             incarnation: ctx.incarnation,
             onReceipt: ctx.onReceipt,
             onRefusal: ctx.onRefusal,
+            answers: ctx.answers,
             onSnapshot: ctx.onSnapshot,
             certificate: ctx.certificate,
             trust: ctx.trust,

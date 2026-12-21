@@ -115,6 +115,16 @@ describe("client.status, from what the server said about the device", () => {
   const status = (access: AccessReading, health: Parameters<typeof clientStatus>[0] = "offline") =>
     clientStatus(health, { ...facts, access }).state;
 
+  test("a server that speaks only a newer protocol reads update-needed, whatever else is so", () => {
+    const outdated = { ...facts, outdated: true };
+    const read = clientStatus("offline", { ...outdated, access: { state: "signed-in" } });
+    expect(read.state).toBe("update-needed");
+    expect(read.message).toContain("update the app");
+    // the copy still opens first, and a copy that cannot open says that instead
+    expect(clientStatus("opening", outdated).state).toBe("opening");
+    expect(clientStatus("offline", { ...facts, outdated: false }).state).toBe("offline");
+  });
+
   test("a server that refuses the device reads signed-out, not a dead network", () => {
     expect(status({ state: "signed-out" })).toBe("signed-out");
     expect(status({ state: "withdrawn", partitions: 0 })).toBe("signed-out");

@@ -171,16 +171,14 @@ pub fn evaluate(node: &PolicyNode, ctx: &PolicyContext<'_>) -> bool {
                 _ => false,
             }
         }
-        PolicyNode::RowIs(want) => want
-            .iter()
-            .all(|(column, expected)| stored_cell(ctx, column).is_some_and(|v| same_scalar(v, expected))),
+        PolicyNode::RowIs(want) => want.iter().all(|(column, expected)| {
+            stored_cell(ctx, column).is_some_and(|v| same_scalar(v, expected))
+        }),
         PolicyNode::Compare { column, op, value } => {
             compare_cells(written_cell(ctx, column), *op, value)
         }
-        PolicyNode::IsIn { column, values } => {
-            written_cell(ctx, column)
-                .is_some_and(|v| values.iter().any(|item| same_scalar(item, v)))
-        }
+        PolicyNode::IsIn { column, values } => written_cell(ctx, column)
+            .is_some_and(|v| values.iter().any(|item| same_scalar(item, v))),
         PolicyNode::PatchOnly(columns) => ctx
             .patch
             .is_none_or(|patch| patch.keys().all(|c| columns.contains(c))),

@@ -72,6 +72,10 @@ pub enum LinkEvent {
     },
     PeerHeard(PeerId),
     Dropped(String),
+    /// The key holder's verified answer to one of this device's own writes.
+    Answered(syncmesh_core::answer::Answer),
+    /// The server speaks only protocol versions past this build's: `update-needed`.
+    UpdateNeeded(Vec<u64>),
     /// The room refused the join with `retention`; the link holds off below this floor (gaps U37).
     BelowFloor(Cursors),
     /// The relay's floor issue is over.
@@ -103,6 +107,8 @@ impl LinkEvent {
             Action::BlobPutUnsent { hash } => LinkEvent::BlobPutUnsent { hash },
             Action::PeerHeard(peer) => LinkEvent::PeerHeard(peer),
             Action::Dropped(why) => LinkEvent::Dropped(why),
+            Action::Answered(answer) => LinkEvent::Answered(answer),
+            Action::UpdateNeeded { versions } => LinkEvent::UpdateNeeded(versions),
             Action::BelowFloor { floor } => LinkEvent::BelowFloor(floor),
             Action::FloorCleared => LinkEvent::FloorCleared,
             Action::BelowPeerFloor { peer, floor } => LinkEvent::BelowPeerFloor { peer, floor },

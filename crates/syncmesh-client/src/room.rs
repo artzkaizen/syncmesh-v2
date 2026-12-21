@@ -25,10 +25,10 @@ use syncmesh_core::handshake::SEAL_OVERHEAD;
 use syncmesh_core::identity::{Identity, verify};
 use syncmesh_core::join_proof::verify_join_proof;
 use syncmesh_core::relay_frames::{
-    HANDSHAKE_VERSION, Join, PageScope, RELAY_PROTOCOL_VERSIONS, RelayFrame, ack_frame, blob_frame,
-    blob_missing_frame, blob_stored_frame, challenge_frame, decode_relay_frame, error_frame,
-    hello_frame, ka_frame, page_frame, relayed_frame, seated_frame, select_version,
-    speaks_handshake,
+    HANDSHAKE_VERSION, Join, PageScope, RELAY_PROTOCOL_VERSIONS, RelayFrame, SEALED_EVENT_VERSION,
+    ack_frame, blob_frame, blob_missing_frame, blob_stored_frame, challenge_frame,
+    decode_relay_frame, error_frame, hello_frame, ka_frame, page_frame, relayed_frame,
+    seated_frame, select_version, speaks_handshake,
 };
 
 use crate::coverage::CoverageTracker;
@@ -41,7 +41,7 @@ pub type SocketId = u64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoomOptions {
-    /// Protocol versions this room accepts (D14). A room lists 3 or 4 alone: it
+    /// Protocol versions this room accepts (D14). A room lists 5 or 6 alone: it
     /// speaks a hello first or a challenge first, and a socket cannot be told both.
     pub versions: Vec<u64>,
     /// Cadence of `ka` frames; the client's liveness deadline is 2.5× this. Default 15000.
@@ -226,7 +226,7 @@ impl Room {
                     .versions
                     .iter()
                     .any(|v| Some(v) != options.versions.first())),
-            "a relay room lists {HANDSHAKE_VERSION} alone or 4 alone for sealed event content (got {:?})",
+            "a relay room lists {HANDSHAKE_VERSION} alone or {SEALED_EVENT_VERSION} alone for sealed event content (got {:?})",
             options.versions
         );
         let boot = store.all()?;
@@ -769,6 +769,7 @@ mod tests {
                 action: None,
                 undo_of: None,
                 schema_version: None,
+                blank: None,
             },
             core: None,
             sig,
@@ -796,14 +797,14 @@ mod tests {
 
     #[test]
     fn a_v3_room_speaks_a_hello_first_and_refuses_a_join_in_the_clear() {
-        let mut room = room(vec![3]);
+        let mut room = room(vec![5]);
         let (socket, out) = room.connect(0);
         let [RoomAction::Send { bytes, .. }] = out.as_slice() else {
             panic!("expected one frame");
         };
         assert!(is_hello(bytes));
         let join =
-            syncmesh_core::relay_frames::join_frame(&[3], identity(1).peer_id(), &[], None, None);
+            syncmesh_core::relay_frames::join_frame(&[5], identity(1).peer_id(), &[], None, None);
         let out = room.receive(socket, &join, 0);
         assert!(matches!(&out[0], RoomAction::Send { .. })); // the typed error, in the clear
         assert_eq!(
@@ -868,9 +869,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "lists 3 alone")]
+    #[should_panic(expected = "lists 5 alone")]
     fn a_room_cannot_speak_a_hello_and_a_challenge_on_one_socket() {
-        let _ = room(vec![2, 3]);
+        let _ = room(vec![2, 5]);
     }
 
     #[test]

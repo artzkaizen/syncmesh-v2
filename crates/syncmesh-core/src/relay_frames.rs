@@ -33,22 +33,31 @@ pub mod tag {
     pub const REFUSAL: u8 = 22;
     /// A joiner took its seat (U38): each holder says once more what of its writes it refused.
     pub const SEATED: u8 = 23;
+    /// The key holder's signed answer to a write (plan/api-redesign.md, 15.1 part 4), on its way
+    /// to the author it names: its session tag, 11, is `ka` here.
+    pub const ANSWER: u8 = 24;
+    /// Rows as they stand, as pages of the snapshot codec (15.0 part 3, 15.1 part 7).
+    pub const ROWS: u8 = 25;
 }
 
 /// The protocol this build speaks; `join` offers, `hello` picks the highest in common.
 ///
-/// **3** — the socket runs the link handshake: both ends send a signed hello first, everything
-/// after travels sealed, and the join names the key the hello proved (D36). **2** — the room
-/// challenges first and the join proves the key it names (D33). **1** — the bare join, believed on
-/// its word. Neither 1 nor 2 is offered by this build; a room admits them only when its operator
-/// lists them.
-pub const RELAY_PROTOCOL_VERSIONS: [u64; 1] = [3];
+/// **5** is the one version of plan/api-redesign.md 15.0: the key holder answers every write, a
+/// refused write is a blank in its author's run, and rows as they stand travel on this link. A
+/// build that speaks less would drop a blank as a forgery and stall behind it, so it is refused
+/// `version`. **6** is 5 with sealed event content. Both run the link handshake: both ends send
+/// a signed hello first, everything after travels sealed, and the join names the key the hello
+/// proved (D36). **3** and **4** were the same pair before answers and blanks. **2** — the room
+/// challenges first and the join proves the key it names (D33). **1** — the bare join, believed
+/// on its word. None of the four is offered by this build; a room admits 1 or 2 only when its
+/// operator lists them.
+pub const RELAY_PROTOCOL_VERSIONS: [u64; 1] = [5];
 
-/// The version from which a relay socket is a sealed link (D36).
-pub const HANDSHAKE_VERSION: u64 = 3;
+/// The version from which a relay socket is a sealed link (D36), and the one this build speaks.
+pub const HANDSHAKE_VERSION: u64 = 5;
 
-/// Dedicated rooms with encrypted event content use the same handshake as v3.
-pub const SEALED_EVENT_VERSION: u64 = 4;
+/// Dedicated rooms with encrypted event content use the same handshake as v5.
+pub const SEALED_EVENT_VERSION: u64 = 6;
 
 /// Only these versions authenticate the socket before a join.
 pub fn speaks_handshake(versions: &[u64]) -> bool {
@@ -105,6 +114,11 @@ pub enum RelayFrame {
         /// Per author, the highest sequence this room has trimmed; empty from a room that keeps
         /// everything and from one built before retention, which say the same thing.
         floor: Cursors,
+        /// Whether the room's log outlives the process serving it (D42).
+        durable: bool,
+        /// Whether the holder of the room's log signs an answer to every write: a device then
+        /// offers again, when it joins, its own writes that have none for good.
+        answers: bool,
     },
     Error {
         code: String,
@@ -112,6 +126,8 @@ pub enum RelayFrame {
         /// On a `retention` refusal, the room's floor as the refusal read it (gaps U30); `None`
         /// on every other refusal and from a relay built before it.
         floor: Option<Cursors>,
+        /// On a `version` refusal, the versions the room speaks.
+        versions: Option<Vec<u64>>,
     },
     Ka,
     Ack {
@@ -172,6 +188,20 @@ pub enum RelayFrame {
     Seated {
         peer: PeerId,
     },
+    /// The key holder's signed answer to a write, the signed wire unchanged.
+    Answer {
+        wire: Vec<u8>,
+    },
+    /// One page of rows as they stand. `more` says another page of the same set follows. The
+    /// last page of a partition's rows carries the key holder's signed statement over all of
+    /// them, and the slice its positions are true for when the room filtered what it serves; a
+    /// set with no statement is merged and adopts nothing.
+    Rows {
+        page: Vec<u8>,
+        more: bool,
+        statement: Option<Vec<u8>>,
+        scope: Option<String>,
+    },
     /// A tag this build does not know; ignored, never an error (D14).
     Unknown,
 }
@@ -197,6 +227,8 @@ impl RelayFrame {
             RelayFrame::BlobRefused { .. } => "blob-refused",
             RelayFrame::Refusal { .. } => "refusal",
             RelayFrame::Seated { .. } => "seated",
+            RelayFrame::Answer { .. } => "answer",
+            RelayFrame::Rows { .. } => "rows",
             RelayFrame::Unknown => "unknown",
         }
     }
@@ -220,16 +252,28 @@ impl RelayFrame {
                 epoch,
                 cursors,
                 floor,
-            } => hello_frame(*version, *keepalive_ms, epoch, cursors, floor),
+                durable,
+                answers,
+            } => {
+                let said = (*version, *keepalive_ms, epoch.as_str());
+                hello_frame_saying(said, cursors, floor, *durable, *answers)
+            }
+            RelayFrame::Error {
+                message,
+                versions: Some(versions),
+                ..
+            } => version_error_frame(message, versions),
             RelayFrame::Error {
                 code,
                 message,
                 floor: None,
+                ..
             } => error_frame(code, message),
             RelayFrame::Error {
                 code,
                 message,
                 floor: Some(floor),
+                ..
             } => retention_error_frame(code, message, floor),
             RelayFrame::Ka => ka_frame(),
             RelayFrame::Ack { id, offset } => ack_frame(id, *offset),
@@ -259,6 +303,13 @@ impl RelayFrame {
             } => blob_refused_frame(hash, code, *limit, *used, partition.as_ref()),
             RelayFrame::Refusal { wire } => room_refusal_frame(wire),
             RelayFrame::Seated { peer } => seated_frame(peer),
+            RelayFrame::Answer { wire } => room_answer_frame(wire),
+            RelayFrame::Rows {
+                page,
+                more,
+                statement,
+                scope,
+            } => rows_frame(page, *more, statement.as_deref(), scope.as_deref()),
             RelayFrame::Unknown => return None,
         })
     }
@@ -336,6 +387,66 @@ pub fn hello_frame(
             cursor_pairs(floor),
         ],
     )
+}
+
+/// A hello that says whether the room's log is durable and whether its holder answers every
+/// write. Neither said, it is [`hello_frame`]'s bytes; `answers` rides after `durable`, which is
+/// then written as `0` or `1` and never left out.
+pub fn hello_frame_saying(
+    (version, keepalive_ms, epoch): (u64, u64, &str),
+    cursors: &[(PeerId, SeqNum)],
+    floor: &[(PeerId, SeqNum)],
+    durable: bool,
+    answers: bool,
+) -> Vec<u8> {
+    let mut parts = vec![
+        uint(version),
+        uint(keepalive_ms),
+        Value::text(epoch),
+        cursor_pairs(cursors),
+        cursor_pairs(floor),
+    ];
+    if durable || answers {
+        parts.push(uint(u64::from(durable)));
+    }
+    if answers {
+        parts.push(uint(1));
+    }
+    tagged(tag::HELLO, parts)
+}
+
+/// A `version` refusal, naming the versions the room speaks as its one additive element.
+pub fn version_error_frame(message: &str, versions: &[u64]) -> Vec<u8> {
+    tagged(
+        tag::ERROR,
+        vec![
+            Value::text("version"),
+            Value::text(message),
+            Value::Array(versions.iter().map(|&v| uint(v)).collect()),
+        ],
+    )
+}
+
+/// `[wire]` — the key holder's signed answer, on its way to the author it names.
+pub fn room_answer_frame(wire: &[u8]) -> Vec<u8> {
+    tagged(tag::ANSWER, vec![Value::Bytes(wire.to_vec())])
+}
+
+/// `[page, more, statement?, scope?]` — rows as they stand; the statement rides a set's last page.
+pub fn rows_frame(
+    page: &[u8],
+    more: bool,
+    statement: Option<&[u8]>,
+    scope: Option<&str>,
+) -> Vec<u8> {
+    let mut parts = vec![Value::Bytes(page.to_vec()), uint(u64::from(more))];
+    if let Some(statement) = statement {
+        parts.push(Value::Bytes(statement.to_vec()));
+        if let Some(scope) = scope {
+            parts.push(Value::text(scope));
+        }
+    }
+    tagged(tag::ROWS, parts)
 }
 
 pub fn error_frame(code: &str, message: &str) -> Vec<u8> {
@@ -477,8 +588,8 @@ fn as_wires(v: Option<&Value>) -> Result<Vec<Vec<u8>>, MalformedFrame> {
         .collect()
 }
 
-fn decode_join(p: &[Option<&Value>; 5]) -> Result<RelayFrame, MalformedFrame> {
-    let [a, b, c, d, e] = *p;
+fn decode_join(p: &[Option<&Value>; 7]) -> Result<RelayFrame, MalformedFrame> {
+    let [a, b, c, d, e, ..] = *p;
     let versions = match a {
         Some(Value::Array(vs)) => vs
             .iter()
@@ -516,8 +627,8 @@ fn decode_join(p: &[Option<&Value>; 5]) -> Result<RelayFrame, MalformedFrame> {
     }))
 }
 
-fn decode_control(t: u64, p: &[Option<&Value>; 5]) -> Option<Result<RelayFrame, MalformedFrame>> {
-    let [a, b, c, d, e] = *p;
+fn decode_control(t: u64, p: &[Option<&Value>; 7]) -> Option<Result<RelayFrame, MalformedFrame>> {
+    let [a, b, c, d, e, f, g] = *p;
     let text = |v: Option<&Value>| as_text(v).map(str::to_owned);
     let bytes = |v: Option<&Value>| v.and_then(Value::as_bytes).map(<[u8]>::to_vec);
     Some(match u8::try_from(t).ok()? {
@@ -540,6 +651,9 @@ fn decode_control(t: u64, p: &[Option<&Value>; 5]) -> Option<Result<RelayFrame, 
                 epoch,
                 cursors,
                 floor,
+                // only a room that says so: absent is a relay built before either, and no claim
+                durable: safe_count(f) == Some(1),
+                answers: safe_count(g) == Some(1),
             })
         })(),
         tag::ERROR => (|| {
@@ -553,10 +667,18 @@ fn decode_control(t: u64, p: &[Option<&Value>; 5]) -> Option<Result<RelayFrame, 
                 Some(_) if code == "retention" => decode_cursor_pairs(c).ok(),
                 _ => None,
             };
+            let versions = match c {
+                Some(Value::Array(spoken)) if code == "version" => spoken
+                    .iter()
+                    .map(|v| safe_count(Some(v)))
+                    .collect::<Option<Vec<u64>>>(),
+                _ => None,
+            };
             Ok(RelayFrame::Error {
                 code,
                 message,
                 floor,
+                versions,
             })
         })(),
         tag::KA => Ok(RelayFrame::Ka),
@@ -640,6 +762,21 @@ fn decode_control(t: u64, p: &[Option<&Value>; 5]) -> Option<Result<RelayFrame, 
             Some(hash) => Ok(RelayFrame::BlobMissing { hash }),
             None => shape("blob-missing is not [hash]"),
         },
+        tag::ANSWER => match bytes(a) {
+            Some(wire) => Ok(RelayFrame::Answer { wire }),
+            None => shape("answer is not [wire]"),
+        },
+        tag::ROWS => match (bytes(a), safe_count(b)) {
+            (Some(page), Some(more)) if c.is_none_or(|v| v.as_bytes().is_some()) => {
+                Ok(RelayFrame::Rows {
+                    page,
+                    more: more == 1,
+                    statement: bytes(c),
+                    scope: text(d),
+                })
+            }
+            _ => shape("rows is not [page, more, statement?, scope?]"),
+        },
         tag::CHALLENGE => match bytes(a).and_then(|n| <[u8; CHALLENGE_BYTES]>::try_from(n).ok()) {
             Some(nonce) => Ok(RelayFrame::Challenge { nonce }),
             None => shape("challenge is not 32 bytes"),
@@ -664,6 +801,8 @@ pub fn decode_relay_frame(bytes: &[u8]) -> Result<RelayFrame, MalformedFrame> {
         parts.get(3),
         parts.get(4),
         parts.get(5),
+        parts.get(6),
+        parts.get(7),
     ];
     if let Some(result) = kind.and_then(|k| decode_control(k, &p)) {
         return result;
@@ -691,9 +830,11 @@ mod tests {
     #[test]
     fn versions_meet_at_the_highest_shared() {
         assert_eq!(
-            select_version(&[1, 2, 3], &RELAY_PROTOCOL_VERSIONS),
-            Some(3)
+            select_version(&[1, 2, 3, 5], &RELAY_PROTOCOL_VERSIONS),
+            Some(5)
         );
+        // the pair before answers and blanks is refused, never half served
+        assert_eq!(select_version(&[3, 4], &RELAY_PROTOCOL_VERSIONS), None);
         assert_eq!(select_version(&[1, 2], &RELAY_PROTOCOL_VERSIONS), None);
         assert_eq!(select_version(&[1], &RELAY_PROTOCOL_VERSIONS), None);
         assert_eq!(select_version(&[], &RELAY_PROTOCOL_VERSIONS), None);
@@ -751,6 +892,7 @@ mod tests {
                 code: "version".to_owned(),
                 message: "speaks 1".to_owned(),
                 floor: None,
+                versions: None,
             })
         );
         // a floor that does not decode leaves the refusal standing, without one
@@ -768,6 +910,7 @@ mod tests {
                 code: "retention".to_owned(),
                 message: "below".to_owned(),
                 floor: None,
+                versions: None,
             })
         );
     }

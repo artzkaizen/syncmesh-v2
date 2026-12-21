@@ -1,4 +1,3 @@
-import type { Cursors } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
@@ -18,7 +17,6 @@ import { decodeRelayFrame } from "./frame-decode.js";
 import {
   challengeFrame,
   errorFrame,
-  helloFrame,
   seatedFrame,
   seatedSlot,
   selectVersion,
@@ -33,7 +31,7 @@ import { belowFloor, handsOver } from "./retention.js";
 import { createSeat, type Seat } from "./seat.js";
 import { secureLink } from "./secure.js";
 import { createSender } from "./sender.js";
-import { UNOFFERED, greetHolder, sharedSeat } from "./shared-log.js";
+import { UNOFFERED, greetHolder, servesStanding, sharedSeat } from "./shared-log.js";
 import { sealing, trafficClass } from "./socket-traffic.js";
 import { admitGrant } from "./trust.js";
 
@@ -102,7 +100,9 @@ function sitDown(
   const { peerId: peer, cursors: theirs, interest: wanted, selected } = join;
   const { seat, socket, refuse, closed } = held;
   seat.take(wanted, grant);
-  if (belowFloor(theirs, room.floor())) return handsOver(conversation, join);
+  // a room over a log that serves rows as they stand has an answer for a joiner below its floor
+  if (!servesStanding(room) && belowFloor(theirs, room.floor()))
+    return handsOver(conversation, join);
   // what this socket is sent, withheld and told it was passed over: its interest, its grant and
   // the authority's gate, one view for the catch-up and the live fan-out alike (D23, D24, D40)
   const at = sharedSeat(room, peer, grant);
@@ -125,8 +125,7 @@ function sitDown(
     room.clients.get(peer)?.socket.close("superseded by a newer join");
     room.clients.delete(peer);
     room.clients.set(peer, grant === undefined ? client : { ...client, granted: grant });
-    const { keepaliveMs, epoch, durable } = room;
-    sender.send(helloFrame(selected, keepaliveMs, epoch, at.cursors, room.floor(), durable));
+    sender.send(at.hello(selected));
     // who is here now — never how they got here: presence has no history to page through
     const here = room.presence.all();
     for (const entry of here)
@@ -188,7 +187,7 @@ export function createConnection(
    * N+1 without N — a hole every later joiner is paged and no author ever re-sends.
    */
   let closed = false;
-  const refuse = (code: string, message: string, fatal = false, floor?: Cursors): void => {
+  const refuse: Conversation["refuse"] = (code, message, fatal = false, floor?) => {
     sender.send(errorFrame(code, message, floor));
     if (fatal) {
       closed = true;
@@ -212,7 +211,7 @@ export function createConnection(
     const { versions, peerId: peer } = frame;
     const selected = selectVersion(versions, room.versions);
     if (selected === undefined) {
-      refuse("version", `this relay speaks ${room.versions.join(", ")}`, true);
+      refuse("version", `this relay speaks ${room.versions.join(", ")}`, true, room.versions);
       return;
     }
     /**

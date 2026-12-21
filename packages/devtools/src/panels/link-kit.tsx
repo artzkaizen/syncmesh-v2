@@ -70,6 +70,7 @@ export const CONDITION_SEVERITY = {
   "no-hardware": "muted",
   backgrounded: "medium",
   "temporarily-unavailable": "high",
+  "update-needed": "critical",
   unknown: "muted",
 } satisfies Record<TransportCondition, Severity>;
 

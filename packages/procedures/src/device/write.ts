@@ -4,6 +4,7 @@ import type { OperationRow, VouchRow } from "@syncmesh/storage";
 
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
+import { decodeEventCore } from "@syncmesh/wire";
 
 import type { DeviceId, WriteRecord, WriteStatus } from "./status.js";
 
@@ -149,6 +150,14 @@ const rowChange = (change: EventChange): Change | undefined => {
   const row = Object.fromEntries([...cells].filter(([column]) => !column.startsWith("_")));
   return { ...said, row };
 };
+
+/** The rows a refused write wrote, read from the write as the ledger kept it; none for any other. */
+export const refusedChanges = (row: Pick<OperationRow, "refused">): readonly Change[] =>
+  row.refused === undefined
+    ? []
+    : decodeEventCore(row.refused)
+        .map((event) => event.changes.flatMap((change) => rowChange(change) ?? []))
+        .unwrapOr([]);
 
 /** What a commit leaves behind for the write it becomes. */
 export interface Committed<T> {

@@ -91,7 +91,8 @@ export function createOutbound(deps: OutboundDeps) {
    * as the bytes it arrived as, which `relayEnvelope` is the one place that decides.
    */
   const encodeEnvelope = (entry: StoredEvent): Uint8Array | undefined => {
-    if (entry.event.peerId === identity.peerId)
+    // a blank is the key holder's, whoever's write it stands for: relayed as it was signed
+    if (entry.event.peerId === identity.peerId && entry.event.blank === undefined)
       return outgoingEvent(entry.event, identity, deps.crypto);
     const wire = relayEnvelope(entry);
     if (wire === undefined) {

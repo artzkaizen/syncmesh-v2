@@ -27,6 +27,7 @@ import {
 import { bytesToHex } from "@syncmesh/wire";
 
 import { ACME, frameInputs } from "./frame-inputs.js";
+import { sessionAnswerWire } from "./generate-answer-vectors.js";
 
 const ACME_ONLY = { partitions: [ACME] } as const;
 const PAYLOAD = Uint8Array.from({ length: 8 }, (_, i) => 0xa0 + i);
@@ -176,6 +177,13 @@ function frameCases(fx: ReturnType<typeof frameInputs>) {
       kind: "cursors",
       tag: 2,
       wire: cursorsFrame(fx.device.peerId, fx.cursors, fx.ahead, fx.floor),
+    },
+    {
+      description:
+        "answer, carrying the key holder's frozen answer to the author it names (15.1 part 4)",
+      kind: "answer",
+      tag: 11,
+      wire: sessionAnswerWire(),
     },
   ];
   return cases;

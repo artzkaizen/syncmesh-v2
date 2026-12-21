@@ -1,4 +1,4 @@
-import type { EventId, SyncEvent } from "@syncmesh/kernel";
+import type { EventId, PeerId, SyncEvent } from "@syncmesh/kernel";
 import type { Result } from "@syncmesh/result";
 
 import type { ValidationError } from "./errors.js";
@@ -50,6 +50,17 @@ export interface JudgedApi {
    * earlier that new rows cleared. Never for `local` ones.
    */
   readonly onStored: (listener: (entries: readonly StoredEvent[]) => void) => Unsubscribe;
+  /**
+   * Fires with the events a blank displaced from this engine's log
+   * (plan/api-redesign.md, 15.0 part 3), after the transaction that took them out has committed:
+   * the last moment anything holds what they wrote.
+   */
+  readonly onDisplaced: (listener: (entries: readonly StoredEvent[]) => void) => Unsubscribe;
+  /**
+   * The blanks this engine's log holds in place of one author's writes: what a device hands that
+   * author when they meet, since the author holds its own write and is never offered its blank.
+   */
+  readonly blanksBy: (author: PeerId) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
   /**
    * Engine surface. Folds events the log already holds and the state does not cover, in one
    * transaction: what `openEngine` does with the log's tail on an engine that loads rows on

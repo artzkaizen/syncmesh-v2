@@ -95,10 +95,10 @@ export function createRetained(
       reentitled = repaging;
       return {
         ...hooks,
-        onRefused: (code, floor) => {
+        onRefused: (code, floor, versions) => {
           if (code === "retention") dial("refused");
           if (code === "retention" && floor !== undefined) refused(ctx, floor);
-          hooks.onRefused(code, floor);
+          hooks.onRefused(code, floor, versions);
         },
         onCaughtUp: () => {
           ctx.rejoins?.relayCleared(name);

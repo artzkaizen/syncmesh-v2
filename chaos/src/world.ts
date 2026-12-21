@@ -17,7 +17,7 @@ import { cuttableDial } from "./dial.js";
 import { short } from "./ledger.js";
 import { chance } from "./random.js";
 import { chaosSchema, NOTE, WORKSPACE } from "./schema.js";
-import { oneCopyTopology, startOneCopyServer } from "./server.js";
+import { ONE_COPY_SERVER, oneCopyTopology, startOneCopyServer } from "./server.js";
 
 /**
  * A mesh of devices that can actually be broken.
@@ -229,6 +229,8 @@ export async function createWorld(options: WorldOptions) {
       const trust = omitUndefined({
         issuer: issuer.peerId,
         issuerKey: identity === issuer ? issuer : undefined,
+        // over one copy the server is the key holder: its blanks and answers are believed
+        authority: topology === undefined ? undefined : ONE_COPY_SERVER,
       });
       const mesh = (
         await createMesh({

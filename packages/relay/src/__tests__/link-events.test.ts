@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { RelayDial } from "../transport.js";
 
-import { challengeFrame, helloFrame } from "../frames.js";
+import { challengeFrame, errorFrame, helloFrame } from "../frames.js";
 import { relayTransport } from "../transport.js";
 import { dialTo, openRoom, peer, tick } from "./fixtures.js";
 
@@ -78,6 +78,46 @@ describe("relayTransport link events", () => {
     expect(t.condition?.()).toBe("connecting-failed");
     await t.stop();
     room.close();
+  });
+
+  test("a server that speaks only newer versions reads update-needed, and is not dialled again (15.0 part 1)", async () => {
+    const old = peer(81, "acct_old");
+    const seen: LinkEvent[] = [];
+    let dials = 0;
+    // a room of a later build: it challenges, and answers this build's join with what it speaks
+    const dial = (): RelayDial => {
+      dials += 1;
+      const frames = new Set<(f: Uint8Array) => void>();
+      const closes = new Set<() => void>();
+      return {
+        send: () =>
+          queueMicrotask(() => {
+            for (const cb of frames) cb(errorFrame("version", "this relay speaks 5", [5]));
+          }),
+        onFrame: (cb) => {
+          frames.add(cb);
+          queueMicrotask(() => cb(challengeFrame(new Uint8Array(32))));
+          return () => void frames.delete(cb);
+        },
+        onClose: (cb) => {
+          closes.add(cb);
+          return () => void closes.delete(cb);
+        },
+        close: () => {
+          for (const cb of closes) cb();
+        },
+      };
+    };
+    const t = relayTransport({ dial, versions: [2], reconnectMs: 5 });
+    t.onLinkEvent?.((event) => void seen.push(event));
+    await t.start(old.context);
+    await tick(60);
+    expect(t.condition?.()).toBe("update-needed");
+    const refused = seen.find((event) => event.kind === "refused");
+    expect(refused?.why).toMatch(/newer than this build's: update the app/);
+    // permanent: no reconnect brings a newer build
+    expect(dials).toBe(1);
+    await t.stop();
   });
 
   test("a relay that stops answering closes with the keepalive it missed", async () => {

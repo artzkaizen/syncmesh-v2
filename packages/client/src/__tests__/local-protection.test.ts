@@ -184,7 +184,7 @@ test("rotation survives a lost commit response and restart, preserves expiry, ex
 
 test("real relay carries opaque catch-up and live writes while the authorized SQLite replica reads both", async () => {
   const store = createMemoryEventStore();
-  const relay = await startRelay(0, { store, versions: [4] });
+  const relay = await startRelay(0, { store, versions: [6] });
   const transport = () => relayTransport({ dial: webSocketDial(relay.url) });
   const writer = (
     await createMesh({

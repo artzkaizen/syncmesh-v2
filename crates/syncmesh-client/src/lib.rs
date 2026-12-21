@@ -15,6 +15,7 @@
 //! Every failure is a value. Nothing here panics on foreign bytes or a peer's behaviour; a
 //! definition mistake in the caller's own configuration is the one thing that may.
 
+pub mod answers;
 pub mod blobs;
 pub mod coverage;
 pub mod digest;
@@ -54,6 +55,7 @@ pub mod mesh;
 
 pub use syncmesh_core as core;
 
+pub use answers::{AnswerDropped, Answers, WriteStatus};
 pub use blobs::{
     BLOB_ANSWER_WAIT, BlobAnswer, BlobChannel, BlobError, BlobStore, MemoryBlobStore, PutRefusal,
     hash_of, put_answer, verify_blob,

@@ -51,6 +51,7 @@ const CONDITION_NOTE = {
   "no-hardware": "there is no radio here",
   backgrounded: "asleep while the app is in the background",
   "temporarily-unavailable": "away, and being retried",
+  "update-needed": "this build is too old for the server, and has to be updated",
   unknown: "nothing has happened on it yet",
 } satisfies Record<TransportCondition, string>;
 
@@ -72,6 +73,7 @@ const CONDITION_TONE = {
   "no-hardware": "default",
   backgrounded: "warning",
   "temporarily-unavailable": "warning",
+  "update-needed": "danger",
   unknown: "default",
 } satisfies Record<TransportCondition, ChipColor>;
 

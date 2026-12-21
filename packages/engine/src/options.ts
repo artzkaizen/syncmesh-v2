@@ -56,6 +56,19 @@ export interface EngineOptions extends DocEngineOptions {
   /** Parked events kept per reason before the oldest is dropped — loudly, on `onError`. */
   readonly quarantineLimit?: number;
   /**
+   * Who keeps an event this engine judged and did not take. `"memory"`, the default, parks it in
+   * the engine and offers it again as state moves: what a device does. With `"caller"` the engine
+   * keeps nothing of it: `receiveJudged` reports it with its verdict, and whoever called keeps it
+   * and offers it again, which is what a server that keeps its waiting writes in its database
+   * does (plan/api-redesign.md, 15.1 part 5).
+   */
+  readonly parks?: "memory" | "caller";
+  /**
+   * The key holder: the device whose blanks this engine believes (plan/api-redesign.md, 15.0
+   * part 3). A blank signed by anyone else is dropped; absent, every blank is.
+   */
+  readonly keyHolder?: PeerId | undefined;
+  /**
    * Where this engine and everything built on it report (D51): {@link Engine.log} writes to it.
    * Absent, `consoleLog`.
    */

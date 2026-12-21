@@ -108,7 +108,7 @@ const probe = async (dial: Dial, n: number) => {
       if (!isHello(bytes)) return;
       link.receive(bytes).unwrap();
       if (link.hello !== undefined) dialed.send(link.hello);
-      const join = link.seal(joinFrame([3], identity.peerId, new Map()));
+      const join = link.seal(joinFrame([5], identity.peerId, new Map()));
       if (join !== undefined) dialed.send(join);
       return;
     }

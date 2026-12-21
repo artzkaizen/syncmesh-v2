@@ -1,4 +1,4 @@
-import type { Change, Hlc, Logical, RowKey, SyncEvent, TableName } from "@syncmesh/kernel";
+import type { Blank, Change, Hlc, Logical, RowKey, SyncEvent, TableName } from "@syncmesh/kernel";
 
 import {
   eventId,
@@ -52,6 +52,12 @@ const KEY = {
   schemaVersion: 9,
   action: 10,
   undoOf: 11,
+  /**
+   * `[signer, reason, tag, touched]`: this entry is a blank (plan/api-redesign.md, 15.0 part 3),
+   * signed by `signer` and not by the author it names. Not a reading: a build with no name for
+   * the key checks the signature against the author and drops the entry.
+   */
+  blank: 12,
 } as const;
 
 /**
@@ -91,6 +97,7 @@ export function encodeEventCore(event: SyncEvent, crypto?: EventCrypto): Uint8Ar
   if (event.schemaVersion !== undefined) core.set(KEY.schemaVersion, event.schemaVersion);
   if (event.action !== undefined) core.set(KEY.action, hexToBytes(event.action).unwrap());
   if (event.undoOf !== undefined) core.set(KEY.undoOf, hexToBytes(event.undoOf).unwrap());
+  if (event.blank !== undefined) core.set(KEY.blank, blankToCbor(event.blank));
   const changes = event.changes.map(encodeChange);
   const sealed =
     event.partition === undefined
@@ -124,6 +131,38 @@ const dataToCbor = (change: Change): CborValue => {
 };
 
 const malformed = (message: string) => Result.err(new MalformedEvent({ message }));
+
+const BLANK_REASONS: ReadonlySet<string> = new Set<Blank["reason"]>(["refused", "erased"]);
+
+const isBlankReason = (value: string): value is Blank["reason"] => BLANK_REASONS.has(value);
+
+const blankToCbor = (blank: Blank): CborValue => [
+  hexToBytes(blank.signer).unwrap(),
+  blank.reason,
+  blank.tag,
+  blank.touched.map(([table, key]): CborValue => [table, key]),
+];
+
+/** Key 12 as a {@link Blank}, or `undefined` when the core has none. Anything else is malformed. */
+function blankFromCbor(value: CborValue | undefined): Result<Blank | undefined, MalformedEvent> {
+  if (value === undefined) return Result.ok(undefined);
+  if (!Array.isArray(value) || value.length !== 4) return malformed("blank is not a quadruple");
+  const [signer, reason, tag, touched] = value;
+  if (!(signer instanceof Uint8Array)) return malformed("blank signer is not bytes");
+  if (!isString(reason) || !isBlankReason(reason)) return malformed("blank reason is not known");
+  if (!isString(tag)) return malformed("blank tag is not text");
+  if (!Array.isArray(touched)) return malformed("blank rows are not an array");
+  const rows: (readonly [TableName, RowKey])[] = [];
+  for (const row of touched) {
+    if (!Array.isArray(row) || row.length !== 2) return malformed("a blank row is not a pair");
+    const [table, key] = row;
+    if (!isString(table) || !isString(key)) return malformed("a blank row is not text");
+    rows.push([asTable(table), asKey(key)]);
+  }
+  return parsePeerId(bytesToHex(signer))
+    .mapError((e) => new MalformedEvent({ message: e.message }))
+    .map((by) => ({ signer: by, reason, tag, touched: rows }));
+}
 
 /** Decodes a core; refuses `v ≠ 1`; ignores unknown keys. Never throws. */
 export function decodeEventCore(
@@ -170,6 +209,9 @@ function decodeEventValue(
       partition: partition !== undefined ? asPartition(partition) : undefined,
     });
     const changes = yield* readChanges(m, under, place, crypto);
+    const blank = yield* blankFromCbor(m.get(KEY.blank));
+    if (blank !== undefined && (changes.changes.length > 0 || changes.sealed === true))
+      return malformed("a blank carries no changes");
     const base = {
       v: 1 as const,
       id: eventId(peerId, seqNum),
@@ -183,6 +225,7 @@ function decodeEventValue(
       ...(action !== undefined && { action }),
       ...(undoOf !== undefined && { undoOf }),
       ...(schemaVersion !== undefined && { schemaVersion }),
+      ...(blank !== undefined && { blank }),
     };
     return Result.ok(base);
   });

@@ -17,6 +17,7 @@ import {
 } from "@syncmesh/relay";
 import { panic } from "@syncmesh/result";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
+import { Temporal } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
 import { SQL } from "bun";
 import { existsSync } from "node:fs";
@@ -43,6 +44,15 @@ export const oneCopyTopology = (): OneCopyTopology | undefined => {
   return panic(`CHAOS_ONE_COPY is "sqlite" or "postgres", not "${asked}"`);
 };
 
+/**
+ * The one-copy server's own key: the key holder every device of the run believes, so the blank
+ * it signs for a write it refuses for good is taken, and the author's run passes it.
+ */
+const SERVER = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 200 - i)).unwrap();
+
+/** The device id of the run's one-copy server, for the devices that believe it. */
+export const ONE_COPY_SERVER = SERVER.peerId;
+
 export interface OneCopyServerOptions {
   readonly dir: string;
   readonly topology: OneCopyTopology;
@@ -50,6 +60,14 @@ export interface OneCopyServerOptions {
   readonly issuer: PeerId;
   readonly keepaliveMs?: number;
   readonly retention?: RelayRetention;
+  /**
+   * A Postgres database that is already there, by URL: opened as it is and left when the server
+   * stops, so a second start finds what the first committed. Absent, a database of the run's own
+   * is made and dropped.
+   */
+  readonly database?: string;
+  /** The port to listen on. Default: any free one. */
+  readonly port?: number;
 }
 
 /** The server's database, and how to be rid of it after the run. */
@@ -58,6 +76,10 @@ const openDatabase = async (
 ): Promise<{ readonly driver: SqlDriver; readonly drop: () => Promise<void> }> => {
   if (options.topology === "sqlite")
     return { driver: bunSqliteDriver(`${options.dir}/server.db`), drop: () => Promise.resolve() };
+  if (options.database !== undefined) {
+    const kept = new SQL(options.database);
+    return { driver: bunSqlDriver(kept), drop: () => kept.close() };
+  }
   const url = Bun.env["SYNCMESH_PG_URL"] ?? "";
   if (url === "") panic("CHAOS_ONE_COPY=postgres needs the server at SYNCMESH_PG_URL");
   const name = `chaos_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -82,7 +104,7 @@ const openDatabase = async (
  */
 export async function startOneCopyServer(options: OneCopyServerOptions): Promise<RunningRelay> {
   const { driver, drop } = await openDatabase(options);
-  const identity = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 200 - i)).unwrap();
+  const identity = SERVER;
   const storage =
     driver.dialect === "postgres"
       ? // SAFETY: the dialect was just read off the driver
@@ -94,10 +116,18 @@ export async function startOneCopyServer(options: OneCopyServerOptions): Promise
       schema: chaosSchema(),
       identity,
       storage,
-      trust: { issuer: options.issuer },
+      // its own key is the key holder's: what its blanks and its answers are signed with
+      trust: { issuer: options.issuer, authority: identity.peerId },
     })
   ).unwrap();
-  const oneCopy = await openOneCopy({ driver, engine: mesh.engine, log: mesh.engine.log });
+  const oneCopy = await openOneCopy({
+    driver,
+    engine: mesh.engine,
+    log: mesh.engine.log,
+    identity,
+    grants: mesh.grants,
+    now: () => Temporal.Now.instant(),
+  });
   const host = createRelayHost({
     // whatever the room is called, its log is the workspace's slice of the server's
     openRoomStore: () => oneCopy.openRoomStore(WORKSPACE),
@@ -105,7 +135,7 @@ export async function startOneCopyServer(options: OneCopyServerOptions): Promise
     ...(options.retention !== undefined && { retention: options.retention }),
   });
   const server = Bun.serve<SocketData>({
-    port: 0,
+    port: options.port ?? 0,
     fetch: (request, self) =>
       asksUpgrade(request)
         ? upgradeRoom(host, request, (r, o) => self.upgrade(r, o))

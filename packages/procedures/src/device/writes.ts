@@ -8,11 +8,12 @@ import { Temporal } from "@syncmesh/temporal";
 import type { Ledger, SeatFacts } from "./client.js";
 import type { WriteError } from "./errors.js";
 import type { DeviceId, WriteStatus } from "./status.js";
+import type { Change } from "./write.js";
 
 import { NothingWritten, StoreFailed, asError } from "../errors.js";
 import { named } from "./errors.js";
 import { writeStatus } from "./status.js";
-import { watchStatus } from "./write.js";
+import { refusedChanges, watchStatus } from "./write.js";
 
 /**
  * A write as this device's ledger remembers it: which, when, and what has happened to it since.
@@ -29,6 +30,16 @@ export interface RecordedWrite {
   readonly at: Temporal.Instant;
   readonly status: () => WriteStatus;
   readonly subscribe: (listener: (status: WriteStatus) => void) => () => void;
+  /**
+   * The rows a refused write wrote, as this device wrote them: kept when the server's blank took
+   * the write out of this device's log. Empty for every other entry, whose rows are in the log.
+   */
+  readonly changes: readonly Change[];
+  /**
+   * Takes a refused write out of {@link Writes.refused}: the app has shown it, or written it
+   * again. A write the server did not refuse is left as it is.
+   */
+  readonly dismiss: () => Promise<ResultType<void, StoreFailed>>;
 }
 
 /** The ledger of this device's writes. */
@@ -75,6 +86,11 @@ export function createWrites(deps: WritesDeps): Writes {
       at: Temporal.Instant.fromEpochMilliseconds(row.hlcMs ?? row.atMs),
       status: watched.status,
       subscribe: watched.subscribe,
+      changes: refusedChanges(row),
+      dismiss: async () => {
+        const dismissed = (await ledger()?.dismiss?.(row.peer, row.seq)) ?? Result.ok(undefined);
+        return dismissed.mapError(failed);
+      },
     };
   };
   const failed = (cause: Error) =>
@@ -96,6 +112,17 @@ export function createWrites(deps: WritesDeps): Writes {
     const found = (await ledger()?.get(id)) ?? Result.ok(undefined);
     return found.mapError(failed);
   };
+  /**
+   * The writes the server turned away: the ones the ledger keeps with its answer, where it keeps
+   * answers, and otherwise the ones nobody holds that its receipts refuse.
+   */
+  const refusedRows = async (): Promise<ResultType<readonly OperationRow[], StoreFailed>> => {
+    const open = await deps.usable();
+    if (open.isErr()) return Result.err(open.error);
+    const kept = await ledger()?.refused?.();
+    if (kept !== undefined) return kept.mapError(failed);
+    return (await unsettled()).map((rows) => rows.filter((row) => answered(row) === "refused"));
+  };
   const UNDO = "writes.undo";
   const answered = (row: OperationRow) => writeStatus({ row, vouches: [] }, deps.server()).server;
   return {
@@ -105,10 +132,7 @@ export function createWrites(deps: WritesDeps): Writes {
       const rows = (await ledger()?.soleCustody()) ?? Result.ok([]);
       return rows.mapError(failed).map((unsigned) => unsigned.map(recorded));
     },
-    refused: async () =>
-      (await unsettled()).map((rows) =>
-        rows.filter((row) => answered(row) === "refused").map(recorded),
-      ),
+    refused: async () => (await refusedRows()).map((rows) => rows.map(recorded)),
     get: async (id) =>
       (await row(id)).map((found) => (found === undefined ? undefined : recorded(found))),
     undo: async (write) => {
@@ -146,8 +170,8 @@ export function createWrites(deps: WritesDeps): Writes {
     onCorrected: (listener) => {
       const told = new Set<string>();
       const look = async (): Promise<void> => {
-        const rows = await unsettled();
-        for (const row of rows.unwrapOr([])) {
+        const rows = [...(await unsettled()).unwrapOr([]), ...(await refusedRows()).unwrapOr([])];
+        for (const row of rows) {
           const state = answered(row);
           if ((state !== "refused" && state !== "corrected") || told.has(row.id)) continue;
           told.add(row.id);

@@ -142,10 +142,11 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
         });
   /** The authors whose run is to be said on the room's queue, over a shared log. */
   const moved = new Set<PeerId>();
-  const nudge = (author: PeerId): void => {
-    if (claims === undefined || !paged || viewing.closed()) return;
+  /** Queues the socket being told how far `author`'s run goes; answers the frames that will cost. */
+  const nudge = (author: PeerId): number => {
+    if (claims === undefined || !paged || viewing.closed()) return 0;
     moved.add(author);
-    if (queued) return;
+    if (queued) return 0;
     queued = true;
     room.enqueue(async () => {
       queued = false;
@@ -153,6 +154,8 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
       moved.clear();
       if (!viewing.closed()) for (const each of authors) claims.claim(each);
     });
+    // charged now, for the frame the queue will send: by then the write that caused it is gone
+    return 1;
   };
 
   const catchUp: CatchUpViewer = {
@@ -198,10 +201,8 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
       if (claims !== undefined) {
         // over a shared log nothing is withheld to be passed over: the socket is sent its own
         // slice, and told how far a run goes when an event does not follow what it holds
-        if (!wants(event)) {
-          nudge(event.peerId);
-          return { sent: false, frames: 0 };
-        }
+        // a run said to a socket that is not sent the event is a send its writer caused
+        if (!wants(event)) return { sent: false, frames: nudge(event.peerId) };
         sender.send(frame);
         return { sent: true, frames: 1 + (paged ? claims.sent(event) : 0) };
       }

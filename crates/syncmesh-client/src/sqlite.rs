@@ -18,7 +18,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use syncmesh_core::event::{PeerId, SeqNum};
+use syncmesh_core::event::{PeerId, RowKey, SeqNum, TableName};
 use syncmesh_core::hlc::Hlc;
 use syncmesh_core::record_codec::{decode_record, encode_record};
 use syncmesh_core::state::State;
@@ -331,6 +331,14 @@ impl EventStore for SqliteEventStore {
         tx.commit().map_err(failed("commit"))
     }
 
+    fn replace(&mut self, entry: &StoredEvent) -> Result<(), StoreError> {
+        let tx = self.conn.transaction().map_err(failed("begin"))?;
+        tx.execute("DELETE FROM sm_events WHERE id = ?1", params![entry.id()])
+            .map_err(failed("replace"))?;
+        insert_event(&tx, entry)?;
+        tx.commit().map_err(failed("commit"))
+    }
+
     fn has(&self, id: &str) -> Result<bool, StoreError> {
         self.conn
             .query_row("SELECT 1 FROM sm_events WHERE id = ?1", params![id], |_| {
@@ -569,6 +577,18 @@ impl StateStore for SqliteStateStore {
             params![COVERAGE_KEY, coverage_json(coverage)],
         )
         .map_err(failed("commit coverage"))?;
+        tx.commit().map_err(failed("commit"))
+    }
+
+    fn remove(&mut self, rows: &[(TableName, RowKey)]) -> Result<(), StoreError> {
+        let tx = self.conn.transaction().map_err(failed("begin"))?;
+        for (table, key) in rows {
+            tx.execute(
+                "DELETE FROM sm_state WHERE tbl = ?1 AND key = ?2",
+                params![table, key],
+            )
+            .map_err(failed("remove row"))?;
+        }
         tx.commit().map_err(failed("commit"))
     }
 
@@ -997,6 +1017,7 @@ mod tests {
                 action: None,
                 undo_of: None,
                 schema_version: None,
+                blank: None,
             },
             core: None,
             sig: None,

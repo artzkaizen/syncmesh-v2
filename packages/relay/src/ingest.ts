@@ -1,5 +1,5 @@
 import type { NotTaken, StoreFailure, StoredEvent } from "@syncmesh/engine";
-import type { EventId } from "@syncmesh/kernel";
+import type { EventId, SyncEvent } from "@syncmesh/kernel";
 import type { BlobHash } from "@syncmesh/storage";
 import type { WireError } from "@syncmesh/wire";
 
@@ -10,6 +10,7 @@ import { decodeAndVerify } from "@syncmesh/wire";
 
 import type { RelayFrame } from "./frames.js";
 import type { Seat } from "./seat.js";
+import type { Sender } from "./sender.js";
 import type { Conversation, RoomState } from "./state.js";
 
 import {
@@ -20,6 +21,7 @@ import {
   blobStoredFrame,
   relayedFrame,
 } from "./frames.js";
+import { noteCarrier, sayAnswer } from "./shared-log.js";
 import { UNGRANTED } from "./trust.js";
 
 /** What one event cost the room: nothing at all when it already held it. */
@@ -56,6 +58,8 @@ export const absorbEvent = async (
 /** What the log made of one arriving event: the entry, when it is new to the log. */
 export interface Taken {
   readonly id: EventId;
+  /** The event as it verified, when the log already held something at its id. */
+  readonly held?: SyncEvent;
   /** The verified entry, when the log stored it now; absent for a copy, and for one refused. */
   readonly entry?: StoredEvent;
   readonly refused?: NotTaken;
@@ -69,6 +73,7 @@ export interface Taken {
 export const storeEvent = async (
   room: RoomState,
   wire: Uint8Array,
+  from?: Sender,
 ): Promise<Result<Taken, WireError | StoreFailure>> => {
   const verified = decodeAndVerify(wire);
   if (verified.isErr()) return Result.err(verified.error);
@@ -82,12 +87,13 @@ export const storeEvent = async (
     if (held.isErr()) return Result.err(held.error);
     if (held.value) return Result.ok({ id });
   }
+  if (from !== undefined) noteCarrier(room, entry.event, from);
   const stored = await room.store.append(entry);
   if (stored.isErr()) {
     if (stored.error._tag === "StoreFailure") return Result.err(stored.error);
     return Result.ok({ id, refused: stored.error });
   }
-  return Result.ok(stored.value === "held" ? { id } : { id, entry });
+  return Result.ok(stored.value === "held" ? { id, held: entry.event } : { id, entry });
 };
 
 /** The second half: an entry the log stored now is counted and handed to whoever asked for it. */
@@ -144,7 +150,13 @@ export function eventIntake(
       held.shift();
       heldBytes -= next.byteLength;
       if (room.store.shared === undefined) await absorbAndAck(conversation, next);
-      else ingestEvent(conversation, next);
+      else {
+        // a shared log queues the fan-out once it has stored the event: the next held one is
+        // let out by a turn of its own after that, so its charge has landed by then
+        waiting = undefined;
+        void ingestShared(conversation, next).then(release);
+        return;
+      }
     }
     if (closed()) {
       held.length = 0;
@@ -191,26 +203,54 @@ export function eventIntake(
  */
 export function ingestEvent(conversation: Conversation, wire: Uint8Array): void {
   const { room } = conversation;
-  if (room.store.shared === undefined) {
-    room.enqueue(() => absorbAndAck(conversation, wire));
-    return;
-  }
   // over a shared log the append is not held behind the room's queue: the log's holder takes
   // what arrives in batches, in the order it arrived, and the room sends an event on when the
   // log says it is stored (`SharedLog.onStored`). What is left here is the sender's answer
+  if (room.store.shared !== undefined) void ingestShared(conversation, wire);
+  else room.enqueue(() => absorbAndAck(conversation, wire));
+}
+
+/**
+ * One event into a room over a shared log: handed to the log's holder, and its sender answered
+ * where the log did not store it now. Settles once the holder has answered the append, by when
+ * the fan-out of an event it stored is on the room's queue.
+ */
+async function ingestShared(conversation: Conversation, wire: Uint8Array): Promise<void> {
+  const { room } = conversation;
   if (conversation.authorized?.() === false) return;
-  void storeEvent(room, wire).then((taken) => {
-    // stored now: the room acknowledges it as it sends it on, when the log says it is stored
-    if (taken.isOk() && taken.value.entry !== undefined) return;
-    room.enqueue(async () =>
-      answer(
-        conversation,
-        wire,
-        taken.map(({ id, refused }) => omitUndefined({ id, receivers: 0, frames: 0, refused })),
-        ZERO,
-      ),
-    );
-  });
+  const taken = await storeEvent(room, wire, conversation.sender);
+  // stored now: the room acknowledges it as it sends it on, when the log says it is stored
+  if (taken.isOk() && taken.value.entry !== undefined) return;
+  if (taken.isOk() && answerHeld(conversation, taken.value)) return;
+  room.enqueue(async () =>
+    answer(
+      conversation,
+      wire,
+      taken.map(({ id, refused }) => omitUndefined({ id, receivers: 0, frames: 0, refused })),
+      ZERO,
+    ),
+  );
+}
+
+/**
+ * A socket offered a write the shared log had judged before. Its author is told the answer again,
+ * which is how a device whose answer was lost on the way learns it (plan/api-redesign.md, 15.1
+ * T6), and the write is acknowledged unless a blank stands in its place: a blank is held, and
+ * the write it rules out is not. Answers whether it took the telling on.
+ */
+function answerHeld(conversation: Conversation, taken: Taken): boolean {
+  const { room, sender } = conversation;
+  const { held, id } = taken;
+  const answered = room.store.shared?.answered;
+  if (held === undefined || answered === undefined) return false;
+  const own = room.clients.get(held.peerId)?.sender === sender;
+  void answered(held).then((answer) =>
+    room.enqueue(async () => {
+      if (answer.blank === undefined) sender.send(ackFrame(id, room.offset()));
+      if (own) await sayAnswer(room, sender, answer);
+    }),
+  );
+  return true;
 }
 
 /** {@link ingestEvent}'s work, run from inside the room's queue. */
@@ -233,7 +273,7 @@ function answer(
     return;
   }
   const { id, relayed, receivers, frames, refused } = outcome.value;
-  // not held, so not acknowledged: the holder's own signed refusal is what tells the author why
+  // not held, so not acknowledged: the key holder's signed answer is what tells the author why
   if (refused !== undefined) {
     room.said.log.debug("relay.notice", "the log's holder did not take an event", {
       fields: room.said.named(omitUndefined({ event: id })),

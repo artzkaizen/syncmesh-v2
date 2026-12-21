@@ -35,6 +35,7 @@ export const NOT_REACHED: WriteStatus = { server: "not-reached", heldBy: [], ref
 const SENTENCES = new Map([
   ["access", "it waits for its author's access to arrive"],
   ["unknown-table", "it writes a table that device does not know yet"],
+  ["row-not-arrived", "it changes a row that device has not been sent yet"],
   ["unknown-kind", "it carries a kind of change that device cannot read yet"],
   ["clock-ahead", "its time is ahead of that device's clock"],
   ["NotAllowed", "a rule of the schema refused it"],
@@ -67,12 +68,45 @@ const verdict = (refusal: OperationRefusal) => {
   };
 };
 
-/** What the server's own node has said about a write, when it has said anything. */
-const serverAnswer = (
-  record: WriteRecord,
-  server: DeviceId,
-): Pick<WriteStatus, "server" | "reason"> => {
+type Said = Pick<WriteStatus, "server" | "reason">;
+
+const because = (tag: string): NonNullable<WriteStatus["reason"]> => ({
+  tag,
+  message: `the server has this write, and ${sentence(tag)}`,
+});
+
+/**
+ * The server's signed answer as a status (plan/api-redesign.md, 15.1 part 4): `accepted` says its
+ * engine judged the write and its database committed it. `later` says it dropped a waiting write
+ * to keep an organization inside its budget and holds nothing of it, which reads as not reached:
+ * this device sends the write again.
+ */
+const answered = (answer: NonNullable<WriteRecord["row"]["answer"]>): Said => {
+  if (answer.verdict === "accepted") return { server: "accepted" };
+  if (answer.verdict === "later") return { server: "not-reached" };
+  const tag = answer.tag ?? answer.verdict;
+  return { server: answer.verdict, reason: because(tag) };
+};
+
+/**
+ * What a server that signs no answers has said about a write, read off its receipts: the reading
+ * of a server that keeps a relay's log beside its own (the surface before one copy). A server
+ * that answers sends its authors no receipt, so there this reads `not-reached` until its answer
+ * arrives: a receipt signs for a run that counts a blank as held, and would read a refused write
+ * as accepted.
+ */
+const receipted = (record: WriteRecord, server: DeviceId): Said => {
   const { row, vouches } = record;
+  if (vouches.some((vouch) => vouch.holder === server)) return { server: "accepted" };
+  const refusal = row.refusals?.find((each) => each.by === server);
+  if (refusal === undefined) return { server: "not-reached" };
+  const { waiting, tag } = verdict(refusal);
+  return { server: waiting ? "waiting" : "refused", reason: because(tag) };
+};
+
+/** What the server has said about a write, when it has said anything. */
+const serverAnswer = (record: WriteRecord, server: DeviceId): Said => {
+  const { row } = record;
   if (row.correction !== undefined)
     return {
       server: "corrected",
@@ -81,17 +115,9 @@ const serverAnswer = (
         message: `the server wrote over this write: ${row.correction.reason}`,
       },
     };
-  // a signed receipt covers only what its signer's engine judged and stored; what the server
-  // wrote itself it stored as it wrote it
-  if (row.peer === server || vouches.some((vouch) => vouch.holder === server))
-    return { server: "accepted" };
-  const refusal = row.refusals?.find((each) => each.by === server);
-  if (refusal === undefined) return { server: "not-reached" };
-  const { waiting, tag } = verdict(refusal);
-  return {
-    server: waiting ? "waiting" : "refused",
-    reason: { tag, message: `the server has this write, and ${sentence(tag)}` },
-  };
+  // what the server wrote itself it stored as it wrote it
+  if (row.peer === server) return { server: "accepted" };
+  return row.answer === undefined ? receipted(record, server) : answered(row.answer);
 };
 
 /**

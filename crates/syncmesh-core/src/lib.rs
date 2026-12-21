@@ -34,7 +34,7 @@ pub use doc::{
 };
 pub use doc_checkpoint::{DocCheckpoint, decode_doc_checkpoint, sign_doc_checkpoint};
 pub use envelope::{VerifiedEvent, decode_and_verify, sign_event, split_envelope};
-pub use event::{Change, PeerId, SchemaVersion, SyncEvent, event_id};
+pub use event::{Blank, BlankReason, Change, PeerId, SchemaVersion, SyncEvent, event_id};
 pub use event_codec::{decode_event_core, encode_event_core};
 pub use hex::{from_hex, to_hex};
 pub use hlc::{DEFAULT_MAX_DRIFT_MS, Hlc, HlcClock};
@@ -47,6 +47,7 @@ pub use strategy::{MergeSpec, StrategyName, compare_value, counter_value};
 
 // The four remaining signed cores (D35 slice 3) and the record codec checkpoint rows are made of.
 pub mod account;
+pub mod answer;
 pub mod checkpoint;
 pub mod grant;
 pub mod receipt;
@@ -57,6 +58,7 @@ pub mod signed;
 pub mod snapshot_codec;
 
 pub use account::{AccountCore, LinkOp, sign_link, verify_link};
+pub use answer::{Answer, AnswerVerdict, issue_answer, verify_answer};
 pub use checkpoint::{CheckpointCertificate, CheckpointRow, checkpoint_hash, verify_checkpoint};
 pub use grant::{Grant, issue_grant, parse_grant, verify_grant};
 pub use receipt::{CustodyReceipt, issue_receipt, verify_receipt};

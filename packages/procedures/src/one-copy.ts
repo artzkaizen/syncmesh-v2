@@ -1,9 +1,11 @@
 import type { Storage } from "@syncmesh/client";
 import type { Cursors, Engine, Logger } from "@syncmesh/engine";
 import type { RelayHostOptions } from "@syncmesh/relay";
-import type { SqlDriver } from "@syncmesh/storage";
+import type { ServerRooms, SqlDriver } from "@syncmesh/storage";
+import type { GrantRegistry, Identity } from "@syncmesh/wire";
 
-import { omitUndefined, panic } from "@syncmesh/result";
+import { Result, omitUndefined, panic } from "@syncmesh/result";
+import { Temporal, durationMs } from "@syncmesh/temporal";
 
 import type { Custody } from "./custody.js";
 import type { IdempotencyStore } from "./idempotency.js";
@@ -25,6 +27,8 @@ export interface OneCopy {
   readonly runs: (room: string) => Cursors;
   /** How many arriving events are waiting for their organization's turn. */
   readonly waiting: () => number;
+  /** The writes kept unjudged in the database: what each organization has against its budget. */
+  readonly kept: ServerRooms["kept"];
   readonly close: () => void;
 }
 
@@ -36,6 +40,36 @@ export interface OneCopyDeps {
   /** Keep the bytes of files in the database too. Default true. */
   readonly files?: boolean;
   readonly log: Logger;
+  /** The server's own key: what it signs its answers and its blanks with. */
+  readonly identity: Identity;
+  /** The access records the server holds: one arriving has its author's waiting writes judged again. */
+  readonly grants: Pick<GrantRegistry, "onRegistered">;
+  readonly now: () => Temporal.Instant;
+}
+
+/** How often a server looks for waiting writes whose time has come. */
+const DUE_EVERY = Temporal.Duration.from({ seconds: 5 });
+
+/**
+ * Has a server's waiting writes judged again when what they wait for may have arrived: an access
+ * record for their author, the clock reaching their stamp, and once at start a build that may
+ * know more. Returns the way to stop.
+ */
+function retrying(rooms: ServerRooms, deps: Pick<OneCopyDeps, "grants" | "now" | "log">) {
+  const said = (which: Parameters<ServerRooms["retry"]>[0]): void =>
+    void Result.tryPromise(() => rooms.retry(which)).then((tried) => {
+      if (tried.isErr())
+        deps.log.warn("storage.notice", "waiting writes could not be judged again", {
+          cause: tried.error,
+        });
+    });
+  const offGrants = deps.grants.onRegistered((grant) => said({ author: grant.device }));
+  const timer = setInterval(() => said({ due: deps.now() }), durationMs(DUE_EVERY));
+  said({});
+  return (): void => {
+    offGrants();
+    clearInterval(timer);
+  };
 }
 
 /**
@@ -50,7 +84,13 @@ export async function openOneCopy(deps: OneCopyDeps): Promise<OneCopy> {
   const read = async () => {
     const events = await storage.sqlEventStore(driver, { placed: true });
     if (events.isErr()) return events;
-    const rooms = await storage.openServerRooms({ driver, events: events.value, engine });
+    const rooms = await storage.openServerRooms({
+      driver,
+      events: events.value,
+      engine,
+      holder: deps.identity,
+      now: deps.now,
+    });
     if (rooms.isErr()) return rooms;
     const epoch = await storage.readLogEpoch(driver);
     return epoch.map((lineage) => ({ rooms: rooms.value, epoch: lineage }));
@@ -65,6 +105,7 @@ export async function openOneCopy(deps: OneCopyDeps): Promise<OneCopy> {
   deps.log.info("storage.notice", "the server's rooms are served from its database", {
     fields: { epoch },
   });
+  const stopRetrying = retrying(rooms, deps);
   return {
     openRoomStore: (name) => {
       const store = rooms.open(name);
@@ -72,7 +113,11 @@ export async function openOneCopy(deps: OneCopyDeps): Promise<OneCopy> {
     },
     runs: rooms.runs,
     waiting: rooms.waiting,
-    close: rooms.close,
+    kept: rooms.kept,
+    close: () => {
+      stopRetrying();
+      rooms.close();
+    },
   };
 }
 
@@ -94,21 +139,29 @@ const oneCopyDriver = (storage: Storage | undefined): SqlDriver | undefined => {
   );
 };
 
-/** The rooms of a one-copy server, opened over its engine; nothing for any other server. */
+/**
+ * The rooms of a one-copy server, opened over its engine; nothing for any other server.
+ *
+ * @throws {Panic} When the server has no key of its own: its answers would be signed by nobody.
+ */
 export const oneCopyRooms = async (
-  storage: Storage | undefined,
-  engine: Engine,
+  options: { readonly storage?: Storage | undefined; readonly identity?: Identity | undefined },
   custody: Custody | undefined,
+  mesh: { readonly engine: Engine; readonly grants: Pick<GrantRegistry, "onRegistered"> },
+  now: () => Temporal.Instant,
   log: Logger,
 ): Promise<OneCopy | undefined> => {
-  const driver = oneCopyDriver(storage);
+  const driver = oneCopyDriver(options.storage);
   if (driver === undefined || custody === undefined) return undefined;
   // a room signs its own custody only over a log of its own: here the server's device signs
   if (custody.custody !== undefined)
     panic(
       "custody.custody has a room sign for what it holds; a server whose database is its only store has no room log, and its own device signs for every write it accepts",
     );
-  return openOneCopy({ driver, engine, files: custody.blobs !== false, log });
+  const identity =
+    options.identity ??
+    panic("a server whose database is its only store signs its answers: it needs `identity`");
+  return openOneCopy({ ...mesh, identity, now, log, driver, files: custody.blobs !== false });
 };
 
 /** Where answers to retried calls are kept when the server was told nothing. */

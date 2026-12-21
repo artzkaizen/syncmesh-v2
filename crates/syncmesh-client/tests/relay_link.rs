@@ -340,14 +340,14 @@ impl Net {
 
 fn v2_options() -> RelayOptions {
     RelayOptions {
-        versions: vec![2, 3],
+        versions: vec![2, 5],
         ..RelayOptions::default()
     }
 }
 
 #[test]
 fn a_write_before_joining_reaches_the_other_device_and_both_catch_up() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let a = net.add(1, RelayOptions::default());
     let b = net.add(2, RelayOptions::default());
     write(&mut net.devices[a].engine, "n1", "hello", None);
@@ -449,7 +449,7 @@ fn a_relayed_frame_and_an_ack_read_as_such_on_a_challenging_room() {
 
 #[test]
 fn pinning_the_rooms_key_admits_it_and_refuses_any_other_for_good() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let room_key = net.room.peer_id().clone();
     let pinned = net.add(
         1,
@@ -504,7 +504,7 @@ fn versions_meet_or_refuse_permanently() {
     let joins = net.joins_sent(both);
     assert_eq!(joins.len(), 1);
     assert!(joins[0].proof.is_some());
-    assert_eq!(joins[0].versions, vec![2, 3]);
+    assert_eq!(joins[0].versions, vec![2, 5]);
     // a room that lists only 1 answers a v2 offer with a typed version error
     let mut old = Net::new(room_with(vec![1], 15_000));
     let v2 = old.add(
@@ -524,7 +524,7 @@ fn versions_meet_or_refuse_permanently() {
     );
     assert!(old.devices[v2].redials.is_empty());
     // a sealed room against a link that was told not to offer 3
-    let mut sealed = Net::new(room_with(vec![3], 15_000));
+    let mut sealed = Net::new(room_with(vec![5], 15_000));
     let v2 = sealed.add(
         4,
         RelayOptions {
@@ -540,7 +540,7 @@ fn versions_meet_or_refuse_permanently() {
 
 #[test]
 fn a_mute_relay_is_hung_up_on_at_two_and_a_half_keepalives_and_redialed_with_backoff() {
-    let mut net = Net::new(room_with(vec![3], 1000));
+    let mut net = Net::new(room_with(vec![5], 1000));
     net.room_ticks = false;
     let a = net.add(1, RelayOptions::default());
     net.dial(a);
@@ -571,7 +571,7 @@ fn a_mute_relay_is_hung_up_on_at_two_and_a_half_keepalives_and_redialed_with_bac
 
 #[test]
 fn a_reconnect_rejoins_from_its_cursors_and_receives_only_what_it_lacks() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let a = net.add(1, RelayOptions::default());
     let b = net.add(2, RelayOptions::default());
     for n in 1..=3 {
@@ -685,7 +685,7 @@ fn grant_wire(device: &Identity) -> Vec<u8> {
 
 #[test]
 fn presence_grants_and_blobs_pass_through_the_room() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let a = net.add(1, RelayOptions::default());
     let b = net.add(2, RelayOptions::default());
     net.dial(a);
@@ -793,7 +793,7 @@ fn presence_grants_and_blobs_pass_through_the_room() {
 
 #[test]
 fn a_fold_from_elsewhere_is_pushed_to_the_relay_with_our_cursors() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let a = net.add(1, RelayOptions::default());
     let b = net.add(2, RelayOptions::default());
     net.dial(a);
@@ -1044,7 +1044,7 @@ fn a_pass_over_naming_an_entitlement_is_adopted_and_a_changed_one_repages_from_n
 
 #[test]
 fn a_second_join_by_the_same_peer_supersedes_the_first_socket() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let a = net.add(1, RelayOptions::default());
     net.dial(a);
     net.take_facts(a);
@@ -1107,7 +1107,7 @@ fn junk_from_the_room_is_dropped_and_said_and_a_bad_event_is_refused_by_the_room
 
 #[test]
 fn a_device_that_lost_its_log_resumes_numbering_after_what_the_room_holds() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let a = net.add(1, RelayOptions::default());
     let b = net.add(2, RelayOptions::default());
     net.dial(a);
@@ -1149,7 +1149,7 @@ fn a_device_that_lost_its_log_resumes_numbering_after_what_the_room_holds() {
 
 #[test]
 fn a_lost_log_that_wrote_before_rejoining_is_told_and_numbers_after_the_room() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let a = net.add(1, RelayOptions::default());
     let b = net.add(2, RelayOptions::default());
     net.dial(a);
@@ -1280,7 +1280,7 @@ fn granted_engine(n: u8, now: i64, registry: &Arc<Mutex<GrantRegistry>>) -> Engi
 
 #[test]
 fn a_grant_is_registered_before_the_events_that_arrive_beside_it_fold() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let now = net.now;
     let writer = Engine::open(
         identity(1),
@@ -1401,7 +1401,7 @@ fn a_grant_is_registered_before_the_events_that_arrive_beside_it_fold() {
 
 #[test]
 fn an_event_that_arrives_before_its_authors_grant_folds_when_the_grant_does() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let now = net.now;
     let registry = Arc::new(Mutex::new(GrantRegistry::new(
         identity(100).peer_id().clone(),
@@ -1570,7 +1570,7 @@ fn v4_room_keeps_events_opaque_during_catch_up_and_live_delivery() {
     use syncmesh_core::sealing::EventKeys;
     let mut keys = EventKeys::default();
     keys.insert(acme(), 1, [7; 32]).unwrap();
-    let mut net = Net::new(room_with(vec![4], 15_000));
+    let mut net = Net::new(room_with(vec![6], 15_000));
     let a = net.add_device(
         RelayLink::new(identity(1), RelayOptions::default()).with_event_keys(keys.clone()),
         engine(1),

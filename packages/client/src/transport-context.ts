@@ -1,12 +1,13 @@
 import type { PeerId, PartitionKey } from "@syncmesh/kernel";
 import type { Temporal } from "@syncmesh/temporal";
 import type { AdmissionAsk, RouteTable, TransportContext } from "@syncmesh/transport";
-import type { KeyRing } from "@syncmesh/wire";
+import type { Answer, KeyRing } from "@syncmesh/wire";
 
 import { revokedAt } from "@syncmesh/engine";
 import { partitionKind } from "@syncmesh/kernel";
 import { omitUndefined } from "@syncmesh/result";
 import {
+  createAnswerCarrier,
   createAdmissionGate,
   createPeerSessions,
   createReadGate,
@@ -56,6 +57,11 @@ export function createTransportContext(base: {
   readonly onRefusal?: TransportContext["onRefusal"];
   /** Where a holder's proven lineage lands, retiring what it signed out of another (D28 §2). */
   readonly onLineage?: TransportContext["onLineage"];
+  /** Where the key holder's answers to this device's writes land, and what is still unanswered. */
+  readonly answered?: {
+    readonly onAnswer: (answer: Answer) => void;
+    readonly unanswered: NonNullable<TransportContext["unanswered"]>;
+  };
   /** This device answers for the authority itself; every other learns the way to one. */
   readonly servesAuthority: boolean;
   /** What this device can read of the sealed partitions (book ch. 14). */
@@ -135,6 +141,14 @@ export function createTransportContext(base: {
   // the custody half (D28, D32): each given or left out whole, never passed as `undefined`
   const { incarnation, onReceipt, onRefusal, onLineage } = base;
   Object.assign(context, omitUndefined({ incarnation, onReceipt, onRefusal, onLineage }));
+  // the key holder's answers (plan/api-redesign.md, 15.1 part 4): this device's own go to its
+  // ledger, and another device's are carried to it. A mesh with no ledger still carries
+  const answers = createAnswerCarrier({
+    self: base.identity.peerId,
+    keyHolder: base.authority,
+    onAnswer: (answer) => base.answered?.onAnswer(answer),
+  });
+  Object.assign(context, omitUndefined({ answers, unanswered: base.answered?.unanswered }));
   if (base.withheld !== undefined) Object.assign(context, { withheld: base.withheld });
   if (base.purge !== undefined) Object.assign(context, { purge: base.purge });
   if (base.rejoins !== undefined) Object.assign(context, { rejoins: base.rejoins });

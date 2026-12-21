@@ -1,0 +1,158 @@
+/**
+ * Regenerates conformance/answer-vectors.json from fixed seeds. Run only when the answer or the
+ * blank deliberately changes (README rule 3): `bun conformance/src/generate-answer-vectors.ts`.
+ *
+ * The two records the key holder signs about a write (plan/api-redesign.md, 15.0 part 3 and 15.1
+ * part 4): its answer, and the blank that stands in a log where a refused write would. Under the
+ * same seeds as the receipt vectors: the key holder is the holder there, the author the author.
+ */
+import type {
+  ColumnName,
+  PartitionKey,
+  Procedure,
+  RowKey,
+  SyncEvent,
+  TableName,
+} from "@syncmesh/kernel";
+import type { AnswerVerdict } from "@syncmesh/wire";
+
+import { createHlcClock, eventId, parseSeqNum } from "@syncmesh/kernel";
+import { answerFrame } from "@syncmesh/transport";
+import {
+  bytesToHex,
+  createIdentity,
+  hexToBytes,
+  issueAnswer,
+  issueBlank,
+  signEvent,
+} from "@syncmesh/wire";
+
+import { AUTHOR_SEED, HOLDER_SEED, NOW } from "./generate-receipt-vectors.js";
+
+const seq = (n: number) => parseSeqNum(n).unwrap();
+
+/* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- fixtures: the names a schema would brand */
+const NOTES = "notes" as TableName;
+const BODY = "body" as ColumnName;
+const ACME = "org:acme" as PartitionKey;
+const EDIT = "notes.edit" as Procedure;
+const key = (k: string) => k as RowKey;
+/* oxlint-enable anti-slop/require-safety-comment-for-type-assertion */
+
+/** The write the blank vectors rule out: two rows of one table, by the author, in one partition. */
+const refusedWrite = () => {
+  const identity = createIdentity(AUTHOR_SEED).unwrap();
+  const seqNum = seq(4);
+  return {
+    v: 1,
+    id: eventId(identity.peerId, seqNum),
+    peerId: identity.peerId,
+    seqNum,
+    hlc: createHlcClock({ now: () => NOW }).tick(),
+    procedure: EDIT,
+    partition: ACME,
+    changes: [
+      { kind: "update", table: NOTES, key: key("n1"), patch: new Map([[BODY, "not allowed"]]) },
+      { kind: "delete", table: NOTES, key: key("n2") },
+    ],
+  } satisfies SyncEvent;
+};
+
+export function answerVectors() {
+  const holder = createIdentity(HOLDER_SEED).unwrap();
+  const author = createIdentity(AUTHOR_SEED).unwrap();
+  const answers = [
+    {
+      description: "accepted: the key holder judged one write and stored it",
+      seq: 1,
+      verdict: "accepted",
+    },
+    {
+      description: "accepted: one answer for a run of an author's writes",
+      seq: 2,
+      through: 65,
+      verdict: "accepted",
+    },
+    {
+      description: "refused for good, with the rule's refusal as its tag",
+      seq: 4,
+      verdict: "refused",
+      tag: "NotAllowed",
+    },
+    {
+      description: "waiting: the row it changes has not arrived",
+      seq: 5,
+      verdict: "waiting",
+      tag: "row-not-arrived",
+    },
+    {
+      description: "waiting: its author's access has not arrived",
+      seq: 6,
+      verdict: "waiting",
+      tag: "access",
+    },
+    {
+      description: "later: dropped for its organization's budget, held nowhere",
+      seq: 7,
+      verdict: "later",
+    },
+  ] satisfies readonly {
+    description: string;
+    seq: number;
+    through?: number;
+    verdict: AnswerVerdict;
+    tag?: string;
+  }[];
+  const write = refusedWrite();
+  const blanks = [
+    {
+      description:
+        "a blank for a refused write: its id, stamp and partition, no changes, the rows it wrote",
+      reason: "refused",
+      tag: "NotAllowed",
+    },
+    { description: "a blank for an erased write", reason: "erased", tag: "erased" },
+  ] as const;
+  return {
+    holderId: holder.peerId,
+    authorId: author.peerId,
+    answers: answers.map(({ description, seq: first, through, verdict, tag }) => ({
+      description,
+      seq: first,
+      through: through ?? first,
+      verdict,
+      tag: tag ?? null,
+      wireHex: bytesToHex(
+        issueAnswer(holder, {
+          author: author.peerId,
+          seq: seq(first),
+          ...(through !== undefined && { through: seq(through) }),
+          verdict,
+          ...(tag !== undefined && { tag }),
+          now: NOW,
+        }),
+      ),
+    })),
+    refusedWireHex: bytesToHex(signEvent(write, author).wire),
+    blanks: blanks.map(({ description, reason, tag }) => ({
+      description,
+      reason,
+      tag,
+      eventId: write.id,
+      touched: [
+        ["notes", "n1"],
+        ["notes", "n2"],
+      ],
+      wireHex: bytesToHex(issueBlank(holder, write, { reason, tag }).wire),
+    })),
+  };
+}
+
+/** The first answer above as the session frame that carries it between two devices, tag 11. */
+export const sessionAnswerWire = (): Uint8Array =>
+  answerFrame(hexToBytes(answerVectors().answers[0]?.wireHex ?? "").unwrap());
+
+if (import.meta.main) {
+  const out = new URL("../answer-vectors.json", import.meta.url);
+  await Bun.write(out, `${JSON.stringify(answerVectors(), null, 2)}\n`);
+}

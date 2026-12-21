@@ -14,10 +14,10 @@ import type { ServerStatus } from "@syncmesh/procedures/internal";
 import type { RelayLimits, RelayRetention } from "@syncmesh/relay";
 import type { ColumnsMap, PresenceMap, StandardSchemaV1, UserFields } from "@syncmesh/schema";
 import type { PostgresDriver } from "@syncmesh/storage";
-import type { Temporal } from "@syncmesh/temporal";
 
 import { createServer as buildServer, postgres, sqlite } from "@syncmesh/procedures";
 import { serverApi, serverStatus } from "@syncmesh/procedures/internal";
+import { Temporal } from "@syncmesh/temporal";
 
 import type { Database } from "./database.js";
 
@@ -47,8 +47,29 @@ export interface ServerClock {
 /** What one connection may send and hold, and how many there may be (plan/api-redesign.md, 5.12). */
 export type ServerLimits = Partial<RelayLimits>;
 
-/** How long the server keeps what it has taken in servable to a device that was away (5.12). */
-export type ServerRetention = RelayRetention;
+/**
+ * How long the server keeps what it has taken in (plan/api-redesign.md, 5.12, 15.1 part 8).
+ * Below `history` the rows are the record: a device that was away for longer, and a new one, is
+ * sent the rows as they stand and then the events after them.
+ */
+export interface ServerRetention extends Omit<RelayRetention, "keepEventsFor"> {
+  /**
+   * How long the server keeps events. Default 30 days.
+   *
+   * @example
+   * retention: { history: Temporal.Duration.from({ days: 90 }) }
+   */
+  readonly history?: Temporal.Duration;
+}
+
+/** 30 days: how long a server keeps events when it is told nothing. */
+const DEFAULT_HISTORY = Temporal.Duration.from({ days: 30 });
+
+/** A server's retention as its rooms take it: `history` is how long a room keeps its events. */
+const roomRetention = ({ history, ...rest }: ServerRetention = {}): RelayRetention => ({
+  ...rest,
+  keepEventsFor: history ?? DEFAULT_HISTORY,
+});
 
 /**
  * What a server is made from (plan/api-redesign.md, 5.4). `auth` is required: a server says who
@@ -109,7 +130,7 @@ export async function createServer<
 >(
   options: ServerOptions<R, C, PC, UserFields<S>> & { readonly schema: { readonly user?: S } },
 ): Promise<Server<R, PC>> {
-  const { clock, database, ...rest } = options;
+  const { clock, database, retention, ...rest } = options;
   const driver = await resolveDatabase(database);
   // the one store: the log by room and in arrival order, rows read as a batch needs them
   const storage =
@@ -117,7 +138,7 @@ export async function createServer<
       ? // SAFETY: the dialect was just read off the driver
         postgres({ driver: driver as PostgresDriver, oneCopy: true })
       : sqlite({ driver, oneCopy: true });
-  const given = { ...rest, storage };
+  const given = { ...rest, storage, retention: roomRetention(retention) };
   if (clock?.now !== undefined) Object.assign(given, { now: clock.now });
   if (clock?.drift !== undefined) Object.assign(given, { clockDrift: clock.drift });
   const built = await buildServer<R, C, PC, S>(given);

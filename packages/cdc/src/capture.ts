@@ -8,6 +8,7 @@ import type { CaptureError } from "./errors.js";
 import type { ChangeMappings } from "./mapping.js";
 import type { PlanDeps } from "./plan.js";
 import type { ChangeMessage, ChangeSource, ChangeStream, TableRead, Watermark } from "./source.js";
+import type { CaptureMarks } from "./watermark.js";
 
 import { applyPlan, heldRows } from "./apply.js";
 import { runBackfill } from "./backfill.js";
@@ -33,6 +34,13 @@ export interface CaptureOptions {
   readonly batch?: number;
   /** What the events are written under. Default `_cdc.apply`. */
   readonly procedure?: Procedure;
+  /**
+   * Keeps the source's position in a table of the database in place of the `_cdc` row, so no
+   * event is written for it. What a server whose database is its only store passes
+   * (`openCaptureMarks` of `@syncmesh/storage`): there a position kept as an event would be
+   * served to every organization.
+   */
+  readonly marks?: CaptureMarks;
 }
 
 export interface CaptureReport {
@@ -71,6 +79,7 @@ export async function startCapture(
     engine: options.engine,
     source,
     procedure: options.procedure ?? APPLY,
+    marks: options.marks,
   };
   const plan: PlanDeps =
     options.truncateLimit === undefined
@@ -81,7 +90,11 @@ export async function startCapture(
           truncateLimit: options.truncateLimit,
         };
 
-  let after = storedWatermark(options.engine, source);
+  // by key, so an engine that loads rows on demand reads the one row and no other
+  let after =
+    options.marks === undefined
+      ? await options.engine.read(() => storedWatermark(options.engine, source))
+      : await options.marks.read(source);
   if (after === null && options.backfill !== undefined) {
     const filled = await runBackfill({
       apply: { ...apply, procedure: BACKFILL },
@@ -171,7 +184,10 @@ async function drain(
       buffered.push(message);
       continue;
     }
-    const planned = planTransaction(deps.plan, buffered);
+    // planning only reads, and reads each row by key: an engine that loads rows on demand
+    // loads the ones this transaction names
+    const changes = buffered;
+    const planned = await deps.apply.engine.read(() => planTransaction(deps.plan, changes));
     if (planned.isErr()) return Result.err(planned.error);
     const written = await applyPlan(deps.apply, planned.value, message.watermark);
     if (written.isErr()) return Result.err(written.error);

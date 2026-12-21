@@ -10,7 +10,10 @@ export {
   malformedFrame,
 } from "./frame-parts.js";
 export type { Frame, RouteAdWire } from "./frame.js";
+export type { AnswerCarrier, AnswerCarrierOptions } from "./answers.js";
+export { createAnswerCarrier } from "./answers.js";
 export {
+  answerFrame,
   cursorsFrame,
   decodeFrame,
   digestFrame,

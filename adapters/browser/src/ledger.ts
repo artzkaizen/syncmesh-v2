@@ -60,12 +60,32 @@ export interface RemoteOperations {
     peer: PeerId,
     seq: SeqNum,
   ) => Promise<ResultType<readonly RefusalRow[], LedgerFailure>>;
+  /** The writes the key holder refused, until dismissed; none where the origin keeps no answers. */
+  readonly refused: () => Promise<ResultType<readonly OperationRow[], LedgerFailure>>;
+  /** Forgets a refused write the app has dismissed. */
+  readonly dismiss: (peer: PeerId, seq: SeqNum) => Promise<ResultType<void, LedgerFailure>>;
   /** Fires after the origin's ledger changed, in every tab that is watching it. */
   readonly onChange: (listener: () => void) => () => void;
 }
 
 const NO_LEDGER =
   "this origin's mesh was built over a bare event store, so no write ledger was ever opened";
+
+/** The host's half of the two reads about refused writes; a ledger that keeps none answers none. */
+const answerRefused = async (
+  view: OperationsView,
+  path: "dismiss" | "refused",
+  event: readonly [PeerId, SeqNum],
+): Promise<LedgerAnswer> => {
+  if (path === "refused") {
+    const rows = await view.refused?.();
+    if (rows?.isErr() === true) throw rows.error;
+    return rows?.unwrapOr([]) ?? [];
+  }
+  const dismissed = await view.dismiss?.(...event);
+  if (dismissed?.isErr() === true) throw dismissed.error;
+  return [];
+};
 
 /**
  * The host's half: the ledger's own `Result` becomes a value or a throw, and the throw is tagged.
@@ -85,6 +105,7 @@ export const answerLedger = async (
   // SAFETY: every per-event read takes the author and sequence a caller read off an event id;
   // the tab's own typed method is the only thing that posts them
   const event = () => [first as PeerId, second as SeqNum] as const;
+  if (path === "dismiss" || path === "refused") return answerRefused(view, path, event());
   const read =
     path === "get"
       ? view.get(first)
@@ -141,6 +162,9 @@ export const remoteLedger = (wire: MeshWire): RemoteOperations => {
     receipts: (peer, seq) => askLedger<readonly ReceiptRow[]>(wire, "receiptsOf", [peer, seq]),
     vouches,
     refusals: (peer, seq) => askLedger<readonly RefusalRow[]>(wire, "refusals", [peer, seq]),
+    refused: () => askLedger<readonly OperationRow[]>(wire, "refused", []),
+    dismiss: async (peer, seq) =>
+      (await askLedger<readonly never[]>(wire, "dismiss", [peer, seq])).map(() => undefined),
     onChange,
   };
 };

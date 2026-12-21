@@ -1,6 +1,6 @@
 import { Result, TaggedError } from "@syncmesh/result";
 
-import type { Change } from "./change.js";
+import type { Change, RowKey, TableName } from "./change.js";
 import type { ActionId } from "./doc.js";
 import type { Hlc } from "./hlc.js";
 import type { PartitionKey } from "./partition.js";
@@ -23,6 +23,22 @@ export type Procedure = Brand<string, "Procedure">;
  * for it. An event without one came from a build that declared none, and reads as `1`.
  */
 export type SchemaVersion = Brand<number, "SchemaVersion">;
+
+/**
+ * What stands in a log at an event's id when the key holder has ruled that event out: an event id
+ * a device will never hold, with the key holder's reason (plan/api-redesign.md, 15.0 part 3). The
+ * event that carries it has no changes, keeps the stamp and the partition of the one it stands
+ * for, and is signed by `signer` and not by its author.
+ */
+export interface Blank {
+  /** The key holder that ruled the event out, and whose signature the envelope carries. */
+  readonly signer: PeerId;
+  readonly reason: "refused" | "erased";
+  /** Why, as a tag: the verdict the event was refused under. */
+  readonly tag: string;
+  /** The rows the event wrote, by table and key. */
+  readonly touched: readonly (readonly [TableName, RowKey])[];
+}
 
 /** One local write as every peer will see it. Unsigned: the wire envelope carries the signature. See RFC-0002. */
 export interface SyncEvent {
@@ -55,6 +71,11 @@ export interface SyncEvent {
    * empty change list already folds to nothing. It is here so a device can *say* why.
    */
   readonly sealed?: true;
+  /**
+   * This entry is a {@link Blank} (event key 12): it stands where the event of this id would, and
+   * `changes` is empty because the key holder ruled that event out.
+   */
+  readonly blank?: Blank;
   /** Never leaves this device; numbered in its own sequence namespace. */
   readonly local?: true;
 }

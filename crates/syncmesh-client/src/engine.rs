@@ -61,6 +61,8 @@ pub enum FoldSource {
     Boot,
     /// A snapshot install (RFC-0019): rows merged, no events folded.
     Snapshot,
+    /// Rows joined as another holder keeps them, adopting no position: what comes with a blank.
+    Repair,
 }
 
 /// One notification per fold, however many events it covered. `write_keys` is exact.
@@ -250,6 +252,9 @@ pub struct EngineOptions {
     /// The shared ladder over a manifest (gap U3); `None` runs none. When `docs` or `merge` is
     /// `None`, the manifest's own are used; `docs` given is what the ladder judges by too.
     pub validator: Option<ValidatorOptions>,
+    /// The key holder: the device whose blanks this engine believes (plan/api-redesign.md, 15.0
+    /// part 3). `None` takes the validator's authority, and with neither every blank is dropped.
+    pub key_holder: Option<PeerId>,
 }
 
 impl Default for EngineOptions {
@@ -267,6 +272,7 @@ impl Default for EngineOptions {
             undo_depth: 0,
             schema_version: None,
             validator: None,
+            key_holder: None,
         }
     }
 }
@@ -299,6 +305,7 @@ pub struct Engine {
     merge: Option<MergeSpec>,
     acks: BTreeMap<PeerId, Ack>,
     parked: Quarantine,
+    key_holder: Option<PeerId>,
     validator: Option<Validator>,
     max_drift_ms: Option<i64>,
     /// Empty when none were declared: the genesis rungs still run, as they do in TypeScript.
@@ -388,6 +395,10 @@ impl Engine {
         if !coverage.floor.is_empty() {
             store.record_installed(&coverage.floor)?;
         }
+        let key_holder = options
+            .key_holder
+            .clone()
+            .or_else(|| options.validator.as_ref().and_then(|v| v.authority.clone()));
         let mut validator = options.validator.map(Validator::new);
         let docs = options
             .docs
@@ -433,6 +444,7 @@ impl Engine {
             clock.receive(max, i64::MAX / 2);
         }
         let mut engine = Engine {
+            key_holder,
             identity,
             clock,
             now_ms,
@@ -655,6 +667,7 @@ impl Engine {
             action,
             undo_of,
             schema_version: self.schema_version,
+            blank: None,
         };
         if let Some(reason) = doc_refusal(&event, &self.docs, local)
             .or_else(|| derived_refusal(&event, &self.derived))
@@ -780,6 +793,146 @@ impl Engine {
     /// then lost — a log deleted and rebuilt under a key that outlived it. Skipping it would
     /// leave the device without its own history and numbering its next write over it.
     pub fn receive_batch(&mut self, entries: Vec<StoredEvent>) -> Result<Received, StoreError> {
+        let total = entries.len();
+        let (blanks, entries): (Vec<StoredEvent>, Vec<StoredEvent>) =
+            entries.into_iter().partition(|e| e.event.blank.is_some());
+        if blanks.is_empty() {
+            return self.receive_events(entries);
+        }
+        // a blank is the key holder's word and is not judged by the ladder: taken apart from the
+        // events of its batch, and counted as folded when it was stored now
+        let offered = blanks.len();
+        let (taken, keys) = self.take_blanks(blanks)?;
+        let mut received = self.receive_events(entries)?;
+        received.report.folded += taken;
+        received.report.skipped = total - received.report.folded - received.report.quarantined;
+        debug_assert!(taken <= offered);
+        received.batch.event_count += taken;
+        for (table, set) in keys {
+            received
+                .batch
+                .write_keys
+                .entry(table)
+                .or_default()
+                .extend(set);
+        }
+        Ok(received)
+    }
+
+    /// The device whose blanks this engine believes.
+    pub fn key_holder(&self) -> Option<&PeerId> {
+        self.key_holder.as_ref()
+    }
+
+    /// The blanks this log holds that stand for one author's writes: what a device hands that
+    /// author when they meet, since the author holds its own write and is never offered its blank.
+    pub fn blanks_by(&self, author: &PeerId) -> Result<Vec<StoredEvent>, StoreError> {
+        Ok(self
+            .store
+            .all()?
+            .into_iter()
+            .filter(|e| e.event.blank.is_some() && &e.event.peer_id == author)
+            .collect())
+    }
+
+    /// Stores each blank this device believes at the id of the event it rules out: counted as
+    /// held, so the author's run passes it. An event held at that id leaves the log, and what it
+    /// wrote leaves the rows: its own values are taken out of each row it touched, and the events
+    /// still held for those rows are joined back in. Answers how many were stored now, and the
+    /// rows that moved.
+    fn take_blanks(
+        &mut self,
+        blanks: Vec<StoredEvent>,
+    ) -> Result<(usize, BTreeMap<TableName, BTreeSet<RowKey>>), StoreError> {
+        let mut taken = 0;
+        let mut moved: BTreeMap<TableName, BTreeSet<RowKey>> = BTreeMap::new();
+        for entry in blanks {
+            let Some(blank) = entry.event.blank.clone() else {
+                continue;
+            };
+            if self.key_holder.as_ref() != Some(&blank.signer) || entry.sig.is_none() {
+                continue;
+            }
+            let held = self.store.get(&entry.event.peer_id, entry.event.seq_num)?;
+            match held {
+                Some(held) if held.event.blank.is_some() => continue,
+                Some(held) => {
+                    self.store.replace(&entry)?;
+                    let keys = self.displace(&held, &blank)?;
+                    for (table, set) in keys {
+                        moved.entry(table).or_default().extend(set);
+                    }
+                }
+                None => self.store.append(&entry)?,
+            }
+            self.coverage.note(&entry.event, false);
+            taken += 1;
+        }
+        if taken > 0
+            && let Some(store) = self.state_store.as_mut()
+        {
+            let rows = rows_for(&self.state, &moved);
+            let gone: Vec<(TableName, RowKey)> = moved
+                .iter()
+                .flat_map(|(table, keys)| keys.iter().map(move |key| (table.clone(), key.clone())))
+                .filter(|(table, key)| self.state.record(table, key).is_none())
+                .collect();
+            store.remove(&gone)?;
+            store.commit(&rows, &self.coverage.current())?;
+        }
+        Ok((taken, moved))
+    }
+
+    /// Takes one displaced event's writes out of the rows it touched, and joins back what the
+    /// events still held say of those rows.
+    fn displace(
+        &mut self,
+        held: &StoredEvent,
+        blank: &syncmesh_core::Blank,
+    ) -> Result<BTreeMap<TableName, BTreeSet<RowKey>>, StoreError> {
+        let mut keys = write_keys_of(std::iter::once(&held.event));
+        for (table, key) in &blank.touched {
+            keys.entry(table.clone()).or_default().insert(key.clone());
+        }
+        let stamp = Stamp::new(held.event.hlc, held.event.peer_id.clone());
+        for (table, set) in &keys {
+            let Some(records) = self.state.tables.get_mut(table) else {
+                continue;
+            };
+            for key in set {
+                match records.get(key).map(|record| record.without(&stamp)) {
+                    Some(Some(left)) => {
+                        records.insert(key.clone(), left);
+                    }
+                    Some(None) => {
+                        records.remove(key);
+                    }
+                    None => {}
+                }
+            }
+        }
+        for kept in self.store.all()? {
+            let event = &kept.event;
+            let stamp = Stamp::new(event.hlc, event.peer_id.clone());
+            for change in &event.changes {
+                let (table, key) = (change.table(), change.key());
+                if keys.get(table).is_some_and(|set| set.contains(key)) {
+                    let _ = apply_change(
+                        &mut self.state,
+                        change,
+                        &stamp,
+                        self.merge.as_ref(),
+                        event.partition.as_ref(),
+                    );
+                }
+            }
+        }
+        Ok(keys)
+    }
+
+    /// Events into the engine: judged, stored and folded, then another look at what new state
+    /// could have cleared.
+    fn receive_events(&mut self, entries: Vec<StoredEvent>) -> Result<Received, StoreError> {
         let received = self.admit(entries)?;
         if received.report.folded == 0 || self.parked.is_empty() {
             return Ok(received);
@@ -1099,6 +1252,46 @@ impl Engine {
     /// winning lineage the rows move has its doc log relabelled in the same step. Rows and
     /// coverage commit to the state store together, before the relabel: a stop between the two
     /// leaves heads naming the old winner, which the next [`Engine::open`] relabels.
+    /// Joins rows as their sender holds them into this device's, by the ordinary field-level
+    /// merge, and adopts no position: what the engine's repair does, and what the rows that come
+    /// with a blank are taken by (plan/api-redesign.md, 15.0 part 3).
+    pub fn merge_rows(
+        &mut self,
+        rows: Vec<syncmesh_core::snapshot_codec::SnapshotRow>,
+    ) -> Result<FoldBatch, StoreError> {
+        let mut write_keys: BTreeMap<TableName, BTreeSet<RowKey>> = BTreeMap::new();
+        let count = rows.len();
+        let now = self.now_ms();
+        for row in rows {
+            for hlc in row_stamps(&row.table, &row.record, &self.docs) {
+                self.clock.receive(hlc, now);
+            }
+            write_keys
+                .entry(row.table.clone())
+                .or_default()
+                .insert(row.key.clone());
+            merge_record(
+                &mut self.state,
+                &row.table,
+                &row.key,
+                row.record,
+                self.merge.as_ref(),
+            );
+        }
+        if let Some(store) = self.state_store.as_mut() {
+            store.commit(
+                &rows_for(&self.state, &write_keys),
+                &self.coverage.current(),
+            )?;
+        }
+        Ok(FoldBatch {
+            source: FoldSource::Repair,
+            event_count: count,
+            write_keys,
+            docs: Vec::new(),
+        })
+    }
+
     pub fn install_snapshot(&mut self, snapshot: Snapshot) -> Result<Installed, InstallError> {
         let keyed = snapshot
             .rows

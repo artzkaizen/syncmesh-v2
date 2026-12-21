@@ -2,6 +2,7 @@ import type { Cursors, Engine, StoreFailure } from "@syncmesh/engine";
 import type { PeerId, SeqNum } from "@syncmesh/kernel";
 import type { Result } from "@syncmesh/result";
 import type {
+  AnswerStore,
   OperationRow,
   OperationStore,
   ReceiptRow,
@@ -14,9 +15,11 @@ import type { CustodyReceipt, RefusalReceipt } from "@syncmesh/wire";
 import { corrections } from "@syncmesh/engine";
 import { parseEventId } from "@syncmesh/kernel";
 
+import type { Answered } from "./answered.js";
 import type { HandleExtras } from "./handles.js";
 import type { OperationRef } from "./operation-refs.js";
 
+import { createAnswered } from "./answered.js";
 import { operationRefs } from "./operation-refs.js";
 
 export type { OperationRecord, OperationRef, RefSource } from "./operation-refs.js";
@@ -91,6 +94,14 @@ export interface OperationsView {
    * read the ledger from there would see a row a rollback can still take away.
    */
   readonly onChange: (listener: () => void) => () => void;
+  /**
+   * Every write of this device the key holder refused, oldest first, each with the answer and
+   * the write as it was signed, until the app dismisses it (plan/api-redesign.md, 5.7). Present
+   * where this device keeps the key holder's answers.
+   */
+  readonly refused?: () => Promise<Result<readonly OperationRow[], StoreFailure>>;
+  /** Forgets a refused write the app has dismissed: it leaves {@link OperationsView.refused}. */
+  readonly dismiss?: (peer: PeerId, seq: SeqNum) => Promise<Result<void, StoreFailure>>;
 }
 
 export interface OpenedOperations {
@@ -114,6 +125,8 @@ export interface OpenedOperations {
    * nothing watching the ledger ever hears about.
    */
   readonly store: OperationStore;
+  /** Tells the ledger's listeners a row reads differently, for something kept beside the ledger. */
+  readonly touched: () => void;
   readonly stop: () => void;
 }
 
@@ -131,6 +144,8 @@ export interface WiredOperations {
     readonly onRefusal: (refusal: RefusalReceipt) => void;
     readonly onLineage: (holder: PeerId, incarnation: string, held: Cursors) => void;
   };
+  /** The key holder's answers to this device's writes, where it keeps them. */
+  readonly answered?: Pick<Answered, "onAnswer" | "unanswered">;
   readonly stop: () => void;
 }
 
@@ -140,25 +155,36 @@ export function wireOperations(deps: {
   readonly self: PeerId;
   readonly now: () => Temporal.Instant;
   readonly store?: OperationStore;
+  /** Where the key holder's answers are kept; absent, the ledger's rows carry none. */
+  readonly answers?: AnswerStore;
 }): WiredOperations {
   const extras: HandleExtras = { now: deps.now };
   if (deps.store === undefined) return { extras, stop: () => undefined };
-  const opened = openOperations({
-    engine: deps.engine,
-    store: deps.store,
-    self: deps.self,
-    now: deps.now,
-  });
+  const { engine, self, now, answers } = deps;
+  const hub = { touched: (): void => undefined };
+  const answered =
+    answers === undefined
+      ? undefined
+      : createAnswered({ engine, self, store: deps.store, answers, changed: () => hub.touched() });
+  const opened = openOperations({ engine, store: answered?.store ?? deps.store, self, now });
+  hub.touched = opened.touched;
   Object.assign(extras, { operations: opened.store });
   return {
     extras,
-    view: opened.view,
+    view:
+      answered === undefined
+        ? opened.view
+        : { ...opened.view, refused: answered.refused, dismiss: answered.dismiss },
     custody: {
       onReceipt: opened.vouched,
       onRefusal: opened.refused,
       onLineage: opened.relineaged,
     },
-    stop: opened.stop,
+    ...(answered !== undefined && { answered }),
+    stop: () => {
+      answered?.stop();
+      opened.stop();
+    },
   };
 }
 
@@ -353,6 +379,7 @@ export function openOperations(deps: {
 
   return {
     store: recording,
+    touched: changed,
     vouched,
     refused,
     relineaged,

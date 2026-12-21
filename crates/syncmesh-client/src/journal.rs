@@ -105,6 +105,12 @@ impl<S: EventStore> EventStore for JournaledEventStore<S> {
         }
         Ok(())
     }
+    fn replace(&mut self, entry: &StoredEvent) -> Result<(), StoreError> {
+        self.inner.replace(entry)?;
+        // journalled as the entry now held at that id: a host that persists by id keeps the blank
+        self.journal.push(JournalOp::Events(vec![entry.clone()]));
+        Ok(())
+    }
     fn has(&self, id: &str) -> Result<bool, StoreError> {
         self.inner.has(id)
     }

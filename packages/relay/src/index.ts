@@ -22,7 +22,9 @@ export {
   kaFrame,
   pageFrame,
   relayedFrame,
+  roomAnswerFrame,
   roomRefusalFrame,
+  rowsFrame,
   seatedFrame,
 } from "./frames.js";
 export { NONCE_BYTES, newChallenge, proveJoin, verifyJoinProof } from "./proof.js";

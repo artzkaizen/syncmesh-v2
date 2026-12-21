@@ -41,32 +41,50 @@ export const KIND = {
    * the frame.
    */
   seated: 23,
+  /**
+   * The key holder's signed answer to a write (plan/api-redesign.md, 15.1 part 4), the signed
+   * wire unchanged: from the room to the author it names. Its session tag, 11, is `ka` here.
+   */
+  answer: 24,
+  /**
+   * Rows as they stand, as pages of the snapshot codec: what goes out with a blank, and what a
+   * device with nothing, or one below the trim floor, is sent before the events after them
+   * (plan/api-redesign.md, 15.1 part 7).
+   */
+  rows: 25,
 } as const;
 
 /**
  * The protocol this build speaks; `join` offers, `hello` picks the highest in common.
  *
- * **4** requires support for sealed event content and uses the same handshake as 3.
- * **3** — the socket runs the link handshake: both ends send a signed hello first, everything
- * after travels sealed, and the join names the key the hello proved (D36). **2** — the room
- * challenges first and the join proves the key it names (D33); the link's secrecy is `wss://`'s.
- * **1** — the bare join, believed on its word. Neither 1 nor 2 is offered by this build; a room
- * admits them only when its operator lists them, and a room lists 3 or 4 alone: it speaks
- * a hello first or a challenge first, and a socket cannot be told both.
+ * **5** is the one version of plan/api-redesign.md 15.0: the key holder answers every write, a
+ * refused write is a blank in its author's run, and rows as they stand travel on this link. A
+ * build that speaks less would drop a blank as a forgery and stall behind it, so it is refused
+ * `version` and reads `update-needed`. **6** is 5 with sealed event content. Both run the link
+ * handshake: both ends send a signed hello first, everything after travels sealed, and the join
+ * names the key the hello proved (D36).
+ *
+ * **3** and **4** were the same pair before answers and blanks. **2** — the room challenges first
+ * and the join proves the key it names (D33); the link's secrecy is `wss://`'s. **1** — the bare
+ * join, believed on its word. None of the four is offered by this build; a room admits 1 or 2
+ * only when its operator lists them, and a room lists 5 or 6 alone: it speaks a hello first or a
+ * challenge first, and a socket cannot be told both.
  */
-export const RELAY_PROTOCOL_VERSIONS: readonly number[] = [3];
+export const RELAY_PROTOCOL_VERSIONS: readonly number[] = [5];
 
-/** The version from which a relay socket is a sealed link (D36). */
-export const HANDSHAKE_VERSION = 3;
+/** The version from which a relay socket is a sealed link (D36), and the one this build speaks. */
+export const HANDSHAKE_VERSION = 5;
 /** Rooms carrying end-to-end sealed events require this version on both sides. */
-export const SEALED_EVENT_VERSION = 4;
+export const SEALED_EVENT_VERSION = 6;
 
 /** A sealed client never advertises compatibility with clear-event rooms. */
 export function clientVersions(requested: readonly number[] | undefined, sealed = false) {
   if (!sealed && !requested?.includes(SEALED_EVENT_VERSION))
     return Result.ok(requested ?? RELAY_PROTOCOL_VERSIONS);
   if (requested && (requested.length !== 1 || requested[0] !== SEALED_EVENT_VERSION))
-    return Result.err(new RangeError("Sealed partitions require relay version 4"));
+    return Result.err(
+      new RangeError(`Sealed partitions require relay version ${SEALED_EVENT_VERSION}`),
+    );
   return Result.ok([SEALED_EVENT_VERSION]);
 }
 
@@ -129,6 +147,12 @@ export type RelayFrame =
        * which decodes as `false`, so an older room's acks are never taken for durability.
        */
       readonly durable: boolean;
+      /**
+       * Whether the holder of this room's log signs an answer to every write (protocol 5): a
+       * device then offers again, when it joins, its own writes that have none for good. An
+       * additive element after `durable`; absent reads as `false`.
+       */
+      readonly answers: boolean;
     }
   | {
       readonly kind: "error";
@@ -136,6 +160,8 @@ export type RelayFrame =
       readonly message: string;
       /** On a `retention` refusal, the room's floor as the refusal read it (gaps U30). */
       readonly floor?: Cursors;
+      /** On a `version` refusal, the versions the room speaks. */
+      readonly versions?: readonly number[];
     }
   | { readonly kind: "ka" }
   | { readonly kind: "ack"; readonly id: string; readonly offset: number }
@@ -191,6 +217,21 @@ export type RelayFrame =
   | { readonly kind: "refusal"; readonly wire: Uint8Array }
   /** `peer` sat down in this room, on this instance or another: a new seating begins (U38). */
   | { readonly kind: "seated"; readonly peer: PeerId }
+  /** The key holder's signed answer to a write, the signed wire unchanged. */
+  | { readonly kind: "answer"; readonly wire: Uint8Array }
+  /**
+   * One page of rows as they stand. `more` says another page of the same set follows. The last
+   * page of a partition's rows carries the key holder's signed statement over all of them, the
+   * coverage a device may adopt with them; a page with neither is merged and adopts nothing.
+   */
+  | {
+      readonly kind: "rows";
+      readonly page: Uint8Array;
+      readonly more: boolean;
+      readonly statement?: Uint8Array;
+      /** With a statement: the slice its positions are true for, as a scoped last page names it. */
+      readonly scope?: string;
+    }
   /** A tag this build does not know; ignored, never an error (D14's additive vector). */
   | { readonly kind: "unknown" };
 
@@ -247,8 +288,10 @@ export const helloFrame = (
   cursors: Cursors,
   floor: Cursors = NO_CURSORS,
   durable = false,
+  answers = false,
 ): Uint8Array => {
   const parts = [KIND.hello, version, keepaliveMs, epoch, pairs(cursors), pairs(floor)];
+  if (answers) return encodeCbor([...parts, durable ? 1 : 0, 1]);
   // absent rather than `0` for a log that dies with the process: the same bytes it always was
   return encodeCbor(durable ? [...parts, 1] : parts);
 };
@@ -257,10 +300,15 @@ export const helloFrame = (
  * A typed refusal. A `retention` refusal carries the floor it was below as one additive element
  * (gaps U30), so the device can name it; an older client reads the two before it and stops.
  */
-export const errorFrame = (code: string, message: string, floor?: Cursors): Uint8Array =>
-  encodeCbor(
-    floor === undefined ? [KIND.error, code, message] : [KIND.error, code, message, pairs(floor)],
-  );
+export const errorFrame = (
+  code: string,
+  message: string,
+  floor?: Cursors | readonly number[],
+): Uint8Array => {
+  if (floor === undefined) return encodeCbor([KIND.error, code, message]);
+  // a `version` refusal names the versions the room speaks in the same additive place
+  return encodeCbor([KIND.error, code, message, floor instanceof Map ? pairs(floor) : [...floor]]);
+};
 
 export const kaFrame = (): Uint8Array => encodeCbor([KIND.ka]);
 
@@ -315,6 +363,24 @@ export const blobStoredFrame = (hash: string): Uint8Array => encodeCbor([KIND.bl
 
 /** `[wire]` — a refusal receipt across a relay, under the control tag its session tag collides with. */
 export const roomRefusalFrame = (wire: Uint8Array): Uint8Array => encodeCbor([KIND.refusal, wire]);
+
+/** `[wire]` — the key holder's signed answer, on its way to the author it names. */
+export const roomAnswerFrame = (wire: Uint8Array): Uint8Array => encodeCbor([KIND.answer, wire]);
+
+/**
+ * `[page, more, statement?, scope?]` — rows as they stand; the statement rides a set's last page,
+ * with the slice its positions are true for when the room filtered what it serves.
+ */
+export const rowsFrame = (
+  page: Uint8Array,
+  more = false,
+  statement?: Uint8Array,
+  scope?: string,
+): Uint8Array => {
+  const head = [KIND.rows, page, more ? 1 : 0];
+  if (statement === undefined) return encodeCbor(head);
+  return encodeCbor(scope === undefined ? [...head, statement] : [...head, statement, scope]);
+};
 
 /** `[peer]` — a joiner took its seat; the room's own frame, never a client's. */
 export const seatedFrame = (peer: PeerId): Uint8Array =>

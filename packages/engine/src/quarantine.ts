@@ -139,7 +139,21 @@ export interface QuarantineOptions {
   readonly onEvict: (evicted: QuarantineEvicted) => void;
   /** This device's contiguous position per author; what `ahead` is reported relative to. */
   readonly cursors: () => Cursors;
+  /** `false` keeps nothing: an event parked here is its caller's to keep (`EngineOptions.parks`). */
+  readonly keeps?: boolean;
 }
+
+/** A quarantine's settings as an engine's options and its own parts give them. */
+export const parkSettings = (
+  options: { readonly quarantineLimit?: number; readonly parks?: "memory" | "caller" },
+  onEvict: QuarantineOptions["onEvict"],
+  coverage: { readonly current: () => { readonly synced: Cursors } },
+): QuarantineOptions => ({
+  limit: options.quarantineLimit,
+  onEvict,
+  cursors: () => coverage.current().synced,
+  keeps: options.parks !== "caller",
+});
 
 export interface QuarantineStore {
   /** Parks an event, replacing any earlier parking of the same one; evicts the oldest if full. */
@@ -172,6 +186,7 @@ export function createQuarantine(options: QuarantineOptions): QuarantineStore {
 
   return {
     park: (parked) => {
+      if (options.keeps === false) return;
       const bucket = ensureBucket(parked.reason);
       bucket.delete(parked.entry.event.id);
       bucket.set(parked.entry.event.id, parked);

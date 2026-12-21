@@ -1,6 +1,7 @@
 import type { PartitionKey, PeerId } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
+import { topPartition } from "@syncmesh/kernel";
 import { Temporal, addToInstant } from "@syncmesh/temporal";
 import { verifyGrant } from "@syncmesh/wire";
 
@@ -93,6 +94,13 @@ export function reconsider(room: RoomState, device: PeerId): void {
   else client.refuse(REGRANTED, REGRANTED_MESSAGE);
 }
 
+/** Whether a grant is this room's to keep: always, but in one organization's slice of a shared log. */
+const namesRoom = (room: RoomState, grant: Grant): boolean => {
+  const slice = room.store.shared?.room;
+  if (slice === undefined || grant.partitions.length === 0) return true;
+  return grant.partitions.some((partition) => topPartition(partition) === slice);
+};
+
 /**
  * One grant arriving at the room, from a socket or another instance: whether to pass it on. One
  * it admits is offered to every held join, so a device is seated the moment its ticket arrives.
@@ -102,11 +110,16 @@ export function reconsider(room: RoomState, device: PeerId): void {
  * cache lets anyone evict a device's real grant with a forged core stamped later. Where that grant
  * is the ticket, that eviction is a revocation anyone could send. An ungated room keeps today's
  * rule: it forwards what it cannot judge.
+ *
+ * A room that is one organization's slice of a server's log keeps only the grants that name it:
+ * the server's own seat hands every grant it issues to every room it sits in, and a room pages
+ * what it keeps to each joiner, so a grant of another organization's device kept here would
+ * name that device to this one's (plan/api-redesign.md, 15.1 T3).
  */
 export function admitGrant(room: RoomState, wire: Uint8Array): boolean {
   if (room.trust === undefined) return room.grants.admit(wire);
   const grant = verified(room, wire);
-  if (grant === undefined || !room.grants.admit(wire)) return false;
+  if (grant === undefined || !namesRoom(room, grant) || !room.grants.admit(wire)) return false;
   reconsider(room, grant.device);
   // a join waiting on its ticket: this grant may be it, whichever socket or instance carried it
   for (const offer of room.held) offer();

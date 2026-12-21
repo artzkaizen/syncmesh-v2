@@ -308,7 +308,7 @@ export async function createServer<
 
   // a server whose database is its only store: its rooms keep no log, and what it remembers of
   // answered calls is in that database too (plan/api-redesign.md, 15.1)
-  const oneCopy = await oneCopyRooms(clientOptions.storage, client.$mesh.engine, custody, log);
+  const oneCopy = await oneCopyRooms(clientOptions, custody, client.$mesh, clock(options.now), log);
   const call = rememberAnswers(
     createCaller(callerOptions(options, procedures, client.$mesh)),
     idempotency ?? keptAnswers(clientOptions.storage),

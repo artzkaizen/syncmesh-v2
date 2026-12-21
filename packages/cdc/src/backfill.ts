@@ -80,7 +80,7 @@ async function writeBatch(
   batch: readonly ChangeMessage[],
 ): Promise<Result<number, CaptureError>> {
   if (batch.length === 0) return Result.ok(0);
-  const planned = planTransaction(deps.plan, batch);
+  const planned = await deps.apply.engine.read(() => planTransaction(deps.plan, batch));
   if (planned.isErr()) return Result.err(planned.error);
   return applyPlan(deps.apply, planned.value, null);
 }

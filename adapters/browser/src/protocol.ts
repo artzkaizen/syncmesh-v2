@@ -121,7 +121,9 @@ export type LedgerPath =
   | "soleCustody"
   | "receiptsOf"
   | "vouchesOf"
-  | "refusals";
+  | "refusals"
+  | "refused"
+  | "dismiss";
 
 /** A serialized tagged error as {@link failures} revives it: a field bag with no shape until then. */
 export type WireFailure = Record<string, unknown>;

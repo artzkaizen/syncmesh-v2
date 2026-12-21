@@ -8,7 +8,7 @@ import type { Conversation } from "./state.js";
 
 import { pageFrame } from "./frames.js";
 import { refusedBelowFloor } from "./retention.js";
-import { claimedCoverage } from "./shared-log.js";
+import { claimedCoverage, sendStanding, servesStanding } from "./shared-log.js";
 
 /**
  * What a filtered catch-up hands over at its end (D23): per author, how far the *unfiltered* run
@@ -144,14 +144,18 @@ export function sendCatchUp(
 ): void {
   const { room, sender, refuse } = conversation;
   const scan = async (): Promise<void> => {
-    if (refusedBelowFloor(refuse, theirs, room.floor())) return;
     const { shared } = room.store;
+    const serves = servesStanding(room);
+    if (!serves && refusedBelowFloor(refuse, theirs, room.floor())) return;
+    // rows as they stand first, for a reader with nothing or one below the floor; the events
+    // after them are paged from the positions those rows stand for (15.1 part 7)
+    const from = serves ? await sendStanding(room, sender, theirs, viewer.scope()) : theirs;
     const [sizes, duration] = await timed(async () => {
       // a shared log answers the reader's own slice, and how far each author's run went as of it
       const scanned =
         shared === undefined
           ? (await room.store.allSince(theirs)).map((entries) => ({ entries, runs: undefined }))
-          : await shared.scan(theirs, viewer.partitions);
+          : await shared.scan(from, viewer.partitions);
       if (scanned.isErr()) {
         refuse("store", scanned.error.message);
         return undefined;
@@ -173,7 +177,7 @@ export function sendCatchUp(
           ? undefined
           : runs === undefined
             ? scannedCoverage(passable(found, admitted), theirs, scope)
-            : claimedCoverage(runs, theirs, admitted, scope);
+            : claimedCoverage(runs, from, admitted, scope);
       const { pages, unsendable } = paged(
         admitted,
         room.grants.all(),

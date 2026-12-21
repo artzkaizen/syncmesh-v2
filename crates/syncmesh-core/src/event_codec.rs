@@ -4,7 +4,9 @@
 
 use crate::cbor::{Key, MalformedCbor, Value, decode, encode};
 use crate::doc::{doc_data_to_cbor, doc_from_cbor, id16};
-use crate::event::{Change, PartitionKey, PeerId, SchemaVersion, SeqNum, SyncEvent};
+use crate::event::{
+    Blank, BlankReason, Change, PartitionKey, PeerId, SchemaVersion, SeqNum, SyncEvent,
+};
 use crate::hex::to_hex;
 use crate::hlc::Hlc;
 use crate::row_codec::{row_from_cbor, row_to_cbor};
@@ -22,6 +24,10 @@ const KEY_SEALED: i64 = 8;
 const KEY_SCHEMA_VERSION: i64 = 9;
 const KEY_ACTION: i64 = 10;
 const KEY_UNDO_OF: i64 = 11;
+/// `[signer, reason, tag, touched]`: this entry is a blank, signed by `signer` and not by the
+/// author it names. Not a reading: a build with no name for the key checks the signature against
+/// the author and drops the entry.
+const KEY_BLANK: i64 = 12;
 
 /// One change's map keys.
 const CHANGE_KIND: i64 = 0;
@@ -119,6 +125,9 @@ pub fn encode_event_core_with(event: &SyncEvent, sealed: Option<Vec<u8>>) -> Vec
     if let Some(undo_of) = event.undo_of {
         core.push((Key::Int(KEY_UNDO_OF), Value::Bytes(undo_of.to_vec())));
     }
+    if let Some(blank) = &event.blank {
+        core.push((Key::Int(KEY_BLANK), blank_to_cbor(blank)));
+    }
     // exactly one of the two: a sealed event has no plaintext to be inconsistent with
     match sealed {
         Some(bytes) => core.push((Key::Int(KEY_SEALED), Value::Bytes(bytes))),
@@ -129,6 +138,63 @@ pub fn encode_event_core_with(event: &SyncEvent, sealed: Option<Vec<u8>>) -> Vec
 
 fn malformed<T>(m: &'static str) -> Result<T, EventDecodeError> {
     Err(EventDecodeError::Malformed(m))
+}
+
+fn blank_to_cbor(blank: &Blank) -> Value {
+    Value::Array(vec![
+        Value::Bytes(blank.signer.key_bytes().to_vec()),
+        Value::Text(blank.reason.as_str().to_owned()),
+        Value::Text(blank.tag.clone()),
+        Value::Array(
+            blank
+                .touched
+                .iter()
+                .map(|(table, key)| {
+                    Value::Array(vec![Value::Text(table.clone()), Value::Text(key.clone())])
+                })
+                .collect(),
+        ),
+    ])
+}
+
+/// Key 12 as a [`Blank`], or `None` when the core has none. Anything else is malformed.
+fn blank_from_cbor(value: Option<&Value>) -> Result<Option<Blank>, EventDecodeError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let Value::Array(parts) = value else {
+        return malformed("blank is not a quadruple");
+    };
+    let [
+        Value::Bytes(signer),
+        Value::Text(reason),
+        Value::Text(tag),
+        Value::Array(rows),
+    ] = parts.as_slice()
+    else {
+        return malformed("blank is not [signer, reason, tag, rows]");
+    };
+    let Some(reason) = BlankReason::parse(reason) else {
+        return malformed("blank reason is not known");
+    };
+    let mut touched = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Value::Array(pair) = row else {
+            return malformed("a blank row is not a pair");
+        };
+        let [Value::Text(table), Value::Text(key)] = pair.as_slice() else {
+            return malformed("a blank row is not text");
+        };
+        touched.push((table.clone(), key.clone()));
+    }
+    let signer = PeerId::parse(&to_hex(signer))
+        .map_err(|_| EventDecodeError::Malformed(crate::event::HEX_ID_EXPECTED))?;
+    Ok(Some(Blank {
+        signer,
+        reason,
+        tag: tag.clone(),
+        touched,
+    }))
 }
 
 fn safe_non_negative(v: Option<&Value>) -> Option<u64> {
@@ -251,7 +317,12 @@ pub fn decode_event_core_with(
             None => return malformed("changes is not an array"),
         },
     };
+    let blank = blank_from_cbor(m.get(&Key::Int(KEY_BLANK)))?;
+    if blank.is_some() && (!changes.is_empty() || sealed) {
+        return malformed("a blank carries no changes");
+    }
     Ok(SyncEvent {
+        blank,
         peer_id,
         seq_num,
         hlc: Hlc::new(

@@ -36,6 +36,11 @@ export const KIND = {
    * cover. Above `refusal`, so it leaves after the events of the same exchange; additive.
    */
   withheld: 10,
+  /**
+   * The key holder's signed answer to a write (plan/api-redesign.md, 15.1 part 4), carried to
+   * the author it names by whoever holds it. After the events of the same exchange.
+   */
+  answer: 11,
 } as const;
 
 /**

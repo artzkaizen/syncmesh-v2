@@ -1,4 +1,12 @@
-import type { EventId, PartitionKey, PeerId, SeqNum } from "@syncmesh/kernel";
+import type {
+  EventId,
+  PartitionKey,
+  PeerId,
+  RowKey,
+  SeqNum,
+  SyncEvent,
+  TableName,
+} from "@syncmesh/kernel";
 import type { Result } from "@syncmesh/result";
 
 import { TaggedError } from "@syncmesh/result";
@@ -40,6 +48,22 @@ export interface RoomEventLog extends Pick<
   readonly shared?: SharedLog;
 }
 
+/**
+ * The key holder's signed answer to a run of one author's writes, as the holder of a shared log
+ * hands it to its rooms (plan/api-redesign.md, 15.1 part 4).
+ */
+export interface LogAnswer {
+  readonly author: PeerId;
+  readonly seq: SeqNum;
+  readonly through: SeqNum;
+  /** The room the writes are in; `""` for writes in no partition. */
+  readonly room: string;
+  /** The signed answer, `[core, sig]`. */
+  readonly wire: Uint8Array;
+  /** With a refusal answered again: the blank that stands for the write, as the log holds it. */
+  readonly blank?: StoredEvent;
+}
+
 /** What a room is told about the one log it is a slice of. */
 export interface SharedLog {
   /**
@@ -77,12 +101,48 @@ export interface SharedLog {
    * Calls back with each event the log stored, once its transaction has committed, in the order
    * they were stored: one that came in through this room's own `append`, the holder's own
    * writes, another room's, and one judged again after it waited. This is what the room sends
-   * on: an `append` only answers its sender.
+   * on: an `append` only answers its sender. `position` is the log's position once it holds that
+   * entry, which is what a frame carrying the entry says the log runs to: the position as it
+   * stands when the frame is built may already count entries the reader has yet to be sent.
    */
-  readonly onStored: (listener: (entry: StoredEvent) => void) => Unsubscribe;
+  readonly onStored: (listener: (entry: StoredEvent, position: number) => void) => Unsubscribe;
   /**
    * Calls back when the run of an author who writes in this room may have moved with no event
    * for this room: one of theirs was stored or set aside elsewhere.
    */
   readonly onRun: (listener: (author: PeerId) => void) => Unsubscribe;
+  /**
+   * Calls back with each answer the holder signs for a write of this room, after the
+   * transaction that judged it has committed. Absent on a holder that signs none.
+   */
+  readonly onAnswer?: (listener: (answer: LogAnswer) => void) => Unsubscribe;
+  /**
+   * The answer to a write the log has judged before: what a sender that offers it again is
+   * told: accepted, or refused with the blank that stands for it.
+   */
+  readonly answered?: (event: SyncEvent) => Promise<LogAnswer>;
+  /**
+   * The rows named, as the holder keeps them now, as one page of the snapshot codec; `undefined`
+   * when it keeps none of them. What goes out with a blank (plan/api-redesign.md, 15.0 part 3).
+   */
+  readonly standing?: (
+    rows: readonly (readonly [TableName, RowKey])[],
+  ) => Promise<Uint8Array | undefined>;
+  /**
+   * The room's rows as they stand, for a reader with nothing or one below the floor
+   * (plan/api-redesign.md, 15.1 part 7): pages of the snapshot codec, the holder's signed
+   * statement over all of them, and the positions a reader may adopt once it holds them.
+   * `undefined` for a room that keeps no rows, and absent on the holder's whole log.
+   */
+  readonly standingSet?: () => Promise<
+    Result<
+      | {
+          readonly pages: readonly Uint8Array[];
+          readonly statement: Uint8Array;
+          readonly coverage: Cursors;
+        }
+      | undefined,
+      StoreFailure
+    >
+  >;
 }

@@ -49,7 +49,7 @@ fn session_frames_decode_to_their_kind_and_reencode_byte_for_byte() {
     assert_eq!(doc["otherId"].as_str(), Some(other.peer_id().as_str()));
 
     let list = doc["vectors"].as_array().unwrap();
-    assert_eq!(list.len(), 22);
+    assert_eq!(list.len(), 23);
     let mut tags: Vec<u8> = Vec::new();
     for v in list {
         let what = v["description"].as_str().unwrap();
@@ -328,8 +328,8 @@ fn relay_control_frames_decode_to_their_kind_and_reencode_byte_for_byte() {
     tags.sort();
     assert_eq!(
         tags,
-        (8..=23).collect::<Vec<u64>>(),
-        "control tags 8–23, no gaps"
+        (8..=25).collect::<Vec<u64>>(),
+        "control tags 8–25, no gaps"
     );
 }
 
@@ -499,6 +499,7 @@ fn relay_control_frames_are_reproduced_from_the_generator_inputs() {
             epoch,
             cursors: c,
             floor: f,
+            ..
         } => {
             assert_eq!(
                 (version, keepalive_ms, epoch.as_str()),

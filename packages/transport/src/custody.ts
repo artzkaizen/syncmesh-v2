@@ -13,6 +13,7 @@ import type { BridgeError } from "./outbound.js";
 
 import { KIND } from "./frame-parts.js";
 import { receiptFrame, refusalFrame } from "./frame.js";
+import { createHandOver } from "./hand-over.js";
 
 /**
  * Custody, signed (book ch. 10). A cursor says "I have your events" and proves none of it, so a
@@ -174,6 +175,11 @@ export function controlFrames(
         return deps.custody.receive(frame.wire);
       case "refusal":
         return deps.custody.receiveRefusal(frame.wire);
+      case "answer": {
+        const dropped = options.answers?.take(frame.wire);
+        if (dropped !== undefined) deps.errors({ _tag: "AnswerDropped", message: dropped });
+        return;
+      }
       default:
         return; // a tag this build does not know is ignored, never an error
     }
@@ -189,5 +195,14 @@ export function createBridgeCustody(
   if (options.incarnation !== undefined) Object.assign(deps, { incarnation: options.incarnation });
   if (options.onReceipt !== undefined) Object.assign(deps, { onReceipt: options.onReceipt });
   if (options.onRefusal !== undefined) Object.assign(deps, { onRefusal: options.onRefusal });
-  return createCustody(deps);
+  const custody = createCustody(deps);
+  const handOver = createHandOver(options.engine, options.answers, wiring.send);
+  return {
+    ...custody,
+    // with what is still parked goes what this device carries for the peer about its own writes
+    repeat: (author) => {
+      custody.repeat(author);
+      void handOver(author);
+    },
+  };
 }
