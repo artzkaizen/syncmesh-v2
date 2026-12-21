@@ -316,6 +316,40 @@ fn checkpoint_vectors_hash_the_rows_verify_and_remint() {
     let reversed: Vec<_> = rows.iter().rev().cloned().collect();
     assert_eq!(to_hex(&checkpoint::checkpoint_hash(&reversed)), state_hash);
 
+    // rows as they stand, with their documents: each signed checkpoint joins the hash by the
+    // hash of its envelope, and one left out, altered or added is a mismatch
+    let documented = &doc["documented"];
+    let envelopes: Vec<Vec<u8>> = documented["documentsHex"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| from_hex(h.as_str().unwrap()).unwrap())
+        .collect();
+    let documents: Vec<&[u8]> = envelopes.iter().map(Vec::as_slice).collect();
+    let with_documents = text(documented, "stateHashHex");
+    assert_eq!(
+        to_hex(&checkpoint::standing_hash(&rows, &documents)),
+        with_documents
+    );
+    let backwards: Vec<&[u8]> = documents.iter().rev().copied().collect();
+    assert_eq!(
+        to_hex(&checkpoint::standing_hash(&rows, &backwards)),
+        with_documents
+    );
+    assert_ne!(with_documents, state_hash);
+    let statement = from_hex(text(documented, "wireHex")).unwrap();
+    checkpoint::verify_standing(&statement, &issuer_id, Some(&rows), &documents).unwrap();
+    let other: &[u8] = &[0];
+    let short = &documents[1..];
+    let swapped = [short, &[other]].concat();
+    let added = [documents.as_slice(), &[other]].concat();
+    for sent in [&[][..], short, swapped.as_slice(), added.as_slice()] {
+        assert!(matches!(
+            checkpoint::verify_standing(&statement, &issuer_id, Some(&rows), sent),
+            Err(CheckpointError::Mismatch { .. })
+        ));
+    }
+
     let mut coverage = BTreeMap::new();
     coverage.insert(author_id.clone(), 42);
     let partitions = [None, Some(pk("org:acme"))];

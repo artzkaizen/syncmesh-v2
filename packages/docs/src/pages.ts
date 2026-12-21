@@ -34,6 +34,15 @@ export interface PageDocsDeps {
     snapshot: Uint8Array,
     address: DocAddress,
   ) => Promise<Result<unknown, unknown>>;
+  /**
+   * The snapshot this device holds of a document, signed as it stands and without opening it;
+   * `undefined` when it holds none of the lineage that wins.
+   */
+  readonly held: (
+    address: DocAddress,
+    producer: Identity,
+    at: Hlc,
+  ) => Promise<Result<ProducedCheckpoint | undefined, unknown>>;
   /** The stamp a checkpoint is signed at. */
   readonly at: () => Hlc;
 }
@@ -53,9 +62,35 @@ export interface PageDocsDeps {
  * lineage came with a checkpoint, and every document's head now covers at least what its
  * checkpoint covers, on the lineage it was of. A checkpoint refused because this
  * device already holds a newer snapshot still counts: the head is past it.
+ *
+ * `stand` is what a key holder sends with rows as they stand (plan/api-redesign.md, 15.1 part
+ * 7): a checkpoint for every document of `rows` it holds a snapshot of, or can make one of. A
+ * document nothing new has reached since its snapshot is signed as held; one it cannot
+ * materialise now is signed as held too, and its uncovered updates stay events. `complete` is
+ * false only when a document could not be read. Installing with `vouched` is the other half:
+ * the key holder's signed statement names exactly these checkpoints, so a document with none is
+ * one it holds no snapshot of, and is not a page left short.
  */
 export function createPageDocs(deps: PageDocsDeps, producer: Identity) {
   const { engine, docs } = deps;
+  /**
+   * One document as the key holder sends it with its row: a fresh checkpoint where something
+   * new reached it since its snapshot and it can be opened here, and otherwise the snapshot held,
+   * signed with no write. `undefined` when no snapshot of it is held.
+   */
+  const stood = async (
+    address: DocAddress,
+  ): Promise<Result<ProducedCheckpoint | undefined, unknown>> => {
+    const read = await engine.docHead(address);
+    if (read.isErr() || read.value === undefined) return read.map(() => undefined);
+    const head = read.value;
+    const settled = head.tailCount === 0 && head.version !== undefined;
+    if (!settled && deps.canOpen(head)) {
+      const fresh = await deps.checkpoint(address, producer, deps.at());
+      if (fresh.isOk()) return fresh;
+    }
+    return deps.held(address, producer, deps.at());
+  };
   return {
     serve: async (rows: readonly KeyedRecord[]): Promise<PageDocs> => {
       const checkpoints: PageCheckpoint[] = [];
@@ -81,9 +116,22 @@ export function createPageDocs(deps: PageDocsDeps, producer: Identity) {
         }
       return { checkpoints, complete };
     },
+    stand: async (rows: readonly KeyedRecord[]): Promise<PageDocs> => {
+      const checkpoints: PageCheckpoint[] = [];
+      for (const { table, key } of rows)
+        for (const column of docs.get(table)?.keys() ?? []) {
+          const made = await stood({ table, key, column });
+          if (made.isErr()) return { checkpoints: [], complete: false };
+          if (made.value === undefined) continue;
+          const { signed, snapshot } = made.value;
+          checkpoints.push({ producer: producer.peerId, checkpoint: signed.wire, snapshot });
+        }
+      return { checkpoints, complete: true };
+    },
     install: async (
       rows: readonly KeyedRecord[],
       checkpoints: readonly PageCheckpoint[],
+      vouched = false,
     ): Promise<boolean> => {
       const claimed = checkpoints.flatMap(({ producer: by, checkpoint, snapshot }) => {
         const decoded = decodeCheckpoint(checkpoint, by);
@@ -113,7 +161,7 @@ export function createPageDocs(deps: PageDocsDeps, producer: Identity) {
           docLineage(record, column) === undefined ? [] : [docKey({ table, key, column })],
         ),
       );
-      if (!named.every((doc) => carried.has(doc))) return false;
+      if (!vouched && !named.every((doc) => carried.has(doc))) return false;
       for (const { claim } of claimed) {
         const head = (await engine.docHead(claim)).unwrapOr(undefined);
         if (head === undefined || head.version === undefined || head.lineage !== claim.lineage)

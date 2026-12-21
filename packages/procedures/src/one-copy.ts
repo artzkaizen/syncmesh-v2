@@ -1,7 +1,7 @@
-import type { Storage } from "@syncmesh/client";
+import type { Mesh, Storage } from "@syncmesh/client";
 import type { Cursors, Engine, Logger } from "@syncmesh/engine";
 import type { RelayHostOptions } from "@syncmesh/relay";
-import type { ServerRooms, SqlDriver } from "@syncmesh/storage";
+import type { ServerRooms, SqlDriver, StandingDocs } from "@syncmesh/storage";
 import type { GrantRegistry, Identity } from "@syncmesh/wire";
 
 import { parsePartitionKey, partitionKind } from "@syncmesh/kernel";
@@ -54,10 +54,10 @@ export interface OneCopyDeps {
    */
   readonly withheld?: ReadonlySet<string> | undefined;
   /**
-   * The tables with a document column: a room that holds a row of one serves no rows as they
-   * stand and keeps its whole history, since those rows do not carry the document.
+   * The server's documents: a row with a document column is sent as it stands with each
+   * document's checkpoint, and a room is trimmed only past the updates a snapshot holds.
    */
-  readonly documented?: ReadonlySet<string> | undefined;
+  readonly docs?: StandingDocs | undefined;
   /**
    * The partition kinds whose events are sealed: a room of one serves no rows as they stand and
    * keeps its whole history, since the server folds nothing of a write it cannot read.
@@ -117,7 +117,7 @@ export async function openOneCopy(deps: OneCopyDeps): Promise<OneCopy> {
       holder: deps.identity,
       now: deps.now,
       withheld: deps.withheld,
-      documented: deps.documented,
+      docs: deps.docs,
       sealed: (room) => roomSealed(room, deps.sealedKinds),
       access: (device) => deps.grants.get(device)?.partitions,
     });
@@ -185,7 +185,7 @@ export const oneCopyRooms = async (
     };
   },
   custody: Custody | undefined,
-  mesh: Pick<OneCopyDeps, "engine" | "grants">,
+  mesh: Pick<OneCopyDeps, "engine" | "grants"> & Pick<Mesh, "docs">,
   now: () => Temporal.Instant,
   log: Logger,
 ): Promise<OneCopy | undefined> => {
@@ -201,9 +201,39 @@ export const oneCopyRooms = async (
     panic("a server whose database is its only store signs its answers: it needs `identity`");
   const files = custody.blobs !== false;
   const withheld = new Set<string>(authorityTables(options.schema));
-  const documented = new Set(options.schema.docs?.keys());
-  const read = { withheld, documented, sealedKinds: options.schema.sealedKinds };
-  return openOneCopy({ ...mesh, ...read, identity, now, log, driver, files });
+  const docs = standingDocs(new Set(options.schema.docs?.keys()), mesh.docs, identity, log);
+  const read = { withheld, docs, sealedKinds: options.schema.sealedKinds };
+  const { engine, grants } = mesh;
+  return openOneCopy({ engine, grants, ...read, identity, now, log, driver, files });
+};
+
+/**
+ * A server's documents as its rooms reach them: each document of a row signed by the server's
+ * own key as it stands, and a document given its snapshot before a trim takes its updates. A
+ * server that runs no document runtime carries none and covers none: every document update
+ * stays an event, and its rooms' positions and trims stop below the first of each author.
+ */
+export const standingDocs = (
+  tables: ReadonlySet<string>,
+  runtime: Mesh["docs"],
+  identity: Identity,
+  log: Logger,
+): StandingDocs => {
+  if (runtime === undefined) return { tables };
+  const pages = runtime.pages(identity);
+  return {
+    tables,
+    stand: pages.stand,
+    cover: async (documents) => {
+      for (const address of documents) {
+        const covered = await runtime.materialise(address);
+        if (covered.isErr())
+          log.warn("storage.notice", "a document could not be given its snapshot before a trim", {
+            cause: covered.error,
+          });
+      }
+    },
+  };
 };
 
 /** Where answers to retried calls are kept when the server was told nothing. */

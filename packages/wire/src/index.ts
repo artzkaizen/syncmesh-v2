@@ -119,6 +119,7 @@ export {
   MalformedCheckpoint,
   UnknownCheckpointVersion,
   checkpointHash,
+  snapshotHash,
   encodeCheckpoint,
   issueCheckpoint,
   verifyCheckpoint,

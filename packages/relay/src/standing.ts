@@ -1,21 +1,23 @@
 import type { Coverage, Cursors } from "@syncmesh/engine";
 import type { KeyedRecord, PeerId, RowKey, SeqNum, SyncEvent, TableName } from "@syncmesh/kernel";
 import type { TransportContext } from "@syncmesh/transport";
+import type { PageCheckpoint } from "@syncmesh/wire";
 
 import { parseSeqNum } from "@syncmesh/kernel";
-import { decodeSnapshotRows, encodeRecord, verifyCheckpoint } from "@syncmesh/wire";
+import { decodeSnapshotPage, encodeRecord, verifyCheckpoint } from "@syncmesh/wire";
 
 import type { RelayFrame } from "./frames.js";
 import type { RoomCustody } from "./room-custody.js";
 
 import { createLaterOffers } from "./later.js";
+import { installStanding } from "./standing-docs.js";
 
 type RowsFrame = Extract<RelayFrame, { kind: "rows" }>;
 
 /** What taking rows as they stand reads of a session's context. */
 type StandingContext = Pick<
   TransportContext,
-  "engine" | "answers" | "trust" | "grants" | "identity" | "withheld"
+  "engine" | "answers" | "trust" | "grants" | "identity" | "withheld" | "snapshotDocs" | "now"
 >;
 
 /** The rows of one set by table, as a repair takes them. */
@@ -74,7 +76,10 @@ function createNamedRows(holder: () => PeerId | undefined) {
  * holder's records and adopts no position. A set that ends with the key holder's signed
  * statement is installed with the coverage the statement names, once the signature is the key
  * holder's and the rows hash to what it signed; a set that fails either check is dropped whole,
- * and said. No set may hold a record outside the partitions this device's access names.
+ * and said. A row with a document column comes with that document's checkpoint, which the
+ * statement names with the rows: the rows are installed, then each document, and only with
+ * every document held is a position adopted. No set may hold a record outside the partitions
+ * this device's access names.
  *
  * @returns `take`, handed each `rows` frame in order, and `saw`, told each verified blank.
  */
@@ -90,6 +95,7 @@ export function createStandingRows(
 ) {
   const { engine } = context;
   let pages: KeyedRecord[] = [];
+  let carried: PageCheckpoint[] = [];
   let broken = false;
   const holder = () => context.answers?.keyHolder ?? context.trust;
   const named = createNamedRows(holder);
@@ -118,13 +124,18 @@ export function createStandingRows(
   /** The signed sets gathered since the last closing one: every room of this device's slice. */
   let sets: {
     readonly rows: readonly KeyedRecord[];
+    readonly documents: readonly PageCheckpoint[];
     readonly coverage: Cursors;
     readonly room: string;
   }[] = [];
   let unsound = false;
 
   /** Checks one set against its statement and keeps it for the closing one. */
-  const gather = (rows: readonly KeyedRecord[], statement: Uint8Array): void => {
+  const gather = (
+    rows: readonly KeyedRecord[],
+    statement: Uint8Array,
+    documents: readonly PageCheckpoint[],
+  ): void => {
     const signer = holder();
     if (signer === undefined) {
       unsound = true;
@@ -136,7 +147,8 @@ export function createStandingRows(
       key: String(row.key),
       record: encodeRecord(row.record),
     }));
-    const verified = verifyCheckpoint(statement, signer, hashed);
+    const signedDocuments = documents.map(({ checkpoint }) => checkpoint);
+    const verified = verifyCheckpoint(statement, signer, hashed, signedDocuments);
     if (verified.isErr()) {
       unsound = true;
       dropped(`rows as they stand do not match their statement: ${verified.error.message}`);
@@ -149,7 +161,7 @@ export function createStandingRows(
       dropped(`rows as they stand for ${room} hold a row of another partition`);
       return;
     }
-    sets.push({ rows, coverage: cursors(verified.value.coverage), room });
+    sets.push({ rows, documents, coverage: cursors(verified.value.coverage), room });
   };
 
   /**
@@ -183,8 +195,11 @@ export function createStandingRows(
       ...(scope !== undefined && { scope }),
     };
     const rows = gathered.flatMap((set) => set.rows);
-    const installed = await engine.installSnapshot({ rows, coverage: adopted });
-    if (installed.isErr()) dropped(`rows as they stand were refused: ${installed.error.message}`);
+    const documents = gathered.flatMap((set) => set.documents);
+    const refused = await installStanding(context, holder(), { rows, documents, adopted });
+    if (refused === undefined) return;
+    dropped(refused.why);
+    if (refused.unsound) abandon();
   };
 
   /** Joins rows the server's gate admitted: only of tables this device knows the server decides. */
@@ -204,15 +219,20 @@ export function createStandingRows(
   };
 
   const take = async (frame: RowsFrame): Promise<void> => {
-    const decoded = decodeSnapshotRows(frame.page);
+    const decoded = decodeSnapshotPage(frame.page);
     if (decoded.isErr()) {
       broken = true;
       dropped(`a page of rows as they stand does not decode: ${decoded.error.message}`);
-    } else pages.push(...decoded.value);
+    } else {
+      pages.push(...decoded.value.rows);
+      carried.push(...(decoded.value.docs?.checkpoints ?? []));
+    }
     if (frame.more) return;
     const rows = pages;
+    const documents = carried;
     const whole = !broken;
     pages = [];
+    carried = [];
     broken = false;
     // a set with a page missing is not the rows the statement signed, and is not merged either
     if (!whole) return frame.statement === undefined ? undefined : abandon();
@@ -226,7 +246,7 @@ export function createStandingRows(
     if (frame.role === "gated") await gated(rows);
     else if (frame.statement === undefined) await merge(rows);
     else {
-      gather(rows, frame.statement);
+      gather(rows, frame.statement, documents);
       if (frame.role === "closing") await close(frame.scope);
     }
   };

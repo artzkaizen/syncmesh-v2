@@ -174,11 +174,11 @@ export function createRoomSlice(hub: RoomsHub, room: string | undefined): Opened
     allSince: (cursors, _scope, partitions) => inTurn(() => slice(cursors, partitions)),
     compactBelow: async (ceiling, scope, olderThan) => {
       if (room === undefined) return events.compactBelow(ceiling, scope, olderThan);
-      // rows do not carry a document: a room that holds one keeps the history that does
-      const documents = await hub.standing.documents(room);
-      if (documents.isErr()) return Result.err(documents.error);
-      if (documents.value) return Result.ok(0);
-      const trimmed = await trimRoom(driver, room, ceiling, olderThan);
+      // a document update no snapshot holds keeps its event: the ceiling stops below it
+      const reach = await hub.standing.trimmable(room, ceiling, olderThan);
+      if (reach.isErr()) return Result.err(reach.error);
+      if (reach.value === undefined) return Result.ok(0);
+      const trimmed = await trimRoom(driver, room, reach.value, olderThan);
       // a blank goes with the history it stood in (plan/api-redesign.md, 15.0 part 3), and so
       // does the word of who carried a write that is no longer there to answer for
       if (trimmed.isOk()) await hub.blanks.trim(room);

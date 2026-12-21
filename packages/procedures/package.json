@@ -40,6 +40,8 @@
     "@electric-sql/pglite": "^0.5.7",
     "@syncmesh/cdc": "workspace:*",
     "@syncmesh/config": "workspace:*",
+    "@syncmesh/docs": "workspace:*",
+    "@syncmesh/loro": "workspace:*",
     "@syncmesh/postgres": "workspace:*",
     "@syncmesh/relay": "workspace:*",
     "@syncmesh/sqlite-bun": "workspace:*",

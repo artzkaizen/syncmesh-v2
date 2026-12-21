@@ -10,6 +10,11 @@ import type { PeerId } from "@syncmesh/kernel";
  * `refused` holds certificates of another format, signed by the same issuer over the same rows:
  * a version 1 (cells hashed in first-written order, before gaps U34) and a later one. Both
  * runtimes refuse them as a version they do not verify, never as a match or a mismatch.
+ *
+ * `documented` is a statement over the same rows sent with their documents (rows as they stand,
+ * plan/api-redesign.md 15.1 part 7): each document's signed checkpoint joins the hashed lines as
+ * the hash of its envelope's bytes, alone in an array. The envelopes here are opaque bytes; the
+ * hash reads nothing of them.
  */
 import type { CheckpointRow } from "@syncmesh/wire";
 
@@ -27,6 +32,12 @@ const ROWS: readonly CheckpointRow[] = [
   { table: "notes", key: "n2", record: Uint8Array.of(0xa1, 0x00, 0x01) },
   { table: "notes", key: "n1", record: Uint8Array.of(0xa1, 0x00, 0x02) },
   { table: "tags", key: "t1", record: Uint8Array.of(0xa0) },
+];
+
+/** Two documents' signed checkpoints, as the bytes a page carries them in. */
+const DOCUMENTS: readonly Uint8Array[] = [
+  Uint8Array.of(0x82, 0x43, 0xa1, 0x00, 0x01, 0x41, 0x09),
+  Uint8Array.of(0x82, 0x43, 0xa1, 0x00, 0x02, 0x41, 0x08),
 ];
 
 export function checkpointVectors() {
@@ -55,6 +66,14 @@ export function checkpointVectors() {
       description,
       wireHex: bytesToHex(issueCheckpoint(issuer, request)),
     })),
+    documented: {
+      description: "rows as they stand, with the checkpoint of each of two documents",
+      documentsHex: DOCUMENTS.map((envelope) => bytesToHex(envelope)),
+      stateHashHex: bytesToHex(checkpointHash(ROWS, DOCUMENTS)),
+      wireHex: bytesToHex(
+        issueCheckpoint(issuer, { ...whole, stateHash: checkpointHash(ROWS, DOCUMENTS) }),
+      ),
+    },
     refused: [1, 3].map((version) => ({
       description:
         version === 1 ? "version 1: cells hashed in first-written order" : "a later version",

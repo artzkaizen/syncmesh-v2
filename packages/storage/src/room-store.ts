@@ -17,6 +17,7 @@ import { StoreFailure, createHub, createTurns, roomRun, trackCoverage } from "@s
 import { Result } from "@syncmesh/result";
 
 import type { SqlDriver } from "./driver.js";
+import type { StandingDocs } from "./room-docs.js";
 import type { Listeners, OpenedRoomLog, Outcome, RoomsHub } from "./room-slice.js";
 import type { WaitingBudget, WaitingStore } from "./waiting-store.js";
 
@@ -71,10 +72,10 @@ export interface ServerRoomsOptions {
    */
   readonly withheld?: ReadonlySet<string> | undefined;
   /**
-   * The tables with a document column: a room that holds a row of one serves no rows as they
-   * stand and keeps its whole history, since those rows do not carry the document.
+   * The server's documents: a row with a document column is sent as it stands with each
+   * document's checkpoint, and a room is trimmed only past the updates a snapshot holds.
    */
-  readonly documented?: ReadonlySet<string> | undefined;
+  readonly docs?: StandingDocs | undefined;
   /**
    * Whether a room's events are sealed to this server: it serves no rows as they stand for such
    * a room and keeps its whole history, since it folds nothing of a write it cannot read.
@@ -295,7 +296,7 @@ export async function openServerRooms(
       runs: roomRuns,
       stamp: (room) => stamps.get(room) ?? 0,
       withheld: options.withheld,
-      documented: options.documented,
+      docs: options.docs,
       sealed: options.sealed,
     }),
     position: () => position,

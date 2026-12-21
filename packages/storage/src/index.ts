@@ -134,6 +134,7 @@ export { sqlNoticeArchive } from "./notice-store.js";
 export { OldLogLayout, eventRoom, installServerLog, readLogEpoch } from "./server-log.js";
 export type { OpenedRoomLog, ServerRooms, ServerRoomsOptions } from "./room-store.js";
 export { openServerRooms } from "./room-store.js";
+export type { StandingDocs } from "./room-docs.js";
 export type { Dropped, WaitingBudget, WaitingStore } from "./waiting-store.js";
 export { WAITING_BUDGET, openWaitingStore } from "./waiting-store.js";
 export type { AnswerRow, AnswerStore, AnswerStoreOptions } from "./answer-store.js";

@@ -5,36 +5,37 @@ import type { Temporal } from "@syncmesh/temporal";
 import type { Identity } from "@syncmesh/wire";
 
 import { StoreFailure as Failure } from "@syncmesh/engine";
-import {
-  checkpointHash,
-  encodeRecord,
-  encodeSnapshotRows,
-  issueCheckpoint,
-  unpackRecord,
-} from "@syncmesh/wire";
+import { checkpointHash, encodeRecord, issueCheckpoint, unpackRecord } from "@syncmesh/wire";
 
 import type { SqlDriver, SqlRow } from "./driver.js";
+import type { StandingDocs } from "./room-docs.js";
 
 import { stateTable } from "./namespace.js";
+import { createRoomDocs, lowered, standingPages } from "./room-docs.js";
 import { attempt, onConnection } from "./sql.js";
 
 /**
  * One room's rows as they stand, as a new device or one below the trim floor is sent them
- * (plan/api-redesign.md, 15.1 part 7): pages of the snapshot codec, the key holder's signed
- * statement over all of them, and how far each author's run goes for these rows alone. A room
- * that keeps no row has a set too, of one empty page: a reader is told a room of its slice holds
- * nothing by a statement, never by silence.
+ * (plan/api-redesign.md, 15.1 part 7): pages of the snapshot codec, each row with the checkpoint
+ * of every document it is a row of, the key holder's signed statement over all of them, and how
+ * far each author's run goes for these rows alone. A room that keeps no row has a set too, of
+ * one empty page: a reader is told a room of its slice holds nothing by a statement, never by
+ * silence.
  */
 export interface StandingSet {
   /** The room the rows are in; `""` for rows in no partition. */
   readonly room: string;
   readonly pages: readonly Uint8Array[];
-  /** The key holder's signed statement, `[core, sig]`: the partition, the rows' hash, the positions. */
+  /**
+   * The key holder's signed statement, `[core, sig]`: the partition, the hash of the rows and of
+   * the documents' checkpoints, the positions.
+   */
   readonly statement: Uint8Array;
   /**
    * Per author who writes in this room, how far that author's whole run goes for a reader of
    * this room alone. A reader of several rooms may adopt, per author, the lowest any of its
-   * rooms' sets names: a position stands only for rows that were carried.
+   * rooms' sets names: a position stands only for rows that were carried. Below every document
+   * update of the room no snapshot holds: that update still reaches the reader as an event.
    */
   readonly coverage: Cursors;
 }
@@ -62,11 +63,8 @@ export interface StandingDeps {
    * which are no partition's to sign for and are never handed on by a device.
    */
   readonly withheld?: ReadonlySet<string> | undefined;
-  /**
-   * Tables with a document column. Their rows as they stand do not carry the document, so a
-   * reader whose rooms hold one is served no rows as they stand and claims no position by them.
-   */
-  readonly documented?: ReadonlySet<string> | undefined;
+  /** The server's documents: what a row with a document column is sent with. */
+  readonly docs?: StandingDocs | undefined;
   /**
    * Whether a room's events are sealed to the server (a partition kind declared `sealed`). It
    * stores a device's write there whole and folds nothing of it, so its rows are not the record
@@ -100,10 +98,7 @@ export function createStanding(deps: StandingDeps) {
           `SELECT tbl, key, record FROM ${rows} WHERE partition = ? ORDER BY tbl, key`,
           `SELECT tbl, key, record FROM ${rows} WHERE partition IS NULL ORDER BY tbl, key`,
         ];
-  const ofTable =
-    driver.dialect === "postgres"
-      ? `SELECT 1 FROM syncmesh.state_rows WHERE tbl = $1 AND (partition = $2 OR partition IS NULL) LIMIT 1`
-      : `SELECT 1 FROM ${rows} WHERE tbl = ? AND (partition = ? OR partition IS NULL) LIMIT 1`;
+  const documents = createRoomDocs(driver, deps.docs);
   /** Per room, the statement over its rows as they stood at one stamp. */
   const signed = new Map<
     string,
@@ -136,68 +131,90 @@ export function createStanding(deps: StandingDeps) {
     }
   };
 
-  /** One room's rows and its statement; the rows the gate decides beside them. */
+  /**
+   * One room's rows with their documents, as of one stamp: the checkpoints are made after the
+   * rows are read, and an event that lands meanwhile has the whole read made again, so the
+   * positions are never ahead of what a document carries.
+   */
+  const carried = async (room: string) => {
+    for (let tries = 0; ; tries += 1) {
+      // the rows in the connection's turn, with no transaction open; the documents after it,
+      // each given its snapshot in a transaction of its own
+      const { coverage, stamp, found } = await onConnection(driver, () => settled(room));
+      const held = found.flatMap((row) => decoded(row) ?? []);
+      const own = held.filter(({ table }) => deps.withheld?.has(table) !== true);
+      const built = await standingPages(own, deps.pageRows ?? PAGE_ROWS, deps.docs);
+      const floor = await documents.uncovered(room);
+      if (deps.stamp(room) === stamp) return { coverage, stamp, held, own, built, floor };
+      if (tries >= MOST_READS)
+        throw new Failure({ message: "the room's rows moved under every read of them" });
+    }
+  };
+
+  /**
+   * One room's rows and its statement; the rows the gate decides beside them. `undefined` when a
+   * document of the room cannot be carried now.
+   */
   const read = async (room: string) => {
-    const { coverage, stamp, found } = await settled(room);
-    const held = found.flatMap((row) => decoded(row) ?? []);
+    const { coverage, stamp, held, own, built, floor } = await carried(room);
+    if (built === undefined) return undefined;
     const gated = held.filter(({ table }) => deps.withheld?.has(table) === true);
-    const own = held.filter(({ table }) => deps.withheld?.has(table) !== true);
-    const documents = own.some(({ table }) => deps.documented?.has(table) === true);
-    const size = deps.pageRows ?? PAGE_ROWS;
-    const pages: Uint8Array[] = [];
-    for (let at = 0; at < own.length || at === 0; at += size)
-      pages.push(encodeSnapshotRows(own.slice(at, at + size)));
+    const { pages } = built;
     const kept = signed.get(room);
-    if (kept !== undefined && kept.stamp === stamp)
-      return { set: { room, pages, ...kept }, gated, documents };
+    // a statement over documents is never kept: a checkpoint is signed afresh each time
+    const plain = built.documents.length === 0 && floor.size === 0;
+    if (plain && kept !== undefined && kept.stamp === stamp)
+      return { set: { room, pages, ...kept }, gated };
+    const stands = lowered(coverage, floor);
     const statement = issueCheckpoint(holder, {
       // SAFETY: a room's name is the key of the partition it serves
       ...(room !== "" && { partition: room as PartitionKey }),
       stateHash: checkpointHash(
         own.map(({ table, key, record }) => ({ table, key, record: encodeRecord(record) })),
+        built.documents,
       ),
-      coverage: new Map(coverage),
+      coverage: new Map(stands),
       now: now(),
     });
-    signed.set(room, { stamp, statement, coverage });
-    return { set: { room, pages, statement, coverage }, gated, documents };
+    if (plain) signed.set(room, { stamp, statement, coverage: stands });
+    return { set: { room, pages, statement, coverage: stands }, gated };
   };
 
   return {
     /**
-     * Whether a reader of `room` reads a row with a document column, in the room or in no
-     * partition: such a room keeps its whole history, because rows do not carry the document.
+     * `ceiling` as a trim of `room` may take it, or `undefined` when the room keeps its whole
+     * history: one sealed to the server, whose rows are not its record, and one that holds a
+     * document too large for a page. A document update no snapshot holds keeps its event, and
+     * every author's ceiling stops below theirs.
      */
-    documents: (room: string): Promise<Result<boolean, StoreFailure>> =>
-      attempt("the room's documents could not be read", () =>
-        onConnection(driver, async () => {
-          // a room sealed to the server keeps its history for the same reason: rows are not its record
-          if (deps.sealed?.(room) === true) return true;
-          for (const table of deps.documented ?? [])
-            if ((await driver.all(ofTable, [table, room])).length > 0) return true;
-          return false;
-        }),
-      ),
+    trimmable: (
+      room: string,
+      ceiling: Cursors,
+      olderThan: Temporal.Instant,
+    ): Promise<Result<Cursors | undefined, StoreFailure>> =>
+      attempt("the room's documents could not be read", async () => {
+        if (deps.sealed?.(room) === true) return undefined;
+        if (await documents.oversize(room)) return undefined;
+        return documents.trimmable(room, ceiling, olderThan);
+      }),
     /**
-     * The rows of every room named and the statement over each; `undefined` when a room holds a
-     * row with a document column, whose content rows as they stand do not carry. Read in the
-     * connection's turn, with no transaction open: every event a position counts is one whose
-     * rows the read sees.
+     * The rows of every room named and the statement over each; `undefined` when a room is
+     * sealed, or holds a document that cannot be carried now. Read in the connection's turn,
+     * with no transaction open: every event a position counts is one whose rows the read sees.
+     * Each room is read in a turn of its own.
      */
     read: (rooms: readonly string[]): Promise<Result<StandingRows | undefined, StoreFailure>> =>
-      attempt("the rows as they stand could not be read", () =>
-        onConnection(driver, async () => {
-          const sets: StandingSet[] = [];
-          const gated: KeyedRecord[] = [];
-          if (rooms.some((room) => deps.sealed?.(room) === true)) return undefined;
-          for (const room of rooms) {
-            const found = await read(room);
-            if (found.documents) return undefined;
-            sets.push(found.set);
-            gated.push(...found.gated);
-          }
-          return { sets, gated };
-        }),
-      ),
+      attempt("the rows as they stand could not be read", async () => {
+        const sets: StandingSet[] = [];
+        const gated: KeyedRecord[] = [];
+        if (rooms.some((room) => deps.sealed?.(room) === true)) return undefined;
+        for (const room of rooms) {
+          const found = await read(room);
+          if (found === undefined) return undefined;
+          sets.push(found.set);
+          gated.push(...found.gated);
+        }
+        return { sets, gated };
+      }),
   };
 }

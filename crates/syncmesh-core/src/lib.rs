@@ -59,7 +59,10 @@ pub mod snapshot_codec;
 
 pub use account::{AccountCore, LinkOp, sign_link, verify_link};
 pub use answer::{Answer, AnswerVerdict, issue_answer, verify_answer};
-pub use checkpoint::{CheckpointCertificate, CheckpointRow, checkpoint_hash, verify_checkpoint};
+pub use checkpoint::{
+    CheckpointCertificate, CheckpointRow, checkpoint_hash, standing_hash, verify_checkpoint,
+    verify_standing,
+};
 pub use grant::{Grant, issue_grant, parse_grant, verify_grant};
 pub use receipt::{CustodyReceipt, issue_receipt, verify_receipt};
 pub use record_codec::{decode_record, encode_record};

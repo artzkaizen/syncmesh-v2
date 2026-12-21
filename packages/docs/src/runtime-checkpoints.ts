@@ -6,9 +6,10 @@ import type { Identity } from "@syncmesh/wire";
 import { docRow } from "@syncmesh/engine";
 import { createHlc } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
+import { signCheckpoint, snapshotHash } from "@syncmesh/wire";
 
 import type { AnyAdapter, columnAdapter } from "./adapter.js";
-import type { Derive, DocsEngine } from "./materialise.js";
+import type { Derive, DocsEngine, ProducedCheckpoint } from "./materialise.js";
 import type { SealingKeys } from "./sealed-snapshot.js";
 
 import { installCheckpoint } from "./install.js";
@@ -86,6 +87,31 @@ export function createCheckpoints(deps: CheckpointDeps) {
       );
     });
 
+  /** The snapshot held of the winning lineage, signed as it stands; none for a sealed partition. */
+  const held = (address: DocAddress, producer: Identity, at: Hlc) =>
+    withRow(address, async () => {
+      const read = await engine.docTail(address);
+      if (read.isErr()) return Result.err(read.error);
+      const { head, snapshot, lineage } = read.value;
+      const [isSealed] = sealing(address);
+      if (isSealed || snapshot === undefined || head?.version === undefined)
+        return Result.ok(undefined);
+      const signed = signCheckpoint(
+        {
+          ...address,
+          adapter: head.adapter,
+          covers: head.covers,
+          version: head.version,
+          snapshot: { hash: snapshotHash(snapshot.bytes), size: snapshot.bytes.length },
+          derived: new Map(),
+          at,
+          ...(lineage !== undefined && { lineage }),
+        },
+        producer,
+      );
+      return Result.ok<ProducedCheckpoint>({ signed, snapshot: snapshot.bytes });
+    });
+
   return {
     checkpoint,
     install,
@@ -98,6 +124,7 @@ export function createCheckpoints(deps: CheckpointDeps) {
           canOpen: (head) => deps.adapters.has(head.adapter),
           checkpoint,
           install,
+          held,
           at: () => createHlc(now().epochMilliseconds, 0),
         },
         producer,
