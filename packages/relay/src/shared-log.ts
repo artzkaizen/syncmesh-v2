@@ -10,9 +10,14 @@ import type { Sender } from "./sender.js";
 import type { Client, RoomState } from "./state.js";
 
 import { liveRepair, sendBlank } from "./blank-offer.js";
-import { ackFrame, helloFrame, pageFrame, roomAnswerFrame, seatedFrame } from "./frames.js";
+import { helloFrame, pageFrame, roomAnswerFrame, seatedFrame } from "./frames.js";
 import { partitionProgress, sentRun } from "./partition-ready.js";
-import { committedOffsets, offerCommitted, readerEpoch } from "./reader-position.js";
+import {
+  acknowledgeStored,
+  committedOffsets,
+  offerCommitted,
+  readerEpoch,
+} from "./reader-position.js";
 
 /**
  * A room over a slice of a log its holder keeps (`RoomEventLog.shared`; plan/api-redesign.md, 15.1):
@@ -68,7 +73,7 @@ export function hearSharedLog(room: RoomState): () => void {
       // the author's answer: its `append` said nothing of an event the log stored
       const sender = room.clients.get(author)?.sender;
       if (sender && author !== shared.holder && blank === undefined)
-        sender.send(ackFrame(id, offset(sender)));
+        acknowledgeStored(sender, id, offset(sender));
     });
   });
   const offAnswer = shared.onAnswer?.((answer) =>

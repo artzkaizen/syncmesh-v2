@@ -7,7 +7,7 @@ import { encodeCbor, snapshotHash } from "@syncmesh/wire";
 import type { Sender } from "./sender.js";
 import type { Fanned, Repair, RoomState } from "./state.js";
 
-import { relayedFrame } from "./frames.js";
+import { ackFrame, relayedFrame } from "./frames.js";
 
 /** Only this room uses the translation back to the server's blank log. A miss replays repairs. */
 const recent = new WeakMap<RoomState, Map<string, number>>();
@@ -20,6 +20,14 @@ interface Reader {
 }
 
 const readers = new WeakMap<Sender, Reader>();
+const lastAck = new WeakMap<Sender, { id: string; offset: number }>();
+
+/** A retry can repeat an acknowledgement on this seat, never claim a later repair. */
+export function acknowledgeStored(sender: Sender, id: string, position?: number): void {
+  if (position !== undefined) lastAck.set(sender, { id, offset: position });
+  const previous = lastAck.get(sender);
+  sender.send(ackFrame(id, previous?.id === id ? previous.offset : 0));
+}
 
 /**
  * A visibility token is comparable only within one set of organizations. Count
@@ -30,6 +38,7 @@ export function readerEpoch(room: RoomState, sender: Sender, peer: PeerId, grant
   const shared = room.store.shared;
   const count = shared?.count;
   readers.delete(sender);
+  lastAck.delete(sender);
   if (!count || !grant || peer === shared?.holder) return room.epoch;
   const rooms = [...new Set(["", ...grant.partitions.map(topPartition)])].sort();
   const epoch = snapshotHash(encodeCbor(["syncmesh/visibility", room.epoch, rooms]));

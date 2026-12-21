@@ -22,6 +22,7 @@ import {
   blobStoredFrame,
   relayedFrame,
 } from "./frames.js";
+import { acknowledgeStored } from "./reader-position.js";
 import { UNGRANTED, forgedBlank } from "./trust.js";
 
 /** What one event cost the room: nothing at all when it already held it. */
@@ -252,7 +253,7 @@ function answerHeld(conversation: Conversation, taken: Taken): boolean {
       // under the same id. Nothing is acknowledged, and nothing is said that it cannot know
       if (answer === undefined) return;
       // A duplicate confirms durability only. The tail can include a queued repair.
-      if (answer.blank === undefined) sender.send(ackFrame(id, 0));
+      if (answer.blank === undefined) acknowledgeStored(sender, id);
       await answerOffered(room, sender, held, answer);
     }),
   );

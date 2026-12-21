@@ -110,14 +110,18 @@ test("live delivery before catch-up and repeated acknowledgements claim no repai
   try {
     author.send(wire);
     expect(await until(() => reader.ofKind("relayed").length === 1)).toBe(true);
+    const another = member(63, [ACME]);
+    const socket = await seated(room, another);
+    socket.send(eventFrame(await write(another, "second", "two", ACME)));
+    expect(await until(() => socket.ofKind("ack").length === 1)).toBe(true);
     author.send(wire);
     expect(await until(() => author.ofKind("ack").length === 2)).toBe(true);
     expect(reader.ofKind("page")).toHaveLength(0);
     expect(reader.ofKind("relayed")[0]?.offset).toBe(0);
-    expect(author.ofKind("ack").map(({ offset }) => offset)).toEqual([1, 0]);
+    expect(author.ofKind("ack").map(({ offset }) => offset)).toEqual([1, 1]);
   } finally {
     wait.resolve();
   }
-  expect(await until(() => reader.ofKind("page").at(-1)?.offset === 1)).toBe(true);
+  expect(await until(() => reader.ofKind("page").at(-1)?.offset === 2)).toBe(true);
   room.close();
 });
