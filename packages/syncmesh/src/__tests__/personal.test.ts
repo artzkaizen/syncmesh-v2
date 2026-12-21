@@ -106,6 +106,29 @@ describe("a table in `personal`", () => {
     await server.close();
   });
 
+  test("a revoked user's own is not signed to a device they sign in on afterwards", async () => {
+    const server = await createTestServer({ schema, procedures });
+    const phone = await createTestDevice(server, { user: ada, membership: member });
+    (await phone.api.bookmarks.add({ id: "b1", url: "https://example.com" })).unwrap();
+    await server.settled();
+    (await server.access.revoke("ada")).unwrap();
+
+    const window = await createTestDevice(server, { user: ada, membership: member });
+    expect(await until(() => window.status.get().state === "signed-out")).toBe(true);
+    const key = (await window["~mesh"].opened).engine.peerId;
+    expect(server.$mesh.grants.latest(key)?.partitions).toEqual([]);
+    expect((await window.api.bookmarks.list()).unwrap().data).toEqual([]);
+    // somebody else's own is theirs as before
+    const bens = await createTestDevice(server, { user: ben, membership: member });
+    (await bens.api.bookmarks.add({ id: "b2", url: "https://ben.example" })).unwrap();
+    await server.settled();
+    expect((await bens.api.bookmarks.list()).unwrap().data).toHaveLength(1);
+    await phone.close();
+    await window.close();
+    await bens.close();
+    await server.close();
+  });
+
   test(".partition(personal) is refused where it is written, with what to write instead", () => {
     expect(() => query.partition(personal)).toThrow("needs no .partition line");
   });

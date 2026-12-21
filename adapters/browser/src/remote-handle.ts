@@ -252,6 +252,8 @@ export function remoteHandle(deps: RemoteHandleDeps): Handle {
 
   return {
     db,
+    // a tab is handed no `database`: this is there because every handle has one
+    whole: placed?.whole(plain) ?? plain,
     sql,
     span,
     read,

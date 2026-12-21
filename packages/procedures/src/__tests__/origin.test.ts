@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 
 import { accessPath } from "../access/http.js";
 import { createServer, serverCallPath, sqlite } from "../index.js";
-import { handlers, organization, procedures, schema } from "./fixtures.js";
+import { handlers, organization, procedures, schema, serverKey, startServer } from "./fixtures.js";
 
 const HOST = "notes.example";
 const HERE = `https://${HOST}`;
@@ -128,6 +128,60 @@ describe("a request another site's page makes with the person's cookie", () => {
     await server.close();
   });
 
+  test("an origin is a scheme, a host and a port: the same host over plain HTTP is another site", async () => {
+    const server = await start();
+    const sent = (origin: string, headers: Readonly<Record<string, string>> = {}) =>
+      server.handler(post(ROUTE, { id: crypto.randomUUID(), name: origin }, { origin, headers }));
+    // a page somebody on the network served in this host's name, without TLS
+    expect((await sent(`http://${HOST}`)).status).toBe(403);
+    // the same host on another port is another origin too
+    expect((await sent(`https://${HOST}:8443`)).status).toBe(403);
+    expect((await sent(`https://sub.${HOST}`)).status).toBe(403);
+    // the app's own page, with its default port said or left out
+    expect((await sent(HERE)).status).toBe(200);
+    expect((await sent(`https://${HOST}:443`)).status).toBe(200);
+    // a forwarder in front says which scheme the request came in over, and it is believed
+    expect((await sent(HERE, { "x-forwarded-proto": "https" })).status).toBe(200);
+    expect((await sent(`http://${HOST}`, { "x-forwarded-proto": "https" })).status).toBe(403);
+    expect((await sent(`http://${HOST}`, { forwarded: "for=10.0.0.1;proto=https" })).status).toBe(
+      403,
+    );
+    await server.close();
+  });
+
+  test("a server that TLS ends in front of answers its own page, and not a plain-HTTP one of another port", async () => {
+    const server = await start();
+    // the request reaches the server as plain HTTP: whatever ended TLS said nothing of it
+    const sent = (origin: string, host = HOST) =>
+      server.handler(
+        new Request(`http://${host}${ROUTE}`, {
+          method: "POST",
+          headers: { host, cookie: "session=ada", origin, "content-type": "application/json" },
+          body: JSON.stringify({ id: crypto.randomUUID(), name: origin }),
+        }),
+      );
+    expect((await sent(HERE)).status).toBe(200);
+    expect((await sent(`http://${HOST}`)).status).toBe(200);
+    expect((await sent(`http://${HOST}:8080`)).status).toBe(403);
+    expect((await sent(`https://${HOST}`, `${HOST}:8080`)).status).toBe(403);
+    await server.close();
+  });
+
+  test("the sync connection's door holds a socket to the same rule", async () => {
+    const server = await start();
+    const knock = (origin: string) =>
+      server.custody?.gate(
+        new Request(`${HERE}/sync/organization:acme`, {
+          headers: { host: HOST, cookie: "session=ada", origin },
+        }),
+        "organization:acme",
+      );
+    expect(await knock(HERE)).toBeUndefined();
+    expect((await knock(`http://${HOST}`))?.status).toBe(403);
+    expect((await knock(`https://${HOST}:8443`))?.status).toBe(403);
+    await server.close();
+  });
+
   test("a body that does not say it is JSON is not read as JSON", async () => {
     const server = await start();
     const untyped = await server.handler(
@@ -140,6 +194,38 @@ describe("a request another site's page makes with the person's cookie", () => {
       post(ROUTE, { id: "r9", name: "Shed" }, { type: "application/json; charset=utf-8" }),
     );
     expect(typed.status).toBe(200);
+    await server.close();
+  });
+});
+
+describe("a server that reads no sign-in of its own", () => {
+  /** A request as another site's page makes it: to this host, with whatever the browser holds. */
+  const crossSite = (path: string, headers: Readonly<Record<string, string>> = {}) =>
+    new Request(`${HERE}${path}`, {
+      method: "POST",
+      headers: { host: HOST, origin: ELSEWHERE, "content-type": "text/plain", ...headers },
+      body: JSON.stringify({ id: crypto.randomUUID(), name: "Loft" }),
+    });
+
+  test("built the earlier way, with nothing that says who a request is from: it answers as it did", async () => {
+    const server = await createServer({
+      schema,
+      procedures,
+      handlers,
+      identity: serverKey,
+      storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
+    });
+    const answered = await server.handler(crossSite(ROUTE));
+    // nobody is signed in on it, which is the procedure's answer and not the door's
+    expect(answered.status).toBe(401);
+    expect(await answered.json()).toMatchObject({ code: "SignedOut" });
+    await server.close();
+  });
+
+  test("with the host's own `authenticate`: the door is the host's, as it was", async () => {
+    const server = await startServer();
+    const answered = await server.handler(crossSite(ROUTE, { "x-user": "Ada" }));
+    expect(answered.status).toBe(200);
     await server.close();
   });
 });

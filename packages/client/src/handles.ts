@@ -97,7 +97,10 @@ export function openHandles<C extends ColumnsMap, D extends SqlDialect, PC exten
           }),
         );
       const acting = options.as ?? extras.sessionPrincipal?.();
-      const key = JSON.stringify([instance ?? null, acting ?? null, options.selective === true]);
+      // the device acting as itself, which is not the same handle as acting for somebody equal to it
+      const asItself = options.as === undefined;
+      const slot = [instance ?? null, acting ?? null, options.selective === true, asItself];
+      const key = JSON.stringify(slot);
       const held = handles.get(key);
       if (held !== undefined) return Result.ok(held);
       // SAFETY: the booted driver is the one `options.driver` carried, whose dialect is D — or the SQLite default when none was given
@@ -110,7 +113,7 @@ export function openHandles<C extends ColumnsMap, D extends SqlDialect, PC exten
         schema,
       };
       if (partition !== undefined) Object.assign(drizzleOptions, { partition });
-      if (acting !== undefined) Object.assign(drizzleOptions, { as: acting });
+      if (acting !== undefined) Object.assign(drizzleOptions, { as: acting, asItself });
       if (extras.operations !== undefined)
         Object.assign(drizzleOptions, { operations: extras.operations });
       if (extras.now !== undefined) Object.assign(drizzleOptions, { now: extras.now });

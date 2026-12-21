@@ -67,6 +67,8 @@ export interface MeshDrizzleOptions<D extends SqlDialect = "sqlite"> {
    * write their rules deny is refused before COMMIT. The events stay the device's.
    */
   readonly as?: Principal;
+  /** `as` is this node's own session, not somebody it acts for: see `WriterDeps.asItself`. */
+  readonly asItself?: boolean;
   /**
    * Writes each synced commit's durable operation record inside the transaction (book ch. 10).
    * Build it on `Stores.driver`, the same driver as `driver`: on a device its rows are the log's,
@@ -90,7 +92,8 @@ export function meshDrizzle<D extends SqlDialect = "sqlite">(
   const { engine, validate, driver, schema, partition, as: actor } = options;
   const tables = syncedTables(schema);
   const writerDeps = { check: options.check, engine, validate, driver, tables, schema };
-  if (actor !== undefined) Object.assign(writerDeps, { actor });
+  if (actor !== undefined)
+    Object.assign(writerDeps, { actor, asItself: options.asItself === true });
   if (options.operations !== undefined)
     Object.assign(writerDeps, { operations: options.operations });
   if (options.now !== undefined) Object.assign(writerDeps, { now: options.now });

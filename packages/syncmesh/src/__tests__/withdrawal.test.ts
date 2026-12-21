@@ -42,7 +42,8 @@ describe("a member who is withdrawn", () => {
       // Ada is taken out of the organization, an hour after she wrote
       time.advance(hours(1));
       leave(server, "ada");
-      await (how === "refresh" ? server.access.refresh("ada") : server.access.revoke("ada"));
+      if (how === "refresh") await server.access.refresh("ada");
+      else (await server.access.revoke("ada")).unwrap();
       expect(await until(() => hers.status.get().state !== "up-to-date")).toBe(true);
 
       // Carol joins and first connects after that: the note the server accepted is hers to read

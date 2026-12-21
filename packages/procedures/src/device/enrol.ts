@@ -40,6 +40,10 @@ const RETRY = {
   most: Temporal.Duration.from({ minutes: 1 }),
 };
 const UNASKED: AccessReading = { state: "unasked" };
+const UNREAD =
+  "this device cannot read which key it recorded as its server's, so it believes none: its copy opens once its own database can be read";
+const UNRECORDED =
+  "this device could not record which key its server signs with, so it does not open under one it would not know again";
 const NEVER_REACHED =
   "This device has never reached its server, and its copy cannot open until it has once: the server says which key it signs with. It is asking again.";
 
@@ -68,20 +72,27 @@ export function enrolling(deps: EnrollingDeps) {
    * The key this device's server signs with: the one it recorded when it first reached that
    * server, asked for until answered on a device that never has.
    */
+  /**
+   * Records the key this device believes. One it could not record it does not open under: the
+   * next start would believe whichever key answered then.
+   */
+  const record = async (server: PeerId): Promise<PeerId> => {
+    const kept = await memory.keep(SERVER, server);
+    if (kept.isErr()) throw new Error(UNRECORDED, { cause: kept.error });
+    return server;
+  };
+
   const learn = async (): Promise<PeerId> => {
-    const recorded = parsePeerId((await memory.read(SERVER)) ?? "").unwrapOr(undefined);
+    const kept = await memory.read(SERVER);
+    // unread is not "never recorded": asking again here would believe whichever key answers
+    if (kept.isErr()) throw new Error(UNREAD, { cause: kept.error });
+    const recorded = parsePeerId(kept.value ?? "").unwrapOr(undefined);
     if (recorded !== undefined) return recorded;
-    if (deps.server !== undefined) {
-      await memory.keep(SERVER, deps.server);
-      return deps.server;
-    }
+    if (deps.server !== undefined) return record(deps.server);
     for (let failures = 1; !stopped; failures += 1) {
       const answered = await carrier.ask({});
       const server = answered.isOk() ? readServer(answered.value) : undefined;
-      if (server !== undefined) {
-        await memory.keep(SERVER, server);
-        return server;
-      }
+      if (server !== undefined) return record(server);
       // said, and to whoever watches the status: this is why the copy is not open yet
       unanswered = true;
       for (const listener of listeners) listener();
@@ -154,11 +165,12 @@ export function enrolling(deps: EnrollingDeps) {
       read: inner.read,
       write: (next) => {
         inner.write(next);
-        void memory.keep(ACTIVE, JSON.stringify(next ?? null));
+        // where a tab last worked is a convenience: unkept, the next start begins where sign-in says
+        void memory.keep(ACTIVE, JSON.stringify(next ?? null)).then(() => undefined);
       },
     } satisfies ActiveKeep,
     restored: memory.read(ACTIVE).then(
-      (text): KeptActive | undefined => parseKept(text),
+      (kept): KeptActive | undefined => parseKept(kept.unwrapOr(undefined)),
       () => undefined,
     ),
     stop: (): void => {

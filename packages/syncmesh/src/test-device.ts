@@ -62,6 +62,11 @@ export function openTestDevice<R extends Router, C extends ColumnsMap, PC extend
   wiring: Pick<InterimWiring<R, C, PC>, "schedule"> & {
     /** Whether the server can be reached; a test says no to take the device offline. */
     readonly reachable?: () => boolean;
+    /**
+     * Whether a connection to the server opens. A test says no for a server that answers over
+     * HTTP and whose sync connection never does: an upgrade stripped on the way, rooms that are down.
+     */
+    readonly connects?: () => boolean;
   } = {},
 ): DeviceClient<R, PC> {
   const { members, devices, options, memory } = server["~testing"];
@@ -70,6 +75,7 @@ export function openTestDevice<R extends Router, C extends ColumnsMap, PC extend
   const { custody } = server;
   if (custody === undefined) throw new Error("the test server has no rooms to connect to");
   const reachable = wiring.reachable ?? (() => true);
+  const connects = wiring.connects ?? (() => true);
   const given = { schema: options.schema, url: SYNC };
   if (options.procedures !== undefined) Object.assign(given, { procedures: options.procedures });
   if (options.now !== undefined) Object.assign(given, { clock: options.now });
@@ -112,6 +118,7 @@ export function openTestDevice<R extends Router, C extends ColumnsMap, PC extend
         return relay.relayTransport({
           dial: async () => {
             if (!reachable()) throw new Error("the test took this device offline");
+            if (!connects()) throw new Error("the test opens no connection to this server");
             await server.hold?.(partition);
             return dial();
           },

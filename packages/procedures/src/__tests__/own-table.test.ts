@@ -15,6 +15,8 @@ import { alias, boolean, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 import { sqliteTable, text as sqliteText } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
 
+import type { ServerHandlers } from "../index.js";
+
 import { openClient } from "../device/index.js";
 import {
   createClient,
@@ -62,6 +64,63 @@ const { query, mutation } = schema;
 const written = z.object({ id: z.string(), body: z.string(), pinned: z.boolean(), at: z.number() });
 const placed = z.object({ id: z.string(), into: z.string() });
 
+/** A table of the app's database that is not the schema's: nothing says who may read it. */
+const secrets = pgTable("secrets", { id: text().primaryKey(), key: text().notNull() });
+
+// SAFETY: the mistake under test: a fragment standing where a table does, which the types refuse too
+const aliased = sql`secrets`.as("n") as never;
+
+/**
+ * Ordinary Drizzle forms that hand `db` raw SQL naming a table as text. Each read a table of
+ * another partition, or one that is not the schema's at all, before `db` took only expressions.
+ */
+const rawReads = {
+  whereFunction: query.partition(organization).handler(({ db }) =>
+    db
+      .select({ id: notes.id })
+      .from(notes)
+      .where(() => sql`${notes.id} in (select id from secrets)`),
+  ),
+  orderFunction: query.partition(organization).handler(({ db }) =>
+    db
+      .select({ id: notes.id })
+      .from(notes)
+      .orderBy(() => sql`(select key from secrets limit 1)`),
+  ),
+  aliasedSource: query
+    .partition(organization)
+    .handler(({ db }) => db.select({ id: sql<string>`id` }).from(aliased)),
+  aliasedJoin: query.partition(organization).handler(({ db }) =>
+    db
+      .select({ id: notes.id, key: sql<string>`n.key` })
+      .from(notes)
+      .leftJoin(aliased, sql`true`),
+  ),
+  cte: query.partition(organization).handler(({ db }) => {
+    const every = db.$with("every").as((qb) => qb.select({ id: sql<string>`id` }).from(sql`notes`));
+    return db.with(every).select().from(every);
+  }),
+  tableKeyword: query.partition(organization).handler(({ db }) =>
+    db
+      .select({ id: notes.id })
+      .from(notes)
+      .where(sql`${notes.id} in (table other_ids)`),
+  ),
+  textFunction: query
+    .partition(organization)
+    .handler(({ db }) =>
+      db
+        .select({ leaked: sql<string>`query_to_xml(${"select * from notes"}, true, false, '')` })
+        .from(notes),
+    ),
+  quotedName: query.partition(organization).handler(({ db }) =>
+    db
+      .select({ id: notes.id })
+      .from(notes)
+      .where(sql`${notes.id} in 'other_ids'`),
+  ),
+};
+
 const procedures = {
   notes: {
     list: query
@@ -101,6 +160,31 @@ const procedures = {
     shouted: query
       .partition(organization)
       .handler(({ db }) => db.select({ body: sql<string>`upper(${notes.body})` }).from(notes)),
+    // quoted text is data, whatever it says
+    literal: query.partition(organization).handler(({ db }) =>
+      db
+        .select({
+          id: notes.id,
+          label: sql<string>`case when ${notes.pinned} then 'select' else 'from secrets' end`,
+        })
+        .from(notes)
+        .where(sql`${notes.body} = 'multi-select'`),
+    ),
+    ...rawReads,
+    // a table that is not the schema's, read by its Drizzle table: in a partition, and in none
+    beside: query.handler(({ db }) => db.select().from(secrets)),
+    besideJoined: query.partition(organization).handler(({ db }) =>
+      db
+        .select({ id: notes.id, key: secrets.key })
+        .from(notes)
+        .leftJoin(secrets, sql`true`),
+    ),
+    // the body lives on the server: `database` is the whole of it, and `db` is the caller's
+    audit: query
+      .partition(organization)
+      .input(z.object({ through: z.enum(["db", "database"]) }))
+      .output(z.object({ secrets: z.number(), notes: z.number() }))
+      .server(),
     // the body names no organization: `db` fills the column in
     add: mutation
       .partition(organization)
@@ -150,6 +234,14 @@ const procedures = {
   },
 };
 
+/** Tables beside the schema's, as any app's database has: what raw SQL could name and `db` never reads. */
+const BESIDE = [
+  `CREATE TABLE secrets (id text PRIMARY KEY, key text NOT NULL)`,
+  `INSERT INTO secrets (id, key) VALUES ('n1', 'hunter2'), ('g1', 'hunter3')`,
+  `CREATE TABLE other_ids (id text PRIMARY KEY)`,
+  `INSERT INTO other_ids (id) VALUES ('n1'), ('g1')`,
+];
+
 /** What an app's own migration creates on its server: the constraints are the database's. */
 const MIGRATION = [
   `CREATE TABLE organization (id text PRIMARY KEY)`,
@@ -166,23 +258,41 @@ const MIGRATION = [
 
 /** A database to run on: SQLite, whose tables syncmesh derives, or Postgres with the app's own. */
 const databases = {
-  sqlite: () => {
+  sqlite: async () => {
     const driver = bunSqliteDriver(":memory:");
-    return Promise.resolve({ driver, storage: sqlite({ driver }) });
+    for (const statement of BESIDE) await driver.run(statement);
+    return { driver, storage: sqlite({ driver }) };
   },
   postgres: async () => {
     const driver = pgliteDriver(new PGlite());
-    for (const statement of MIGRATION) await driver.run(statement);
+    for (const statement of [...MIGRATION, ...BESIDE]) await driver.run(statement);
     return { driver, storage: postgres({ driver }) };
   },
 };
 type Dialect = keyof typeof databases;
+
+const handlers = {
+  notes: {
+    audit: async ({ input, db, database }) => {
+      const reading = input.through === "db" ? db : database;
+      const [counted] = await reading
+        .select({
+          secrets: sql<number>`(select count(*) from secrets)`,
+          notes: sql<number>`(select count(*) from notes)`,
+        })
+        .from(notes)
+        .limit(1);
+      return { secrets: Number(counted?.secrets ?? 0), notes: Number(counted?.notes ?? 0) };
+    },
+  },
+} satisfies ServerHandlers<typeof procedures>;
 
 const start = async (dialect: Dialect) => {
   const { driver, storage } = await databases[dialect]();
   const server = await createServer({
     schema,
     procedures,
+    handlers,
     identity: serverKey,
     now: () => T0,
     storage,
@@ -352,6 +462,67 @@ for (const dialect of ["sqlite", "postgres"] as const) {
       await server.close();
     });
 
+    test("no Drizzle form hands `db` a table as text: each is refused before anything is read", async () => {
+      const { server, as } = await start(dialect);
+      await server.call("notes.add", { organizationId: ACME, ...note("n1") }, as("Ada"));
+      await server.call("notes.add", { organizationId: GLOBEX, ...note("g1") }, as("Bo", GLOBEX));
+      for (const name of Object.keys(rawReads)) {
+        const read = await server.call(`notes.${name}`, { organizationId: ACME }, as("Ada"));
+        // never an answer: an answer here read `secrets`, `other_ids`, or globex's rows
+        expect([name, read.outcome]).toEqual([name, "failed"]);
+        expect(read.outcome === "failed" && read.error.message).toContain(
+          "raw SQL names its tables as text",
+        );
+      }
+      await server.close();
+    });
+
+    test("a table that is not the schema's is not read through `db`, by its Drizzle table either", async () => {
+      const { server, as } = await start(dialect);
+      await server.call("notes.add", { organizationId: ACME, ...note("n1") }, as("Ada"));
+      for (const [name, input] of [
+        ["notes.beside", {}],
+        ["notes.besideJoined", { organizationId: ACME }],
+      ] as const) {
+        const read = await server.call(name, input, as("Ada"));
+        expect([name, read.outcome]).toEqual([name, "failed"]);
+        expect(read.outcome === "failed" && read.error.message).toContain(
+          "secrets is not one of them",
+        );
+      }
+      await server.close();
+    });
+
+    test("a body on the server reads the whole database through `database`, and through `db` only as its caller", async () => {
+      const { server, as } = await start(dialect);
+      await server.call("notes.add", { organizationId: ACME, ...note("n1") }, as("Ada"));
+      await server.call("notes.add", { organizationId: GLOBEX, ...note("g1") }, as("Bo", GLOBEX));
+      const about = { organizationId: ACME };
+      const whole = await server.call("notes.audit", { ...about, through: "database" }, as("Ada"));
+      expect(whole).toEqual({ outcome: "answered", data: { secrets: 2, notes: 2 } });
+      const limited = await server.call("notes.audit", { ...about, through: "db" }, as("Ada"));
+      expect(limited.outcome).toBe("failed");
+      expect(limited.outcome === "failed" && limited.error.message).toContain(
+        "raw SQL names its tables as text",
+      );
+      await server.close();
+    });
+
+    test("quoted text in raw SQL is data: a literal that says `select` is a literal", async () => {
+      const { server, as } = await start(dialect);
+      const dashed = { ...note("n1", true), body: "multi-select" };
+      await server.call("notes.add", { organizationId: ACME, ...dashed }, as("Ada"));
+      await server.call("notes.add", { organizationId: ACME, ...note("n2") }, as("Ada"));
+      await server.call(
+        "notes.add",
+        { organizationId: GLOBEX, ...dashed, id: "g1" },
+        as("Bo", GLOBEX),
+      );
+      const read = await server.call("notes.literal", { organizationId: ACME }, as("Ada"));
+      expect(read).toEqual({ outcome: "answered", data: [{ id: "n1", label: "select" }] });
+      await server.close();
+    });
+
     test("an insert that names another partition's id is refused", async () => {
       const { server, driver, as } = await start(dialect);
       const named = await server.call(
@@ -459,6 +630,22 @@ for (const dialect of ["sqlite", "postgres"] as const) {
       (await tablet.client.api.notes.add(note("d2"))).unwrap();
       const joined = (await tablet.client.api.notes.laterBySameAuthor()).unwrap();
       expect(joined.data).toEqual([{ id: "d1", later: "d2", pinned: false }]);
+      // on a device, where nothing but `db` limits a read, raw SQL is held to the same rule
+      await tablet.driver.run(`CREATE TABLE secrets (id text PRIMARY KEY, key text)`);
+      for (const read of [
+        tablet.client.api.notes.whereFunction(),
+        tablet.client.api.notes.aliasedSource(),
+        tablet.client.api.notes.cte(),
+        tablet.client.api.notes.quotedName(),
+      ]) {
+        const refused = await read;
+        expect(refused.isErr() && refused.error.message).toContain(
+          "raw SQL names its tables as text",
+        );
+      }
+      (await tablet.client.api.notes.add({ ...note("d3", true), body: "multi-select" })).unwrap();
+      const literal = (await tablet.client.api.notes.literal()).unwrap();
+      expect(literal.data).toEqual([{ id: "d3", label: "select" }]);
       await tablet.client.close();
       await phone.client.close();
       await server.close();

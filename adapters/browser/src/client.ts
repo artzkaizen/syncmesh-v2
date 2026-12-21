@@ -3,7 +3,7 @@ import type { LiveSource } from "@syncmesh/drizzle";
 import type { FoldBatch, Principal, ValidatorSchema } from "@syncmesh/engine";
 import type { EventId, InvalidPartitionKey, PeerId } from "@syncmesh/kernel";
 import type { Api, AuthorityLink, Router } from "@syncmesh/procedures";
-import type { AccessDesk } from "@syncmesh/procedures/device";
+import type { AccessDesk, CaughtUp } from "@syncmesh/procedures/device";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { SqlRow, SqlValue } from "@syncmesh/storage";
 
@@ -97,10 +97,10 @@ export interface FollowerMesh extends Pick<
    */
   readonly deleted: (table: string, key: string) => Promise<boolean>;
   /**
-   * Resolves once the server has sent the device what it had of one partition, under the access
-   * the device holds now; never, for a partition that access does not name.
+   * Which partitions the server has finished sending the device, under the access it holds now,
+   * over a connection that stands; never one that access does not name.
    */
-  readonly caughtUp: (scope: string) => Promise<void>;
+  readonly caught: CaughtUp;
   /** Takes one of the device's last writes back; an `Err` carries the sentence the device gave. */
   readonly revert: (event: EventId) => Promise<ResultType<void, Error>>;
   /**
@@ -316,7 +316,12 @@ export function followerMeshOver(seat: FollowerSeat): FollowerMesh {
     flush: () => wire.ask({ kind: "call", path: "flush", args: [] }),
     ready: () => wire.ask({ kind: "call", path: "ready", args: [] }),
     settled: () => wire.ask({ kind: "call", path: "settled", args: [] }),
-    caughtUp: (scope) => wire.ask({ kind: "call", path: "settled", args: [scope] }),
+    caught: {
+      until: (scope) => wire.ask({ kind: "call", path: "caught", args: [scope ?? null] }),
+      onLost: (listener) =>
+        // SAFETY: the host sends a partition's key, or `null` for what belongs to none
+        wire.listen("uncaught", (payload) => listener((payload as string | null) ?? undefined)),
+    },
     revert: async (event) =>
       revived(await wire.ask<string | null>({ kind: "call", path: "revert", args: [event] })),
     running: () => !stopped && seat.running(),

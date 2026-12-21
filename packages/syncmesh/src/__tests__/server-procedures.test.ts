@@ -81,6 +81,10 @@ describe("a test device and the bodies its server was given", () => {
       _tag: "ServerUnreachable",
       path: "rooms.reserve",
     });
+    // told as the body's fault it is, so nobody goes looking for a lost connection
+    expect(broken.isErr() && broken.error.message).toContain(
+      "its body there threw something the procedure never declared",
+    );
     await phone.close();
     await server.close();
   });

@@ -112,7 +112,9 @@ export function postgresFace(deps: FaceDeps) {
 
   const scope = readScope("postgres", deps);
   /** The table as this principal may read it: a subquery with the `read` rule (and the pin) compiled in. */
-  const read = <T extends PgTable>(table: T): Source<T> => {
+  const read = <T extends PgTable>(given: T): Source<T> => {
+    // a table that is not the schema's has no rule to read it by: refused, where the schema is the app's own tables
+    const table = placed?.table(given) ?? given;
     // the rule is the table's own, an alias of it included; the subquery keeps the name the query calls it by
     const name = tableIdentity(table);
     const rule = readPredicate(name, scope);
@@ -128,6 +130,11 @@ export function postgresFace(deps: FaceDeps) {
   };
   return {
     db,
+    /**
+     * `db` with raw SQL taken as it is written: the whole database, for a body that is handed
+     * one beside its limited `db`. Nothing here confines a read to a partition or to a caller.
+     */
+    whole: placed?.whole(plain) ?? plain,
     /**
      * A write scope of this handle's own: the {@link Span} a caller opens a transaction on when
      * the body doing the writing is somewhere else — a procedure handler given a mesh to write

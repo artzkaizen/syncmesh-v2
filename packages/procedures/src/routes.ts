@@ -105,6 +105,14 @@ const described = (name: string, def: ProcedureDef, served: CallRoute, path: str
 
 const refused = (message: string) => Result.err(new RoutesRefused({ message }));
 
+/** The methods a write is served over. Any page can make a browser send the others. */
+const WRITES = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+/** Whether a procedure writes: a mutation, wherever its body lives. */
+const writes = (def: ProcedureDef): boolean =>
+  def.kind === "mutation" ||
+  (def.kind === "authority" && def.legacy !== true && def.via === "mutation");
+
 /** The base as every path follows it: no trailing slash, and nothing at all when there is none. */
 const parseBase = (base = ""): ResultType<string, RoutesRefused> => {
   const trimmed = base.replace(/\/+$/, "");
@@ -154,8 +162,8 @@ export interface ServedRoutes {
 
 /**
  * Every route a router is served at under one HTTP face, or the reason it cannot be served: a
- * route that says `since` or `until` on a server with no versions, or two routes with one method
- * and path in the same version.
+ * route that says `since` or `until` on a server with no versions, two routes with one method
+ * and path in the same version, or a write served over a method that reads.
  */
 export function resolveRoutes(
   router: Router,
@@ -172,6 +180,11 @@ export function resolveRoutes(
       if (served === undefined) continue;
       if (!served.path.startsWith("/"))
         return refused(`${name} is served at "${served.path}": a path starts with a slash`);
+      // the types say so too; a cast, or a router written in JavaScript, gets here without them
+      if (writes(def) && !WRITES.has(served.method))
+        return refused(
+          `${name} is a write served over ${served.method}: a write is served over POST, PUT, PATCH or DELETE, because any page can make a browser send the rest with the person's cookie`,
+        );
       const within = yield* routeVersions(name, def, versions);
       if (within.length === 0) unserved.push(name);
       for (const version of within) {

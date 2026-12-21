@@ -269,6 +269,54 @@ describe("what the server refuses to start with", () => {
     expect(refusal(slashless)).toBe('list is served at "rooms": a path starts with a slash');
   });
 
+  test("a write served over GET, which the types refuse and a cast or plain JavaScript does not", async () => {
+    // SAFETY: the mistake under test: a method the `.http` line of a mutation does not take
+    const get = { method: "GET", path: "/rooms/add" } as never;
+    // SAFETY: the same mistake, over the method that reads with a body
+    const queries = { method: "QUERY", path: "/rooms/add" } as never;
+    const written = {
+      rooms: {
+        add: mutation
+          .partition(organization)
+          .input(addBody)
+          .http(get)
+          .handler(() => undefined),
+      },
+    };
+    expect(refusal(written)).toBe(
+      "rooms.add is a write served over GET: a write is served over POST, PUT, PATCH or DELETE, because any page can make a browser send the rest with the person's cookie",
+    );
+    // a body that lives on the server is a write all the same, and so is one served over QUERY
+    const served = {
+      reserve: mutation
+        .input(addBody)
+        .output(z.object({ id: z.string() }))
+        .http(get)
+        .server(),
+    };
+    expect(refusal(served)).toContain("reserve is a write served over GET");
+    const queried = { add: mutation.http(queries).handler(() => undefined) };
+    expect(refusal(queried)).toContain("add is a write served over QUERY");
+    // a read over GET, and a write over each method a write has, are served as before
+    expect(resolveRoutes(versioned, { versions: [1, 2] }).isOk()).toBe(true);
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"] as const)
+      expect(
+        resolveRoutes({
+          add: mutation.http({ method, path: "/rooms" }).handler(() => undefined),
+        }).isOk(),
+      ).toBe(true);
+    const started = await createServer({
+      schema,
+      procedures: written,
+      identity: serverKey,
+      storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
+    }).then(
+      () => "started",
+      (cause: Error) => cause.message,
+    );
+    expect(started).toContain("rooms.add is a write served over GET");
+  });
+
   test("createServer rejects before it opens anything", async () => {
     await expect(startServer({ http: { base: "api" } })).rejects.toBeInstanceOf(RoutesRefused);
   });

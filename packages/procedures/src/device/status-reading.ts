@@ -63,6 +63,16 @@ const ACCESS = {
   },
 } as const satisfies Partial<Record<AccessReading["state"], ClientStatus>>;
 
+/**
+ * Somebody is signed in, and this copy is not theirs. A device that keeps a copy per person opens
+ * theirs next; one that keeps a single copy stays here.
+ */
+const SOMEBODY_ELSE = {
+  state: "signed-out",
+  message:
+    "Somebody is signed in whose copy this is not. A copy and its key are one person's, so nothing in this one is signed or synced as them.",
+} as const satisfies ClientStatus;
+
 /** The copy is open, and the server has not yet said who this device is. */
 const ASKING = {
   state: "opening",
@@ -82,6 +92,17 @@ const STATES = {
   "catching-up": "catching-up",
   "local-ready": "up-to-date",
 } as const satisfies Readonly<Record<MeshHealth, keyof typeof READINGS>>;
+
+/** What the keeper of access says of an open copy, where it says more than the connection does. */
+const accessStatus = (access: AccessReading): ClientStatus | undefined => {
+  // the copy is open and the server has not been heard yet: not signed out, and not offline
+  if (access.state === "unasked") return ASKING;
+  if (access.state === "signed-out" && access.user !== undefined) return SOMEBODY_ELSE;
+  if (access.state === "signed-out" || access.state === "withdrawn") return ACCESS[access.state];
+  if (access.state === "keys-changed") return ACCESS["keys-changed"];
+  if (access.state === "signed-in" && access.partitions === 0) return NOTHING_TO_SYNC;
+  return undefined;
+};
 
 /** A copy that is not open yet: with what it waits on, where that is known. */
 const unopened = (waitingOn: string | undefined): ClientStatus =>
@@ -108,14 +129,8 @@ export const clientStatus = (
   if (health === undefined || health === "opening") return unopened(facts.waitingOn);
   if (health === "blocked-recovery") return READINGS.blocked;
   const { access } = facts;
-  if (access !== undefined && access.state !== "absent") {
-    // the copy is open and the server has not been heard yet: not signed out, and not offline
-    if (access.state === "unasked") return ASKING;
-    if (access.state === "signed-out" || access.state === "withdrawn") return ACCESS[access.state];
-    if (access.state === "keys-changed") return ACCESS["keys-changed"];
-    if (access.state === "signed-in" && access.partitions === 0) return NOTHING_TO_SYNC;
-    return READINGS[STATES[health]];
-  }
+  if (access !== undefined && access.state !== "absent")
+    return accessStatus(access) ?? READINGS[STATES[health]];
   // a server that refuses a device nobody is signed in on is not a dead network
   if (facts.expectsServer && !facts.signedIn) return READINGS["signed-out"];
   return READINGS[STATES[health]];

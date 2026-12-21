@@ -74,6 +74,13 @@ const signedBy = (key: PeerId, bytes: Uint8Array, signature: string): boolean =>
   return made.isOk() && by.isOk() && verify(bytes, made.value, by.value);
 };
 
+/**
+ * Whether a challenge is one this server sealed for this user. A copy checks it before it signs:
+ * its key proves itself for its own person and for nobody else.
+ */
+export const namesUser = (challenge: Challenge, user: string, server: PeerId): boolean =>
+  signedBy(server, sealed(challenge.at, challenge.nonce, user), challenge.seal);
+
 export interface ProofCheck {
   /** The proof as the device sent it: untyped until read here. */
   readonly proof: unknown;
@@ -105,7 +112,7 @@ export function provesDevice(check: ProofCheck): boolean {
   // a challenge from ahead of this clock was not made by it
   if (age.sign < 0 || Temporal.Duration.compare(age, CHALLENGE_LIFETIME) > 0) return false;
   return (
-    signedBy(check.server, sealed(challenge.at, challenge.nonce, check.user), challenge.seal) &&
+    namesUser(challenge, check.user, check.server) &&
     signedBy(check.device, proven(challenge, check.device), signature)
   );
 }

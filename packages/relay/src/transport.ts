@@ -82,6 +82,7 @@ export function relayTransport(options: RelayTransportOptions): Transport {
     start: (context) => link.start(context),
     whenReady: () => link.whenReady(),
     caughtUp: () => link.caughtUp(),
+    lastPage: link.lastPage,
     resync: () => link.join(),
     requestGrant: (invite) => link.requestGrant(invite),
     onStatus: link.status.subscribe,

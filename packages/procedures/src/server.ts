@@ -162,7 +162,7 @@ export type Server<R extends Router, PC extends PresenceMap = Record<string, nev
   /** Adapter surface. What {@link Server.handler} answers beside {@link Server.routes}. */
   readonly "~mount": Mounted;
   /** Adapter surface. Has the server's own node hold one partition before its own code works in it. */
-  readonly "~serve": (partition: string) => Promise<void>;
+  readonly "~serve": (partition: string | undefined) => Promise<void>;
   /** The OpenAPI 3.1 document for the `.http` routes, as data. */
   readonly openapi: ServerOpenApi;
   /**
@@ -311,7 +311,7 @@ export async function createServer<
     }),
   );
   // asked before anybody reads who the request is from: a page of another site is turned away
-  const door = await openRequestDoor({ custody, guarded: whoCalls !== undefined, log });
+  const door = await openRequestDoor({ custody, guarded: auth !== undefined, log });
   const handler = async (request: Request): Promise<Response> =>
     door(request) ?? signing.take(request) ?? procedureHandler(request);
 

@@ -17,6 +17,7 @@ import type {
   WriteError,
   WriteStatus,
 } from "../device/index.js";
+import type { LogEntry } from "../index.js";
 
 import { openClient } from "../device/index.js";
 import { sqlite, syncSchema } from "../index.js";
@@ -239,14 +240,20 @@ describe("a procedure's own failures, and the members beside the api", () => {
       }),
     },
   };
-  const guardedDevice = () =>
+  const guardedDevice = (log: (entry: LogEntry) => void = () => undefined) =>
     openClient(
-      { schema, procedures: guarded, storage: sqlite({ driver: bunSqliteDriver(":memory:") }) },
+      {
+        schema,
+        procedures: guarded,
+        storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
+        log,
+      },
       { vault: createPlaintextVault(), trust: { issuer: issuer.peerId } },
     );
 
   test("a declared failure is a value under its own tag, and so is what a body throws without declaring", async () => {
-    const client = guardedDevice();
+    const said: LogEntry[] = [];
+    const client = guardedDevice((entry) => void said.push(entry));
     const { api } = client;
     (await client["~mesh"].opened).auth.update({
       principal: { account: "ada", role: "member", claims: { name: "Ada" } },
@@ -260,6 +267,8 @@ describe("a procedure's own failures, and the members beside the api", () => {
       _tag: "NameTaken",
       message: "That name is already reserved",
     });
+    // a refusal the procedure declared is no fault: nothing is said of it at `error`
+    expect(said.filter((entry) => entry.level === "error")).toEqual([]);
     // not declared: the call still settles as a value, under the nearest tag the table has,
     // with what was thrown as its cause
     const settled = (call: PromiseLike<Result<unknown, Error>>) =>
@@ -275,7 +284,64 @@ describe("a procedure's own failures, and the members beside the api", () => {
         cause: { message: "a bug in the body" },
       });
       expect(failure).toHaveProperty("message", expect.stringContaining("never declared"));
+      // nobody reads it as storage trouble: the sentence says where the fault is
+      expect(failure).toHaveProperty(
+        "message",
+        expect.stringContaining("in its own body, not in this device's database"),
+      );
     }
+    // and each is in the client's log at `error`, with what was thrown: three bugs, three entries
+    const faults = said.filter((entry) => entry.level === "error");
+    expect(faults.map((entry) => [entry.event, entry.fields["name"]])).toEqual([
+      ["procedure.call", "rooms.rename"],
+      ["procedure.call", "rooms.rename"],
+      ["procedure.call", "rooms.broken"],
+    ]);
+    expect(faults.every((entry) => entry.cause instanceof Error)).toBe(true);
+    expect(faults[0]?.message).toContain("never declared");
+    await client.close();
+  });
+
+  test("a TypeError in a body is said the same way, and a database that fails is not said to be the body", async () => {
+    const said: LogEntry[] = [];
+    const typo = {
+      rooms: {
+        count: schema.query.handler(({ db }) => {
+          const found = new Map<string, () => undefined>();
+          // the bug under test: a member that is not there, called
+          found.get("rows")!();
+          return db.select().from(rooms);
+        }),
+        list: procedures.rooms.list,
+      },
+    };
+    const driver = bunSqliteDriver(":memory:");
+    const client = openClient(
+      {
+        schema,
+        procedures: typo,
+        storage: sqlite({ driver }),
+        log: (entry) => void said.push(entry),
+      },
+      { vault: createPlaintextVault(), trust: { issuer: issuer.peerId } },
+    );
+    (await client["~mesh"].opened).auth.update({
+      principal: { account: "ada", role: "member", claims: { name: "Ada" } },
+      expiresAt: null,
+    });
+    const counted = await client.api.rooms.count();
+    expect(counted.isErr() && counted.error).toMatchObject({ _tag: "StoreFailed" });
+    expect(counted.isErr() && counted.error.message).toContain("the body threw TypeError");
+    const faults = () => said.filter((entry) => entry.level === "error");
+    expect(faults()).toHaveLength(1);
+    expect(faults()[0]?.cause).toBeInstanceOf(TypeError);
+
+    // the table is gone from under a read: that is the database, and is told as it was
+    await driver.run('DROP TABLE "rooms"');
+    const listed = await client.api.rooms.list({ organizationId: ACME });
+    expect(listed.isErr() && listed.error._tag).toBe("StoreFailed");
+    expect(listed.isErr() && listed.error.message).not.toContain("in its own body");
+    expect(faults()).toHaveLength(1);
     await client.close();
   });
 

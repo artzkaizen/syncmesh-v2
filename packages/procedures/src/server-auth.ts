@@ -4,7 +4,7 @@ import type { PeerId } from "@syncmesh/kernel";
 import type { SqlDriver } from "@syncmesh/storage";
 import type { Identity } from "@syncmesh/wire";
 
-import { panic } from "@syncmesh/result";
+import { Result, panic } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { AccessSchema } from "./access/choice.js";
@@ -13,10 +13,10 @@ import type { Caller } from "./caller.js";
 import type { Custody } from "./custody.js";
 
 import { accessPath, serveAccess } from "./access/http.js";
+import { serverPrincipal } from "./access/issuing.js";
+import { openRevocationKeep } from "./access/revoked.js";
 import { openAccess } from "./access/server.js";
-import { serverPrincipal } from "./access/sign.js";
 import { authHooks } from "./auth.js";
-import { openMemory } from "./install-memory.js";
 import { inProduction, resolveServerKey } from "./server-key.js";
 
 /** How long a device's access lasts when the app says nothing (plan/api-redesign.md, 5.4). */
@@ -27,7 +27,9 @@ export const NO_ACCESS: ServerAccess = {
   refresh: () =>
     Promise.reject(new Error("this server was built without `auth`, so it signs no access")),
   revoke: () =>
-    Promise.reject(new Error("this server was built without `auth`, so it signs no access")),
+    Promise.resolve(
+      Result.err(new Error("this server was built without `auth`, so it signs no access")),
+    ),
 };
 
 /**
@@ -68,8 +70,13 @@ export interface ServerAuthDeps {
   readonly mesh: Pick<Mesh, "grants" | "engine" | "auth">;
   /** The key the server signs with: what seals the challenge a device proves itself over. */
   readonly identity: Identity | undefined;
-  /** The server's own storage: its database is where it keeps which devices it revoked. */
-  readonly storage: { readonly driver?: SqlDriver } | undefined;
+  /**
+   * The server's own storage. Its database is where the mesh keeps the grants it signed, and
+   * so where the server keeps what it revoked: its own connection, or the one its stores hold.
+   */
+  readonly storage:
+    | { readonly driver?: SqlDriver; readonly stores?: { readonly driver: SqlDriver } }
+    | undefined;
   readonly now: () => Temporal.Instant;
   readonly log: Logger;
   /** The sync path: where devices connect and ask for their access. */
@@ -98,9 +105,10 @@ export interface ServerAuth {
   readonly stop: () => void;
   /**
    * Has the server's own node hold one partition, so its own code can read and write there: its
-   * access names the partition and it is joined to its connections.
+   * access names the partition and it is joined to its connections. With none, has it hold its
+   * own access at all, which is what its writes in no partition are judged by.
    */
-  readonly serve: (partition: string) => Promise<void>;
+  readonly serve: (partition: string | undefined) => Promise<void>;
 }
 
 /** What a device is entitled to where the app named no gate of its own: whatever its grant gives it. */
@@ -127,8 +135,8 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
     deps.access?.lifetime === undefined
       ? DEFAULT_LIFETIME
       : Temporal.Duration.from(deps.access.lifetime);
-  const memory = openMemory(deps.storage?.driver);
-  const opened = openAccess({ ...deps, auth, lifetime, memory });
+  const keep = openRevocationKeep(deps.storage?.driver ?? deps.storage?.stores?.driver);
+  const opened = openAccess({ ...deps, auth, lifetime, keep });
   const self = deps.mesh.engine.peerId;
   // what the server's own code calls runs as the server itself: the account its own access
   // names, with the most senior role, which is what every device judges its writes by
@@ -142,6 +150,7 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
     key,
     now: deps.now,
     join: deps.join,
+    log,
   });
   const address = accessPath(deps.path);
   let stopListening = (): void => undefined;
@@ -177,8 +186,9 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
     },
     stop: () => stopListening(),
     serve: async (partition) => {
-      await opened.serve([partition]);
-      await deps.join(partition);
+      // in no partition there is no connection to join: its own access is all the server needs
+      await opened.serve(partition === undefined ? [] : [partition]);
+      if (partition !== undefined) await deps.join(partition);
     },
   };
 }

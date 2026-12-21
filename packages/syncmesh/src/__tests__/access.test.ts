@@ -194,7 +194,7 @@ describe("server.access", () => {
     // the phone alone
     time.advance(hours(1));
     const stolen = (await phone["~mesh"].opened).engine.peerId;
-    await server.access.revoke("ada", { device: stolen });
+    (await server.access.revoke("ada", { device: stolen })).unwrap();
     expect(await until(() => phone.status.get().state === "signed-out")).toBe(true);
     expect(phone.status.get().message).toContain("ended this device's access");
     // what others wrote is gone from it; its own write it keeps, and reads none of it
@@ -208,7 +208,7 @@ describe("server.access", () => {
 
     // every device
     time.advance(hours(1));
-    await server.access.revoke("ada");
+    (await server.access.revoke("ada")).unwrap();
     expect(await until(() => laptop.status.get().state === "signed-out")).toBe(true);
     expect(others.status.get().state).toBe("up-to-date");
 
@@ -228,6 +228,43 @@ describe("server.access", () => {
     await server.close();
   });
 
+  test("a revoked user who signs in on a new device is signed nothing there, and reads nothing", async () => {
+    const time = createTime();
+    const server = await createTestServer({ schema, procedures, now: time.now });
+    const who = { user: ada, membership: member("acme") };
+    const others = await createTestDevice(server, { user: ben, membership: member("acme") });
+    (await others.api.notes.add({ organizationId: "acme", id: "b1", body: "Ben's" })).unwrap();
+    const phone = openTestDevice(server, who, { schedule: time.schedule });
+    expect(await until(async () => (await held(phone)).length === 1)).toBe(true);
+    time.advance(hours(1));
+    (await server.access.revoke("ada")).unwrap();
+    expect(await until(() => phone.status.get().state === "signed-out")).toBe(true);
+
+    // a private window: her session and her membership are what they were
+    const window = openTestDevice(server, who, { schedule: time.schedule });
+    expect(await until(() => window.status.get().state === "signed-out")).toBe(true);
+    expect(window.status.get().message).toContain("ended this device's access");
+    const mesh = await window["~mesh"].opened;
+    expect(given(server, mesh.engine.peerId)).toEqual([]);
+    expect(mesh.transports.list()).toEqual([]);
+    expect(await held(window)).toEqual([]);
+    expect((await window.api.notes.list({ organizationId: "acme" })).unwrap().data).toEqual([]);
+    // asking again, a re-issue, and a day of renewals change nothing
+    await window.auth.refresh();
+    await server.access.refresh("ada");
+    for (let asked = 0; asked < 24; asked += 1) {
+      time.advance(hours(1));
+      await until(() => false, 10);
+    }
+    expect(given(server, mesh.engine.peerId)).toEqual([]);
+    expect(await held(window)).toEqual([]);
+    expect(others.status.get().state).toBe("up-to-date");
+    await phone.close();
+    await window.close();
+    await others.close();
+    await server.close();
+  });
+
   test("a revoked device is not let back in by a re-issue, a new membership, or its own asking", async () => {
     const time = createTime();
     const server = await createTestServer({ schema, procedures, now: time.now });
@@ -238,7 +275,7 @@ describe("server.access", () => {
     expect(await until(() => laptop.status.get().state === "up-to-date")).toBe(true);
     const stolen = (await phone["~mesh"].opened).engine.peerId;
     time.advance(hours(1));
-    await server.access.revoke("ada", { device: stolen });
+    (await server.access.revoke("ada", { device: stolen })).unwrap();
     expect(await until(() => phone.status.get().state === "signed-out")).toBe(true);
 
     // she makes an organization, and the auth adapter re-issues for everybody its answer names

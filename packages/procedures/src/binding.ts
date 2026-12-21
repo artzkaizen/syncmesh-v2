@@ -5,20 +5,17 @@ import type { TxReceipt } from "@syncmesh/storage";
 
 import { readOnly, scopeReads } from "@syncmesh/drizzle";
 import { Result } from "@syncmesh/result";
-import { personal as personalPartition } from "@syncmesh/schema";
 
 import type { ActivePartitions } from "./acting.js";
 import type { ApiMesh } from "./api.js";
 import type { LazyApiMesh } from "./deferred.js";
 import type { MutationDef, ProcedureDef } from "./procedures.js";
 
+import { personalKey } from "./access/choice.js";
 import { parseCall } from "./acting.js";
 import { createLazyApiMesh, notOpen } from "./deferred.js";
 import { NothingWritten, asError } from "./errors.js";
 import { procedureScope, scopeKinds } from "./scope.js";
-
-/** `user`: the kind a table in `personal` is stored under. */
-const personalKind = personalPartition.name;
 
 /* oxlint-disable anti-slop/no-unknown-parameters -- every `input` below is the call's own argument on its way to `validate`, which is the parser: the surface above (`Api<R>`) is typed per procedure, and the server's `call` takes what a host parsed out of a request */
 
@@ -37,21 +34,17 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
   /** The mesh, which a call inside a write or after `$ready` always has; a call before it does not. */
   const mesh = (): ApiMesh<PC> => lazy.current() ?? notOpen();
   const kinds = scopeKinds(lazy.schema);
-  /** Whether the schema has a table that is its caller's own (`personal`). */
-  const personal = kinds.includes(personalKind);
   /**
    * The partition one call is about. A procedure in no declared partition is about its caller's
-   * own, where the schema has a table in `personal` and somebody is calling: that is the one
-   * partition such a call can write, beside what never leaves the device.
+   * own, where the schema has a table in `personal` and a person is calling: that is the one
+   * partition such a call can write, beside what never leaves the device. The server's own node
+   * is no person: called as itself, such a procedure is about no partition at all.
    */
   const scope = (def: ProcedureDef, input: unknown, acting?: Acting): string | undefined => {
     const named = procedureScope(kinds, def, input);
-    if (named !== undefined || def.partition !== undefined || def.legacy === true || !personal)
-      return named;
+    if (named !== undefined || def.partition !== undefined || def.legacy === true) return named;
     const caller = acting === undefined ? lazy.current()?.auth.principal() : acting(undefined);
-    return caller === undefined || caller.account === ""
-      ? undefined
-      : `${personalKind}:${caller.account}`;
+    return caller === undefined ? undefined : personalKey(lazy.schema, caller.account);
   };
   /** The replica this call is about — opened per call, because the scope arrives per call. */
   const handle = (def: ProcedureDef, input: unknown, acting?: Acting): Handle => {

@@ -6,21 +6,38 @@ import { Result } from "@syncmesh/result";
 import type { ActivePartitions } from "../acting.js";
 import type { Answered } from "./carrier.js";
 
+import { PROOF_REQUIRED } from "../access/http.js";
+
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- the wire boundary of enrolment on the device's end: the server's answer is untyped JSON, and each field is narrowed here before the device believes any of it */
 
-/** The server's answer to a device that named itself, as far as the device can read it. */
+/** The server's signed answer to a device that named itself and proved it. */
+export interface SignedAnswer {
+  readonly server: PeerId;
+  readonly user: string;
+  readonly active: ActivePartitions;
+  readonly access: Uint8Array;
+  readonly withdrawn: boolean;
+  readonly ended: readonly EndedAccess[];
+}
+
+/** What one answer asks of the copy it was sent to. */
 export type AccessAnswered =
   | { readonly kind: "signed-out" }
-  | { readonly kind: "unreadable" }
-  | {
-      readonly kind: "signed";
-      readonly server: PeerId;
-      readonly user: string;
-      readonly active: ActivePartitions;
-      readonly access: Uint8Array;
-      readonly withdrawn: boolean;
-      readonly ended: readonly EndedAccess[];
-    };
+  /** Nothing this copy can act on: said in the log, and asked again later. */
+  | { readonly kind: "unusable"; readonly why: string }
+  /** The server signs with another key than the one this device recorded. */
+  | { readonly kind: "keys-changed"; readonly user: string }
+  /** Somebody else is signed in than this copy belongs to: nothing was signed for it here. */
+  | { readonly kind: "elsewhere"; readonly user: string }
+  | { readonly kind: "signed"; readonly answer: SignedAnswer };
+
+/** The copy an answer was sent to: the key it believes, and whose it is. */
+export interface AnsweredCopy {
+  /** The key this device recorded as its server's. */
+  readonly server: PeerId;
+  /** Their id; `null` for the copy nobody is signed in on; `undefined` for one that is nobody's yet. */
+  readonly person: string | null | undefined;
+}
 
 /** One partition the server says it ended this device's access to, with its signed record of that. */
 export interface EndedAccess {
@@ -62,30 +79,46 @@ export const readServer = (answered: Answered): PeerId | undefined => {
   return typeof named === "string" ? parsePeerId(named).unwrapOr(undefined) : undefined;
 };
 
-/** One answer to `POST <path>/access`, read field by field. */
-export function readAnswer(answered: Answered): AccessAnswered {
+/**
+ * One answer to `POST <path>/access`, read field by field, as the copy it was sent to takes it.
+ * An answer that names who is signed in and signs nothing is the server's to a copy that named
+ * no device, and to one it wants a proof from that the copy did not give.
+ */
+export function readAnswer(answered: Answered, copy: AnsweredCopy): AccessAnswered {
   const body = record(answered.body);
+  const said = (): string => {
+    // the server's own sentence, where it gave one: why it signed nothing is said in the log
+    const why = body["message"];
+    return `the server answered ${answered.status}${typeof why === "string" ? `: ${why}` : ""}`;
+  };
   // only the server's own word signs a device out: a 401 from something on the way is not it
   if (answered.status === 401)
-    return body["code"] === "SignedOut" ? { kind: "signed-out" } : { kind: "unreadable" };
+    return body["code"] === "SignedOut"
+      ? { kind: "signed-out" }
+      : { kind: "unusable", why: said() };
   const server = readServer(answered);
   const user = record(body["user"])["id"];
+  const asked = answered.status === 200 || answered.status === PROOF_REQUIRED;
+  if (!asked || server === undefined || typeof user !== "string")
+    return { kind: "unusable", why: said() };
   const access = typeof body["access"] === "string" ? fromBase64(body["access"]) : undefined;
-  if (
-    answered.status !== 200 ||
-    server === undefined ||
-    typeof user !== "string" ||
-    access === undefined
-  )
-    return { kind: "unreadable" };
+  const signed = answered.status === 200 && access !== undefined;
+  const theirs = copy.person !== undefined && user !== copy.person;
+  // signed nothing, and not because somebody else is here: it wants a proof it was not given
+  if (!signed && !theirs)
+    return { kind: "unusable", why: "the server asked this device to prove itself, twice" };
+  if (server !== copy.server) return { kind: "keys-changed", user };
+  if (!signed || theirs) return { kind: "elsewhere", user };
   return {
     kind: "signed",
-    server,
-    user,
-    active: readActive(body["active"]),
-    access,
-    withdrawn: body["withdrawn"] === true,
-    ended: readEnded(body["ended"]),
+    answer: {
+      server,
+      user,
+      active: readActive(body["active"]),
+      access,
+      withdrawn: body["withdrawn"] === true,
+      ended: readEnded(body["ended"]),
+    },
   };
 }
 /* oxlint-enable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion */

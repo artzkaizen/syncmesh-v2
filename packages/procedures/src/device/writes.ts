@@ -10,7 +10,7 @@ import type { WriteError } from "./errors.js";
 import type { DeviceId, WriteStatus } from "./status.js";
 
 import { NothingWritten, StoreFailed, asError } from "../errors.js";
-import { bodyFailed, named } from "./errors.js";
+import { named } from "./errors.js";
 import { writeStatus } from "./status.js";
 import { watchStatus } from "./write.js";
 
@@ -132,7 +132,16 @@ export function createWrites(deps: WritesDeps): Writes {
       // too far back, or made by another device: there is nothing here to take back
       if ("_tag" in reverted.error && reverted.error._tag === "CannotRevert")
         return Result.err(new NothingWritten({ path: UNDO, message: reverted.error.message }));
-      return named({}, reverted.error, bodyFailed(UNDO));
+      // no body of the app's ran here: what failed is this device taking its own write back
+      return named(
+        {},
+        reverted.error,
+        (thrown) =>
+          new StoreFailed({
+            message: `this device could not take the write back: ${thrown.message}`,
+            cause: thrown,
+          }),
+      );
     },
     onCorrected: (listener) => {
       const told = new Set<string>();

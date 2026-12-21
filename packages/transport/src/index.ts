@@ -75,6 +75,7 @@ export type { FrameHandlers } from "./dispatch.js";
 export { createDispatch } from "./dispatch.js";
 export type { Bridge, BridgeError, BridgeOptions } from "./bridge.js";
 export { SendFailed, Unsendable, bridgeFramedLink } from "./bridge.js";
+export type { LastPage } from "./last-page.js";
 export type {
   FrameTransportOptions,
   Transport,

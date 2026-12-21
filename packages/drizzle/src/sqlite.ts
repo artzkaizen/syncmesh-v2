@@ -68,6 +68,11 @@ export function sqliteFace(deps: FaceDeps) {
   return {
     db,
     /**
+     * `db` with raw SQL taken as it is written: the whole database, for a body that is handed
+     * one beside its limited `db`. Nothing here confines a read to a partition or to a caller.
+     */
+    whole: placed?.whole(plain) ?? plain,
+    /**
      * The statement sink under `db`, for a transport that carries statements instead of issuing
      * them: a tab whose capture is on another thread posts `(statement, params, method)` across a
      * port, and the host feeds each one in here — so `db.transaction()` over there opens *this*

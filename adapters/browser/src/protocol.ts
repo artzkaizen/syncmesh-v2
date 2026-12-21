@@ -69,7 +69,12 @@ export type Topic =
   /** What the server last said about the device's access, re-sent whole when it changes. */
   | "access"
   /** What is stuck on the device, re-sent whole when it changes. */
-  | "recovery";
+  | "recovery"
+  /**
+   * A partition the server had finished sending, and no longer has: its key, or `null` for what
+   * belongs to none. The connection it came over dropped, so no read of it says `settled`.
+   */
+  | "uncaught";
 
 /** The mesh methods a follower asks for by name; each answers with plain data or throws. */
 export type CallPath =
@@ -77,8 +82,14 @@ export type CallPath =
   | "query"
   | "flush"
   | "ready"
-  /** With no argument, every source's first pass; with a partition's key, the server's for that one. */
+  /** Every source's first pass. */
   | "settled"
+  /**
+   * The server's last page for one partition, by its key, or for what belongs to none: answered
+   * only once it has really arrived, over a connection that stands. On a device that keeps no
+   * access, every source's first pass.
+   */
+  | "caught"
   /** Takes one of the device's last writes back, by the event it became; answers why not, or nothing. */
   | "revert"
   | "running"

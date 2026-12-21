@@ -31,6 +31,13 @@ const ENDS = new Set<string | symbol>([
   "as",
 ]);
 
+/** Whether a callback was handed a builder of Drizzle's own: something a query is built on. */
+const isBuilder = (value: unknown): value is object =>
+  typeof value === "object" &&
+  value !== null &&
+  "select" in value &&
+  typeof value.select === "function";
+
 /** What a handle is about, for the tables that are the app's own Drizzle tables. */
 export interface PlacedDeps {
   readonly schema: ReadSchema;
@@ -51,8 +58,10 @@ interface Filling {
  * schema with none, whose handle is Drizzle's as it is.
  *
  * - `db`: an insert is given the id of the handle's partition in the table's column for it, and
- *   one that names another partition's id is refused with `WrongPartition`. Raw SQL that selects,
- *   or that stands where a table does, is refused ({@link refuseRawReads}).
+ *   one that names another partition's id is refused with `WrongPartition`. SQL written by hand
+ *   is taken only as an expression over columns and bound values ({@link refuseRawReads}).
+ * - `whole`: the same filling, with raw SQL taken as written. It is what a body on the server is
+ *   handed as `database`, which is limited to nothing.
  * - On a device, a body written against the app's `pgTable` runs on SQLite: each table and
  *   column it names is the one the device holds ({@link twins}).
  */
@@ -89,50 +98,91 @@ export function placement(deps: PlacedDeps) {
     return row;
   };
 
-  const wrap = <B extends object>(builder: B, fill?: Filling): B =>
-    new Proxy(builder as Builder, {
-      get(target, property, receiver) {
-        const value = Reflect.get(target, property, target);
-        if (typeof value !== "function") return value;
-        const method = value.bind(target);
-        if (ENDS.has(property))
-          return (...args: readonly unknown[]) => {
-            refuseRawReads(property, args);
-            return method(...args);
+  /**
+   * A builder as this handle answers it: its inserts filled, its tables the ones this database
+   * holds. `limited` also takes raw SQL only as an expression, which is what makes it `db`.
+   */
+  const wrapping = (limited: boolean) => {
+    /**
+     * What a builder method was handed, checked, with each callback in it handed builders that
+     * are checked too, and what it answers checked as if it had been passed in its place: a
+     * filter written as `where(() => sql…)`, a query built inside `$with(…).as((qb) => …)`.
+     */
+    const guarded = (property: string | symbol, args: readonly unknown[]): readonly unknown[] => {
+      if (!limited) return args;
+      refuseRawReads(property, args);
+      if (property === "transaction") return args;
+      return args.map((arg) =>
+        typeof arg !== "function"
+          ? arg
+          : (...given: readonly unknown[]) => {
+              const answered = arg(...given.map((each) => (isBuilder(each) ? wrap(each) : each)));
+              refuseRawReads("", [answered]);
+              return answered;
+            },
+      );
+    };
+
+    const wrap = <B extends object>(builder: B, fill?: Filling): B =>
+      new Proxy(builder as Builder, {
+        get(target, property, receiver) {
+          const value = Reflect.get(target, property, target);
+          if (typeof value !== "function") return value;
+          const method = value.bind(target);
+          if (ENDS.has(property))
+            return (...args: readonly unknown[]) => method(...guarded(property, args));
+          return (...given: readonly unknown[]) => {
+            const args = guarded(property, given);
+            if (property === "transaction") {
+              const [body, ...rest] = args;
+              return method(
+                typeof body === "function" ? (tx: Builder) => body(wrap(tx)) : body,
+                ...rest,
+              );
+            }
+            const [first, ...rest] = args.map(local);
+            // `insert(table)` is where a write names its table; `values` is where its rows arrive
+            const next = property === "insert" ? filling(first) : fill;
+            const rows =
+              property === "values" && fill !== undefined
+                ? Array.isArray(first)
+                  ? first.map((row) => filled(fill, row))
+                  : filled(fill, first)
+                : first;
+            const result = args.length === 0 ? method() : method(rows, ...rest);
+            if (result === target) return receiver;
+            return typeof result === "object" && result !== null && !(result instanceof Promise)
+              ? wrap(result, next)
+              : result;
           };
-        return (...args: readonly unknown[]) => {
-          refuseRawReads(property, args);
-          if (property === "transaction") {
-            const [body, ...rest] = args;
-            return method(
-              typeof body === "function" ? (tx: Builder) => body(wrap(tx)) : body,
-              ...rest,
-            );
-          }
-          const [first, ...rest] = args.map(local);
-          // `insert(table)` is where a write names its table; `values` is where its rows arrive
-          const next = property === "insert" ? filling(first) : fill;
-          const rows =
-            property === "values" && fill !== undefined
-              ? Array.isArray(first)
-                ? first.map((row) => filled(fill, row))
-                : filled(fill, first)
-              : first;
-          const result = args.length === 0 ? method() : method(rows, ...rest);
-          if (result === target) return receiver;
-          return typeof result === "object" && result !== null && !(result instanceof Promise)
-            ? wrap(result, next)
-            : result;
-        };
-      },
-    }) as B;
+        },
+      }) as B;
+    return wrap;
+  };
+  const limited = wrapping(true);
+  const whole = wrapping(false);
 
   return {
     /** `db`, for the app's own tables. */
-    db: <Db extends object>(db: Db): Db => wrap(db),
-    /** A table as this handle's database holds it. */
-    // SAFETY: the twin has the table's own keys and column names; a body reads it as the table
-    table: <T extends Table>(source: T): T => local(source) as T,
+    db: <Db extends object>(db: Db): Db => limited(db),
+    /** The same with raw SQL taken as it is written: the whole database, limited to nothing. */
+    whole: <Db extends object>(db: Db): Db => whole(db),
+    /**
+     * A table as this handle's database holds it, for a read that is limited to what its caller
+     * may read. A table that is not the schema's has no rule to be limited by, so it is refused.
+     *
+     * @throws {TypeError} When `source` is not one of the schema's tables, or an alias of one.
+     */
+    table: <T extends Table>(source: T): T => {
+      // SAFETY: the twin has the table's own keys and column names; a body reads it as the table
+      const held = local(source) as T;
+      const name = tableIdentity(held);
+      if (!tables.some((table) => databaseName(table, dialect) === name))
+        throw new TypeError(
+          `db reads the schema's tables, each limited to the call's partition and to what its user may read. ${name} is not one of them, so nothing says who may read it: declare it in the schema, or read it on the server through \`database\``,
+        );
+      return held;
+    },
   };
 }
 

@@ -3,6 +3,7 @@ import type { Membership } from "@syncmesh/schema";
 import { describe, expect, test } from "bun:test";
 import { createTestDevice, createTestServer } from "syncmesh/testing";
 
+import { openTestDevice } from "../test-device.js";
 import { createTime, hours, organization, procedures, schema, until } from "./fixtures.js";
 
 const ada = { id: "ada", name: "Ada" };
@@ -29,6 +30,63 @@ describe("how far a read was answered", () => {
     // one she is not in at all
     const foreign = (await phone.api.notes.list({ organizationId: "initech" })).unwrap();
     expect(foreign).toEqual({ data: [], answered: "local" });
+    await phone.close();
+    await others.close();
+    await server.close();
+  });
+
+  test("enrolled, with a sync connection that never opens: a read stays local however long it waits", async () => {
+    const server = await createTestServer({ schema, procedures });
+    const others = await createTestDevice(server, { user: ben, membership: member("acme") });
+    (
+      await others.api.notes.add({ organizationId: "acme", id: "a1", body: "on the server" })
+    ).unwrap();
+    await server.settled();
+    // enrolment answers over HTTP; the connection the rows would come over does not open
+    const phone = openTestDevice(
+      server,
+      { user: ada, membership: member("acme") },
+      { connects: () => false },
+    );
+    await phone["~mesh"].opened;
+    await phone.auth.refresh();
+    expect(phone.auth.user?.id).toBe("ada");
+    // past the second a connection is given before its silence stops holding the device up
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const read = (await phone.api.notes.list({ organizationId: "acme" })).unwrap();
+    expect(read).toEqual({ data: [], answered: "local" });
+    await phone.close();
+    await others.close();
+    await server.close();
+  });
+
+  test("caught up, then offline: a read says local, and settled again once the server has sent what it had", async () => {
+    const server = await createTestServer({ schema, procedures });
+    let online = true;
+    const phone = openTestDevice(
+      server,
+      { user: ada, membership: member("acme") },
+      { reachable: () => online },
+    );
+    const others = await createTestDevice(server, { user: ben, membership: member("acme") });
+    const list = async () => (await phone.api.notes.list({ organizationId: "acme" })).unwrap();
+    expect(await until(async () => (await list()).answered === "settled")).toBe(true);
+
+    // the connection drops, and somebody writes what this device has not seen
+    online = false;
+    for (const link of (await phone["~mesh"].opened).transports.list()) link.wake?.();
+    expect(await until(() => phone.status.get().state === "offline")).toBe(true);
+    (await others.api.notes.add({ organizationId: "acme", id: "a1", body: "missed" })).unwrap();
+    await server.settled();
+    expect(await list()).toEqual({ data: [], answered: "local" });
+    // and it goes on saying so, past the second a connection is given to speak
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect(await list()).toEqual({ data: [], answered: "local" });
+
+    online = true;
+    for (const link of (await phone["~mesh"].opened).transports.list()) link.wake?.();
+    expect(await until(async () => (await list()).answered === "settled")).toBe(true);
+    expect((await list()).data.map((note) => note.id)).toEqual(["a1"]);
     await phone.close();
     await others.close();
     await server.close();

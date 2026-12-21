@@ -1,5 +1,6 @@
 import type { Logger } from "@syncmesh/engine";
 import type { ServerAccess } from "@syncmesh/procedures";
+import type { Result as ResultType } from "@syncmesh/result";
 
 import { Result } from "@syncmesh/result";
 
@@ -67,8 +68,13 @@ export function endedSessionHooks(deps: EndedSessionsDeps): EndedSessionHooks {
   /** Whose sessions a request is about to end, read while the session it names still exists. */
   const ending = new WeakMap<Headers, string>();
 
-  const said = async (what: string, run: () => Promise<void>): Promise<void> => {
-    const done = await Result.tryPromise({ try: run, catch: (cause) => cause });
+  /** Runs what a session's end calls for; a throw, or an error it answers, is said in the log. */
+  const said = async (
+    what: string,
+    run: () => Promise<ResultType<void, unknown>>,
+  ): Promise<void> => {
+    const ran = await Result.tryPromise({ try: run, catch: (cause) => cause });
+    const done = ran.andThen((ended) => ended);
     if (done.isErr())
       deps.log.error("access.failed", `a session ended and ${what}`, { cause: done.error });
   };
@@ -76,8 +82,11 @@ export function endedSessionHooks(deps: EndedSessionsDeps): EndedSessionHooks {
   /** Ends everything for somebody whose account is gone; has everybody else's devices ask again. */
   const heard = async (userId: string): Promise<void> => {
     const kept = await deps.findMany({ model: "user", where: [{ field: "id", value: userId }] });
-    if (kept.length === 0) return said("access was not ended", () => deps.access.revoke(userId));
-    return said("their devices were not asked again", () => deps.recheck(userId));
+    if (kept.length === 0)
+      return said("their access was not ended for good", () => deps.access.revoke(userId));
+    return said("their devices were not asked again", async () =>
+      Result.ok(await deps.recheck(userId)),
+    );
   };
 
   return {

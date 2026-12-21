@@ -1,3 +1,6 @@
+import type { Logger } from "@syncmesh/engine";
+import type { Result as ResultType } from "@syncmesh/result";
+
 import type { ActivePartitions } from "../acting.js";
 import type { DeviceMemory } from "../install-memory.js";
 
@@ -14,38 +17,68 @@ const WORKING = "access.working";
  * What a device keeps, across restarts, of whose access it follows: nobody once it was signed
  * out, and otherwise the one account it asked as. A reopen with no server in reach reads this
  * before it acts as anybody.
+ *
+ * What cannot be read is taken as signed out, until the server says who is here; what could not
+ * be kept is said in the log, since a restart would not know of it.
  */
-export function rememberAccess(memory: DeviceMemory) {
+export function rememberAccess(memory: DeviceMemory, log: Pick<Logger, "warn" | "error">) {
   /** Whether what is kept says this device acts as nobody. */
   let ended = false;
   let user: string | undefined;
+  /** One value kept; a write that failed is said, with what a restart will read in its place. */
+  const keep = async (key: string, value: string, lost: string): Promise<void> => {
+    const kept = await memory.keep(key, value);
+    if (kept.isErr())
+      log.error("access.failed", `this device could not keep ${key}: ${lost}`, {
+        cause: kept.error,
+      });
+  };
+  /** One value read; `undefined` for what was never kept, and the error for what cannot be read. */
+  const read = async (key: string): Promise<ResultType<string | undefined, Error>> => {
+    const kept = await memory.read(key);
+    if (kept.isErr())
+      log.warn(
+        "access.failed",
+        `this device could not read ${key}, so it acts as nobody until its server says who is signed in`,
+        { cause: kept.error },
+      );
+    return kept;
+  };
   return {
     /** The account this device asked as and was signed for: the only one whose access it follows. */
     user: (): string | undefined => user,
     /** Reads what the last run kept: whether it ended signed out, and where somebody was working. */
     restore: async () => {
-      ended = (await memory.read(ENDED)) === "1";
-      const asked = await memory.read(USER);
-      user = ended || asked === "" ? undefined : asked;
-      return { ended, working: parseKept(await memory.read(WORKING))?.active };
+      const [wasEnded, asked, working] = [await read(ENDED), await read(USER), await read(WORKING)];
+      // unread is not "still signed in": nobody acts here until the server has answered
+      ended = wasEnded.isErr() || asked.isErr() || wasEnded.value === "1";
+      const account = asked.unwrapOr(undefined);
+      user = ended || account === "" ? undefined : account;
+      return { ended, working: parseKept(working.unwrapOr(undefined))?.active };
     },
     /** Nobody acts here from now on, and no access that arrives is followed: forgotten at once, then kept so. */
     end: async (): Promise<void> => {
       user = undefined;
       if (ended) return;
       ended = true;
-      await memory.keep(ENDED, "1");
-      await memory.keep(USER, "");
+      const lost = "restarted with no server in reach, it would act as whoever was signed in";
+      await keep(ENDED, "1", lost);
+      await keep(USER, "", lost);
     },
     /** The server signed this device for `account`: who it acts as from here, across restarts too. */
     follow: async (account: string): Promise<void> => {
-      if (user !== account) await memory.keep(USER, account);
+      const lost = "restarted, it acts as nobody until its server has answered";
+      if (user !== account) await keep(USER, account, lost);
       user = account;
       if (!ended) return;
       ended = false;
-      await memory.keep(ENDED, "0");
+      await keep(ENDED, "0", lost);
     },
     work: (active: ActivePartitions): Promise<void> =>
-      memory.keep(WORKING, JSON.stringify({ active })),
+      keep(
+        WORKING,
+        JSON.stringify({ active }),
+        "restarted, it asks for no partition in particular",
+      ),
   };
 }

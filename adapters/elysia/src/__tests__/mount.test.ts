@@ -198,18 +198,20 @@ describe("syncmesh as an Elysia plugin", () => {
     expect(elsewhere.status).toBe(403);
   });
 
-  test("a route the mount runs itself is held to the server's rule about origins", async () => {
-    const forged = { id: "forged", body: "from another site" };
+  test("a route the mount runs itself is held to the door of the server it was given", async () => {
+    // this server reads no sign-in: the mount's own `caller` does, so which pages may ask is the
+    // host's to say, as it was before a server had a door
+    const sent = { id: "partner", body: "from a partner's page" };
     const elsewhere = await call(
       "POST",
       "/orgs/acme/notes",
       "member",
-      forged,
-      "https://evil.example",
+      sent,
+      "https://partner.example",
     );
-    expect(elsewhere).toMatchObject({ status: 403, body: { code: "OriginNotAllowed" } });
+    expect(elsewhere.status).toBe(200);
     const held = (await call("GET", "/orgs/acme/notes", "member")).body;
-    expect(JSON.stringify(held)).not.toContain("forged");
+    expect(JSON.stringify(held)).toContain("partner");
   });
 
   test("the rooms are a socket route: the door is judged once per socket, and a refused request gets none", async () => {

@@ -79,6 +79,8 @@ export class RelayLink {
   private unsubscribe: Unsubscribe[] = [];
   /** Whether the relay has said hello, and whether a catch-up has reached its last page. */
   private readonly readiness = createLinkReady();
+  /** Whether the last page really arrived on the session that stands: what no deadline answers. */
+  readonly lastPage = this.readiness.page;
   /** Peers whose traffic has come through this relay: what `Transport.delivers` answers from. */
   private readonly heard = createHeard();
   /** What the last re-page from nothing refused, across sessions (D45); held from `start`. */
@@ -264,6 +266,7 @@ export class RelayLink {
       this.retained.hooks(hooks, this.ctx, () => this.reentitled),
     );
     const offClose = dialed.onClose((reason) => {
+      this.readiness.ended(); // before the close is said: whoever hears it reads no last page here
       const denied = reason === ACCESS_ENDED;
       if (denied) {
         this.fatal = true;
@@ -325,9 +328,7 @@ export class RelayLink {
     return Promise.resolve();
   }
 
-  whenReady(): Promise<void> {
-    return this.readiness.whenReady();
-  }
+  readonly whenReady = (): Promise<void> => this.readiness.whenReady();
 
   /**
    * The last page, or the deadline — **not** the hello.
@@ -349,6 +350,7 @@ export class RelayLink {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.readiness.ended();
     this.retained.stop();
     this.redial.cancel();
     this.liveness.clear();

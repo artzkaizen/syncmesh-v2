@@ -16,10 +16,22 @@ export interface AccessSchema {
 }
 
 /**
- * `user:ada`: the partition that is one person's own, where the schema has a table in `personal`.
- * Every device that person is signed in on is signed access to it; nobody else's ever is.
+ * The account the server's own node writes under, in every partition it serves. No user may
+ * have this id: a person signed in under it would share the server's account.
  */
-export const personalKey = (schema: AccessSchema, userId: string): string | undefined =>
+export const SERVER_ACCOUNT = "server";
+
+/**
+ * `user:ada`: the partition that is one person's own, where the schema has a table in `personal`.
+ * Every device that person is signed in on is signed access to it; nobody else's ever is. Nobody,
+ * and the server's own node, are no person and have none.
+ */
+export const personalKey = (
+  schema: Pick<AccessSchema, "entries">,
+  userId: string,
+): string | undefined =>
+  userId !== "" &&
+  userId !== SERVER_ACCOUNT &&
   schema.entries?.some((entry) => entry.partition === personal.name) === true
     ? `${personal.name}:${userId}`
     : undefined;

@@ -1,6 +1,7 @@
+import type { Logger } from "@syncmesh/engine";
 import type { Result as ResultType } from "@syncmesh/result";
 
-import { Result, TaggedError, isTaggedError } from "@syncmesh/result";
+import { ForeignTagged, Result, TaggedError, isTaggedError } from "@syncmesh/result";
 
 import type { DeclaredErrors } from "../procedures.js";
 
@@ -14,6 +15,7 @@ import {
   StoreFailed,
 } from "../errors.js";
 import { appError, refusedKind } from "../outcome.js";
+import { UNHANDLED } from "../wire.js";
 
 /** A bounded wait ran out before what it waited for happened. Not a failure of the write. */
 export class NotYet extends TaggedError("NotYet")<{
@@ -127,27 +129,38 @@ export const nobodys = (path: string, error: Error): SignedOut | undefined => {
 export type Undeclared = (thrown: Error) => Error;
 
 /**
- * A body on this device threw what it never declared. Section 5.7 has no tag of its own for
- * that, so it is told as the device failing to keep the call: nothing the call did was kept.
+ * A body on this device threw what it never declared: a fault in the body. It is said in the
+ * client's log at `error`, with what was thrown, every time. Section 5.7 has no tag of its own
+ * for it, so the value is a `StoreFailed` whose sentence says it is the body and not the
+ * database: nothing the call did was kept.
  */
 export const bodyFailed =
-  (path: string): Undeclared =>
-  (thrown) =>
-    new StoreFailed({
-      message: `${path} threw something it never declared, and nothing it did was kept: ${thrown.message}`,
+  (path: string, log: Pick<Logger, "error">): Undeclared =>
+  (thrown) => {
+    log.error("procedure.call", `${path} threw something its procedure never declared`, {
+      fields: { name: path, outcome: "failed" },
       cause: thrown,
     });
+    return new StoreFailed({
+      message: `${path} failed in its own body, not in this device's database: the body threw ${thrown.name} ("${thrown.message}"), which the procedure never declared. Nothing the call did was kept`,
+      cause: thrown,
+    });
+  };
 
 /**
  * The server could not answer a call and named no failure of the procedure's. Section 5.7 has no
- * tag of its own for that, so it is told as the server not answering.
+ * tag of its own for that, so it is told as `ServerUnreachable`, in a sentence that says which it
+ * was: the body on the server throwing what it never declared, or no usable answer at all.
  */
 export const serverFailed =
   (path: string): Undeclared =>
   (thrown) =>
     new ServerUnreachable({
       path,
-      message: `${path} was not answered: the server failed, and said only "${thrown.message}"`,
+      message:
+        thrown instanceof ForeignTagged && thrown.tag === UNHANDLED
+          ? `${path} reached the server, and its body there threw something the procedure never declared: a fault in the server's code, not a lost connection. The server's log has what was thrown`
+          : `${path} was not answered: the server failed, and said only "${thrown.message}"`,
     });
 
 /**

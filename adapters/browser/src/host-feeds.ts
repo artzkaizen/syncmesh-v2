@@ -7,7 +7,7 @@ import type { MeshInspector } from "./inspect.js";
 import type { Topic } from "./protocol.js";
 
 import { deviceFeed } from "./device.js";
-import { accessFeed } from "./host-calls.js";
+import { accessFeed, uncaughtFeed } from "./host-calls.js";
 import { recoveryFeed } from "./recovery-reading.js";
 
 /** A feed this host cannot supply: subscribed, counted and silent, so nothing else has to branch. */
@@ -21,7 +21,7 @@ export interface FeedSource extends Pick<ServeOptions, "access" | "members"> {
 /** A feed of the mesh itself, by its topic. */
 const meshFeed = (
   { mesh, inspector }: FeedSource,
-  topic: Exclude<Topic, "access" | "recovery">,
+  topic: Exclude<Topic, "access" | "recovery" | "uncaught">,
   emit: (payload: unknown) => void,
 ): Unsubscribe => {
   if (topic === "fold") return mesh.engine.onFoldBatch(emit);
@@ -53,5 +53,6 @@ export const openFeed = (
   // the two feeds that are the device's own and not the mesh's: its access, and what is stuck
   if (topic === "access") return accessFeed(source.access, emit);
   if (topic === "recovery") return recoveryFeed(source.members?.mesh, emit);
+  if (topic === "uncaught") return uncaughtFeed(source.mesh, source.access, emit);
   return meshFeed(source, topic, emit);
 };

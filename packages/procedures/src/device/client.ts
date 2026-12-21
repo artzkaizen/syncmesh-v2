@@ -1,10 +1,12 @@
 import type { MeshStatus, PeerGraph } from "@syncmesh/client";
-import type { Principal } from "@syncmesh/engine";
+import type { Log, Principal } from "@syncmesh/engine";
 import type { EventId } from "@syncmesh/kernel";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { PresenceMap } from "@syncmesh/schema";
 import type { OperationRow } from "@syncmesh/storage";
 import type { WindowClient } from "@syncmesh/window";
+
+import { createLogger } from "@syncmesh/engine";
 
 import type { ActivePartitions, ActingUser } from "../acting.js";
 import type { LazyApiMesh } from "../deferred.js";
@@ -12,6 +14,7 @@ import type { AuthorityLink, Router } from "../procedures.js";
 import type { AccessDesk } from "./access.js";
 import type { Active, ActiveKeep, KeptActive } from "./active.js";
 import type { ActiveMode, DeviceApi } from "./api.js";
+import type { CaughtUp } from "./settling.js";
 import type { ClientStatus } from "./status-reading.js";
 import type { DeviceId } from "./status.js";
 import type { StatusLedger } from "./write.js";
@@ -120,11 +123,13 @@ export interface ClientDeps<R extends Router, PC extends PresenceMap> {
   readonly explicit?: boolean | undefined;
   /** Ends the session on a device whose session is still handed to it. */
   readonly signOut?: (() => Promise<void>) | undefined;
+  /** The client's own `log`: where a body that throws what it never declared is said. */
+  readonly log?: Log | undefined;
   /**
-   * Resolves once the server has sent what it had of one partition, under the access this device
-   * holds now. Absent, on a client with no server: every source there is has then answered.
+   * Which partitions the server has finished sending, under the access this device holds now.
+   * Absent, on a client with no server: every source there is has then answered.
    */
-  readonly caughtUp?: ((scope: string) => Promise<void>) | undefined;
+  readonly caught?: CaughtUp | undefined;
 }
 
 /** What a call reads in place of the active partitions when every call must name its own. */
@@ -246,12 +251,13 @@ export function assembleClient<
     windows: deps.windows,
     active: deps.explicit === true ? noActive() : active,
     usable,
+    log: createLogger(deps.log),
     settling: createSettling({
-      // what belongs to no partition, and everything on a client with no server, has been
-      // answered once every source there is has finished its first pass
-      caughtUp: (scope) =>
-        scope === undefined || deps.caughtUp === undefined ? everySource() : deps.caughtUp(scope),
+      // on a client with no server, everything has been answered once every source there is
+      // has finished its first pass: there is nobody else to agree
+      caughtUp: (scope) => deps.caught?.until(scope) ?? everySource(),
       onChanged: (listener) => access?.subscribe(listener) ?? (() => undefined),
+      onLost: (listener) => deps.caught?.onLost(listener) ?? (() => undefined),
       blocked: () => status.get().state === "blocked",
     }),
   });

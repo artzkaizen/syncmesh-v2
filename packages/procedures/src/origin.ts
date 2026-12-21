@@ -12,7 +12,11 @@ export type RequestDoor = (request: Request) => Response | undefined;
 export interface RequestDoorDeps {
   /** The rooms as the server serves them: the posture of their door, whose allowed origins are this door's. */
   readonly custody: { readonly posture?: RelayPosture } | undefined;
-  /** Whether the server itself reads who a request is from, by an `auth` or an `authenticate`. */
+  /**
+   * Whether the server was given `auth`: it then reads who a request is from off what a browser
+   * sends by itself, a cookie, which is what another site's page can borrow. A server built the
+   * earlier way reads no sign-in of its own, and its requests pass as they always did.
+   */
   readonly guarded: boolean;
   readonly log: Logger;
 }
@@ -33,15 +37,17 @@ const saysJson = (request: Request): boolean => {
 const ADMIT: RequestDoor = () => undefined;
 
 /**
- * The door of enrolment, of a `.server()` call and of every `.http` route. A browser sends the
- * person's cookie with a request any page makes, so a request that writes is held to the rule the
- * sync connection's door holds a socket to (`createRoomAccess` in `@syncmesh/relay`), over the
- * same list of allowed origins: an `Origin` on the list, or with no list the host's own. A
- * request with no `Origin` is no page's, and passes. A body that says it is anything but JSON is
- * not read, which is what an HTML form can send without asking.
+ * The door of enrolment, of a `.server()` call and of every `.http` route, on a server given
+ * `auth`. A browser sends the person's cookie with a request any page makes, so a request that
+ * writes is held to the rule the sync connection's door holds a socket to (`createRoomAccess` in
+ * `@syncmesh/relay`), over the same list of allowed origins: an `Origin` on the list, or with no
+ * list the request's own scheme, host and port. A request with no `Origin` is no page's, and
+ * passes. A body that says it is anything but JSON is not read, which is what an HTML form can
+ * send without asking. A read passes: no write is served over one (`resolveRoutes`).
  */
 export async function openRequestDoor(deps: RequestDoorDeps): Promise<RequestDoor> {
   const { guarded, log } = deps;
+  if (!guarded) return ADMIT;
   const posture = deps.custody?.posture;
   // loaded here, as the rooms are: a client's bundle never pulls the room host
   const relay = await Result.tryPromise({
@@ -49,21 +55,20 @@ export async function openRequestDoor(deps: RequestDoorDeps): Promise<RequestDoo
     catch: (cause) => cause,
   });
   if (relay.isErr()) {
-    if (guarded || posture?.allowedOrigins !== undefined)
-      log.warn(
-        "access.failed",
-        "this server reads who a request is from and cannot check the page it came from: install @syncmesh/relay, which holds the rule",
-        { cause: relay.error },
-      );
+    log.warn(
+      "access.failed",
+      "this server reads who a request is from and cannot check the page it came from: install @syncmesh/relay, which holds the rule",
+      { cause: relay.error },
+    );
     return ADMIT;
   }
   // only the origin rule is asked of it: `verifyJoin` is there to say this door guards a sign-in
   const door = { verifyJoin: () => true, ...posture };
-  const access = relay.value.createRoomAccess(door);
+  const { createRoomAccess, sentTo } = relay.value;
+  const access = createRoomAccess(door);
   return (request) => {
     if (READS.has(request.method)) return undefined;
-    const host = request.headers.get("host") ?? new URL(request.url).host;
-    if (!access.admitsOrigin(request.headers.get("origin"), host))
+    if (!access.admitsOrigin(request.headers.get("origin"), sentTo(request)))
       return refused(
         403,
         "OriginNotAllowed",

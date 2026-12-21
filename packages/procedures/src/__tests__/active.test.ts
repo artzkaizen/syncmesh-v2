@@ -137,6 +137,18 @@ describe("client.status, from what the server said about the device", () => {
     expect(status({ state: "absent" })).toBe("offline");
   });
 
+  test("somebody signed in whose copy this is not reads signed-out, and says it is their copy that is not this one", () => {
+    const other = clientStatus("offline", {
+      ...facts,
+      access: { state: "signed-out", user: "eve" },
+    });
+    expect(other.state).toBe("signed-out");
+    expect(other.message).toContain("whose copy this is not");
+    // nobody signed in at all is said as that
+    const nobody = clientStatus("offline", { ...facts, access: { state: "signed-out" } });
+    expect(nobody.message).toContain("Nobody is signed in");
+  });
+
   test("a server that signs with another key says what to clear, where that is the way out", () => {
     // a development server whose database was reset made itself a new key: nothing accepts one
     // yet, so the sentence says the one thing that gets a developer going again

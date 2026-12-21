@@ -30,6 +30,11 @@ export interface Read<T, E = never> extends PromiseLike<ResultType<ReadAnswer<T>
     readonly key: string;
     readonly live: () => Live<T>;
     readonly settled: () => Promise<void>;
+    /**
+     * Calls `listener` when this read, having settled, no longer has: the connection the server
+     * answered over dropped. It reads `local` until `settled` resolves again.
+     */
+    readonly onUnsettled: (listener: () => void) => () => void;
     /** Calls `listener` when the active partition changes, or who is acting: either changes what the call answers. */
     readonly onActive: (listener: () => void) => () => void;
     /** The same object for every call of one client: a call knows its client. */

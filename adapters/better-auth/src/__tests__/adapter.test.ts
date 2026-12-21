@@ -1,6 +1,7 @@
 import type { ServerAccess } from "@syncmesh/procedures";
 
 import { createLogger } from "@syncmesh/engine";
+import { Result } from "@syncmesh/result";
 import { partition, ranked } from "@syncmesh/schema";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
@@ -69,7 +70,10 @@ const recording = () => {
   const rechecked: string[] = [];
   const access: ServerAccess = {
     refresh: (userId) => Promise.resolve(void refreshed.push(userId)),
-    revoke: (userId) => Promise.resolve(void revoked.push(userId)),
+    revoke: (userId) => {
+      revoked.push(userId);
+      return Promise.resolve(Result.ok(undefined));
+    },
   };
   return {
     access,

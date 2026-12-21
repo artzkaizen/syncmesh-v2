@@ -26,16 +26,27 @@ import { deviceReading } from "./device.js";
 /** Which partitions each served device's server has finished sending. */
 const watched = new WeakMap<object, ReturnType<typeof watchCaughtUp>>();
 
-/**
- * The first pass of every source, or of the server for one partition on a device that keeps its
- * own access: that one resolves only for a partition the access names, once it has caught up.
- */
-const settled = (mesh: HostMesh, scope: string | undefined, enrols: boolean): Promise<void> => {
-  if (scope === undefined || !enrols) return mesh.settled();
-  const watching = watched.get(mesh) ?? watchCaughtUp(mesh);
-  watched.set(mesh, watching);
-  return watching.until(scope);
+const watching = (mesh: HostMesh) => {
+  const held = watched.get(mesh) ?? watchCaughtUp(mesh);
+  watched.set(mesh, held);
+  return held;
 };
+
+/**
+ * The server's last page for one partition, or for what belongs to none, on a device that keeps
+ * its own access: it resolves only once that page has arrived, for a partition the access names.
+ * On a device that keeps none, the first pass of every source.
+ */
+const caught = (mesh: HostMesh, scope: string | undefined, enrols: boolean): Promise<void> =>
+  enrols ? watching(mesh).until(scope) : mesh.settled();
+
+/** Which partitions stopped being caught up, pushed to every tab that watches; silent on a host that keeps no access. */
+export const uncaughtFeed = (
+  mesh: HostMesh,
+  access: AccessDesk | undefined,
+  emit: (payload: unknown) => void,
+): (() => void) =>
+  access === undefined ? () => undefined : watching(mesh).onLost((scope) => emit(scope ?? null));
 
 const asError = (cause: unknown): Error =>
   cause instanceof Error ? cause : new Error(String(cause));
@@ -85,26 +96,26 @@ export const answer = async (
   if (path === "deleted") return mesh.deletedAt(first, second) !== undefined;
   if (path === "access") return answerAccess(access, first, second);
   if (path === "running") return mesh.running();
-  if (path === "flush") await mesh.flush();
-  if (path === "ready") await mesh.ready();
-  if (path === "settled" || path === "revert") return answerLate(mesh, path, first, access);
+  if (path === "revert") {
+    // SAFETY: a tab sends the id its own ledger gave it for one of this device's writes
+    const reverted = await mesh.revert(first as EventId);
+    return reverted.isOk() ? null : asError(reverted.error).message;
+  }
+  await waited(mesh, path, first, access);
   return null;
 };
 
-/** The two calls that wait on the device and answer nothing, or why not. */
-const answerLate = async (
+/** The calls that wait on the device and answer nothing. */
+const waited = async (
   mesh: HostMesh,
-  path: "settled" | "revert",
+  path: CallPath,
   first: string,
   access: AccessDesk | undefined,
-): Promise<CallAnswer> => {
-  if (path === "settled") {
-    await settled(mesh, absent<string>(first), access !== undefined);
-    return null;
-  }
-  // SAFETY: a tab sends the id its own ledger gave it for one of this device's writes
-  const reverted = await mesh.revert(first as EventId);
-  return reverted.isOk() ? null : asError(reverted.error).message;
+): Promise<void> => {
+  if (path === "flush") await mesh.flush();
+  if (path === "ready") await mesh.ready();
+  if (path === "settled") await mesh.settled();
+  if (path === "caught") await caught(mesh, absent<string>(first), access !== undefined);
 };
 
 /** What the device's keeper of access says, pushed to every tab that watches; silent on a host that keeps none. */

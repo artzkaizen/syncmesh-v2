@@ -71,6 +71,12 @@ export interface WriterDeps {
    * caller may not. Needs `schema`. The event stays the device's.
    */
   readonly actor?: Principal;
+  /**
+   * `actor` is this node acting as itself, not somebody it acts for. Where it is the authority,
+   * a table its kind alone rules (`global`, an authority's own) is then its to write: who may
+   * write those is asked of the event's author, which the schema's ladder does next.
+   */
+  readonly asItself?: boolean;
   readonly schema?: ValidatorSchema;
   /**
    * Writes each synced commit's durable operation record inside the same transaction (book
@@ -111,6 +117,8 @@ const procedure = (label: string): Procedure => label as Procedure;
 
 export function createWriter(deps: WriterDeps): Write {
   const { engine, validate, driver, tables, actor, schema } = deps;
+  /** This node writes as itself, and is the one whose events may write what a kind alone rules. */
+  const authoring = deps.asItself === true && validate.authority === engine.peerId;
   const localTables = new Set(
     (schema?.entries ?? [])
       .filter((entry) => entry.partition === "local")
@@ -138,6 +146,8 @@ export function createWriter(deps: WriterDeps): Write {
     if (can(schema, actor, what, row, patch, source)) return undefined;
     // the same why the receivers would give, asked only now that the answer is no
     const answer = why(schema, actor, what, row, patch, source);
+    // no rule to pass: the kind says who authors these rows, and this node is who it names
+    if (answer.rung === "kind" && authoring) return undefined;
     return createPolicyDenied(change.table, change.key, change.kind, answer);
   };
   /**

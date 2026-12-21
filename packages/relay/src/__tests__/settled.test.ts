@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
+import type { RelayDial } from "../transport.js";
+
 import { relayTransport } from "../transport.js";
 import { relayNoteBody, dialTo, openRoom, peer, write } from "./fixtures.js";
 
@@ -52,5 +54,68 @@ describe("relayTransport caughtUp", () => {
     // bounded, because a source that cannot answer must never be the one that wedges the mesh
     expect(Date.now() - began).toBeLessThan(1000);
     await t.stop();
+  });
+});
+
+describe("relayTransport lastPage", () => {
+  test("a relay that never speaks holds no last page, though its deadline answered", async () => {
+    const alone = peer(40, "acct_a");
+    const t = relayTransport({
+      dial: () => Promise.reject(new Error("could not reach ws://localhost:1/none")),
+      reconnectMs: 5,
+      forceReadyAfter: 30,
+    });
+    await t.start(alone.context);
+    await t.whenReady();
+    await t.caughtUp?.();
+    // the deadline is for whoever must not be held up; this is for whoever must not be lied to
+    expect(t.lastPage?.held()).toBe(false);
+    await Bun.sleep(60);
+    expect(t.lastPage?.held()).toBe(false);
+    await t.stop();
+  });
+
+  test("is held once the room's last page arrived, and no longer once that link drops", async () => {
+    const room = await openRoom();
+    const joiner = peer(80, "acct_b");
+    const sockets: RelayDial[] = [];
+    const dial = (): RelayDial => {
+      const socket = dialTo(room).dial();
+      sockets.push(socket);
+      return socket;
+    };
+    const t = relayTransport({ dial, reconnectMs: 10_000 });
+    const changes: boolean[] = [];
+    t.lastPage?.subscribe(() => void changes.push(t.lastPage?.held() === true));
+    expect(t.lastPage?.held()).toBe(false);
+    await t.start(joiner.context);
+    await t.whenReady();
+    await t.caughtUp?.();
+    expect(t.lastPage?.held()).toBe(true);
+
+    // the socket closes under it: by the time anybody hears the close, the page is not held
+    const heard: boolean[] = [];
+    t.onLinkEvent?.((event) => {
+      if (event.kind === "closed") heard.push(t.lastPage?.held() === true);
+    });
+    sockets.at(-1)?.close();
+    await Bun.sleep(10);
+    expect(t.lastPage?.held()).toBe(false);
+    expect(heard).toEqual([false]);
+    expect(changes).toEqual([true, false]);
+    await t.stop();
+    room.close();
+  });
+
+  test("a stopped link holds none", async () => {
+    const room = await openRoom();
+    const joiner = peer(80, "acct_b");
+    const t = relayTransport({ dial: dialTo(room).dial, reconnectMs: 10 });
+    await t.start(joiner.context);
+    await t.caughtUp?.();
+    expect(t.lastPage?.held()).toBe(true);
+    await t.stop();
+    expect(t.lastPage?.held()).toBe(false);
+    room.close();
   });
 });

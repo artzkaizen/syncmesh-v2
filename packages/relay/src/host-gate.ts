@@ -6,6 +6,8 @@ import type { GrantCache } from "./grant-cache.js";
 import type { createRoomAccess } from "./posture.js";
 import type { OpenedRoom } from "./rooms.js";
 
+import { sentTo } from "./posture.js";
+
 /**
  * What stands between a request and a socket on any host: the posture's questions, the capacity
  * caps, and the saying of what came of each (D51).
@@ -24,8 +26,7 @@ const refusal = (reason: string, status: number, text: string): Response =>
 export const postureGate =
   (access: ReturnType<typeof createRoomAccess>) =>
   async (request: Request, room: string): Promise<Response | undefined> => {
-    const host = request.headers.get("host") ?? new URL(request.url).host;
-    if (!access.admitsOrigin(request.headers.get("origin"), host))
+    if (!access.admitsOrigin(request.headers.get("origin"), sentTo(request)))
       return refusal("origin", 403, "syncmesh relay: origin not allowed");
     if (!access.announces(room))
       return refusal("no-such-room", 404, "syncmesh relay: no such room");

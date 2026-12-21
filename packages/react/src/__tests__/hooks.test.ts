@@ -407,6 +407,52 @@ describe("usePresence", () => {
   });
 });
 
+describe("useLiveQuery — settled is not for good", () => {
+  test("a call that settled and no longer has reads local, until it settles again", async () => {
+    const { handle } = await open();
+    await handle.db.insert(jobs).values({ id: "j1", title: "one", rank: 1 });
+    // the connection the server answered over: up, then dropped, then up again
+    let settle = (): void => undefined;
+    let settled: Promise<void> = Promise.resolve();
+    const unsettled = new Set<() => void>();
+    const drop = (): void => {
+      settled = new Promise<void>((resolve) => (settle = resolve));
+      for (const listener of unsettled) listener();
+    };
+
+    const seen: string[] = [];
+    const Screen = () => {
+      const { answered } = useLiveQuery({
+        "~mesh": {
+          key: "jobs-settling",
+          live: () => handle.live(handle.db.select({ id: jobs.id }).from(jobs).orderBy(jobs.id)),
+          settled: () => settled,
+          onUnsettled: (listener) => {
+            unsettled.add(listener);
+            return () => void unsettled.delete(listener);
+          },
+        },
+      });
+      seen.push(answered);
+      return null;
+    };
+
+    const mounted = await mount(createElement(Screen));
+    await mounted.settle();
+    expect(seen.at(-1)).toBe("settled");
+
+    await act(async () => drop());
+    await mounted.settle();
+    expect(seen.at(-1)).toBe("local");
+
+    await act(async () => settle());
+    await mounted.settle();
+    expect(seen.at(-1)).toBe("settled");
+    await act(async () => mounted.root.unmount());
+    expect(unsettled.size).toBe(0);
+  });
+});
+
 describe("useLiveQuery — coverage names a source (ch. 9)", () => {
   test("local-only, then partial naming the near source, then caught-up naming the far one", async () => {
     const { handle } = await open();

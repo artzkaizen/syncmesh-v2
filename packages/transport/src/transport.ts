@@ -12,6 +12,7 @@ import type { TransportBlobs } from "./blob-capability.js";
 import type { Bridge, BridgeOptions } from "./bridge.js";
 import type { DurabilityLost } from "./durability.js";
 import type { AdmissionAsk } from "./gate.js";
+import type { LastPage } from "./last-page.js";
 import type { LinkEvent, LinkFact } from "./link-events.js";
 import type { FrameLink } from "./link.js";
 import type { TransportCondition, TransportKind } from "./medium.js";
@@ -300,6 +301,13 @@ export interface Transport {
    * honest answer for a medium with no end-of-catch-up to report.
    */
   readonly caughtUp?: () => Promise<void>;
+  /**
+   * Whether this source's last page really arrived, on the link it holds now. {@link caughtUp}
+   * also resolves at a deadline, so that a source that never speaks holds nothing up; this is
+   * for whoever must not take that silence for an answer. Absent on a medium with no end of
+   * catch-up to report.
+   */
+  readonly lastPage?: LastPage;
   /** Re-requests from the last contiguous position on every open session; the recovery after loss or reconnect. */
   readonly resync?: () => void;
   /**
@@ -425,11 +433,7 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
 
   return {
     name,
-    ...omitUndefined({
-      kind: options.kind,
-      condition: options.condition,
-      route: options.route,
-    }),
+    ...omitUndefined({ kind: options.kind, condition: options.condition, route: options.route }),
     start: async (ctx) => {
       // the mesh's clock where there is one, so a link event and the fold beside it agree
       const at = ctx.now ?? (() => Temporal.Now.instant());

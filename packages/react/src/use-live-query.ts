@@ -26,6 +26,11 @@ export interface LiveCall<T> {
     readonly live: () => Live<T>;
     readonly settled: () => Promise<void>;
     /**
+     * Calls back when the call, having settled, no longer has: `settled` is then waited on again.
+     * Absent on a call that settles once and for good.
+     */
+    readonly onUnsettled?: (listener: () => void) => () => void;
+    /**
      * Optional so a test can still drive this hook with three functions; a call that carries
      * neither reads as `local-only`, which is the honest word for "nothing here can say more".
      */
@@ -210,14 +215,23 @@ export function useLiveQuery<T>(
   useEffect(() => {
     if (key === undefined) return undefined;
     let open = true;
-    void current.current?.settled().then(
-      () => {
-        if (open) setSettledFor(key);
-      },
-      () => undefined,
-    );
+    const wait = (): void =>
+      void current.current?.settled().then(
+        () => {
+          if (open) setSettledFor(key);
+        },
+        () => undefined,
+      );
+    wait();
+    // what the server had sent is no longer its last word: `local` until it has answered again
+    const off = current.current?.onUnsettled?.(() => {
+      if (!open) return;
+      setSettledFor(undefined);
+      wait();
+    });
     return () => {
       open = false;
+      off?.();
     };
   }, [key]);
 

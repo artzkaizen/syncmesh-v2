@@ -1,3 +1,4 @@
+import type { Logger } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 import type { Temporal } from "@syncmesh/temporal";
 import type { Identity } from "@syncmesh/wire";
@@ -13,8 +14,11 @@ import type { Challenge, DeviceProof } from "./proof.js";
 import type { OpenedAccess } from "./server.js";
 
 import { authHooks } from "../auth.js";
-import { membershipKey, personalKey, workingKeys } from "./choice.js";
+import { SERVER_ACCOUNT, membershipKey, personalKey, workingKeys } from "./choice.js";
 import { createChallenge, provesDevice } from "./proof.js";
+import { RevocationsUnread } from "./revoked.js";
+import { RESERVED_ID } from "./server.js";
+import { DeviceOfAnother } from "./sign.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- the wire boundary of enrolment: a device's question arrives as untyped JSON and each field is narrowed here before anything is signed */
 
@@ -75,12 +79,19 @@ export interface ServedAccessDeps {
   readonly now: () => Temporal.Instant;
   /** Joins the server's own node to a partition's room. */
   readonly join: (room: string) => Promise<void>;
+  readonly log: Logger;
 }
 
 const toBase64 = (bytes: Uint8Array): string => btoa(String.fromCodePoint(...bytes));
 
 const refused = (status: number, code: string, message: string): Response =>
   Response.json({ code, message }, { status });
+
+/** Why nothing was signed, as an answer: whose device it is, a record that cannot be read, or a fault. */
+const unsigned = (error: Error): Response => {
+  if (error instanceof DeviceOfAnother) return refused(409, error._tag, error.message);
+  return refused(error instanceof RevocationsUnread ? 503 : 500, "AccessFailed", error.message);
+};
 
 /** The ids a device says it works in, when it said any: strings by name, and nothing else. */
 const readWorking = (sent: unknown): ActivePartitions => {
@@ -125,6 +136,7 @@ export function serveAccess(deps: ServedAccessDeps) {
         },
         { status: 401 },
       );
+    if (user.id === SERVER_ACCOUNT) return refused(403, "AccessFailed", RESERVED_ID);
     const claims = opened.vouch(user);
     if (claims.isErr())
       return refused(
@@ -148,6 +160,8 @@ export function serveAccess(deps: ServedAccessDeps) {
           message:
             "a device is signed access only when it proves the key its id names: sign the challenge and ask again",
           server: self,
+          // whose session the challenge is sealed for: a copy that is somebody else's does not sign it
+          user: { id: user.id },
           challenge,
         },
         { status: PROOF_REQUIRED },
@@ -167,7 +181,7 @@ export function serveAccess(deps: ServedAccessDeps) {
         deliberate: false,
       },
     );
-    if (signed.isErr()) return refused(500, "AccessFailed", signed.error.message);
+    if (signed.isErr()) return unsigned(signed.error);
     return Response.json({
       ...known,
       access: toBase64(signed.value.wire),
@@ -178,9 +192,23 @@ export function serveAccess(deps: ServedAccessDeps) {
     } satisfies AccessAnswer);
   };
 
+  /**
+   * Who a request acts as: whoever is signed in, unless the server answers them as nobody (their
+   * access was revoked, their id is the server's own, or the record of revocations cannot be
+   * read), which is said in the log.
+   */
+  const acting = async (request: Request): Promise<AuthUser | undefined> => {
+    const user = await signedIn(request);
+    if (user === undefined) return undefined;
+    const why = await opened.shut(user.id);
+    if (why === undefined) return user;
+    deps.log.warn("access.failed", `a signed-in user is answered as nobody: ${why}`);
+    return undefined;
+  };
+
   /** Who is calling a route: the signed-in user, with the role they hold in each partition. */
   const caller = async (request: Request, input?: unknown): Promise<Caller | undefined> => {
-    const user = await signedIn(request);
+    const user = await acting(request);
     if (user === undefined) return undefined;
     const claims = opened.vouch(user);
     if (claims.isErr()) return undefined;
@@ -206,7 +234,7 @@ export function serveAccess(deps: ServedAccessDeps) {
 
   /** Whether a socket may open onto one partition's room: only for somebody who belongs to it. */
   const admitsJoin = async (request: Request, room: string): Promise<boolean> => {
-    const user = await signedIn(request);
+    const user = await acting(request);
     if (user === undefined) return false;
     // what is one person's own is open to that person and to nobody else
     const own = room === personalKey(schema, user.id);

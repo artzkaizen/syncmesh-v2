@@ -30,7 +30,7 @@ import {
   deviceRecovery,
   rememberFiles,
 } from "./members.js";
-import { watchCaughtUp } from "./settling.js";
+import { laterCaughtUp, watchCaughtUp } from "./settling.js";
 
 /**
  * What a client is made from (plan/api-redesign.md, 5.5).
@@ -262,8 +262,7 @@ export function openClient<
     return open === undefined ? undefined : { ...open, self: open.engine.peerId };
   };
   // which partitions the server has finished sending, read off the connection each one has
-  const caught = opened.then(watchCaughtUp);
-  caught.catch(() => undefined);
+  const caught = laterCaughtUp(opened.then(watchCaughtUp));
   const core = assembleClient<R, PC, M>({
     seat: {
       lazy: { current: self, ready: opened.then(() => undefined), schema: options.schema },
@@ -273,7 +272,8 @@ export function openClient<
       stalled: () => enrolment?.waitingOn(),
       close: copy.close,
     },
-    caughtUp: enrolment === undefined ? undefined : async (scope) => (await caught).until(scope),
+    caught: enrolment === undefined ? undefined : caught,
+    log: options.log,
     // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
     procedures: options.procedures ?? ({} as R),
     link: link ?? reaching(refusal === undefined ? url : undefined, headers),

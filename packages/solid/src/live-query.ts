@@ -25,6 +25,8 @@ export interface LiveCall<T> {
     readonly key: string;
     readonly live: () => Live<T>;
     readonly settled: () => Promise<void>;
+    /** Calls back when the call, having settled, no longer has; absent on one that settles for good. */
+    readonly onUnsettled?: (listener: () => void) => () => void;
     /** Optional: a call carrying neither reads as `local-only`. */
     readonly coverage?: () => ReadCoverage;
     readonly onCoverage?: (listener: () => void) => () => void;
@@ -189,14 +191,23 @@ export function createLiveQuery<T>(
     const offCoverage = held.onCoverage?.(() => setCoverage(held.coverage?.() ?? LOCAL_ONLY));
 
     let open = true;
-    void held.settled().then(
-      () => {
-        if (open) setSettledFor(held.key);
-      },
-      () => undefined,
-    );
+    const wait = (): void =>
+      void held.settled().then(
+        () => {
+          if (open) setSettledFor(held.key);
+        },
+        () => undefined,
+      );
+    wait();
+    // what the server had sent is no longer its last word: `local` until it has answered again
+    const offUnsettled = held.onUnsettled?.(() => {
+      if (!open) return;
+      setSettledFor(undefined);
+      wait();
+    });
     onCleanup(() => {
       open = false;
+      offUnsettled?.();
       offRows();
       offCoverage?.();
       live.release();

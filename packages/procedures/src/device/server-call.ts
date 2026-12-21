@@ -50,8 +50,11 @@ export async function callServer(
     const said = raise?.({ message: answered.error.message }) ?? answered.error;
     return named<CallError>(def, said, serverFailed(path));
   }
-  if (def.output === undefined) return answered;
+  // answered anew: what came back carries the link's own failures in its type, which are not this call's
+  if (def.output === undefined) return Result.ok(answered.value);
   const parsed = validate<unknown>(def.output, answered.value);
-  return parsed.isErr() ? named<CallError>(def, parsed.error, serverFailed(path)) : parsed;
+  return parsed.isErr()
+    ? named<CallError>(def, parsed.error, serverFailed(path))
+    : Result.ok(parsed.value);
 }
 /* oxlint-enable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns */

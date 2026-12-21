@@ -6,6 +6,7 @@ import { MAX_TIMER_MS, Temporal, backoff } from "@syncmesh/temporal";
 
 import type { ActivePartitions } from "../acting.js";
 import type { DeviceMemory } from "../install-memory.js";
+import type { SignedAnswer } from "./access-answer.js";
 import type { Carrier } from "./carrier.js";
 import type { DeviceKey } from "./proving.js";
 import type { DeviceId } from "./status.js";
@@ -104,16 +105,21 @@ const timerWait = (after: Temporal.Duration): Temporal.Duration =>
  * whose access gives it nothing has no connection to hear over, so it asks every few minutes.
  *
  * @param live How many partitions the access still gives the device.
+ * @param unchanged How many answers in a row handed back the access this device already held.
  */
-const renewalDue = (grant: Grant, live: number, now: Temporal.Instant): Temporal.Duration => {
+const renewalDue = (
+  grant: Grant,
+  live: number,
+  now: Temporal.Instant,
+  unchanged: number,
+): Temporal.Duration => {
   if (live === 0) return RETRY.most;
   const half = grant.issuedAt.until(grant.expiresAt).total("milliseconds") / 2;
   const due = grant.issuedAt.add({ milliseconds: Math.floor(half) });
-  // never at once: a device whose clock runs far ahead would otherwise ask without pause
-  const wait = Math.max(
-    SPACING.total("milliseconds"),
-    due.epochMilliseconds - now.epochMilliseconds,
-  );
+  // never at once, and less and less often while asking changes nothing: a device whose clock
+  // runs far ahead of its server's is due by its own clock and fresh by the server's, for ever
+  const least = unchanged === 0 ? SPACING : backoff(RETRY, unchanged);
+  const wait = Math.max(least.total("milliseconds"), due.epochMilliseconds - now.epochMilliseconds);
   return Temporal.Duration.from({ milliseconds: wait });
 };
 
@@ -131,12 +137,17 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
   let working: ActivePartitions = {};
   /** Acting as nobody, and asking nothing by itself, until `refresh`. */
   let ended = false;
-  const kept = rememberAccess(memory);
+  const kept = rememberAccess(memory, mesh.engine.log);
   let stopped = false;
   let failures = 0;
+  /** Answers in a row that handed back the access this device already held. */
+  let unchanged = 0;
   let cancel = (): void => undefined;
   const links = createServerLinks(mesh, carrier);
-  const prove = createProver(carrier, deps.key);
+  /** Whose copy this is: its owner's, or on a device with one copy, whoever it was last signed for. */
+  const person = (): string | null | undefined =>
+    deps.owner === undefined ? (kept.user() ?? mesh.grants.latest(self)?.account) : deps.owner;
+  const prove = createProver({ carrier, key: deps.key, server: deps.server, person });
   const live = createLiveAccess(mesh, deps.server);
   const later = (after: Temporal.Duration): void => {
     cancel();
@@ -151,7 +162,7 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
     mesh.auth.update({ principal: live.principal(grant), expiresAt: null });
     const partitions = live.partitions(grant);
     void links.reach(partitions);
-    later(renewalDue(grant, partitions.length, clock()));
+    later(renewalDue(grant, partitions.length, clock(), unchanged));
   };
 
   /**
@@ -183,35 +194,40 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
   };
 
   let asking: Promise<void> | undefined;
-  const question = async (): Promise<void> => {
-    const answered = await prove(working);
-    if (stopped || ended) return;
-    if (answered.isErr()) return unreached("the server was not reached", answered.error);
-    const answer = readAnswer(answered.value);
-    if (answer.kind === "signed-out") return leave();
-    if (answer.kind === "unreadable")
-      return unreached(`the server answered ${answered.value.status}`);
-    failures = 0;
-    const said = { server: deps.server, user: answer.user, active: answer.active };
-    if (answer.server !== deps.server) return say({ ...said, state: "keys-changed" });
-    // somebody else is signed in than this copy belongs to: nothing of theirs is taken here
-    if (deps.owner !== undefined && answer.user !== deps.owner) return leave(answer.user);
+  /** Takes access the server signed for this copy's own person, and acts under it. */
+  const take = async (answer: SignedAnswer): Promise<void> => {
     // kept before the access is: a reopen never finds access with nobody recorded as asking for it
     await kept.follow(answer.user);
     await live.take(answer.ended);
+    const before = { held: mesh.grants.latest(self), unchanged };
     const registered = mesh.grants.register(answer.access);
     if (registered.isErr())
       return unreached("the access it was sent does not verify", registered.error);
     const grant = mesh.grants.latest(self) ?? registered.value;
     if (grant.device !== self || grant.account !== answer.user)
       return unreached("the access it was sent is not this device's, for whoever is signed in");
+    // counted from before it was registered: registering tells whoever follows access, too
+    unchanged = before.held?.issuedAt.equals(grant.issuedAt) === true ? before.unchanged + 1 : 0;
     adopt(grant);
     const given = live.partitions(grant).length;
-    say({
-      ...said,
-      state: answer.withdrawn && given === 0 ? "withdrawn" : "signed-in",
-      partitions: given,
-    });
+    const state = answer.withdrawn && given === 0 ? "withdrawn" : "signed-in";
+    const { user, active } = answer;
+    say({ server: deps.server, user, active, state, partitions: given });
+  };
+  const question = async (): Promise<void> => {
+    const answered = await prove(working);
+    if (stopped || ended) return;
+    if (answered.isErr()) return unreached("the server was not reached", answered.error);
+    const answer = readAnswer(answered.value, { server: deps.server, person: person() });
+    if (answer.kind === "signed-out") return leave();
+    if (answer.kind === "unusable") return unreached(answer.why);
+    failures = 0;
+    if (answer.kind === "keys-changed")
+      return say({ server: deps.server, user: answer.user, state: "keys-changed" });
+    // somebody else is signed in than this copy belongs to: nothing of theirs is taken here, and
+    // this copy's key was signed nothing under their name
+    if (answer.kind === "elsewhere") return leave(answer.user);
+    return take(answer.answer);
   };
   /** One question at a time: whoever asks while one is out waits for that answer. */
   const ask = (): Promise<void> => {

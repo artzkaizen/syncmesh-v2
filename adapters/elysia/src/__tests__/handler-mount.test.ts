@@ -16,6 +16,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { count } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { Elysia } from "elysia";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 
 import { syncmesh } from "../index.js";
@@ -119,6 +122,7 @@ const call = async (
   user?: string,
   body?: Readonly<Record<string, string>>,
   origin = BASE,
+  base = BASE,
 ) => {
   const headers = new Headers({ origin });
   if (user !== undefined) headers.set("x-user", user);
@@ -127,7 +131,7 @@ const call = async (
     headers.set("content-type", "application/json");
     Object.assign(init, { body: JSON.stringify(body) });
   }
-  const answered = await fetch(`${BASE}${path}`, init);
+  const answered = await fetch(`${base}${path}`, init);
   const sent = await answered.text();
   // oxlint-disable-next-line anti-slop/no-unknown-returns -- a response body, matched by each expectation
   const parsed: unknown = sent === "" ? null : JSON.parse(sent);
@@ -189,16 +193,56 @@ describe("syncmesh(server): one mount line, and the server says who is calling",
     });
   });
 
-  test("a request another site's page makes is refused before the server reads who it is from", async () => {
+  test("a server given `auth` refuses a request another site's page makes, before it reads who it is from", async () => {
+    // it reads the sign-in itself, off what a browser sends with any request: the door is its own
+    const server = await createServer({
+      schema,
+      procedures,
+      handlers,
+      identity: createIdentity(seed(44)).unwrap(),
+      now: () => T0,
+      storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
+      custody: { dataDir: mkdtempSync(join(tmpdir(), "syncmesh-elysia-auth-")) },
+      auth: {
+        user: (request) => {
+          const id = request.headers.get("x-user");
+          return id === null ? undefined : { id };
+        },
+        memberships: () => [organization.membership("acme", "member")],
+      },
+      http: { base: "/api" },
+      log: () => undefined,
+    });
+    const app = new Elysia().use(syncmesh(server));
+    app.listen({ port: PORT + 1 });
+    const own = `http://localhost:${String(PORT + 1)}`;
     const elsewhere = "https://evil.example";
     const note = { id: "x1", body: "forged" };
+    const route = "/api/organizations/acme/notes";
+    expect(await call("POST", route, "ada", note, elsewhere, own)).toMatchObject({
+      status: 403,
+      body: { code: "OriginNotAllowed" },
+    });
+    const counted = { organizationId: "acme" };
+    expect(
+      await call("POST", "/sync/call/notes.count", "ada", counted, elsewhere, own),
+    ).toMatchObject({ status: 403, body: { code: "OriginNotAllowed" } });
+    // its own page is answered, and nothing the other site sent was written
+    expect((await call("POST", route, "ada", { id: "n1", body: "hers" }, own, own)).status).toBe(
+      200,
+    );
+    const held = (await call("GET", route, "ada", undefined, own, own)).body;
+    expect(JSON.stringify(held)).not.toContain("forged");
+    await app.stop();
+    await server.close();
+  });
+
+  test("a server that leaves the sign-in to the host leaves the door to it too", async () => {
+    // `authenticate` is the host's own: what it reads, and from which pages, is the host's rule
+    const elsewhere = "https://partner.example";
+    const note = { id: "p1", body: "from a partner's page" };
     expect(
       await call("POST", "/api/organizations/acme/notes", "ada", note, elsewhere),
-    ).toMatchObject({ status: 403, body: { code: "OriginNotAllowed" } });
-    expect(
-      await call("POST", "/sync/call/notes.count", "ada", { organizationId: "acme" }, elsewhere),
-    ).toMatchObject({ status: 403, body: { code: "OriginNotAllowed" } });
-    const held = (await call("GET", "/api/organizations/acme/notes", "ada")).body;
-    expect(JSON.stringify(held)).not.toContain("forged");
+    ).toMatchObject({ status: 200, body: { id: "p1" } });
   });
 });

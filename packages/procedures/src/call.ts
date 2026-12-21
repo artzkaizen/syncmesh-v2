@@ -115,7 +115,7 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
         return bound.context(def, parsed, open(def, sent, acting).unwrap(), undefined, acting).db;
       },
       get database() {
-        return open(def, sent).unwrap().db;
+        return open(def, sent).unwrap().whole;
       },
     });
   };

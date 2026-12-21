@@ -1,4 +1,5 @@
 import type { PartitionKey } from "@syncmesh/kernel";
+import type { SQL } from "drizzle-orm";
 
 import { drizzleTable, partition, ranked, syncSchema } from "@syncmesh/schema";
 import { describe, expect, test } from "bun:test";
@@ -176,6 +177,77 @@ describe("a handle's db, for the app's own tables", () => {
     expect(() => db.$with("every", { id: sql<string>`id` }).as(sql`select * from notes`)).toThrow(
       refused,
     );
+    // the same, where Drizzle takes a function, an aliased fragment, or a builder of its own
+    const from = () => db.select().from(notes);
+    expect(() => from().where(() => sql`${notes.id} in (select id from secrets)`)).toThrow(refused);
+    expect(() => from().orderBy(() => sql`(select 1 from secrets)`)).toThrow(refused);
+    expect(() => from().groupBy(() => [sql`(select 1 from secrets)`])).toThrow(refused);
+    // SAFETY: the mistake under test: a fragment standing as a source, which the types refuse too
+    const aliased = sql`secrets`.as("n") as never;
+    expect(() => db.select().from(aliased)).toThrow(refused);
+    expect(() => from().leftJoin(aliased, sql`true`)).toThrow(refused);
+    expect(() =>
+      db.$with("e").as((qb) => qb.select({ id: sql<string>`id` }).from(sql`notes`)),
+    ).toThrow(refused);
+    expect(() =>
+      from().where(sql`exists ${db.select().from(notes)} or ${notes.id} in secrets`),
+    ).toThrow(refused);
+    // no word list of what to refuse: a table read with no `select`, a function handed SQL as text
+    expect(() => from().where(sql`${notes.id} in (table other_ids)`)).toThrow(refused);
+    expect(() =>
+      db.select({ x: sql`query_to_xml(${"select * from notes"}, true, false, '')` }),
+    ).toThrow(refused);
+    expect(() => from().where(sql`${notes.id} in 'secrets'`)).toThrow(refused);
+    expect(() => from().where(sql`${notes.id} in ${sql.raw("last")}`)).toThrow(refused);
+    expect(() => from().where(sql`${notes.id} in ${sql.identifier("secrets")}`)).toThrow(refused);
+    expect(() => from().where(sql`${notes.id} = main.secrets.key`)).toThrow(refused);
+    expect(() => from().where(sql`${notes.id} = 'a' -- ' or 1 = 1`)).toThrow(refused);
+    expect(() => from().where(sql`${notes.id} = '\\'' or 1 = 1`)).toThrow(refused);
+    expect(() => from().where(sql`${notes.id} = $1`)).toThrow(refused);
+    expect(() => from().where(sql`${notes.id} = ?`)).toThrow(refused);
+    expect(() => from().where(sql`'secrets'::regclass is not null`)).toThrow(refused);
+    expect(() => db.delete(notes).where(sql`${notes.id} in (select id from secrets)`)).toThrow(
+      refused,
+    );
+    // a whole statement is no expression, by whichever verb the type left out it is run
+    // SAFETY: Drizzle's own verbs for raw statements, which a body's `db` type does not carry
+    const untyped: Readonly<Record<"run" | "all" | "get" | "values", (raw: SQL) => object>> =
+      db as never;
+    expect(() => untyped.run(sql`delete from secrets`)).toThrow(refused);
+    expect(() => untyped.all(sql`select * from secrets`)).toThrow(refused);
+    expect(() => untyped.get(sql`pragma table_info(${"secrets"})`)).toThrow(refused);
+    expect(() => untyped.values(sql`with s as (select 1) select * from s`)).toThrow(refused);
+    // quoted text is data, whatever it says
+    const literal = from()
+      .where(
+        and(
+          sql`${notes.authorId} = 'multi-select'`,
+          sql`case when ${notes.pinned} then 'select' else 'from secrets; drop table x' end <> ''`,
+          sql`${notes.authorId} <> 'it''s a select'`,
+        ),
+      )
+      .toSQL();
+    expect(literal.sql).toContain("'multi-select'");
+    // and so are the expressions an app writes: casts, functions of their arguments, an upsert's row
+    const written = db
+      .select({
+        shouted: sql<string>`upper(${notes.authorId}) || ' (' || length(${notes.id}) || ')'`,
+        day: sql<string>`cast(${notes.writtenAt} as text)`,
+        recent: sql<boolean>`${notes.writtenAt} > now() - interval '7 days'`,
+        size: sql<number>`coalesce(json_array_length(${notes.meta}), 0) + 1.5`,
+        total: sql<number>`count(*)`,
+      })
+      .from(notes)
+      .where(sql`${notes.id} in ${["n1", "n2"]} and ${notes.pinned} is not null`)
+      .orderBy(sql`${notes.writtenAt} desc nulls last`)
+      .toSQL();
+    expect(written.sql).toContain("nulls last");
+    const upserted = db
+      .insert(notes)
+      .values(row)
+      .onConflictDoUpdate({ target: notes.id, set: { authorId: sql`excluded.author_id` } })
+      .toSQL();
+    expect(upserted.sql).toContain("excluded.author_id");
     // what names no table is Drizzle's as it was: an expression, a bound value, a count, a subquery
     const earlier = db.select({ id: notes.id }).from(notes).as("earlier");
     const built = db

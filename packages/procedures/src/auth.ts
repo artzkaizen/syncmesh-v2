@@ -1,5 +1,6 @@
 import type { Logger } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
+import type { Result } from "@syncmesh/result";
 import type { Membership, StandardSchemaV1 } from "@syncmesh/schema";
 import type { Temporal } from "@syncmesh/temporal";
 
@@ -48,10 +49,17 @@ export interface ServerAccess {
    */
   readonly refresh: (userId: string) => Promise<void>;
   /**
-   * Ends that user's access on every device they hold it on, or on the one named, and keeps it
-   * ended there: neither `refresh` nor the device asking again signs it anything.
+   * Ends that user's access on every device: the ones they hold it on now are cut off, a device
+   * they sign in on later is signed nothing, and no route or connection answers them. With
+   * `device`, ends it on that device alone. Neither `refresh` nor asking again undoes either.
+   *
+   * @returns An error when a named device holds no access for that user, or when the revocation
+   *   could not be kept: access was still ended for as long as this server runs.
    */
-  readonly revoke: (userId: string, only?: { readonly device?: PeerId }) => Promise<void>;
+  readonly revoke: (
+    userId: string,
+    only?: { readonly device?: PeerId },
+  ) => Promise<Result<void, Error>>;
 }
 
 /** What an adapter does beside answering the callbacks. Adapter surface. */

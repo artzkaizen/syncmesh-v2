@@ -1,3 +1,4 @@
+import type { Logger } from "@syncmesh/engine";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { PresenceMap } from "@syncmesh/schema";
 import type { WindowClient } from "@syncmesh/window";
@@ -46,6 +47,8 @@ export interface ApiDeps extends StatusSource {
   readonly usable: (scope: string | undefined) => Promise<ResultType<void, StoreFailed>>;
   /** How far the server has answered for each partition. */
   readonly settling: Settling;
+  /** The client's own log: where a body that throws what it never declared is said. */
+  readonly log: Pick<Logger, "error">;
 }
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns -- every `input` below is a call's own argument on its way to its procedure's schema, which is the parser; `DeviceApi<R>` types each leaf for its caller */
@@ -108,7 +111,7 @@ export function deviceApi<
   ): ResultType<never, E> => {
     // a write with nobody to be written as is told as that, not as a rule's refusal
     const unsigned = acting() === undefined ? nobodys(path, error) : undefined;
-    return named(def, unsigned ?? error, bodyFailed(path));
+    return named(def, unsigned ?? error, bodyFailed(path, deps.log));
   };
   /** The partition one call is about, once its input is settled; none where the input was refused. */
   const about = (path: string, def: ProcedureDef, input: unknown): string | undefined =>
@@ -149,6 +152,10 @@ export function deviceApi<
           await lazy.ready;
           await settling.reached(about(path, def, input));
         },
+        onUnsettled: (listener) =>
+          settling.onUnsettled((scope) => {
+            if (scope === about(path, def, input)) listener();
+          }),
         onActive: onMoved,
         client: deps.active,
       },

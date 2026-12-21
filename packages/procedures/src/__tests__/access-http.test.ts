@@ -3,7 +3,7 @@ import { createIdentity } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
 import { parseChallenge, proveDevice } from "../access/proof.js";
-import { ask, enrol, startSigning } from "./access-fixtures.js";
+import { ask, enrol, prove, startSigning } from "./access-fixtures.js";
 
 const PHONE = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 60 + i)).unwrap();
 const OTHER = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 61 + i)).unwrap();
@@ -77,6 +77,36 @@ describe("enrolment: a device proves the key its id names", () => {
       ask({ device: PHONE.peerId, proof: proveDevice(PHONE, PHONE.peerId, invented) }, as("ada")),
     );
     expect(made.status).toBe(428);
+    await server.close();
+  });
+
+  test("a key held for one person is signed for nobody else, though it proves itself in their session", async () => {
+    let now = Temporal.Instant.from("2026-12-19T09:00:00Z");
+    const { server } = await startSigning({ now: () => now });
+    await enrol(server, PHONE, as("ada"));
+    // the same key, in Mal's session: an account switched on one copy with no sign-out between
+    const asMal = () => prove(server, PHONE, {}, (question) => ask(question, as("mal")));
+    const switched = await asMal();
+    expect(switched.status).toBe(409);
+    const refusal = await switched.json();
+    expect(refusal).toMatchObject({ code: "DeviceOfAnother" });
+    expect(refusal).not.toHaveProperty("access");
+    expect(server.$mesh.grants.latest(PHONE.peerId)?.account).toBe("ada");
+    // after her access has lapsed too: the key is still hers
+    now = now.add({ hours: 8 * 24 });
+    expect((await asMal()).status).toBe(409);
+    expect(server.$mesh.grants.latest(PHONE.peerId)?.account).toBe("ada");
+    // she is signed again as before, and a key of Mal's own is his
+    expect((await enrol(server, PHONE, as("ada"))).grant.account).toBe("ada");
+    expect((await enrol(server, OTHER, as("mal"))).grant.account).toBe("mal");
+    await server.close();
+  });
+
+  test("a question that is not proven is told whose session its challenge is for", async () => {
+    const { server } = await startSigning();
+    const bare = await server.handler(ask({ device: PHONE.peerId }, as("mal")));
+    expect(bare.status).toBe(428);
+    expect(await bare.json()).toMatchObject({ code: "ProofRequired", user: { id: "mal" } });
     await server.close();
   });
 

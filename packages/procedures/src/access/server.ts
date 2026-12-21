@@ -3,14 +3,14 @@ import type { Result as ResultType } from "@syncmesh/result";
 import type { Membership } from "@syncmesh/schema";
 import type { Grant } from "@syncmesh/wire";
 
-import { Result } from "@syncmesh/result";
+import { Result, TaggedError } from "@syncmesh/result";
 
 import type { Auth, AuthUser, ServerAccess } from "../auth.js";
 import type { SignerDeps } from "./sign.js";
 
 import { authHooks } from "../auth.js";
 import { validate } from "../validate.js";
-import { fitsSchema, membershipKey, topRole } from "./choice.js";
+import { SERVER_ACCOUNT, fitsSchema, membershipKey, topRole } from "./choice.js";
 import { createSigner } from "./sign.js";
 
 export interface AccessDeps extends SignerDeps {
@@ -18,6 +18,16 @@ export interface AccessDeps extends SignerDeps {
   /** Hangs up on one device in the rooms named, so the join it makes next is judged again. */
   readonly hangUp: (device: PeerId, rooms: readonly string[]) => Promise<void>;
 }
+
+/** `revoke(userId, { device })` named a device the server holds no access on for that user. */
+export class NoAccessHeld extends TaggedError("NoAccessHeld")<{
+  user: string;
+  device: PeerId;
+  message: string;
+}> {}
+
+/** Why nobody may sign in under the id the server's own node writes as. */
+export const RESERVED_ID = `the id \`${SERVER_ACCOUNT}\` is the server's own, under which it writes in every partition it serves: no user may have it`;
 
 // the membership's kind, and its id, which may itself hold a colon
 const splitKey = (key: string) => {
@@ -100,9 +110,33 @@ export function openAccess(deps: AccessDeps) {
       }
     },
     revoke: async (userId, only = {}) => {
-      for (const held of devices(userId, only.device))
-        await deps.hangUp(held.device, await signer.revoke(held));
+      const held = devices(userId, only.device);
+      // one device was named, and it is not that user's: nothing was ended, and that is said
+      if (only.device !== undefined && held.length === 0)
+        return Result.err(
+          new NoAccessHeld({
+            user: userId,
+            device: only.device,
+            message: `the server holds no access for ${userId} on the device named, so there was nothing to revoke: \`revoke(userId)\` with no device ends that user's access on every device, now and later`,
+          }),
+        );
+      const { recorded, left } = await signer.revoke(userId, only.device, held);
+      for (const each of left) await deps.hangUp(each.device, each.partitions);
+      if (recorded.isErr())
+        log.error("access.failed", "a revocation was not kept", { cause: recorded.error });
+      return recorded;
     },
+  };
+
+  /**
+   * Why a signed-in user is answered as nobody: their id is the server's own, they were revoked,
+   * or the record that would say cannot be read. `undefined` for anybody else.
+   */
+  const shut = async (userId: string): Promise<string | undefined> => {
+    if (userId === SERVER_ACCOUNT) return RESERVED_ID;
+    const revoked = await signer.revokedUser(userId);
+    if (revoked.isErr()) return revoked.error.message;
+    return revoked.value ? `the server revoked the access of ${userId}` : undefined;
   };
 
   /** Has every device of one user ask again who it is: what a session that ended calls for. */
@@ -113,6 +147,7 @@ export function openAccess(deps: AccessDeps) {
   return {
     access,
     recheck,
+    shut,
     serve: signer.serve,
     belongs,
     vouch,

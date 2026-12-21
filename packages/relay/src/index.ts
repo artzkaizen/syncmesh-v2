@@ -53,8 +53,8 @@ export {
 export { cappedBlobStore } from "./blob-cap.js";
 export type { HeldRoom, OpenedRoom, RoomTable, RoomTableOptions } from "./rooms.js";
 export { DEFAULT_IDLE_AFTER, createRoomTable } from "./rooms.js";
-export type { RelayPosture, RoomAccess } from "./posture.js";
-export { BEARER_SECRET, createRoomAccess, hostedPosture } from "./posture.js";
+export type { RelayPosture, RoomAccess, SentTo } from "./posture.js";
+export { BEARER_SECRET, createRoomAccess, hostedPosture, sentTo } from "./posture.js";
 export type { RoomTrust } from "./trust.js";
 export {
   REGRANTED,

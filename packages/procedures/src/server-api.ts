@@ -75,7 +75,10 @@ const NEVER_MOVES = () => (): void => undefined;
 export function serverApi<R extends Router, PC extends PresenceMap>(
   mesh: Mesh<"sqlite", PC>,
   procedures: R,
-  server: { readonly call: ProcedureCall; readonly "~serve": (partition: string) => Promise<void> },
+  server: {
+    readonly call: ProcedureCall;
+    readonly "~serve": (partition: string | undefined) => Promise<void>;
+  },
 ): DeviceApi<R, "explicit"> {
   const { call } = server;
   const self = mesh.engine.peerId;
@@ -99,15 +102,17 @@ export function serverApi<R extends Router, PC extends PresenceMap>(
     ledger: () => mesh.operations,
     server: () => self,
     link,
+    log: mesh.engine.log,
     active: { get: () => ({}), subscribe: NEVER_MOVES },
     // the server holds every partition: one its own node has not worked in yet, it takes up now
     usable: async (scope) => {
-      if (scope !== undefined) await server["~serve"](scope);
+      await server["~serve"](scope);
       return Result.ok(undefined);
     },
     settling: createSettling({
       caughtUp: () => ALWAYS,
       onChanged: NEVER_MOVES,
+      onLost: NEVER_MOVES,
       blocked: () => false,
     }),
   });

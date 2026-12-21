@@ -263,7 +263,8 @@ function tabCopyOver<
     keep: tabKeep(url ?? ""),
     explicit: options.active === "explicit",
     // which partitions the server has finished sending is the device's to say
-    caughtUp: url === undefined ? undefined : (scope) => mesh.caughtUp(scope),
+    caught: url === undefined ? undefined : mesh.caught,
+    log: options.log,
   });
   const files = remoteFiles(wire);
   const forget = rememberFiles(files);
