@@ -61,15 +61,19 @@ export interface MeshDocsRuntime {
 
 /**
  * The runtime over a mesh's engine, with the schema's document columns and derive functions — the
- * same map the engine and the validator were booted with, so the three never disagree. Absent
- * when the mesh was given no `documents`, or its schema declares no document column.
+ * same map the engine and the validator were booted with. A database-backed server can restart
+ * without an adapter after its rooms have trimmed history. It still needs to sign and serve
+ * the snapshots on disk. An empty adapter list lets it do that and leaves new edits in the log.
  */
 export function openDocuments(
   engine: Engine,
   schema: BootOptions["schema"] & Parameters<typeof createDerivers>[0],
-  options: MeshDocuments | undefined,
+  configured: MeshDocuments | undefined,
   carriers: DocCarriers,
 ): MeshDocsRuntime | undefined {
+  const options: MeshDocuments | undefined =
+    configured ??
+    (engine["~rows"] === undefined ? undefined : { adapters: [], autoMaterialise: false });
   const docs = docColumns(schema);
   if (options === undefined || docs === undefined) return undefined;
   const carry = docBlobs(engine, carriers, options.onError);
@@ -119,8 +123,14 @@ function docBlobs(
   let stopped = false;
   const carrierUp = () => links.withBlobs().some((t) => links.online(t) === true);
 
-  /** Every blob-carried update this device authored, by its row's partition: what a restart re-offers. */
+  /**
+   * Every blob-carried update this device authored, by its row's partition: what a restart
+   * re-offers. Not on a server whose database is its only store: its rooms keep their files in
+   * that same database, so there is no carrier that holds less than it does, and the read would
+   * be of every document update it keeps.
+   */
   const authored = async () => {
+    if (engine["~rows"] !== undefined) return;
     const log = await engine.docLog();
     if (log.isErr()) return onError?.(log.error);
     for (const entry of log.value) {

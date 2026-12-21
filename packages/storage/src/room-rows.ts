@@ -194,8 +194,9 @@ export function createStanding(deps: StandingDeps) {
     ): Promise<Result<Cursors | undefined, StoreFailure>> =>
       attempt("the room's documents could not be read", async () => {
         if (deps.sealed?.(room) === true) return undefined;
-        if (await documents.oversize(room)) return undefined;
-        return documents.trimmable(room, ceiling, olderThan);
+        // Materialising the tail can itself put a snapshot over the page limit.
+        const reach = await documents.trimmable(room, ceiling, olderThan);
+        return (await documents.oversize(room)) ? undefined : reach;
       }),
     /**
      * The rows of every room named and the statement over each; `undefined` when a room is

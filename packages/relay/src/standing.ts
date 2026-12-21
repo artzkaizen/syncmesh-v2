@@ -23,7 +23,11 @@ type StandingContext = Pick<
 /** The rows of one set by table, as a repair takes them. */
 const byTable = (rows: readonly KeyedRecord[]) => {
   const tables = new Map<TableName, KeyedRecord[]>();
-  for (const row of rows) tables.set(row.table, [...(tables.get(row.table) ?? []), row]);
+  for (const row of rows) {
+    const group = tables.get(row.table);
+    if (group === undefined) tables.set(row.table, [row]);
+    else group.push(row);
+  }
   return tables;
 };
 

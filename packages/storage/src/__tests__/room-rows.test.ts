@@ -5,8 +5,10 @@ import { createHlcClock } from "@syncmesh/kernel";
 import { createIdentity, decodeSnapshotRows, encodeRecord, verifyCheckpoint } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
-import { A, ACME, B, BODY, N2, NOTES, at, entry } from "../driver-tests/fixtures.js";
+import { A, ACME, B, BODY, N1, N2, NOTES, at, entry, seq } from "../driver-tests/fixtures.js";
 import { openStores } from "../open-stores.js";
+import { MOST_DOC_BYTES } from "../room-docs.js";
+import { createStanding } from "../room-rows.js";
 import { openServerRooms } from "../room-store.js";
 import { openPair } from "./pair.js";
 
@@ -125,4 +127,39 @@ describe("rows as they stand, read while an event's commit has not been heard ye
     rooms.close();
     await stores.close();
   });
+});
+
+test("a snapshot that grows past the page limit during a trim keeps its history", async () => {
+  const { stores, rooms } = await openServer();
+  const { driver } = stores;
+  const room = String(ACME);
+  const ceiling = new Map([[A, seq(1)]]);
+  const acme = rooms.open(room);
+  (await acme.append(entry(A, 1, 10, { partition: ACME }))).unwrap();
+  await driver.run(
+    "INSERT INTO syncmesh_doc_log (author, seq, idx, tbl, key, col, hlc_ms, hlc_logical, size, state) VALUES (?, 1, 0, ?, ?, ?, 10, 0, 1, 'tail')",
+    [A, NOTES, N1, BODY],
+  );
+  const standing = createStanding({
+    driver,
+    holder: HOLDER,
+    now: () => at(1000),
+    runs: () => ceiling,
+    stamp: () => 1,
+    docs: {
+      tables: new Set([NOTES]),
+      cover: async () => {
+        await driver.run(
+          "INSERT INTO syncmesh_doc_snapshots (tbl, key, col, bytes) VALUES (?, ?, ?, zeroblob(?))",
+          [NOTES, N1, BODY, MOST_DOC_BYTES + 1],
+        );
+        await driver.run("UPDATE syncmesh_doc_log SET state = 'covered'");
+      },
+    },
+  });
+  const reach = (await standing.trimmable(room, ceiling, at(1000))).unwrap();
+  expect(await driver.all("SELECT state FROM syncmesh_doc_log")).toEqual([["covered"]]);
+  expect(reach).toBeUndefined();
+  rooms.close();
+  await stores.close();
 });

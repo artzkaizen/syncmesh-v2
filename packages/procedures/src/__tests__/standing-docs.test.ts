@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { KITS, startServer, until } from "./standing-docs-fixtures.js";
 
@@ -93,6 +96,37 @@ for (const kit of KITS)
       await server.stop();
     });
 
+    test("a restart without the adapter still serves a document whose events were trimmed", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "standing-"));
+      const path = join(dir, "server.db");
+      try {
+        const server = await startServer(kit, true, path);
+        const first = await server.join(41);
+        try {
+          (await first.create("n1")).unwrap();
+          (await first.write("n1", "one")).unwrap();
+          expect(await until(async () => (await server.words("n1"))?.length === 1)).toBe(true);
+          await server.trim();
+          expect(await server.stored()).toBe(0);
+        } finally {
+          await first.mesh.stop();
+          await server.stop();
+        }
+
+        const reopened = await startServer(kit, false, path);
+        const late = await reopened.join(42);
+        try {
+          expect(await until(async () => (await late.words("n1"))?.length === 1)).toBe(true);
+          expect(await late.words("n1")).toEqual(["one"]);
+        } finally {
+          await late.mesh.stop();
+          await reopened.stop();
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     for (const materialised of [false, true])
       test(`a device behind the trim floor with edits of its own${materialised ? ", already in its own snapshot," : ""} ends with everyone's`, async () => {
         const server = await startServer(kit);
@@ -120,6 +154,25 @@ for (const kit of KITS)
         await first.mesh.stop();
         await server.stop();
       });
+
+    test("the server's own edit reaches devices, an edit past the inline bound as a file among them", async () => {
+      const server = await startServer(kit);
+      const first = await server.join(41);
+      (await first.create("n1")).unwrap();
+      expect(await until(async () => (await server.words("n1")) !== undefined)).toBe(true);
+      (await server.write("n1", "from-the-server")).unwrap();
+      expect(await until(async () => (await first.words("n1"))?.length === 1)).toBe(true);
+      // past what one event carries: the update travels as a file the server's room keeps
+      const long = "x".repeat(80 * 1024);
+      (await server.write("n1", long)).unwrap();
+      expect(await until(async () => (await first.words("n1"))?.length === 2, 8000)).toBe(true);
+      expect(await first.words("n1")).toEqual(["from-the-server", long]);
+      const late = await server.join(42);
+      expect(await until(async () => (await late.words("n1"))?.length === 2, 8000)).toBe(true);
+      await late.mesh.stop();
+      await first.mesh.stop();
+      await server.stop();
+    });
 
     test("a document edit the server refuses is blanked, and its author's document is everyone's again", async () => {
       const server = await startServer(kit);

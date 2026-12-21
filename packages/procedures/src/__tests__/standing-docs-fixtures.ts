@@ -103,9 +103,9 @@ const schemaOf = <D>(kit: Kit<D>) =>
 const KEPT = Temporal.Duration.from({ milliseconds: 30 });
 
 /** A one-copy server with its document runtime, and the room of `W1` over its log. */
-export async function startServer<D>(kit: Kit<D>, runtime = true) {
+export async function startServer<D>(kit: Kit<D>, runtime = true, path = ":memory:") {
   const schema = schemaOf(kit);
-  const driver = bunSqliteDriver(":memory:");
+  const driver = bunSqliteDriver(path);
   const trust = { issuer: SERVER.peerId, authority: SERVER.peerId };
   const documents = { adapters: [kit.adapter()], pacing: FAST };
   const mesh = (
