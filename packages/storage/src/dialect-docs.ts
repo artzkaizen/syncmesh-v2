@@ -89,6 +89,7 @@ export const SQLITE_DOCS: DocSql = {
       lineage = excluded.lineage, tail_count = excluded.tail_count,
       tail_bytes = excluded.tail_bytes`,
   selectHeads: `SELECT ${HEAD} FROM ${SQLITE_HEADS} ORDER BY tbl, key, col`,
+  selectHead: `SELECT ${HEAD} FROM ${SQLITE_HEADS} WHERE tbl = ? AND key = ? AND col = ?`,
   selectUncovered: `SELECT author, MIN(seq) FROM ${SQLITE_LOG} WHERE state <> 'covered' GROUP BY author`,
   coverHead: `INSERT INTO ${SQLITE_HEADS} (${HEAD})
     VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
@@ -165,6 +166,7 @@ export const POSTGRES_DOCS: DocSql = {
       lineage = excluded.lineage, tail_count = excluded.tail_count,
       tail_bytes = excluded.tail_bytes`,
   selectHeads: `SELECT ${HEAD} FROM ${PG_HEADS} ORDER BY tbl, key, col`,
+  selectHead: `SELECT ${HEAD} FROM ${PG_HEADS} WHERE tbl = $1 AND key = $2 AND col = $3`,
   selectUncovered: `SELECT author, MIN(seq) FROM ${PG_LOG} WHERE state <> 'covered'
     GROUP BY author`,
   coverHead: `INSERT INTO ${PG_HEADS} (${HEAD})

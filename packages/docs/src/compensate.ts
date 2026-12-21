@@ -2,7 +2,7 @@ import type { DocCompensation, DocCompensator, DocWrite } from "@syncmesh/engine
 import type { AdapterId, DocChange, DocColumns, EventId } from "@syncmesh/kernel";
 
 import { CannotRevert, docKey } from "@syncmesh/engine";
-import { docLineage, getRecord } from "@syncmesh/kernel";
+import { docLineage } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
 import type { AnyAdapter } from "./adapter.js";
@@ -11,6 +11,7 @@ import type { DocsEngine } from "./materialise.js";
 
 import { columnAdapter } from "./adapter.js";
 import { carry, fetchUpdate } from "./blobs.js";
+import { rowRecord } from "./held-row.js";
 import { readLineage } from "./lineages.js";
 import { load } from "./materialise.js";
 
@@ -77,7 +78,7 @@ async function compensateDoc(
   const none = { table, key, column, writes: [] };
   const adapter = columnAdapter(deps.docs, deps.adapters, address);
   if (adapter.isErr()) return refuse(eventId, adapter.error.message);
-  const record = getRecord(deps.engine.state(), table, key);
+  const record = await rowRecord(deps.engine, address);
   const winner = docLineage(record, column);
   // the write's updates sit on a lineage another replace has ended: theirs stands
   if (first.lineage !== winner) return Result.ok(none);

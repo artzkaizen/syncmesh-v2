@@ -3,6 +3,7 @@ import type { AdapterId, DocColumns, Hlc, PeerId } from "@syncmesh/kernel";
 import type { Temporal } from "@syncmesh/temporal";
 import type { Identity } from "@syncmesh/wire";
 
+import { docRow } from "@syncmesh/engine";
 import { createHlc } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
@@ -33,7 +34,12 @@ interface CheckpointDeps {
  */
 export function createCheckpoints(deps: CheckpointDeps) {
   const { engine, fresh, now, derive, sealing, adapterAt } = deps;
+  /** `work` with the document's row in the engine's memory: each step reads it by key. */
+  const withRow = <T>(address: DocAddress, work: () => Promise<T>) =>
+    engine.read(work, docRow(address));
   const checkpoint = (address: DocAddress, producer: Identity, at: Hlc) =>
+    withRow(address, () => produced(address, producer, at));
+  const produced = (address: DocAddress, producer: Identity, at: Hlc) =>
     Result.gen(async function* () {
       const adapter = yield* adapterAt(address);
       return Result.ok(
@@ -53,6 +59,13 @@ export function createCheckpoints(deps: CheckpointDeps) {
     });
 
   const install = (wire: Uint8Array, producer: PeerId, snapshot: Uint8Array, address: DocAddress) =>
+    withRow(address, () => installed(wire, producer, snapshot, address));
+  const installed = (
+    wire: Uint8Array,
+    producer: PeerId,
+    snapshot: Uint8Array,
+    address: DocAddress,
+  ) =>
     Result.gen(async function* () {
       const adapter = yield* adapterAt(address);
       return Result.ok(

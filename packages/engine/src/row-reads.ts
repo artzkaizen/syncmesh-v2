@@ -45,6 +45,15 @@ export interface RowReadApi {
    * row it runs `fn` once. `rows` names rows `fn` is known to read, loaded first in one read.
    */
   readonly read: <T>(fn: () => T | Promise<T>, rows?: WriteKeys) => Promise<T>;
+  /**
+   * Keeps `rows` in memory until the release it answers with is called, where the engine may not
+   * hold them (`EngineOptions.rows`): what an open document does for the row it is a column of,
+   * so code that cannot wait for a read still reads that row. On an engine that holds every row
+   * the release does nothing.
+   *
+   * @throws {StoreFailure} When the rows cannot be read.
+   */
+  readonly holdRows: (rows: WriteKeys) => Promise<() => void>;
   /** The partition the row was first written in; `undefined` when absent or in none. */
   readonly rowPartition: (table: TableName, key: RowKey) => PartitionKey | undefined;
 }
@@ -65,6 +74,7 @@ export const createRowReads = (
         release?.();
       }
     },
+    holdRows: (rows) => onDemand?.hold(rows) ?? Promise.resolve(() => undefined),
     rowPartition: (table, key) => getRecord(getState(), table, key)?.partition,
     row: (table, key) => readRow(getState(), table, key),
     rowsIn: (table, partition) => readRowsIn(getState(), table, partition),

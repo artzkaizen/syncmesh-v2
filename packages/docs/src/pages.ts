@@ -3,7 +3,7 @@ import type { DocColumns, Hlc, KeyedRecord, PeerId } from "@syncmesh/kernel";
 import type { Result } from "@syncmesh/result";
 import type { Identity, PageCheckpoint, PageDocs } from "@syncmesh/wire";
 
-import { docKey } from "@syncmesh/engine";
+import { docKey, docRow } from "@syncmesh/engine";
 import { docLineage } from "@syncmesh/kernel";
 import { decodeCheckpoint } from "@syncmesh/wire";
 
@@ -58,14 +58,14 @@ export function createPageDocs(deps: PageDocsDeps, producer: Identity) {
   const { engine, docs } = deps;
   return {
     serve: async (rows: readonly KeyedRecord[]): Promise<PageDocs> => {
-      const heads = await engine.docHeads();
-      if (heads.isErr()) return { checkpoints: [], complete: false };
-      const held = new Map(heads.value.map((head) => [docKey(head), head]));
       const checkpoints: PageCheckpoint[] = [];
       let complete = true;
       for (const { table, key } of rows)
         for (const column of docs.get(table)?.keys() ?? []) {
-          const head = held.get(docKey({ table, key, column }));
+          // each document's head by its key: a page's rows, never every document held
+          const read = await engine.docHead({ table, key, column });
+          if (read.isErr()) return { checkpoints: [], complete: false };
+          const head = read.value;
           if (head === undefined) continue;
           if (!deps.canOpen(head)) {
             complete = false;
@@ -92,13 +92,19 @@ export function createPageDocs(deps: PageDocsDeps, producer: Identity) {
           : [];
       });
       // a producer that may not edit the row does not vouch for its document (§7.3, §11)
-      const trusted = claimed.filter(({ by, claim }) => engine.mayEditDoc(by, claim).isOk());
+      const trusted: typeof claimed = [];
+      for (const entry of claimed) {
+        const may = await engine.read(
+          () => engine.mayEditDoc(entry.by, entry.claim),
+          docRow(entry.claim),
+        );
+        if (may.isOk()) trusted.push(entry);
+      }
       for (const { by, checkpoint, snapshot, claim } of trusted) {
         const { table, key, column } = claim;
         await deps.install(checkpoint, by, snapshot, { table, key, column });
       }
-      const heads = await engine.docHeads();
-      if (heads.isErr() || trusted.length < checkpoints.length) return false;
+      if (trusted.length < checkpoints.length) return false;
       // every document a row names a lineage for came with a checkpoint: a page's `complete` is
       // the sender's word, and one left out would lose the updates a floor removed
       const carried = new Set(claimed.map(({ claim }) => docKey(claim)));
@@ -108,13 +114,16 @@ export function createPageDocs(deps: PageDocsDeps, producer: Identity) {
         ),
       );
       if (!named.every((doc) => carried.has(doc))) return false;
-      const held = new Map(heads.value.map((head) => [docKey(head), head]));
-      return claimed.every(({ claim }) => {
-        const head = held.get(docKey(claim));
+      for (const { claim } of claimed) {
+        const head = (await engine.docHead(claim)).unwrapOr(undefined);
         if (head === undefined || head.version === undefined || head.lineage !== claim.lineage)
           return false;
-        return [...claim.covers].every(([author, seq]) => (head.covers.get(author) ?? 0) >= seq);
-      });
+        const behind = [...claim.covers].some(
+          ([author, seq]) => (head.covers.get(author) ?? 0) < seq,
+        );
+        if (behind) return false;
+      }
+      return true;
     },
   };
 }

@@ -1,6 +1,7 @@
 import type { DocAddress, StoreFailure } from "@syncmesh/engine";
 import type { LineageId, Stamp } from "@syncmesh/kernel";
 
+import { docRow } from "@syncmesh/engine";
 import { getRecord, readLineageCell, winningLineage } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
@@ -32,7 +33,7 @@ export interface DocLineage {
 }
 
 /** The DocsEngine members the lineage readers use. */
-export type LineageEngine = Pick<DocsEngine, "state" | "docEntries" | "docLineageLog">;
+export type LineageEngine = Pick<DocsEngine, "state" | "read" | "docEntries" | "docLineageLog">;
 
 /**
  * Every lineage of the document at `address`: those its lineage cell holds and those its doc log
@@ -44,7 +45,11 @@ export function listLineages(
 ): Promise<Result<readonly DocLineage[], StoreFailure>> {
   return Result.gen(async function* () {
     const cell = readLineageCell(
-      getRecord(engine.state(), address.table, address.key)?.cells.get(address.column)?.value,
+      await engine.read(
+        () =>
+          getRecord(engine.state(), address.table, address.key)?.cells.get(address.column)?.value,
+        docRow(address),
+      ),
     );
     const winner = winningLineage(cell.geneses, cell.settled);
     const entries = yield* Result.await(engine.docEntries(address));

@@ -229,10 +229,10 @@ export function createEngine(options: EngineOptions): Engine {
     { coverage, store, turn, errors, installed: boot?.installed },
     () => persistCoverage(plain),
   );
-  docPath.bind({ ...foldPath, getState, coverage: coverage.current, atomically });
+  const reads = createRowReads(getState, onDemand);
+  docPath.bind({ ...foldPath, ...reads, getState, coverage: coverage.current, atomically });
   fold(boot?.replay ?? [], "boot");
 
-  const reads = createRowReads(getState, onDemand);
   const stored = createHub<readonly StoredEvent[]>(report("onStored"));
   const before = stateLookup(reads, getState);
 

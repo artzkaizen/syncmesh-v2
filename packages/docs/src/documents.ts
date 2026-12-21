@@ -14,6 +14,7 @@ import type { Derive, DocsEngine } from "./materialise.js";
 import { columnAdapter } from "./adapter.js";
 import { clearTimers, deliver, flush, holdBehind, invalidate, exportBurst } from "./entry.js";
 import { FlushRefused } from "./errors.js";
+import { withHeldRow } from "./held-row.js";
 import { entryRef, load } from "./materialise.js";
 import { replicaId } from "./replica.js";
 
@@ -249,7 +250,11 @@ export function createHandles(deps: OpenDeps) {
     return handle<D>(address, entry);
   };
 
+  /** The replica of `address`, with its row kept in the engine's memory until the entry stops. */
   const loadEntry = (address: DocAddress): Promise<Result<Entry, OpenError>> =>
+    withHeldRow(engine, address, () => loadHeld(address));
+
+  const loadHeld = (address: DocAddress): Promise<Result<Entry, OpenError>> =>
     Result.gen(async function* () {
       const adapter = yield* columnAdapter(deps.docs, adapters, address);
       const tail = yield* Result.await(engine.docTail(address));

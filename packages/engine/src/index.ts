@@ -8,7 +8,7 @@ export type {
 } from "./store.js";
 export type { SeqRun } from "./floor-holes.js";
 export { LogTorn, StoreFailure, createMemoryEventStore, tornRuns } from "./store.js";
-export type { DocWrite } from "./tx.js";
+export type { DocWrite, Tx } from "./tx.js";
 export type {
   DocAddress,
   DocAppend,
@@ -33,6 +33,7 @@ export {
   docDigests,
   docEntryId,
   docKey,
+  docRow,
   inTail,
   liveStates,
   nextState,
@@ -45,7 +46,6 @@ export type { DocApi, DocEngineOptions, DocTail, LineageLog, TailUpdate } from "
 export { DEFAULT_LINEAGE_SETTLE_AFTER, MIN_LINEAGE_SETTLE_AFTER } from "./doc-path.js";
 export type { EventHeader, RecentEvents } from "./recent.js";
 export { DEFAULT_RECENT, eventHeader, recentHeaders } from "./recent.js";
-export type { Tx } from "./tx.js";
 export { record } from "./tx.js";
 export type { AtomicStores, EngineOptions } from "./options.js";
 export type {

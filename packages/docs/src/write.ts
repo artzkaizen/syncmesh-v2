@@ -9,7 +9,6 @@ import type {
 } from "@syncmesh/kernel";
 
 import { docKey, record } from "@syncmesh/engine";
-import { getRecord } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
 import type { AnyAdapter, DocumentAdapter, UpdateRejected } from "./adapter.js";
@@ -23,6 +22,7 @@ import { columnAdapter } from "./adapter.js";
 import { carry } from "./blobs.js";
 import { burstChanges, exportBurst, invalidate } from "./entry.js";
 import { DocWriteConflict, FlushRefused, LineageIncomplete } from "./errors.js";
+import { rowPartition } from "./held-row.js";
 import { listLineages, readLineage } from "./lineages.js";
 
 /**
@@ -150,10 +150,7 @@ export async function writeDocs(
     );
   const first = asked.changes[0]?.address ?? asked.replaces[0]?.address;
   const partition =
-    options.partition ??
-    (first === undefined
-      ? undefined
-      : getRecord(deps.engine.state(), first.table, first.key)?.partition);
+    options.partition ?? (first === undefined ? undefined : await rowPartition(deps.engine, first));
   const geneses = await genesisChanges(deps, asked.replaces, partition);
   if (geneses.isErr()) return geneses;
   const handles = new Map<string, OpenDoc<unknown>>();

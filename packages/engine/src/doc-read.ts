@@ -7,7 +7,7 @@ import type { DocAddress, DocLogEntry, DocStore } from "./doc-log.js";
 import type { DocBindings, DocTail, LineageLog, TailUpdate } from "./doc-path.js";
 import type { EventStore, StoreFailure } from "./store.js";
 
-import { docKey, inTail } from "./doc-log.js";
+import { inTail, readHead } from "./doc-log.js";
 
 /**
  * Reading a document's updates back from the log its events are kept in (RFC-0023 §6.2): the doc
@@ -26,8 +26,7 @@ export function readTail(
   return Result.gen(async function* () {
     const lineage = docLineage(getRecord(bindings.getState(), doc.table, doc.key), doc.column);
     const entries = yield* Result.await(docStore.readEntries(doc));
-    const heads = yield* Result.await(docStore.heads());
-    const head = heads.find((h) => docKey(h) === docKey(doc));
+    const head = yield* Result.await(readHead(docStore, doc));
     const held = yield* Result.await(docStore.readSnapshot(doc));
     // `adapter-missing` too: an entry folded before this engine had the adapter keeps that label
     const live = entries.filter((e) => e.lineage === lineage && inTail(e.state));
@@ -108,8 +107,7 @@ export function readLineageLog(
     const held = yield* Result.await(docStore.readSnapshot(doc));
     const snapshot = held !== undefined && held.lineage === lineage ? held : undefined;
     if (snapshot !== undefined) {
-      const heads = yield* Result.await(docStore.heads());
-      const covers = heads.find((h) => docKey(h) === docKey(doc))?.covers ?? new Map();
+      const covers = (yield* Result.await(readHead(docStore, doc)))?.covers ?? new Map();
       // what the snapshot holds is not read again: compaction may have taken those events
       const rest = entries.filter((e) => e.seq > (covers.get(e.author) ?? 0));
       const updates = yield* Result.await(readUpdates(events, bindings, rest));

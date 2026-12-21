@@ -1,11 +1,10 @@
 import type { EngineOptions, StoredEvent, ValidationError } from "@syncmesh/engine";
-import type { DocColumns, SyncEvent, TableName } from "@syncmesh/kernel";
+import type { SyncEvent } from "@syncmesh/kernel";
 import type { Table } from "@syncmesh/schema";
 
 import { PartitionNotGranted } from "@syncmesh/engine";
 import { partitionKind } from "@syncmesh/kernel";
 import { Result, omitUndefined } from "@syncmesh/result";
-import { RESERVED } from "@syncmesh/schema";
 import { signEvent } from "@syncmesh/wire";
 
 import type { BootOptions } from "./boot.js";
@@ -42,27 +41,14 @@ const signing =
 /**
  * What an engine is opened with where its database is a server's only store (`Storage.oneCopy`):
  * rows read as a batch needs them, its own events signed as they are written, and a write it
- * does not take left to its rooms, which keep it in the database. Nothing for any other node.
+ * does not take left to its rooms, which keep it in the database. No table of the app's is kept
+ * whole: a table with a document column is read by key like every other, by the document runtime
+ * as much as by the fold. Nothing for any other node.
  */
 export const oneCopyEngine = (
   options: Pick<BootOptions, "oneCopy" | "identity" | "sealedKinds" | "keys">,
-  docs?: DocColumns,
-): Pick<EngineOptions, "rows" | "sign" | "parks" | "resident"> =>
-  options.oneCopy === true
-    ? { rows: "on-demand", sign: signing(options), parks: "caller", resident: resident(docs) }
-    : {};
-
-/**
- * The tables a one-copy server keeps whole in memory: the reserved ones its ladder reads, and
- * every table with a document column. The document runtime reads a document's row by key from
- * code that cannot wait for a read, and walks such a table to derive its columns again.
- */
-const resident = (docs: DocColumns | undefined): readonly TableName[] => [
-  RESERVED.policy,
-  RESERVED.revocations,
-  RESERVED.links,
-  ...(docs?.keys() ?? []),
-];
+): Pick<EngineOptions, "rows" | "sign" | "parks"> =>
+  options.oneCopy === true ? { rows: "on-demand", sign: signing(options), parks: "caller" } : {};
 
 /** Whose blanks an engine believes: the key holder its node's trust names, when it names one. */
 export const keyHolding = (

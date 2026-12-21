@@ -147,6 +147,10 @@ export function sqlDocStore(
       query("doc heads failed", SQL.selectHeads).then((rows) =>
         rows.andThen((r) => Result.all(r.map(decodeHead))),
       ),
+    readHead: (doc) =>
+      query("doc head failed", SQL.selectHead, [doc.table, doc.key, doc.column]).then((rows) =>
+        rows.andThen(([row]) => (row === undefined ? Result.ok(undefined) : decodeHead(row))),
+      ),
     uncoveredFloor: () =>
       query("doc floor failed", SQL.selectUncovered).then((rows) =>
         rows.andThen((r) =>

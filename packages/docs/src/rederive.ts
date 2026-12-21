@@ -10,7 +10,7 @@ import type { AdapterId, DocColumns, Row, TableName } from "@syncmesh/kernel";
 import type { DeriveFailed, Derivers } from "@syncmesh/schema";
 
 import { docEntryId, docKey } from "@syncmesh/engine";
-import { compareValue, getRecord, isVisible } from "@syncmesh/kernel";
+import { compareValue, isVisible } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
 import type { AnyAdapter, UpdateRejected } from "./adapter.js";
@@ -18,6 +18,7 @@ import type { Entry } from "./entry.js";
 import type { DocsEngine } from "./materialise.js";
 
 import { unflushed } from "./entry.js";
+import { derivableRows, rowRecord } from "./held-row.js";
 import { entryRef, load } from "./materialise.js";
 
 /** What recomputing a row's derived columns outside a flush or a cover can fail with. */
@@ -123,7 +124,7 @@ export function createRederive(deps: RederiveDeps) {
   };
 
   const refresh = async (address: DocAddress): Promise<Result<void, RederiveError>> => {
-    const record = getRecord(engine.state(), address.table, address.key);
+    const record = await rowRecord(engine, address);
     // no row to write into: its insert brings it back here
     if (record === undefined || !isVisible(record)) return Result.ok(undefined);
     const key = docKey(address);
@@ -225,11 +226,12 @@ export function createRederive(deps: RederiveDeps) {
      * nothing is queued. Values already written are written again: what an app calls when it
      * rewrote rows outside syncmesh.
      */
-    rederive: (address?: DocAddress) => {
+    rederive: async (address?: DocAddress) => {
+      const rows = address === undefined ? derivableRows(engine, derive.keys()) : [];
       if (address !== undefined) mark(address, true);
-      else
-        for (const table of derive.keys())
-          for (const key of engine.state().get(table)?.keys() ?? []) markRow(table, key, true);
+      // walked at once where the engine holds its tables: only a read of the heads waits
+      for (const row of rows instanceof Promise ? await rows : rows)
+        markRow(row.table, row.key, true);
       return settled();
     },
     /**

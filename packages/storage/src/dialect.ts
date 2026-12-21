@@ -147,6 +147,8 @@ export interface DocSql {
   /** Binds `tbl, key, col, adapter, lineage, tail_count, tail_bytes`; a new head starts snapshot-less. */
   readonly upsertHead: string;
   readonly selectHeads: string;
+  /** One document's head, in the columns of `selectHeads`. Binds `(tbl, key, col)`. */
+  readonly selectHead: string;
   /** `author, MIN(seq)` over the entries no snapshot covers. */
   readonly selectUncovered: string;
   /** Binds `tbl, key, col, adapter, lineage, covers, version, mode, materialised_at`; the tail is recounted after. */

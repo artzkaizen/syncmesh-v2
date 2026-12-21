@@ -1,6 +1,6 @@
 import { append, oplog, values, type OpLog } from "@syncmesh/docs/testing";
 import { RowNotHeld, TableNotHeld, createLink } from "@syncmesh/engine";
-import { parsePartitionKey, type Procedure, type RowKey } from "@syncmesh/kernel";
+import { createHlc, parsePartitionKey, type Procedure, type RowKey } from "@syncmesh/kernel";
 import { panic } from "@syncmesh/result";
 import { drizzleTable, from, partition, syncSchema, type DocumentAdapter } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
@@ -33,7 +33,7 @@ const schema = syncSchema({
       derive: { title: from("content", (doc: OpLog) => values(doc).join(" ")) },
       allow: ({ allow }) => ({ $default: allow }),
     }),
-    // no document column: a one-copy node holds no row of it between batches
+    // a one-copy node holds no row of either table between batches
     tasks: drizzleTable(tasks, {
       partition: workspace,
       allow: ({ allow }) => ({ $default: allow }),
@@ -53,12 +53,16 @@ const FAST = {
 const { name: table, columnNames } = schema.tables.notes;
 const address = { table, key: N1, column: columnNames.content };
 
+const identity = (n: number) =>
+  createIdentity(Uint8Array.from({ length: 32 }, (_, i) => n + i)).unwrap();
+const SERVER = 90;
+
 const open = async (n: number, oneCopy: boolean) => {
   let ms = T0.epochMilliseconds + n;
   return (
     await createMesh({
       schema,
-      identity: createIdentity(Uint8Array.from({ length: 32 }, (_, i) => n + i)).unwrap(),
+      identity: identity(n),
       now: () => Temporal.Instant.fromEpochMilliseconds((ms += 1)),
       storage: sqlite({ driver: bunSqliteDriver(":memory:"), oneCopy }),
       documents: { adapters: [oplog()], pacing: FAST },
@@ -82,7 +86,7 @@ const opened = async (node: Node) =>
 /** A device and a one-copy node, linked, with one note the device made. */
 const pair = async () => {
   const device = await open(40, false);
-  const server = await open(90, true);
+  const server = await open(SERVER, true);
   const link = createLink(device.engine, server.engine);
   (
     await device.engine.mutate(
@@ -133,6 +137,75 @@ describe("a document column on a one-copy node", () => {
     await link.flush();
     expect(await until(async () => (await title(device)) === "first")).toBe(true);
     expect(await title(server)).toBe("first");
+    await stop();
+  });
+});
+
+describe("a document table on a one-copy node is read by key", () => {
+  test("no row of it is in memory before a document is opened, while it is open the row is, and after it none", async () => {
+    const { device, server, link, stop } = await pair();
+    const onDevice = await opened(device);
+    append(onDevice.value, "hello");
+    (await onDevice.flush()).unwrap();
+    await link.flush();
+    expect(await until(async () => (await title(server)) === "hello")).toBe(true);
+    const rows = server.engine["~rows"] ?? panic("this node loads rows on demand");
+    expect(await until(() => rows.held() === 0)).toBe(true);
+    expect(() => server.engine.row(table, N1)).toThrow(RowNotHeld);
+    expect(() => server.engine.state().get(table)?.size).toThrow(TableNotHeld);
+
+    const onServer = await opened(server);
+    // an open replica keeps its row: a fold is delivered to it from code that cannot wait
+    expect(server.engine.row(table, N1)?.get(columnNames.id)).toBe("n1");
+    append(onDevice.value, "again");
+    (await onDevice.flush()).unwrap();
+    await link.flush();
+    expect(await until(() => values(onServer.value).length === 2)).toBe(true);
+    (await onServer.close()).unwrap();
+    expect(await until(() => rows.held() === 0)).toBe(true);
+    expect(() => server.engine.row(table, N1)).toThrow(RowNotHeld);
+    await stop();
+  });
+
+  test("a document's head, tail and lineages are read by key, and it is materialised and checkpointed", async () => {
+    const { device, server, link, stop } = await pair();
+    const onDevice = await opened(device);
+    append(onDevice.value, "hello");
+    (await onDevice.flush()).unwrap();
+    await link.flush();
+    expect(await until(async () => (await title(server)) === "hello")).toBe(true);
+    const docs = server.docs ?? panic("this node keeps documents");
+    expect((await server.engine.docHead(address)).unwrap()?.tailCount).toBe(1);
+    expect((await server.engine.docTail(address)).unwrap().updates).toHaveLength(1);
+    expect((await docs.lineages(address)).unwrap()).toHaveLength(1);
+    (await docs.materialise(address)).unwrap();
+    expect((await server.engine.docHead(address)).unwrap()?.tailCount).toBe(0);
+    const made = (
+      await docs.checkpoint(address, identity(SERVER), createHlc(T0.epochMilliseconds, 0))
+    ).unwrap();
+    expect(made.snapshot.length).toBeGreaterThan(0);
+    // the app's own column holds the snapshot, and nothing was left in memory to do it
+    expect((await server.query?.("SELECT content FROM notes WHERE id = 'n1'"))?.[0]?.[0]).toEqual(
+      made.snapshot,
+    );
+    expect(server.engine["~rows"]?.held()).toBe(0);
+    await stop();
+  });
+
+  test("rederive names its documents by their heads, since no table can be walked", async () => {
+    const { device, server, link, stop } = await pair();
+    const onDevice = await opened(device);
+    append(onDevice.value, "hello");
+    (await onDevice.flush()).unwrap();
+    await link.flush();
+    expect(await until(async () => (await title(server)) === "hello")).toBe(true);
+    let derived = 0;
+    server.engine.onFoldBatch((batch) => {
+      if (batch.source === "derive") derived += 1;
+    });
+    await server.docs?.rederive();
+    expect(derived).toBe(1);
+    expect(await title(server)).toBe("hello");
     await stop();
   });
 });

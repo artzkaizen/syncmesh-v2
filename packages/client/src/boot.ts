@@ -290,7 +290,7 @@ function engineSettings(
   if (options.log !== undefined) Object.assign(engineOptions, { log: options.log });
   if (options.traceparent !== undefined)
     Object.assign(engineOptions, { traceparent: options.traceparent });
-  return Object.assign(engineOptions, oneCopyEngine(options, docs), keyHolding(options));
+  return Object.assign(engineOptions, oneCopyEngine(options), keyHolding(options));
 }
 
 /** Opens the stores the options name (or the platform default) and boots the engine over them (D05). */

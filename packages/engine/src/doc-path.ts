@@ -25,14 +25,14 @@ import type {
 } from "./doc-log.js";
 import type { AtomicStores } from "./engine.js";
 import type { FoldPath } from "./fold.js";
-import type { DerivedRow } from "./state-store.js";
+import type { DerivedRow, WriteKeys } from "./state-store.js";
 import type { EventStore } from "./store.js";
 import type { Coverage, Cursors } from "./sync.js";
 import type { Undo } from "./undo.js";
 
 import { coversTail, writeDerived, type DerivedFrom } from "./doc-derived.js";
 import { createMemoryDocStore } from "./doc-log-memory.js";
-import { DocCoverStale, docKey } from "./doc-log.js";
+import { DocCoverStale, docRow, readHead } from "./doc-log.js";
 import { readLineageLog, readTail } from "./doc-read.js";
 import { StoreFailure, orThrow } from "./store.js";
 
@@ -129,6 +129,8 @@ export interface DocApi extends DocEditorApi {
   readonly docEntries: (doc: DocAddress) => Promise<Result<readonly DocLogEntry[], StoreFailure>>;
   /** Every document's head: its winning lineage and where its tail stands. */
   readonly docHeads: () => Promise<Result<readonly DocHead[], StoreFailure>>;
+  /** One document's head, read by its key; `undefined` when nothing of it was ever folded. */
+  readonly docHead: (doc: DocAddress) => Promise<Result<DocHead | undefined, StoreFailure>>;
   /** One document's snapshot and tail, read back from the log its events are kept in. */
   readonly docTail: (doc: DocAddress) => Promise<Result<DocTail, StoreFailure>>;
   /**
@@ -178,6 +180,12 @@ export interface DocBindings {
   readonly notifyDerived: FoldPath["notifyDerived"];
   /** Writes a cover's snapshot into the row's document column, inside its transaction (§6.1). */
   readonly writeDocColumns: FoldPath["writeDocColumns"];
+  /**
+   * Runs `fn` with `rows` in memory, on an engine that loads rows on demand (`RowReadApi.read`):
+   * a document's row is read by key, held while `fn` runs, and let go after. `fn` runs once when
+   * it reads no other row. On an engine that holds every row it runs `fn` as it is.
+   */
+  readonly read: <T>(fn: () => T | Promise<T>, rows: WriteKeys) => Promise<T>;
 }
 
 type DocOptions = DocEngineOptions & { readonly merge?: MergeSpec | undefined };
@@ -224,6 +232,8 @@ export function createDocPath(
   let bound: DocBindings | undefined;
   const bindings = () => bound ?? panicUnbound();
   let covering = Promise.resolve();
+  /** `fn` with the document's row in memory for as long as it runs. */
+  const held = <T>(doc: DocAddress, fn: () => Promise<T>) => bindings().read(fn, docRow(doc));
   const hold = (): Cursors => {
     const oldest = undo.find(
       (u) => u.event.local !== true && u.event.changes.some((c) => c.kind === "doc"),
@@ -242,9 +252,14 @@ export function createDocPath(
       docLog: docStore.entries,
       docEntries: docStore.readEntries,
       docHeads: docStore.heads,
-      docTail: (doc) => readTail(options.store, docStore, bindings(), doc),
+      docHead: (doc) => readHead(docStore, doc),
+      docTail: (doc) =>
+        bindings().read(() => readTail(options.store, docStore, bindings(), doc), docRow(doc)),
       docLineageLog: (doc, lineage) =>
-        readLineageLog(options.store, docStore, bindings(), doc, lineage),
+        bindings().read(
+          () => readLineageLog(options.store, docStore, bindings(), doc, lineage),
+          docRow(doc),
+        ),
       coverDoc: (doc, cover) => {
         const derived =
           cover.derived === undefined
@@ -255,24 +270,26 @@ export function createDocPath(
           .then(() =>
             Result.tryPromise({
               try: () =>
-                bindings().atomically(async (scoped) => {
-                  const store = scoped.docs ?? docStore;
-                  const done = await coverIfCurrent(store, bindings(), doc, cover);
-                  if (done.isErr()) return Result.err(done.error);
-                  // the app's column holds what the head now covers (RFC-0023 §6.1)
-                  const { table, key, column } = doc;
-                  await bindings().writeDocColumns(
-                    [{ table, key, column, bytes: cover.snapshot }],
-                    scoped,
-                  );
-                  // a tail entry folded since the snapshot was read is newer than its values
-                  const whole = orThrow(
-                    await coversTail(store, doc, cover.lineage, cover.derivedIncludes),
-                  );
-                  const written = whole ? derived : [];
-                  await bindings().derive(written, scoped);
-                  return Result.ok(written);
-                }),
+                held(doc, () =>
+                  bindings().atomically(async (scoped) => {
+                    const store = scoped.docs ?? docStore;
+                    const done = await coverIfCurrent(store, bindings(), doc, cover);
+                    if (done.isErr()) return Result.err(done.error);
+                    // the app's column holds what the head now covers (RFC-0023 §6.1)
+                    const { table, key, column } = doc;
+                    await bindings().writeDocColumns(
+                      [{ table, key, column, bytes: cover.snapshot }],
+                      scoped,
+                    );
+                    // a tail entry folded since the snapshot was read is newer than its values
+                    const whole = orThrow(
+                      await coversTail(store, doc, cover.lineage, cover.derivedIncludes),
+                    );
+                    const written = whole ? derived : [];
+                    await bindings().derive(written, scoped);
+                    return Result.ok(written);
+                  }),
+                ),
               // a store failure inside the transaction, rolling the cover back
               catch: (cause) =>
                 cause instanceof StoreFailure
@@ -289,7 +306,9 @@ export function createDocPath(
         return next;
       },
       writeDerived: (row, from) => {
-        const next = covering.then(() => writeDerived(bindings(), docStore, row, from));
+        const next = covering.then(() =>
+          held(from.doc, () => writeDerived(bindings(), docStore, row, from)),
+        );
         covering = next.then(settled, settled);
         return next;
       },
@@ -317,8 +336,7 @@ function coverIfCurrent(
   cover: DocCover,
 ): Promise<Result<void, StoreFailure | DocCoverStale>> {
   return Result.gen(async function* () {
-    const heads = yield* Result.await(docStore.heads());
-    const held = heads.find((h) => docKey(h) === docKey(doc))?.version;
+    const held = (yield* Result.await(readHead(docStore, doc)))?.version;
     const winner = docLineage(getRecord(getState(), doc.table, doc.key), doc.column);
     const moved =
       held === undefined || cover.base === undefined

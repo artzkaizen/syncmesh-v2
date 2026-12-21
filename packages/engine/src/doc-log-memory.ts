@@ -49,6 +49,7 @@ export function createMemoryDocStore(): DocStore {
       return ok(undefined);
     },
     heads: () => ok([...heads.values()]),
+    readHead: (doc) => ok(heads.get(docKey(doc))),
     readEntries: (doc) => ok(ofDoc(doc).sort(byPosition)),
     cover: (doc, cover) => {
       for (const [refs, state] of [
