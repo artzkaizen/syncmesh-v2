@@ -27,3 +27,5 @@ export { resolveFace } from "./server-face.js";
 export { createWrite as createDeviceWrite } from "./device/write.js";
 export { MESH_SURFACES } from "./client.js";
 export { remoteAddress } from "./remote.js";
+export type { Watch, WatchedChange, WatchedServer, Watcher } from "./watches.js";
+export { createWatches } from "./watches.js";

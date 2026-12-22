@@ -12,7 +12,7 @@ import type {
   ServerOptions as BuiltOptions,
 } from "@syncmesh/procedures";
 import type { DeviceApi, Watched } from "@syncmesh/procedures/device";
-import type { ServerStatus } from "@syncmesh/procedures/internal";
+import type { ServerStatus, Watch } from "@syncmesh/procedures/internal";
 import type { RelayLimits, RelayRetention } from "@syncmesh/relay";
 import type { ColumnsMap, PresenceMap, StandardSchemaV1, UserFields } from "@syncmesh/schema";
 import type { PostgresDriver } from "@syncmesh/storage";
@@ -22,6 +22,7 @@ import { SILENT_AFTER } from "@syncmesh/postgres";
 import { createServer as buildServer, postgres, sqlite } from "@syncmesh/procedures";
 import {
   announceAuth,
+  createWatches,
   resolveFace,
   serverApi,
   serverApiAs,
@@ -48,7 +49,7 @@ export type {
   ServerAccess,
   ServerHandlers,
 } from "@syncmesh/procedures";
-export type { ServerStatus, StuckEvent } from "@syncmesh/procedures/internal";
+export type { ServerStatus, StuckEvent, WatchedChange } from "@syncmesh/procedures/internal";
 
 /** The server's clock: what time it is, and how far ahead of it another device's may run. */
 export interface ServerClock {
@@ -148,7 +149,7 @@ export type Server<
   R extends Router,
   PC extends PresenceMap = Record<string, never>,
   F = unknown,
-> = Omit<BuiltServer<R, PC>, "api" | "status"> & {
+> = Omit<BuiltServer<R, PC>, "api" | "status" | "watch"> & {
   /**
    * The procedures, run as the server itself. The server works in no one organization, so every
    * call names its own.
@@ -168,6 +169,8 @@ export type Server<
   readonly as: (user: AuthUser<F>) => DeviceApi<R, "explicit">;
   /** What the server is doing, and what is stuck. */
   readonly status: Watched<ServerStatus>;
+  /** Runs a function for each row change the server takes in, in every partition. */
+  readonly watch: Watch;
 };
 
 /**
@@ -201,6 +204,7 @@ export async function createServer<
   if (clock?.now !== undefined) Object.assign(given, { now: clock.now });
   if (clock?.drift !== undefined) Object.assign(given, { clockDrift: clock.drift });
 
+  const watches = createWatches();
   /** The server itself, opened from the database as one run of its owner. */
   const open = async (run: OwnedRun, runAuth: Auth) => {
     const driver = await resolveDatabase(database, run);
@@ -216,8 +220,15 @@ export async function createServer<
       auth: runAuth as Auth<UserFields<S>>,
       storage,
     });
+    const letGo = await watches.attach({ mesh: built.$mesh, driver, log });
+    const stop = built.close;
+    const close = async (): Promise<void> => {
+      letGo();
+      await stop();
+    };
     // assigned onto the server it built: its members are the same objects a mount already holds
     return Object.assign(built, {
+      close,
       api: serverApi(built.$mesh, procedures, built),
       as: (user: AuthUser) => serverApiAs(built.$mesh, procedures, built, user),
       status: serverStatus(built.$mesh),
@@ -239,6 +250,6 @@ export async function createServer<
   });
   // SAFETY: every member `Server` names is put on it here: the ones every process answers, and
   // the running server's own, read off it by name
-  const held = {} as Server<R, PC, UserFields<S>>;
+  const held = { watch: watches.watch } as Server<R, PC, UserFields<S>>;
   return Object.defineProperties(held, Object.getOwnPropertyDescriptors(server));
 }

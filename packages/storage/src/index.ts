@@ -24,6 +24,8 @@ export type {
 } from "./operation-store.js";
 export { operationStore } from "./operation-store.js";
 export { openCaptureMarks } from "./capture-marks.js";
+export type { ArrivedEvent, WatchLog } from "./watch-log.js";
+export { openWatchLog } from "./watch-log.js";
 export type { StoreLock } from "./lock.js";
 export { acquireStoreLock, StoreLocked } from "./lock.js";
 export type {
