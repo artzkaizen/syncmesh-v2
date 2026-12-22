@@ -213,8 +213,12 @@ export function createFoldPath(deps: FoldDeps): FoldPath {
         const stamp = eventStamp(event);
         // `admit` parked anything this build cannot fold before it reached here (D22-A); the
         // guard is what narrows the type, and reaching it at all would be that ladder failing
-        for (const change of event.changes)
-          if (foldable(change)) state = applyChange(state, change, stamp, merge, event.partition);
+        for (const [index, change] of event.changes.entries())
+          if (foldable(change))
+            state = applyChange(state, change, stamp, merge, event.partition, {
+              id: event.id,
+              index,
+            });
       }
       const docs = docAppends(
         entries.map((entry) => entry.event),

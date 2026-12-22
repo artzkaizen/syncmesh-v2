@@ -290,7 +290,7 @@ fn a_blank_on_a_row_with_a_counter_takes_out_the_writes_own_increment_and_nothin
 }
 
 #[test]
-fn a_counter_total_adopted_from_a_peer_gives_way_to_the_key_holders() {
+fn a_blank_removes_only_the_refused_increment_from_an_adopted_counter() {
     let first = write(
         ADA,
         1,
@@ -314,9 +314,42 @@ fn a_counter_total_adopted_from_a_peer_gives_way_to_the_key_holders() {
         .unwrap();
     assert_eq!(views(&adopting), 8.0);
     take(&mut adopting, &[&blank]);
-    adopting.take_blank_rows(rows_of(&never, &["n1"])).unwrap();
+    assert_eq!(digest(&adopting), digest(&never));
+    let mut holder = device(14);
+    take(&mut holder, &[&first, &blank]);
+    adopting.take_blank_rows(rows_of(&holder, &["n1"])).unwrap();
+    adopting.merge_rows(rows_of(&peer, &["n1"])).unwrap();
     assert_eq!(views(&adopting), 3.0);
     assert_eq!(digest(&adopting), digest(&never));
+}
+
+#[test]
+fn aggregate_counters_are_refused_before_rows_or_coverage_change() {
+    let first = write(ADA, 1, 100, vec![bump("n1", 1.0)]);
+    let mut peer = device(11);
+    take(&mut peer, &[&first]);
+    let mut rows = rows_of(&peer, &["n1"]);
+    let p = BTreeMap::from([(
+        first.event.peer_id.as_str().to_owned(),
+        JsonValue::Number(1.0),
+    )]);
+    rows[0].record.cells.get_mut("views").unwrap().value = CellValue::Object(BTreeMap::from([
+        ("p".into(), JsonValue::Object(p)),
+        ("n".into(), JsonValue::Object(BTreeMap::new())),
+    ]));
+    let mut receiver = device(12);
+    assert!(receiver.merge_rows(rows.clone()).is_err());
+    assert!(
+        receiver
+            .install_snapshot(Snapshot {
+                rows,
+                coverage: peer.coverage(),
+                scope: None
+            })
+            .is_err()
+    );
+    assert!(receiver.state().record("notes", "n1").is_none());
+    assert!(receiver.coverage().synced.is_empty());
 }
 
 #[test]
@@ -375,7 +408,7 @@ proptest! {
     #[test]
     fn every_kind_of_device_ends_with_the_rows_of_one_that_never_saw_the_refused_write(
         order in Just((0..6usize).collect::<Vec<_>>()).prop_shuffle(),
-        kind in 0..3u8,
+        kind in 0..4u8,
     ) {
         let events = [
             write(ADA, 1, 100, vec![insert("n1", &[("body", "a1"), ("title", "t1")]), bump("n1", 1.0)]),
@@ -401,16 +434,17 @@ proptest! {
             0 => take(&mut engine, &arrival),
             // never saw it
             1 => take(&mut engine, &arrival.iter().copied().filter(|e| *e != &events[2]).collect::<Vec<_>>()),
-            // rows from a peer that folded the write and holds no blank of it, then the blank
+            // Stale rows both before and after the blank.
             _ => {
                 let mut peer = device(13);
                 take(&mut peer, &arrival.iter().copied().filter(|e| *e != &blank).collect::<Vec<_>>());
+                if kind == 3 { take(&mut engine, &[&blank]); }
                 engine.install_snapshot(Snapshot {
                     rows: rows_of(&peer, &["n1", "n2", "n3"]),
                     coverage: peer.coverage(),
                     scope: None,
                 }).unwrap();
-                take(&mut engine, &[&blank]);
+                if kind == 2 { take(&mut engine, &[&blank]); }
             }
         }
         // the key holder's rows come with its blank, on every kind of device alike

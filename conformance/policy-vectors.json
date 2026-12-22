@@ -1037,9 +1037,9 @@
             "82587ba70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b2902181e03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001657461736b730262743903a464646f6e65f4626964627439646d6574614101657469746c6561785840ead5682c1beac00bc0b1e5003677e84bcc56e4575f5fd07c37b57069c3bca93e394649a00aa33ede1d09998a03ed5c5ce0af3ea5202b8141b924072817bb2600"
           ],
           "report": {
-            "folded": 5,
+            "folded": 4,
             "skipped": 0,
-            "quarantined": 9
+            "quarantined": 10
           },
           "parked": [
             {
@@ -1171,6 +1171,11 @@
             },
             {
               "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-26",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-27",
               "reason": "refused",
               "verdict": "SchemaViolation"
             },
@@ -1345,6 +1350,11 @@
             },
             {
               "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-26",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-27",
               "reason": "refused",
               "verdict": "SchemaViolation"
             },
@@ -1581,6 +1591,11 @@
             },
             {
               "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-26",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-27",
               "reason": "refused",
               "verdict": "SchemaViolation"
             },
@@ -1849,6 +1864,11 @@
             },
             {
               "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-26",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-27",
               "reason": "refused",
               "verdict": "SchemaViolation"
             },
@@ -2128,6 +2148,11 @@
             },
             {
               "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-26",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-27",
               "reason": "refused",
               "verdict": "SchemaViolation"
             },
@@ -2417,6 +2442,11 @@
               "verdict": "SchemaViolation"
             },
             {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-27",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
               "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-29",
               "reason": "refused",
               "verdict": "SchemaViolation"
@@ -2694,6 +2724,11 @@
             },
             {
               "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-26",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-27",
               "reason": "refused",
               "verdict": "SchemaViolation"
             },
@@ -2995,6 +3030,11 @@
             },
             {
               "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-26",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-27",
               "reason": "refused",
               "verdict": "SchemaViolation"
             },
@@ -3326,6 +3366,11 @@
             },
             {
               "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-26",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-27",
               "reason": "refused",
               "verdict": "SchemaViolation"
             },
@@ -3665,6 +3710,11 @@
             },
             {
               "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-26",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-27",
               "reason": "refused",
               "verdict": "SchemaViolation"
             },
@@ -4015,6 +4065,11 @@
               "verdict": "SchemaViolation"
             },
             {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-27",
+              "reason": "refused",
+              "verdict": "SchemaViolation"
+            },
+            {
               "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-29",
               "reason": "refused",
               "verdict": "SchemaViolation"
@@ -4247,7 +4302,7 @@
         "ranks": ["fix1", "k1", "k2", "k4", "nothing"],
         "settings": ["theme"],
         "shifts": [],
-        "tasks": ["t1", "t6", "t7", "v1", "v3"]
+        "tasks": ["t1", "t7", "v1", "v3"]
       },
       "probes": [
         {

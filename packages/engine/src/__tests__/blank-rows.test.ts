@@ -10,6 +10,7 @@ import fc from "fast-check";
 
 import type { StoredEvent } from "../store.js";
 
+import { openEngine } from "../boot.js";
 import { createEngine } from "../engine.js";
 import { createMemoryStateStore } from "../state-store.js";
 import { StoreFailure, createMemoryEventStore } from "../store.js";
@@ -230,7 +231,7 @@ describe("a blank on a row with a counter column", () => {
     expect(digest(applied)).toBe(digest(reference));
   });
 
-  test("the increment was compacted away: the key holder's total for its author replaces this device's", async () => {
+  test("a blank removes a compacted increment before the key holder sends rows", async () => {
     const counted = write(BOB, 1, 108, [bump("n1", 5)]);
     const kept = write(BOB, 2, 125, [bump("n1", 2)]);
     const reference = await never([...events, ruleOut(counted), kept]);
@@ -238,14 +239,41 @@ describe("a blank on a row with a counter column", () => {
     await take(short, [...events, counted, kept]);
     await compacted(short);
     await take(short, [ruleOut(counted)]);
+    expect(digest(short)).toBe(digest(reference));
     (await short.takeBlankRows(holderRows(reference, ruleOut(counted)))).unwrap();
     expect(views(short)).toBe(4);
     expect(digest(short)).toBe(digest(reference));
   });
 
-  // A counter keeps one total per author, so a peer's record that still counts a ruled-out
-  // increment cannot be told from one that counts a later, kept one. It needs a total per write.
-  test.todo("a peer's rows that still count a ruled-out increment, joined after the blank, are not counted", async () => {
+  test("legacy totals cannot overlap local increments or advance coverage", async () => {
+    const peer = await never(events);
+    const rows = peer.snapshot().rows.map(({ table, key, record }) => {
+      const cell = record.cells.get(VIEWS);
+      if (cell === undefined) throw new Error("expected a counter");
+      const value = { p: { [ADA.peerId]: 2 }, n: {} };
+      const cells = new Map(record.cells).set(VIEWS, { ...cell, value });
+      return { table, key, record: { ...record, cells } };
+    });
+    const engine = device(7);
+    await take(engine, events.slice(0, 2));
+    expect((await engine.repairRows(NOTES, rows)).isErr()).toBe(true);
+    expect((await engine.installSnapshot({ rows, coverage: peer.coverage() })).isErr()).toBe(true);
+    expect(views(engine)).toBe(1);
+    expect(engine.coverage().synced.get(ADA.peerId)).toBe(events[1]?.event.seqNum);
+    const stateStore = createMemoryStateStore();
+    (await stateStore.commit(rows, peer.coverage())).unwrap();
+    const opened = await openEngine({
+      peerId: BOB.peerId,
+      clock: fakeClock(50),
+      store: createMemoryEventStore(),
+      stateStore,
+      merge: COUNTER,
+    });
+    expect(opened.isErr()).toBe(true);
+    expect((await stateStore.isEmpty()).unwrap()).toBe(false);
+  });
+
+  test("a stale repair cannot restore a refused increment", async () => {
     const counted = write(BOB, 1, 108, [bump("n1", 5)]);
     const reference = await never([...events, ruleOut(counted)]);
     const peer = device(7);
@@ -255,6 +283,72 @@ describe("a blank on a row with a counter column", () => {
     (await engine.repairRows(NOTES, peer.rowRecords(NOTES, [key("n1")]))).unwrap();
     expect(views(engine)).toBe(2);
     expect(digest(engine)).toBe(digest(reference));
+  });
+
+  test("a stale snapshot and an older holder row preserve later offline changes by the same author", async () => {
+    const refused = write(BOB, 1, 120, [bump("n1", 5), bump("n1", -2)]);
+    const kept = write(BOB, 2, 130, [bump("n1", 2), bump("n1", 2), bump("n1", -1)]);
+    const blank = ruleOut(refused);
+    const holder = await never([...events, blank]);
+    const reference = await never([...events, blank, kept]);
+    const stale = device(7);
+    await take(stale, [...events, refused, kept]);
+    expect(views(stale)).toBe(8);
+    for (const before of [true, false]) {
+      const engine = device(8);
+      if (before) (await engine.installSnapshot(stale.snapshot())).unwrap();
+      await take(engine, [blank]);
+      (await engine.installSnapshot(stale.snapshot())).unwrap();
+      (await engine.takeBlankRows(holderRows(holder, blank))).unwrap();
+      (await engine.repairRows(NOTES, stale.rowRecords(NOTES, [key("n1")]))).unwrap();
+      expect(views(engine)).toBe(5);
+      expect(digest(engine)).toBe(digest(reference));
+    }
+  });
+
+  test("compaction leaves a hole for a withheld increment, counted once on repair and replay", async () => {
+    const refused = write(BOB, 1, 120, [bump("n1", 5)]);
+    const withheld = write(BOB, 2, 130, [bump("n1", -1)]);
+    const later = write(BOB, 3, 140, [bump("n1", 2)]);
+    const engine = device(8);
+    await take(engine, [...events, ruleOut(refused)]);
+    engine.adoptCoverage({
+      synced: new Map([[BOB.peerId, withheld.event.seqNum]]),
+      local: new Map(),
+    });
+    await take(engine, [later]);
+    expect((await compacted(engine)).floor.synced.get(BOB.peerId)).toBe(later.event.seqNum);
+    const stale = device(9);
+    await take(stale, [...events, refused, withheld, later]);
+    (await engine.repairRows(NOTES, stale.rowRecords(NOTES, [key("n1")]))).unwrap();
+    expect(views(engine)).toBe(3);
+    await take(engine, [withheld]);
+    expect(views(engine)).toBe(3);
+    expect(digest(engine)).toBe(
+      digest(await never([...events, ruleOut(refused), withheld, later])),
+    );
+  });
+
+  test("after compaction and restart a stale repair contributes only new increments", async () => {
+    const counted = write(BOB, 1, 120, [bump("n1", 5)]);
+    const kept = write(BOB, 2, 130, [bump("n1", -1)]);
+    const options = {
+      peerId: createIdentity(seed(50)).unwrap().peerId,
+      clock: fakeClock(50),
+      store: createMemoryEventStore(),
+      stateStore: createMemoryStateStore(),
+      keyHolder: HOLDER.peerId,
+      merge: COUNTER,
+    };
+    const engine = createEngine(options);
+    await take(engine, [...events, ruleOut(counted)]);
+    await compacted(engine);
+    const reopened = (await openEngine(options)).unwrap();
+    const stale = device(9);
+    await take(stale, [...events, counted, kept]);
+    (await reopened.repairRows(NOTES, stale.rowRecords(NOTES, [key("n1")]))).unwrap();
+    expect(views(reopened)).toBe(1);
+    expect(digest(reopened)).toBe(digest(await never([...events, ruleOut(counted), kept])));
   });
 });
 
@@ -313,11 +407,8 @@ describe("every kind of device ends with the rows of one that never saw the refu
           expect(body(engine, "n1")).toBe("a1");
           expect(body(engine, "n2")).toBe("b3");
           expect(engine.row(NOTES, key("n3"))).toBeUndefined();
-          // a peer's totals joined after the blank still count the write: the `todo` above
-          if (kind !== "adopted-after") {
-            expect(views(engine)).toBe(2);
-            expect(digest(engine)).toBe(expected);
-          }
+          expect(views(engine)).toBe(2);
+          expect(digest(engine)).toBe(expected);
         },
       ),
       { numRuns: 300 },

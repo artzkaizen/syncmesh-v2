@@ -64,7 +64,7 @@ describe("counter — the cell lww merges wrong (book ch. 2)", () => {
   test("a first arrival normalizes: the increment shape never sits in state", () => {
     const state = applyAll([insert({ stock: { "+": 5 } }, a1)], COUNTER);
     const held = getRecord(state, NOTES, N1)?.cells.get(STOCK)?.value;
-    expect(held).toEqual({ p: { [String(PEER_A)]: 5 }, n: {} });
+    expect(held).toEqual({ p: { [`${PEER_A}:1:0:0`]: 5 }, n: {} });
     expect(stockOf(state)).toBe(5);
   });
 
@@ -76,7 +76,7 @@ describe("counter — the cell lww merges wrong (book ch. 2)", () => {
     const backward = applyAll([inc(1, b1), crafted], COUNTER);
     expect(canonicalState(forward)).toBe(canonicalState(backward));
     expect(getRecord(forward, NOTES, N1)?.cells.get(STOCK)?.value).toEqual({
-      p: { [String(PEER_A)]: 3, [String(PEER_B)]: 1 },
+      p: { [`${PEER_A}:1:0:0`]: 3, [`${PEER_B}:1:1:0`]: 1 },
       n: {},
     });
   });

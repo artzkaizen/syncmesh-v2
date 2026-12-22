@@ -7,7 +7,7 @@ use crate::event::{Change, PartitionKey};
 use crate::record::{Cell, Row, RowRecord};
 use crate::stamp::Stamp;
 use crate::state::State;
-use crate::strategy::{MergeSpec, StrategyName, join};
+use crate::strategy::{ChangePosition, MergeSpec, StrategyName, join_at};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unfoldable {
@@ -49,6 +49,18 @@ pub fn apply_change(
     stamp: &Stamp,
     merge: Option<&MergeSpec>,
     partition: Option<&PartitionKey>,
+) -> Result<(), Unfoldable> {
+    apply_change_at(state, change, stamp, merge, partition, None)
+}
+
+/// Fold a change at its original position, including when several changes touch one counter.
+pub fn apply_change_at(
+    state: &mut State,
+    change: &Change,
+    stamp: &Stamp,
+    merge: Option<&MergeSpec>,
+    partition: Option<&PartitionKey>,
+    position: Option<ChangePosition<'_>>,
 ) -> Result<(), Unfoldable> {
     let (table, key, incoming) = match change {
         Change::Delete { table, key } => (
@@ -103,7 +115,7 @@ pub fn apply_change(
         partition: partition.map(|p| p.as_str().to_owned()),
         ..incoming
     };
-    merge_record(state, table, key, incoming, merge);
+    merge_record_at(state, table, key, incoming, merge, position);
     Ok(())
 }
 
@@ -125,6 +137,17 @@ pub fn merge_record(
     record: RowRecord,
     merge: Option<&MergeSpec>,
 ) {
+    merge_record_at(state, table, key, record, merge, None);
+}
+
+fn merge_record_at(
+    state: &mut State,
+    table: &str,
+    key: &str,
+    record: RowRecord,
+    merge: Option<&MergeSpec>,
+    position: Option<ChangePosition<'_>>,
+) {
     let columns = merge.and_then(|m| m.get(table));
     let rule = |column: &str| {
         columns
@@ -140,7 +163,7 @@ pub fn merge_record(
         let existing = current.cells.remove(&column);
         current
             .cells
-            .insert(column, join(strategy, candidate, existing));
+            .insert(column, join_at(strategy, candidate, existing, position));
     }
     current.write_stamp = later(current.write_stamp.take(), record.write_stamp);
     current.delete_stamp = later(current.delete_stamp.take(), record.delete_stamp);

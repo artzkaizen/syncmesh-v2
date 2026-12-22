@@ -14,6 +14,7 @@ import type { RowWrite, StateStore } from "./state-store.js";
 import type { EventStore, StoredEvent } from "./store.js";
 import type { Coverage, Cursors } from "./sync.js";
 
+import { checkCounterState } from "./counter-rows.js";
 import { heldBelowCursors } from "./coverage.js";
 import { docColumnWrites, rowDocs } from "./doc-column.js";
 import { docAppends, recordDocs } from "./doc-log.js";
@@ -159,6 +160,7 @@ export function openEngine(
     const cached =
       stateStore === undefined ? undefined : yield* Result.await(load(store, stateStore, options));
     const state = cached?.state ?? emptyState();
+    yield* checkCounterState(state, options.merge);
     const coverage = cached?.coverage ?? EMPTY_COVERAGE;
     const synced = yield* Result.await(store.allSince(coverage.synced, "synced"));
     const local = yield* Result.await(store.allSince(coverage.local, "local"));

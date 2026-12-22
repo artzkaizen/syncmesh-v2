@@ -3,7 +3,7 @@ import type { DocChange } from "./doc.js";
 import type { PartitionKey } from "./partition.js";
 import type { Cell, ColumnName, RowRecord } from "./record.js";
 import type { State, TableState } from "./state.js";
-import type { MergeSpec } from "./strategy.js";
+import type { ChangePosition, MergeSpec } from "./strategy.js";
 
 import { cellRules, lineageCell, type CellRule } from "./lineage.js";
 import { withEntry, withoutEntries } from "./persistent-map.js";
@@ -37,6 +37,7 @@ export function applyChange(
   stamp: Stamp,
   merge?: MergeSpec,
   partition?: PartitionKey,
+  position?: ChangePosition,
 ): State {
   if (change.kind === "doc") return applyGenesis(state, change, stamp, merge, partition);
   const base: RowRecord =
@@ -47,7 +48,7 @@ export function applyChange(
           writeStamp: stamp,
         };
   const incoming = partition === undefined ? base : { ...base, partition };
-  return mergeRecord(state, change.table, change.key, incoming, merge);
+  return mergeRecord(state, change.table, change.key, incoming, merge, position);
 }
 
 /**
@@ -82,13 +83,14 @@ export function mergeRecord(
   key: RowKey,
   record: RowRecord,
   merge?: MergeSpec,
+  position?: ChangePosition,
 ): State {
   const tableState = state.get(table) ?? new Map<RowKey, RowRecord>();
   const current = tableState.get(key) ?? EMPTY_RECORD;
   const partition = current.partition ?? record.partition;
   const deleted = later(current.deleteStamp, record.deleteStamp);
   const rules = merge?.get(table);
-  const cells = mergeCells(current.cells, record.cells, rules);
+  const cells = mergeCells(current.cells, record.cells, rules, position);
   // a delete that only now reached the row is checked against every cell; one already held,
   // against the cells that arrived
   const checked = deleted === current.deleteStamp ? record.cells : cells;
@@ -112,6 +114,7 @@ function mergeCells(
   current: ReadonlyMap<ColumnName, Cell>,
   incoming: ReadonlyMap<ColumnName, Cell>,
   columnStrategies: ColumnStrategies,
+  position?: ChangePosition,
 ): ReadonlyMap<ColumnName, Cell> {
   // one write per incoming column, never a copy of the others: a wide row pays for what changed
   let cells = current;
@@ -121,7 +124,7 @@ function mergeCells(
     // A first arrival passes `undefined` so `counter` can tell an increment landing on nothing
     // from one landing on totals; storing the sender's raw shape instead would leave two peers
     // digesting the same cell differently.
-    cells = withEntry(cells, column, strategy(candidate, existing));
+    cells = withEntry(cells, column, strategy(candidate, existing, position));
   }
   return cells;
 }

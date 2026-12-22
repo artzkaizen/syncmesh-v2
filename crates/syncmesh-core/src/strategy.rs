@@ -5,7 +5,10 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use crate::cbor::cmp_utf16;
+use crate::event::{PeerId, SeqNum};
+use crate::hlc::Hlc;
 use crate::record::{Cell, CellValue, JsonValue, canonical_json};
+use crate::stamp::Stamp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StrategyName {
@@ -88,26 +91,26 @@ fn by_value(sign: Ordering, incoming: Cell, current: Option<Cell>) -> Cell {
     }
 }
 
-type AuthorTotals = BTreeMap<String, f64>;
+type Amounts = BTreeMap<String, f64>;
 
-fn totals_of(v: Option<&JsonValue>) -> AuthorTotals {
+fn totals_of(v: Option<&JsonValue>) -> Amounts {
     match v {
         Some(JsonValue::Object(o)) => o
             .iter()
             .filter_map(|(k, v)| match v {
-                JsonValue::Number(n) => Some((k.clone(), *n)),
+                JsonValue::Number(n) if n.is_finite() && *n >= 0.0 => Some((k.clone(), *n)),
                 _ => None,
             })
             .collect(),
-        _ => AuthorTotals::new(),
+        _ => Amounts::new(),
     }
 }
 
-/// Per-author running totals up (`p`) and down (`n`); anything not in normal form reads as empty.
-fn contributions_of(value: &CellValue) -> (AuthorTotals, AuthorTotals) {
+/// Individual changes up (`p`) and down (`n`); anything not in normal form reads as empty.
+fn contributions_of(value: &CellValue) -> (Amounts, Amounts) {
     match value.as_object() {
         Some(o) => (totals_of(o.get("p")), totals_of(o.get("n"))),
-        None => (AuthorTotals::new(), AuthorTotals::new()),
+        None => (Amounts::new(), Amounts::new()),
     }
 }
 
@@ -120,15 +123,15 @@ pub fn counter_delta(value: &CellValue) -> Option<f64> {
     }
 }
 
-fn join_totals(mut a: AuthorTotals, b: AuthorTotals) -> AuthorTotals {
-    for (author, total) in b {
-        let held = a.entry(author).or_insert(0.0);
+fn join_totals(mut a: Amounts, b: Amounts) -> Amounts {
+    for (key, total) in b {
+        let held = a.entry(key).or_insert(0.0);
         *held = held.max(total);
     }
     a
 }
 
-fn totals_json(t: AuthorTotals) -> JsonValue {
+fn totals_json(t: Amounts) -> JsonValue {
     JsonValue::Object(
         t.into_iter()
             .map(|(k, v)| (k, JsonValue::Number(v)))
@@ -136,28 +139,95 @@ fn totals_json(t: AuthorTotals) -> JsonValue {
     )
 }
 
-fn normal_form(p: AuthorTotals, n: AuthorTotals) -> CellValue {
+fn normal_form(p: Amounts, n: Amounts) -> CellValue {
     let mut o = BTreeMap::new();
     o.insert("p".to_owned(), totals_json(p));
     o.insert("n".to_owned(), totals_json(n));
     CellValue::Object(o)
 }
 
-/// A PN-counter per cell: an increment adds to its author's total; a cell in normal form joins by per-author max.
-fn counter(incoming: Cell, current: Option<Cell>) -> Cell {
+/// The original change index distinguishes two increments of one column in one event.
+#[derive(Clone, Copy)]
+pub struct ChangePosition<'a> {
+    pub id: &'a str,
+    pub index: usize,
+}
+
+fn write_key(stamp: &Stamp, id: Option<&str>) -> String {
+    format!(
+        "{}:{}:{}:",
+        id.unwrap_or(stamp.peer.as_str()),
+        stamp.hlc.ms,
+        stamp.hlc.logical
+    )
+}
+
+/// Read the stamp back even after the log entry that made this counter has been compacted.
+fn read_stamp(key: &str) -> Option<Stamp> {
+    let mut fields = key.split(':');
+    let name = fields.next()?;
+    let peer = match name.split_once('-') {
+        Some((peer, seq)) => {
+            let seq = seq.strip_prefix('L').unwrap_or(seq);
+            if SeqNum::parse(seq.parse().ok()?)?.get().to_string() != seq {
+                return None;
+            }
+            peer
+        }
+        None => name,
+    };
+    let ms: i64 = fields.next()?.parse().ok()?;
+    let logical = fields.next()?.parse().ok()?;
+    let index: u64 = fields.next()?.parse().ok()?;
+    if fields.next().is_some()
+        || format!("{name}:{ms}:{logical}:{index}") != key
+        || ms.unsigned_abs() > 8_640_000_000_000_000
+        || index > crate::cbor::MAX_SAFE_INTEGER as u64
+    {
+        return None;
+    }
+    Some(Stamp::new(Hlc::new(ms, logical), PeerId::parse(peer).ok()?))
+}
+
+/// A stored or received counter must identify each contribution. An older aggregate
+/// could overlap individual changes that the receiver already counted.
+pub fn is_counter_record(value: &CellValue) -> bool {
+    let Some(cell) = value.as_object() else {
+        return false;
+    };
+    !cell.contains_key("+")
+        && ["p", "n"].iter().all(|side| {
+            let Some(JsonValue::Object(map)) = cell.get(*side) else {
+                return false;
+            };
+            map.iter().all(|(key, n)| {
+                matches!(n, JsonValue::Number(n) if n.is_finite() && *n >= 0.0)
+                    && key.as_bytes().get(64) == Some(&b'-')
+                    && read_stamp(key).is_some()
+            })
+        })
+}
+
+/// Replaying a change or an overlapping snapshot contributes once, by maximum at each key.
+fn counter(incoming: Cell, current: Option<Cell>, position: Option<ChangePosition<'_>>) -> Cell {
     let (held_p, held_n) = match &current {
         Some(c) => contributions_of(&c.value),
-        None => (AuthorTotals::new(), AuthorTotals::new()),
+        None => (Amounts::new(), Amounts::new()),
     };
     let stamp = match &current {
         Some(c) if incoming.stamp <= c.stamp => c.stamp.clone(),
         _ => incoming.stamp.clone(),
     };
     if let Some(delta) = counter_delta(&incoming.value) {
-        let author = incoming.stamp.peer.as_str().to_owned();
+        let key = format!(
+            "{}{}",
+            write_key(&incoming.stamp, position.map(|p| p.id)),
+            position.map_or(0, |p| p.index)
+        );
         let (mut p, mut n) = (held_p, held_n);
         let side = if delta >= 0.0 { &mut p } else { &mut n };
-        *side.entry(author).or_insert(0.0) += delta.abs();
+        let amount = side.entry(key).or_insert(0.0);
+        *amount = amount.max(delta.abs());
         return Cell {
             value: normal_form(p, n),
             stamp,
@@ -173,40 +243,34 @@ fn counter(incoming: Cell, current: Option<Cell>) -> Cell {
     }
 }
 
-/// What a `counter` cell reads as: every author's ups minus every author's downs.
-/// A counter cell's value without one increment `author` made: that author's total on the
-/// increment's side goes down by it, and an author left with nothing is left out, as on a device
-/// that never folded the increment (the TypeScript's `withoutIncrement`).
-pub fn without_increment(value: &CellValue, author: &str, delta: f64) -> CellValue {
-    let (mut p, mut n) = contributions_of(value);
-    let side = if delta >= 0.0 { &mut p } else { &mut n };
-    let left = side.get(author).copied().unwrap_or(0.0) - delta.abs();
-    if left > 0.0 {
-        side.insert(author.to_owned(), left);
-    } else {
-        side.remove(author);
-    }
-    normal_form(p, n)
-}
-
-/// A counter cell's value without the totals of `authors`, and whether any total is left.
-pub fn without_authors<'a>(
-    value: &CellValue,
-    authors: impl IntoIterator<Item = &'a str>,
-) -> (CellValue, bool) {
-    let (mut p, mut n) = contributions_of(value);
-    for author in authors {
-        p.remove(author);
-        n.remove(author);
-    }
-    let left = !p.is_empty() || !n.is_empty();
-    (normal_form(p, n), left)
-}
-
-/// Whether a counter cell's value holds a total for `author`, up or down.
-pub fn counts_author(value: &CellValue, author: &str) -> bool {
+/// A blank can name a write older than the latest stamp of a counter.
+pub fn counts_write(value: &CellValue, stamp: &Stamp, id: &str) -> bool {
+    let prefix = write_key(stamp, Some(id));
     let (p, n) = contributions_of(value);
-    p.contains_key(author) || n.contains_key(author)
+    p.keys().chain(n.keys()).any(|key| key.starts_with(&prefix))
+}
+
+/// Remove every change of this write and restore the latest surviving stamp.
+pub fn without_increment(cell: &Cell, stamp: &Stamp, id: Option<&str>) -> Option<Cell> {
+    let prefix = write_key(stamp, id);
+    let (mut p, mut n) = contributions_of(&cell.value);
+    p.retain(|key, _| !key.starts_with(&prefix));
+    n.retain(|key, _| !key.starts_with(&prefix));
+    let latest = if &cell.stamp == stamp {
+        if p.is_empty() && n.is_empty() {
+            return None;
+        }
+        p.keys()
+            .chain(n.keys())
+            .filter_map(|key| read_stamp(key))
+            .max()
+    } else {
+        None
+    };
+    Some(Cell {
+        value: normal_form(p, n),
+        stamp: latest.unwrap_or_else(|| cell.stamp.clone()),
+    })
 }
 
 pub fn counter_value(value: &CellValue) -> f64 {
@@ -217,11 +281,20 @@ pub fn counter_value(value: &CellValue) -> f64 {
 /// The join for one column: `lww` picks the newer stamp; `max`/`min` pick by value and fall back to
 /// the stamp on an exact tie; `counter` accumulates.
 pub fn join(strategy: StrategyName, incoming: Cell, current: Option<Cell>) -> Cell {
+    join_at(strategy, incoming, current, None)
+}
+
+pub(crate) fn join_at(
+    strategy: StrategyName,
+    incoming: Cell,
+    current: Option<Cell>,
+    position: Option<ChangePosition<'_>>,
+) -> Cell {
     match strategy {
         StrategyName::Lww => lww(incoming, current),
         StrategyName::Max => by_value(Ordering::Greater, incoming, current),
         StrategyName::Min => by_value(Ordering::Less, incoming, current),
-        StrategyName::Counter => counter(incoming, current),
+        StrategyName::Counter => counter(incoming, current, position),
         StrategyName::Lineage => crate::doc::lineage_rule(incoming, current),
     }
 }

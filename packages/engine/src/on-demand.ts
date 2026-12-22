@@ -1,4 +1,4 @@
-import type { RowKey, RowRecord, State, SyncEvent, TableName } from "@syncmesh/kernel";
+import type { MergeSpec, RowKey, RowRecord, State, SyncEvent, TableName } from "@syncmesh/kernel";
 
 import { getRecord } from "@syncmesh/kernel";
 import { RESERVED } from "@syncmesh/schema";
@@ -6,6 +6,7 @@ import { RESERVED } from "@syncmesh/schema";
 import type { RowWrite, StateStore, WriteKeys } from "./state-store.js";
 
 import { revocationKey } from "./authority.js";
+import { checkCounterRows } from "./counter-rows.js";
 import { RowNotHeld, guardedState } from "./guarded-state.js";
 import { StoreFailure, orThrow } from "./store.js";
 
@@ -44,6 +45,7 @@ export interface OnDemandDeps {
   readonly setState: (next: State) => void;
   /** The state store rows are read from when no transaction's own is given. */
   readonly source: RowSource;
+  readonly merge?: MergeSpec | undefined;
   /** Tables held whole and never let go: every key of one is held, and it can be walked. */
   readonly resident?: ReadonlySet<TableName>;
 }
@@ -205,6 +207,7 @@ export function createOnDemandRows(deps: OnDemandDeps): OnDemandRows {
       // SAFETY: an engine is given `rows: "on-demand"` only over a state store that can `load`
       const load = (options.from?.load ?? source.load) as Load;
       const rows = orThrow(await widened(load(asked)));
+      orThrow(checkCounterRows(rows, deps.merge));
       seat(asked, rows, fresh);
     }
     pin(keys);

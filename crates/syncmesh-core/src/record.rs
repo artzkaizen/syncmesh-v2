@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::stamp::Stamp;
-use crate::strategy::{StrategyName, without_authors, without_increment};
+use crate::strategy::{StrategyName, without_increment};
 
 /// JSON, as a cell holds it. Object keys sort by UTF-16 code units, as JavaScript sorts them.
 #[derive(Debug, Clone, PartialEq)]
@@ -73,34 +73,8 @@ impl From<JsonValue> for CellValue {
 pub struct Unwritten<'a> {
     /// Per column, the rule its cell joins by; absent is `lww`.
     pub rules: Option<&'a BTreeMap<String, StrategyName>>,
-    /// The write's own increments by counter column, when the write itself is at hand.
-    pub increments: BTreeMap<String, Vec<f64>>,
-    /// Per counter column, the latest write left in a cell the write was the latest of.
-    pub restamp: BTreeMap<String, Stamp>,
-}
-
-/// A counter cell without one write's increments: the author's total goes down by each, and the
-/// cell's stamp becomes the latest write left when the write was the latest.
-fn without_count(cell: &Cell, column: &str, stamp: &Stamp, told: &Unwritten<'_>) -> Option<Cell> {
-    let mut value = cell.value.clone();
-    for delta in told.increments.get(column).into_iter().flatten() {
-        value = without_increment(&value, stamp.peer.as_str(), *delta);
-    }
-    if &cell.stamp != stamp {
-        return Some(Cell {
-            value,
-            stamp: cell.stamp.clone(),
-        });
-    }
-    let latest = told.restamp.get(column).cloned();
-    let (_, counted) = without_authors(&value, []);
-    if latest.is_none() && !counted {
-        return None;
-    }
-    Some(Cell {
-        value,
-        stamp: latest.unwrap_or_else(|| cell.stamp.clone()),
-    })
+    /// Event id, absent for standalone kernel changes.
+    pub id: Option<&'a str>,
 }
 
 pub type ColumnName = String;
@@ -139,8 +113,8 @@ impl RowRecord {
         self.without_write(stamp, &Unwritten::default())
     }
 
-    /// [`RowRecord::without`], told the rules the row's cells join by and the write's own
-    /// increments (the TypeScript's `recordWithout`). A cell that is one value joined from many
+    /// [`RowRecord::without`], told the rules the row's cells join by and the event id
+    /// of the write (the TypeScript's `recordWithout`). A cell that is one value joined from many
     /// writes is not dropped whole: a counter loses the write's own increment, and a lineage cell
     /// the genesis the write made.
     pub fn without_write(&self, stamp: &Stamp, told: &Unwritten<'_>) -> Option<RowRecord> {
@@ -157,7 +131,7 @@ impl RowRecord {
                 .and_then(|rules| rules.get(column).copied())
                 .unwrap_or(StrategyName::Lww);
             let left = match rule {
-                StrategyName::Counter => without_count(cell, column, stamp, told),
+                StrategyName::Counter => without_increment(cell, stamp, told.id),
                 StrategyName::Lineage => crate::doc::without_genesis(cell, stamp),
                 _ if &cell.stamp == stamp => None,
                 _ => Some(cell.clone()),

@@ -1,12 +1,4 @@
-import type {
-  AdapterId,
-  EventId,
-  KeyedRecord,
-  MergeSpec,
-  PeerId,
-  State,
-  SyncEvent,
-} from "@syncmesh/kernel";
+import type { AdapterId, EventId, MergeSpec, PeerId, State, SyncEvent } from "@syncmesh/kernel";
 
 import { docLineage, eventStamp, getRecord } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
@@ -18,17 +10,10 @@ import type { FoldBatch } from "./fold.js";
 import type { Hub } from "./listeners.js";
 import type { WriteKeys } from "./state-store.js";
 import type { EventStore, StoredEvent } from "./store.js";
+import type { Cursors } from "./sync.js";
 
 import { createBlankIndex } from "./blank-index.js";
-import { owedTotals, withoutOwed } from "./blank-owed.js";
-import {
-  blankRows,
-  marked,
-  rowsNamed,
-  ruledOut,
-  ruledOutFrom,
-  withoutWrites,
-} from "./blank-rows.js";
+import { blankRows, marked, rowsNamed, ruledOutFrom, withoutWrites } from "./blank-rows.js";
 import { docAppends, recordDocs } from "./doc-log.js";
 import { BlankRefused, ListenerFailure } from "./errors.js";
 import { createHub } from "./listeners.js";
@@ -44,11 +29,12 @@ export interface BlankDeps {
   readonly options: {
     readonly keyHolder?: PeerId | undefined;
     readonly rows?: string;
-    readonly store: Pick<EventStore, "all">;
+    readonly store: Pick<EventStore, "all" | "compacted">;
   };
   readonly merge?: MergeSpec | undefined;
   readonly hasAdapter: (adapter: AdapterId) => boolean;
   readonly coverage: CoverageTracker;
+  readonly floor: () => Cursors;
   readonly getState: () => State;
   readonly setState: (next: State) => void;
   /** The stores in one transaction, with no write running beside it (the gate's exclusive turn). */
@@ -82,8 +68,13 @@ export function createBlanking(deps: BlankDeps) {
     ),
   );
   const holdsRows = deps.options.rows !== "on-demand";
-  const owed = owedTotals();
-  const index = createBlankIndex({ store: deps.options.store, holdsRows, merge });
+  const index = createBlankIndex({
+    store: deps.options.store,
+    holdsRows,
+    merge,
+    getState,
+    floor: deps.floor,
+  });
 
   /** One batch's blanks this device believes, apart from its events; the rest are said and dropped. */
   const sort = (entries: readonly StoredEvent[]) => {
@@ -109,7 +100,9 @@ export function createBlanking(deps: BlankDeps) {
   const shows = ({ event }: StoredEvent): boolean => {
     const stamp = eventStamp(event);
     for (const [table, keys] of blankRows(event))
-      for (const key of keys) if (marked(getRecord(getState(), table, key), stamp)) return true;
+      for (const key of keys)
+        if (marked(getRecord(getState(), table, key), stamp, event.id, merge?.get(table)))
+          return true;
     return false;
   };
 
@@ -132,7 +125,6 @@ export function createBlanking(deps: BlankDeps) {
     const { displaced, gone, keys, kept } = found;
     orThrow(await scoped.events.evict(displaced.map(({ event }) => event.id)));
     if (!holdsRows) return new Map();
-    owed.note(getState(), gone, merge);
     const drafted = withoutWrites(getState(), gone, kept, merge);
     // a document's history is rebuilt only for a row a displaced write edited as a document
     const edited = rowsNamed(
@@ -194,13 +186,6 @@ export function createBlanking(deps: BlankDeps) {
             const fresh = [...unseen, ...maybe.filter(({ event }) => over.has(event.id))];
             const others = new Set(found?.other.map(({ event }) => event.id));
             mismatched.push(...maybe.filter(({ event }) => others.has(event.id)));
-            // a write the log does not hold may still be in a counter's totals: owed to the key holder
-            if (holdsRows)
-              owed.note(
-                getState(),
-                unseen.map(({ event }) => ruledOut(event)),
-                merge,
-              );
             const keys =
               found === undefined || found.gone.length === 0
                 ? undefined
@@ -240,15 +225,7 @@ export function createBlanking(deps: BlankDeps) {
     return fresh;
   };
 
-  /**
-   * The state before the key holder's records for rows a blank named are joined: a counter total
-   * this device could not take a ruled-out write back out of is dropped, so the key holder's
-   * total for that author is the one the join keeps.
-   */
-  const beforeHolderRows = (state: State, rows: readonly KeyedRecord[]): State =>
-    withoutOwed(state, rows, owed, merge);
-
-  return { sort, take, ...index.api, beforeHolderRows, onDisplaced: displaced.subscribe };
+  return { sort, take, ...index.api, onDisplaced: displaced.subscribe };
 }
 
 type Receive = (entries: readonly StoredEvent[]) => Promise<Result<JudgedReport, StoreFailure>>;
@@ -273,6 +250,6 @@ export const blankingReceive = (deps: BlankDeps, receive: Receive) => {
       stored: [...fresh.map(({ event }) => event.id), ...report.stored],
     }));
   };
-  const { blanksBy, blanksHeld, unblanked, beforeHolderRows, onDisplaced } = blanking;
-  return { receiveJudged, blanksBy, blanksHeld, unblanked, beforeHolderRows, onDisplaced };
+  const { blanksBy, blanksHeld, unblanked, onDisplaced } = blanking;
+  return { receiveJudged, blanksBy, blanksHeld, unblanked, onDisplaced };
 };

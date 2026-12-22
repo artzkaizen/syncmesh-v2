@@ -89,15 +89,17 @@ not merely wasteful: a handler re-executed later, elsewhere, with other clocks a
 server needs no per-table ingestion code: the schema compiled the mapping, and a listening
 transport is the door events arrive through.
 
-Merge is per column, declared in the schema (ch. 6), and there are exactly two semantics:
+The schema declares how each column merges (ch. 6).
 
-- **`lww`** — last-writer-wins by stamp `(hlc, author)`, the default.
-- **`counter`** — a PN-counter: writes are increments (`set({ stock: increment(-2) })`), the
-  event carries `{"stock": {"+": -2}}`, and the fold sums per-author contributions. A counter
-  cell is a map `author → running contribution`; its join is per-author max (each author's
-  log is ordered, so a later contribution subsumes earlier ones); its read is the sum.
-  Concurrent +1/+1 folds to 2 on every holder. Inventory counts merge *wrong* under `lww`,
-  which is why the schema names the exceptions.
+- **`lww`** picks the latest stamp `(hlc, author)` by default.
+- **`max` and `min`** pick the larger or smaller value. The latest stamp breaks ties.
+- **`counter`** keeps each increment. A sale written with `set({ stock: increment(-2) })`
+  travels as `{"stock": {"+": -2}}`. A row records the amount under the event id, stamp
+  and position of the change in that event. Two sales of one item each reduce stock by
+  two. Receiving either sale again leaves stock unchanged. If the server refuses one sale,
+  a device can remove just that sale, even when the same seller has made more sales offline.
+  Snapshots grow with the number of increments. [D53](../plan/decisions/D53.md#counters-after-a-refusal)
+  describes the stored format and the upgrade from per-author totals.
 
 **Why not Zero's model?** Zero (Rocicorp) deliberately runs one mutator on *both* sides:
 optimistically on the client, then authoritatively on the server's push endpoint, with queued
@@ -201,8 +203,7 @@ Wi-Fi at the counter. The rows that exist after the morning:
 
 Every holder folds the identical row in any arrival order: `name` from the one writer;
 `price` = 120 (`lww`, latest wins — the correction is just the newest write, carrying a
-reason); `stock` = 24 − 2 − 1 = **21**, because `counter` sums increments per author — the
-cell where `lww` would silently eat a sale.
+reason); `stock` = 24 − 2 − 1 = **21**, because `counter` counts both sales exactly once.
 
 Amara and Bola link over BLE and exchange cursors:
 
@@ -1874,9 +1875,9 @@ reads — `local-only | partial | caught-up`, `checkpoint = { at, cursors }` —
 Verdicts by subsystem; the mechanism for each is promotion of existing machinery wherever
 one exists.
 
-- **Kernel — KEEP**, plus the `counter` strategy: a cell is `Map<author, contribution>`,
-  join is per-author max, read is the sum; wire tags 3–5 are already reserved; the first
-  task is flipping the `atomic-cells` test that pins whole-cell-wins.
+- **Kernel — KEEP**. A `counter` cell keeps positive and negative changes separately.
+  Joining two copies takes the maximum amount for each change. Reading the counter
+  subtracts the negative total from the positive total.
 - **Wire — KEEP**, plus the `CheckpointCertificate` (`{ partition, stateHash, coverage,
   issuedAt, issuer, sig }`) so snapshot installs stop being `provisional` — the tail already
   had certificates; the checkpoint gets the same treatment.

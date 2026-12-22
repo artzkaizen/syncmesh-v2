@@ -140,7 +140,7 @@ export function tablesProjection(
         }
         const values = plan.columns.map(([, name, column]) => {
           const held = record.cells.get(name)?.value ?? null;
-          // a counter cell stores per-author totals; the app's table holds the read — their sum
+          // a counter cell stores individual increments; the app's table holds the read — their sum
           const value = column.def.merge === "counter" && held !== null ? counterValue(held) : held;
           return dialect.cell(column.def.kind, value);
         });

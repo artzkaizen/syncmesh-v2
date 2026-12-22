@@ -163,7 +163,9 @@ export interface EventStore {
    * already stands in the folded state, and taking it again would put it back in the log below
    * its floor (gaps U1).
    */
-  readonly compacted: (event: SyncEvent) => Promise<Result<boolean, StoreFailure>>;
+  readonly compacted: (
+    event: Pick<SyncEvent, "id" | "peerId" | "seqNum" | "local">,
+  ) => Promise<Result<boolean, StoreFailure>>;
   /**
    * Per author, the highest synced sequence a snapshot install took coverage for with no events
    * behind it (D46): history this log never held, which only the folded state stands for. Kept in
@@ -239,7 +241,7 @@ export function createMemoryEventStore(seed: MemorySeed = {}): MemoryEventStore 
   const floors = { synced: seeded(seed.floors?.synced), local: seeded(seed.floors?.local) };
   const holes = createFloorHoles(underFloors(seed.holes ?? [], floors));
   let installed: Cursors = new Map(seed.installed);
-  const below = (event: SyncEvent): boolean =>
+  const below = (event: Pick<SyncEvent, "peerId" | "seqNum" | "local">): boolean =>
     event.seqNum <= (floors[event.local === true ? "local" : "synced"].get(event.peerId)?.seq ?? 0);
   /**
    * The highest sequence ever appended, per scope and author, so `lastSeq` — asked on every

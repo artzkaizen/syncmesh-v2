@@ -1,4 +1,5 @@
-import type { Cell, CellValue, ColumnName, RowRecord } from "./record.js";
+import type { EventId } from "./event.js";
+import type { Cell, ColumnName, RowRecord } from "./record.js";
 
 import { readLineageCell, writeCell } from "./lineage-cell.js";
 import { type CellRule } from "./lineage.js";
@@ -12,10 +13,8 @@ const later = (a: Stamp | undefined, b: Stamp): Stamp =>
 export interface Unwritten {
   /** Per column, the rule its cell joins by; absent is `lww`. */
   readonly rules?: ReadonlyMap<ColumnName, CellRule> | undefined;
-  /** The write's own increments by counter column, when the write itself is at hand. */
-  readonly increments?: ReadonlyMap<ColumnName, readonly number[]> | undefined;
-  /** The latest write left in a counter cell the write was the latest of; absent when unknown. */
-  readonly restamp?: ((column: ColumnName) => Stamp | undefined) | undefined;
+  /** The event whose changes are being removed. Standalone kernel changes have only a stamp. */
+  readonly id?: EventId;
 }
 
 /** A lineage cell without the genesis stamped `stamp`; `undefined` when none is left. */
@@ -26,34 +25,6 @@ const withoutGenesis = (cell: Cell, stamp: Stamp): Cell | undefined => {
   if (left.length === 0 && settled === undefined) return undefined;
   const latest = left.reduce<Stamp | undefined>((held, g) => later(held, g.stamp), settled?.stamp);
   return { value: writeCell(left, settled), stamp: latest ?? cell.stamp };
-};
-
-/** Whether a counter cell's value holds no total at all. */
-const emptyTotals = (value: CellValue): boolean => {
-  /* oxlint-disable-next-line anti-slop/no-runtime-typeof -- a counter cell in normal form is an object of two maps */
-  if (value === null || typeof value !== "object" || value instanceof Uint8Array) return true;
-  // SAFETY: a counter cell in normal form is `{ p, n }`, each a map of totals
-  const { p, n } = value as { readonly p?: object; readonly n?: object };
-  return Object.keys(p ?? {}).length === 0 && Object.keys(n ?? {}).length === 0;
-};
-
-/**
- * A counter cell without one write's increment: the author's total goes down by it, and the
- * cell's stamp becomes the latest write left when the write was the latest.
- */
-const withoutCount = (
-  cell: Cell,
-  column: ColumnName,
-  stamp: Stamp,
-  told: Unwritten,
-): Cell | undefined => {
-  let { value } = cell;
-  for (const delta of told.increments?.get(column) ?? [])
-    value = withoutIncrement(value, String(stamp.peer), delta);
-  if (compareStamp(cell.stamp, stamp) !== 0) return { value, stamp: cell.stamp };
-  const latest = told.restamp?.(column);
-  if (latest === undefined && emptyTotals(value)) return undefined;
-  return { value, stamp: latest ?? cell.stamp };
 };
 
 /** A record of these cells and marks, each mark and the partition present only where it is held. */
@@ -77,7 +48,7 @@ const cellWithout = (
   told: Unwritten,
 ): Cell | undefined => {
   const rule = told.rules?.get(column);
-  if (rule === "counter") return withoutCount(cell, column, stamp, told);
+  if (rule === "counter") return withoutIncrement(cell, stamp, told.id);
   if (rule === "lineage") return withoutGenesis(cell, stamp);
   return compareStamp(cell.stamp, stamp) === 0 ? undefined : cell;
 };
@@ -89,7 +60,7 @@ const cellWithout = (
  * write's own values can be told from every other's.
  *
  * A cell that is one value joined from many writes is not dropped whole: a counter loses the
- * write's own increment ({@link Unwritten.increments}), and a lineage cell the genesis the write
+ * write's own increments, and a lineage cell the genesis the write
  * made. A value the write overwrote is not put back: it is no longer in the record. Joining the
  * row as its other writes left it, afterwards, is what restores it.
  *

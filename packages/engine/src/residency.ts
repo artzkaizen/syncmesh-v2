@@ -27,7 +27,12 @@ function onDemandRows(
     return panic(
       "an engine that loads rows on demand needs `atomic` and a `stateStore` that declares `load`",
     );
-  return createOnDemandRows({ ...foldPath, source: stateStore, resident: residentTables(options) });
+  return createOnDemandRows({
+    ...foldPath,
+    source: stateStore,
+    merge: options.merge,
+    resident: residentTables(options),
+  });
 }
 
 /** The tables an engine that loads rows on demand keeps whole (`EngineOptions.resident`). */

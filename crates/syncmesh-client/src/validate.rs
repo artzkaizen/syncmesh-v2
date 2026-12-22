@@ -1192,10 +1192,6 @@ fn is_safe_integer(n: f64) -> bool {
     n.is_finite() && n.fract() == 0.0 && n.abs() <= MAX_SAFE_INTEGER
 }
 
-fn is_safe_json_integer(v: &JsonValue) -> bool {
-    matches!(v, JsonValue::Number(n) if is_safe_integer(*n))
-}
-
 /// `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`.
 fn is_canonical_uuid(s: &str) -> bool {
     let groups: Vec<&str> = s.split('-').collect();
@@ -1204,22 +1200,6 @@ fn is_canonical_uuid(s: &str) -> bool {
             .iter()
             .zip([8, 4, 4, 4, 12])
             .all(|(g, n)| g.len() == n && g.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-}
-
-/// A `counter` column's two wire shapes: the increment an event carries (`{"+": n}`), and the
-/// per-author totals a snapshot carries (`{"p": {…}, "n": {…}}`).
-fn accepts_counter(value: &CellValue) -> bool {
-    let CellValue::Object(held) = value else {
-        return false;
-    };
-    if let Some(increment) = held.get("+") {
-        return is_safe_json_integer(increment);
-    }
-    held.keys().all(|k| k == "p" || k == "n")
-        && held.values().all(|side| match side {
-            JsonValue::Object(totals) => totals.values().all(is_safe_json_integer),
-            _ => false,
-        })
 }
 
 /// A cell as the JSON a check reads; `None` for bytes, which have no JSON form. A whole number is
@@ -1277,9 +1257,10 @@ fn check_value(
         Some(v) => v,
     };
     if column.merge.as_deref() == Some("counter") {
-        return accepts_counter(value)
+        return syncmesh_core::strategy::counter_delta(value)
+            .is_some_and(is_safe_integer)
             .then_some(())
-            .ok_or("expected a counter increment or totals");
+            .ok_or("expected a counter increment");
     }
     let accepted = match column.kind {
         ColumnKind::Text => matches!(value, CellValue::Text(_)),

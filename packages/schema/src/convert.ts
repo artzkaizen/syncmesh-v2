@@ -18,7 +18,7 @@ export const toWireValue = (value: AppValue): CellValue =>
  * also why neither is assignable: there is no way back from what it read to what the cell holds.
  */
 export const fromWireValue = (kind: ColumnKind, value: CellValue, merge?: string): AppValue => {
-  // a counter cell only ever holds normal-form totals or null; the app reads the sum
+  // a counter cell only ever holds individual increments or null; the app reads the sum
   if (merge === "counter" && value !== null) return counterValue(value);
   return kind === "timestamp" && !(value instanceof Uint8Array) && value !== null
     ? Temporal.Instant.fromEpochMilliseconds(Number(value))

@@ -42,11 +42,13 @@ export {
   winningLineage,
   withDocColumns,
 } from "./lineage.js";
-export type { MergeSpec, Strategy, StrategyName } from "./strategy.js";
+export type { ChangePosition, MergeSpec, Strategy, StrategyName } from "./strategy.js";
 export {
   compareValue,
   counterDelta,
   counterValue,
+  counterWrites,
+  isCounterRecord,
   strategies,
   withoutIncrement,
 } from "./strategy.js";

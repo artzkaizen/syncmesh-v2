@@ -303,10 +303,10 @@ export function createEngine(options: EngineOptions): Engine {
 
   const revert = createRevert({ ...held, undo, undoDepth, validate, mutate: writes.mutate });
 
-  const blanks = { ...purging, coverage, exclusive, stored, errors, options };
+  const blanks = { ...purging, ...compaction, coverage, exclusive, stored, errors, options };
   const { foreign, ...blanking } = foreignRows(
     blankingReceive(blanks, withRetry(receiveBatch, parked)),
-    { getState, setState, snapshots, repair },
+    { snapshots, repair },
   );
   const receiveAndRetry: Engine["receiveBatch"] = (e) => blanking.receiveJudged(e).then(counted);
   return {

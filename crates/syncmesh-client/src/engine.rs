@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sha2::{Digest, Sha256};
-use syncmesh_core::apply::{apply_change, merge_record};
+use syncmesh_core::apply::{apply_change_at, merge_record};
 use syncmesh_core::doc::{
     DocColumns, Id16, LineageCellRefused, derive_lineage, lineage_of, parse_lineage_cells,
     read_lineage_cell, settle_walk, with_doc_columns,
@@ -34,10 +34,10 @@ use syncmesh_core::identity::Identity;
 use syncmesh_core::record::RowRecord;
 use syncmesh_core::stamp::Stamp;
 use syncmesh_core::state::State;
-use syncmesh_core::strategy::MergeSpec;
+use syncmesh_core::strategy::{ChangePosition, MergeSpec};
 
 use crate::blank_rows::{
-    OwedTotals, blank_stamp, marked, note_owed, rows_named, settle_owed, unblanked, without_write,
+    blank_stamp, check_counter_rows, marked, rows_named, unblanked, without_write,
 };
 use crate::coverage::CoverageTracker;
 use crate::doc_log::{
@@ -321,8 +321,6 @@ pub struct Engine {
     acks: BTreeMap<PeerId, Ack>,
     parked: Quarantine,
     key_holder: Option<PeerId>,
-    /// Counter totals owed to the key holder's rows for a blank (`blank_rows::OwedTotals`).
-    owed: OwedTotals,
     validator: Option<Validator>,
     max_drift_ms: Option<i64>,
     /// Empty when none were declared: the genesis rungs still run, as they do in TypeScript.
@@ -427,6 +425,14 @@ impl Engine {
         let merge = options
             .merge
             .or_else(|| validator.as_ref().map(|v| v.manifest().merge()));
+        check_counter_rows(
+            state.tables.iter().flat_map(|(table, records)| {
+                records
+                    .iter()
+                    .map(move |(key, record)| (table.as_str(), key.as_str(), record))
+            }),
+            merge.as_ref(),
+        )?;
         // a lineage cell another rule wrote is state this build cannot read (RFC-0023 §16.1): never
         // read as the root or merged by another rule, and rebuilt from the log instead
         let refused = docs.as_ref().and_then(|docs| {
@@ -462,7 +468,6 @@ impl Engine {
         }
         let mut engine = Engine {
             key_holder,
-            owed: OwedTotals::new(),
             identity,
             clock,
             now_ms,
@@ -921,7 +926,7 @@ impl Engine {
     /// Takes the write a blank rules out from the rows it names, and joins back what the events
     /// still held say of those rows. A write the log did not hold is taken out by its stamp
     /// alone: compacted elsewhere and adopted here as rows, or never seen, which leaves nothing
-    /// to take. A counter total that may still count it is noted as owed to the key holder's rows.
+    /// to take. Each counter keeps the id and stamp of every write it includes.
     fn rule_out(
         &mut self,
         blank: &SyncEvent,
@@ -929,20 +934,13 @@ impl Engine {
     ) -> Result<BTreeMap<TableName, BTreeSet<RowKey>>, StoreError> {
         let stamp = blank_stamp(blank);
         let keys = rows_named(blank, displaced);
+        let id = blank.id();
         if displaced.is_none() {
-            let author = stamp.peer.as_str();
-            note_owed(
-                &mut self.owed,
-                &self.state,
-                self.merge.as_ref(),
-                &keys,
-                author,
-            );
             let shown = keys.iter().any(|(table, set)| {
                 set.iter().any(|key| {
-                    self.state
-                        .record(table, key)
-                        .is_some_and(|record| marked(record, &stamp))
+                    self.state.record(table, key).is_some_and(|record| {
+                        marked(record, &stamp, &id, self.merge.as_ref(), table)
+                    })
                 })
             });
             if !shown {
@@ -967,7 +965,7 @@ impl Engine {
             self.merge.as_ref(),
             &keys,
             &stamp,
-            displaced,
+            &id,
             &kept,
         );
         Ok(keys)
@@ -1141,14 +1139,16 @@ impl Engine {
             let event = &entry.event;
             self.coverage.note(event, entry.local);
             let stamp = Stamp::new(event.hlc, event.peer_id.clone());
-            for change in &event.changes {
+            let id = entry.id();
+            for (index, change) in event.changes.iter().enumerate() {
                 // an unknown change was parked before it reached here; the fold has nothing to do
-                let _ = apply_change(
+                let _ = apply_change_at(
                     &mut self.state,
                     change,
                     &stamp,
                     self.merge.as_ref(),
                     event.partition.as_ref(),
+                    Some(ChangePosition { id: &id, index }),
                 );
             }
         }
@@ -1379,20 +1379,24 @@ impl Engine {
         &mut self,
         rows: Vec<syncmesh_core::snapshot_codec::SnapshotRow>,
     ) -> Result<FoldBatch, StoreError> {
+        check_counter_rows(
+            rows.iter()
+                .map(|row| (row.table.as_str(), row.key.as_str(), &row.record)),
+            self.merge.as_ref(),
+        )?;
         let rows = unblanked(rows, &self.blanks_held()?, self.merge.as_ref());
         self.join_rows(rows)
     }
 
     /// Joins the key holder's records for the rows a blank named: the rows as they stand without
-    /// the ruled-out write (the TypeScript's `takeBlankRows`). A counter total this device could
-    /// not take the write back out of gives way to the key holder's. For the key holder's records
+    /// the ruled-out write (the TypeScript's `takeBlankRows`). An older response can still contain
+    /// a different write blanked since it was sent. For the key holder's records
     /// alone: the caller has checked they came with a blank it signed and name only its rows.
     pub fn take_blank_rows(
         &mut self,
         rows: Vec<syncmesh_core::snapshot_codec::SnapshotRow>,
     ) -> Result<FoldBatch, StoreError> {
-        settle_owed(&mut self.owed, &mut self.state, self.merge.as_ref(), &rows);
-        self.join_rows(rows)
+        self.merge_rows(rows)
     }
 
     /// Every blank this log holds.
@@ -1445,6 +1449,13 @@ impl Engine {
 
     pub fn install_snapshot(&mut self, snapshot: Snapshot) -> Result<Installed, InstallError> {
         // a peer that has not been handed a blank still shows the write: its rows lose it here
+        check_counter_rows(
+            snapshot
+                .rows
+                .iter()
+                .map(|row| (row.table.as_str(), row.key.as_str(), &row.record)),
+            self.merge.as_ref(),
+        )?;
         let blanks = self.blanks_held().map_err(InstallError::Store)?;
         let snapshot = Snapshot {
             rows: unblanked(snapshot.rows, &blanks, self.merge.as_ref()),

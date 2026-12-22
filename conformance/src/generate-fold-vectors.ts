@@ -94,8 +94,7 @@ const CASES: readonly { readonly description: string; readonly events: readonly 
     ],
   },
   {
-    description:
-      "a delete stamped after every write hides the row, and leaves a counter's totals in place",
+    description: "a delete hides the row and preserves individual counter changes",
     events: [
       write(ADA, 1, 100, [insert("n1", { id: "n1", body: "first" }), bump("n1", 2)]),
       write(BOB, 1, 150, [bump("n1", 3)]),
@@ -119,14 +118,17 @@ const CASES: readonly { readonly description: string; readonly events: readonly 
     };
   })(),
   (() => {
-    const refused = write(BOB, 1, 108, [bump("n1", 5), update("n1", { body: "refused" })]);
+    const refused = write(BOB, 1, 108, [
+      bump("n1", 5),
+      bump("n1", -2),
+      update("n1", { body: "refused" }),
+    ]);
     return {
-      description:
-        "a blank over an increment takes that increment out of its author's total, and no other",
+      description: "a blank removes only its own changes from repeated increments and decrements",
       events: [
         write(ADA, 1, 100, [insert("n1", { id: "n1", body: "one" }), bump("n1", 1)]),
         refused,
-        write(BOB, 2, 115, [bump("n1", 2)]),
+        write(BOB, 2, 115, [bump("n1", 2), bump("n1", 2), bump("n1", -1)]),
         write(ADA, 2, 120, [bump("n1", 1)]),
         blankOf(refused),
       ],

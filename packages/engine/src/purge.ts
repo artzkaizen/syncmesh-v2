@@ -147,9 +147,9 @@ const rebuilt = (
   let next = without(state, keys);
   for (const { event } of kept) {
     const stamp = eventStamp(event);
-    for (const change of event.changes)
+    for (const [index, change] of event.changes.entries())
       if (foldable(change) && keys.get(change.table)?.has(change.key) === true)
-        next = applyChange(next, change, stamp, merge, event.partition);
+        next = applyChange(next, change, stamp, merge, event.partition, { id: event.id, index });
   }
   return next;
 };

@@ -75,7 +75,7 @@ export interface JudgedApi {
    */
   readonly takeBlankRows: (
     rows: readonly KeyedRecord[],
-  ) => Promise<Result<void, LineageCellRefused>>;
+  ) => Promise<Result<void, LineageCellRefused | StoreFailure>>;
   /**
    * Engine surface. Folds events the log already holds and the state does not cover, in one
    * transaction: what `openEngine` does with the log's tail on an engine that loads rows on

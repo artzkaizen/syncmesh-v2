@@ -2,6 +2,7 @@ import type {
   Cell,
   CellRule,
   ColumnName,
+  EventId,
   MergeSpec,
   RowKey,
   RowRecord,
@@ -13,7 +14,7 @@ import type {
 
 import {
   compareStamp,
-  counterDelta,
+  counterWrites,
   eventStamp,
   isRowChange,
   mergeRecord,
@@ -33,6 +34,7 @@ import { foldable } from "./columns.js";
  */
 export interface RuledOut {
   readonly stamp: Stamp;
+  readonly id: EventId;
   readonly rows: ReadonlyMap<TableName, ReadonlySet<RowKey>>;
   readonly event?: SyncEvent | undefined;
 }
@@ -51,7 +53,7 @@ export const ruledOut = (blank: SyncEvent, displaced?: SyncEvent): RuledOut => {
   for (const change of displaced?.changes ?? [])
     if (foldable(change))
       rows.set(change.table, (rows.get(change.table) ?? new Set()).add(change.key));
-  return { stamp: eventStamp(blank), rows, event: displaced };
+  return { id: blank.id, stamp: eventStamp(blank), rows, event: displaced };
 };
 
 /** Every row a set of ruled-out writes names. */
@@ -67,10 +69,18 @@ const same = (a: Stamp | undefined, b: Stamp): boolean =>
   a !== undefined && compareStamp(a, b) === 0;
 
 /** Whether `record` still shows the write stamped `stamp`: a mark, a cell or a genesis of its. */
-export const marked = (record: RowRecord | undefined, stamp: Stamp): boolean => {
+export const marked = (
+  record: RowRecord | undefined,
+  stamp: Stamp,
+  id: EventId,
+  rules: ReadonlyMap<ColumnName, CellRule> | undefined,
+): boolean => {
   if (record === undefined) return false;
   if (same(record.writeStamp, stamp) || same(record.deleteStamp, stamp)) return true;
-  for (const cell of record.cells.values()) {
+  for (const [column, cell] of record.cells) {
+    if (rules?.get(column) === "counter")
+      for (const write of counterWrites(cell.value))
+        if (write.id === id && same(write.stamp, stamp)) return true;
     if (same(cell.stamp, stamp)) return true;
     if (readLineageCell(cell.value).geneses.some((genesis) => same(genesis.stamp, stamp)))
       return true;
@@ -78,41 +88,10 @@ export const marked = (record: RowRecord | undefined, stamp: Stamp): boolean => 
   return false;
 };
 
-/** One write's increments on one row, by counter column: what its blank takes back out. */
-const increments = (event: SyncEvent | undefined, table: TableName, key: RowKey) => {
-  const found = new Map<ColumnName, number[]>();
-  for (const change of event?.changes ?? []) {
-    if (!isRowChange(change) || change.table !== table || change.key !== key) continue;
-    if (change.kind === "delete") continue;
-    for (const [column, value] of change.kind === "insert" ? change.row : change.patch) {
-      const delta = counterDelta(value);
-      if (delta !== undefined) found.set(column, [...(found.get(column) ?? []), delta]);
-    }
-  }
-  return found;
-};
-
-/** The latest kept increment of one counter cell: what the cell is stamped once a later one is out. */
-const latestCount =
-  (kept: readonly SyncEvent[], table: TableName, key: RowKey) =>
-  (column: ColumnName): Stamp | undefined => {
-    let latest: Stamp | undefined;
-    for (const event of kept)
-      for (const change of event.changes) {
-        if (!isRowChange(change) || change.table !== table || change.key !== key) continue;
-        if (change.kind === "delete") continue;
-        const cells = change.kind === "insert" ? change.row : change.patch;
-        if (!cells.has(column)) continue;
-        const stamp = eventStamp(event);
-        if (latest === undefined || compareStamp(stamp, latest) > 0) latest = stamp;
-      }
-    return latest;
-  };
-
 /**
  * One kept write of a row as a record to join back: its marks, and the cells that are one write
  * whole. A counter's increment and a document's genesis are left out: the row still holds them,
- * and joining an increment again would count it twice.
+ * including changes whose original events have been compacted.
  */
 const keptRecord = (
   event: SyncEvent,
@@ -177,7 +156,7 @@ export function ruledOutFrom(
 /**
  * `state` with each row the ruled-out writes name as it stands without them: what each stamped
  * is taken out of the record whether or not the log held the write, a counter loses the write's
- * own increment where the write is at hand, and the writes still held for the row are joined
+ * own increments by their keys, and the writes still held for the row are joined
  * back in, so a value one of them had and the ruled-out write replaced is back.
  */
 export const withoutWrites = (
@@ -194,11 +173,7 @@ export const withoutWrites = (
       let record = records.get(key);
       for (const write of gone) {
         if (record === undefined || write.rows.get(table)?.has(key) !== true) continue;
-        record = recordWithout(record, write.stamp, {
-          rules,
-          increments: increments(write.event, table, key),
-          restamp: latestCount(kept, table, key),
-        });
+        record = recordWithout(record, write.stamp, { rules, id: write.id });
       }
       return [key, record] as const;
     });
@@ -219,11 +194,11 @@ export const withoutWrites = (
  */
 export const withoutBlanked = (
   record: RowRecord,
-  stamps: readonly Stamp[],
+  writes: readonly Pick<RuledOut, "id" | "stamp">[],
   rules: ReadonlyMap<ColumnName, CellRule> | undefined,
 ): RowRecord | undefined => {
   let left: RowRecord | undefined = record;
-  for (const stamp of stamps)
-    left = left === undefined ? undefined : recordWithout(left, stamp, { rules });
+  for (const { id, stamp } of writes)
+    left = left === undefined ? undefined : recordWithout(left, stamp, { rules, id });
   return left;
 };
