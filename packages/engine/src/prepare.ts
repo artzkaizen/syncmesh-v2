@@ -49,6 +49,19 @@ const probeEvent = (
   });
 };
 
+/** A write's options with its user settled: said by the caller, or whoever is at this device. */
+function settleUser(
+  options: MutateOptions,
+  deps: Pick<WriteDeps, "peerId" | "validate" | "person">,
+): MutateOptions {
+  const { validate, person } = deps;
+  const serves = validate?.authority !== undefined && validate.authority === deps.peerId;
+  const said = options.user !== undefined || options.server === true;
+  if (!serves || said || options.local === true) return options;
+  const user = person?.(options.partition);
+  return user === undefined ? options : { ...options, user };
+}
+
 /** The first half of a write of this device's own: judged as a probe, before it is numbered. */
 export function createPrepare(
   deps: Pick<
@@ -62,6 +75,7 @@ export function createPrepare(
     | "telemetry"
     | "keyHolder"
     | "acks"
+    | "person"
   >,
 ) {
   const { peerId, clock, validate, before, undoDepth, getState, telemetry } = deps;
@@ -70,12 +84,13 @@ export function createPrepare(
   const prepare = (
     procedure: Procedure,
     changes: readonly Change[],
-    options: MutateOptions,
+    given: MutateOptions,
     duration: Temporal.Duration,
   ): Result<Prepared, MutateError> => {
     if (changes.length === 0) {
       return Result.err(nothingChanged(procedure));
     }
+    const options = settleUser(given, deps);
     const probe = probeEvent(peerId, changes, options);
     const verdict = probeVerdict(validate, probe, before);
     if (verdict !== undefined && verdict.isErr()) return Result.err(verdict.error);

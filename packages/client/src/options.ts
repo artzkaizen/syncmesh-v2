@@ -160,6 +160,12 @@ export interface MeshOptions<
   readonly clockDrift?: Temporal.Duration;
   readonly undoDepth?: number;
   /**
+   * This node is a server with nobody at it: where it holds the authority's key, what it writes for
+   * itself names nobody and is bound by no table's rules. `createServer` says so. Any other node
+   * with that key, an owner's phone, writes as its person, signed in or not.
+   */
+  readonly server?: true;
+  /**
    * How long after a document's `replace()` its lineage counts as settled (gaps U21): a replace
    * this device writes later anchors the lineage walk there, and every genesis stamped at or
    * below the anchor leaves the document's lineage cell on every peer, so the cell stays bounded.

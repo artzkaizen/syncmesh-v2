@@ -12,6 +12,7 @@ import { partitionKind, parsePartitionKey } from "@syncmesh/kernel";
 import { Result, panic } from "@syncmesh/result";
 
 import type { Booted } from "./boot.js";
+import type { Person } from "./person.js";
 
 import { PartitionSealed } from "./errors.js";
 
@@ -53,6 +54,8 @@ export interface HandleExtras {
    * one per request; a device has one, and it comes from the session rather than a call site.
    */
   readonly sessionPrincipal?: (partition?: string) => Principal | undefined;
+  /** Whoever is at a device that holds the authority's key, when no session answers. */
+  readonly person?: Person | undefined;
   /** Whether that session is the server's own, whose writes name nobody (`Session.server`). */
   readonly isServer?: () => boolean;
   /**
@@ -83,10 +86,12 @@ const resolveActor = (
 ) => {
   // the device acting as itself, which is not the same handle as acting for somebody equal to it
   const asItself = named === undefined;
-  const acting =
-    named === undefined ? extras.sessionPrincipal?.(partition) : principalWithin(named, partition);
-  const server = asItself && (acting === undefined || extras.isServer?.() === true);
-  return { acting, asItself, server };
+  if (named !== undefined)
+    return { acting: principalWithin(named, partition), asItself, server: false };
+  const session = extras.sessionPrincipal?.(partition);
+  const nobody = session === undefined || session.account === "";
+  const acting = nobody ? (extras.person?.(partition) ?? session) : session;
+  return { acting, asItself, server: extras.isServer?.() === true };
 };
 
 export function openHandles<C extends ColumnsMap, D extends SqlDialect, PC extends PresenceMap>(

@@ -96,8 +96,12 @@ function resolveStandings(
 ): Result<Writer["standings"], GrantRevoked> {
   const { user, partition } = event;
   const { entries } = grant;
-  if (user !== undefined) return Result.ok([{ ...namedAuthor(user), entries }]);
   const entry = partition === undefined ? undefined : entries.get(partition);
+  if (user !== undefined)
+    // the server writes for nobody where its own access has ended
+    return entry !== undefined && standingsAt(entry, event.hlc?.[0]).length === 0
+      ? Result.err(accessEnded(event))
+      : Result.ok([{ ...namedAuthor(user), entries }]);
   if (entry === undefined) return Result.ok([{ ...partitionPrincipal(grant, partition), entries }]);
   const { account } = entry;
   const [first, ...since] = standingsAt(entry, event.hlc?.[0]);

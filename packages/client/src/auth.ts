@@ -72,6 +72,8 @@ export interface AuthDeps {
   readonly now: () => Temporal.Instant;
   /** Stops sync before the credential is dropped; the mesh's own `stop`, wired by the caller. */
   readonly stopSync: () => Promise<void>;
+  /** This node acts for itself for as long as no session says who is at it. */
+  readonly server?: boolean | undefined;
 }
 
 export function createAuth(deps: AuthDeps): Auth {
@@ -115,7 +117,7 @@ export function createAuth(deps: AuthDeps): Auth {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    isServer: () => held !== undefined && serves,
+    isServer: () => (held === undefined ? deps.server === true : serves),
     principal: (partition) => {
       if (held === undefined) return undefined;
       // an expired credential is not a caller: the rules would otherwise read a role nobody holds
@@ -138,11 +140,11 @@ export function createAuth(deps: AuthDeps): Auth {
  * signed out — and an order stated in one place cannot be re-decided in another.
  */
 export const openAuth = (
-  provider: AuthDeps["provider"] | undefined,
+  options: { readonly auth?: SessionProvider | undefined; readonly server?: true | undefined },
   now: AuthDeps["now"],
   stopSync: NonNullable<AuthDeps["stopSync"]>,
 ): Auth => {
-  const deps = { now, stopSync };
-  if (provider !== undefined) Object.assign(deps, { provider });
+  const deps = { now, stopSync, server: options.server };
+  if (options.auth !== undefined) Object.assign(deps, { provider: options.auth });
   return createAuth(deps);
 };

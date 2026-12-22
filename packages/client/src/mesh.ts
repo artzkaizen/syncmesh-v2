@@ -12,7 +12,6 @@ import type { Booted, MeshOpenError } from "./boot.js";
 import type { MeshOptions } from "./options.js";
 import type { Mesh } from "./surface.js";
 import type { SweepOver } from "./sweep.js";
-import type { RunningTransports } from "./transports.js";
 
 import { openAccounts } from "./accounts.js";
 import { openAuth } from "./auth.js";
@@ -32,6 +31,7 @@ import { openProtectedWorkspace, attachLocal } from "./local.js";
 import { createNarrowing, type watchNarrowing } from "./narrowing.js";
 import { wireOperations } from "./operations.js";
 import { createPeers } from "./peers.js";
+import { createPersonSeat } from "./person.js";
 import { openPresence } from "./presence.js";
 import { createReadCoverage } from "./read-coverage.js";
 import { openRecovery, recoveryDeps } from "./recovery.js";
@@ -43,6 +43,7 @@ import { createSyncStates } from "./sync-state.js";
 import { createSynced } from "./synced.js";
 import { followTelemetry } from "./telemetry.js";
 import { createGrantKeyRing, createTransportContext } from "./transport-context.js";
+import { transportsSurface } from "./transports-surface.js";
 import { runTransports } from "./transports.js";
 import { createMeshVisibility, visibilitySettings } from "./visibility.js";
 
@@ -86,8 +87,11 @@ export async function createMesh<
   });
   // before boot: a server's one copy seals its own writes with it as they are written
   const keys = createGrantKeyRing(identity, grants);
+  const person = createPersonSeat(trust.authority === identity.peerId);
   // plain await, not Result.gen: a definition-time panic in `assemble` must reach the caller as itself
-  const booted = await openMeshEngine(bootSettings(options, { now, grants, keys }));
+  const booted = await openMeshEngine(
+    bootSettings(options, { now, grants, keys, person: person.user }),
+  );
   if (booted.isErr()) return booted;
   // a grant registering from here on re-offers what its device wrote ahead of it (gaps U42)
   const regranted = bind(booted.value.engine);
@@ -110,7 +114,8 @@ export async function createMesh<
     await booted.value.close();
   };
   const opened = { grants, keys, now, booted: { ...booted.value, close }, blobStore, narrowing };
-  return Result.ok(assemble(options, { ...opened, sweep: splitStorage(storage).local?.sweep }));
+  const { sweep } = splitStorage(storage).local ?? {};
+  return Result.ok(assemble(options, { ...opened, person, sweep }));
 }
 
 interface Assembled {
@@ -121,20 +126,10 @@ interface Assembled {
   readonly booted: Booted;
   readonly blobStore: BlobStore;
   readonly narrowing: ReturnType<typeof watchNarrowing>;
+  readonly person: ReturnType<typeof createPersonSeat>;
   /** The store set the mesh sheds through, when `storage` named one. */
   readonly sweep: SweepOver | undefined;
 }
-
-/** `mesh.transports`: the running links' add, remove, list, events and route forcing. */
-const transportsSurface = (links: RunningTransports) => ({
-  add: links.add,
-  remove: links.remove,
-  list: links.list,
-  onLinkEvent: links.onLinkEvent,
-  force: links.force,
-  release: links.release,
-  forced: links.forced,
-});
 
 function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends PresenceMap>(
   options: MeshOptions<C, D, PC>,
@@ -145,7 +140,7 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
   const { engine } = booted;
 
   const tally = createHandleTally();
-  const auth = openAuth(options.auth, now, async () => {
+  const auth = openAuth(options, now, async () => {
     // sync stops before the credential is dropped, never the other way round
     await flush();
     await links.stop();
@@ -170,6 +165,8 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
 
   const shipped = { identity, ...trust };
   const { accounts, peerAccount, author } = openAccounts(shipped, { engine, grants, now });
+  const seated = { auth, grants, self: identity.peerId, linked: peerAccount };
+  Object.assign(wired.extras, { person: deps.person.seat(seated) });
   const questions = createPolicyQuestions({ schema, engine, author });
 
   const history = historyView({ schema, store: booted.store, peerAccount });

@@ -54,7 +54,8 @@ export async function applyPlan(
       (tx) => {
         for (const change of planned.changes) applyChange(tx, change);
       },
-      { partition: planned.partition },
+      // what the database already holds is the server's to say, whoever changed it there
+      { partition: planned.partition, server: true },
     );
     if (written.isErr()) {
       return Result.err(
@@ -96,8 +97,10 @@ export async function writeWatermark(
       catch: (cause) =>
         new SourceFailed({ source, message: `${source}: its position could not be stored`, cause }),
     });
-  const written = await deps.engine.mutate(deps.procedure, (tx) =>
-    tx.insert(CDC_TABLE, watermarkKey(deps.source), watermarkCells(deps.source, at)),
+  const written = await deps.engine.mutate(
+    deps.procedure,
+    (tx) => tx.insert(CDC_TABLE, watermarkKey(deps.source), watermarkCells(deps.source, at)),
+    { server: true },
   );
   if (written.isErr()) {
     return Result.err(

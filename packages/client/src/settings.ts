@@ -43,6 +43,8 @@ export function bootSettings<C extends ColumnsMap, D extends SqlDialect, PC exte
     readonly grants: Pick<GrantRegistry, "get" | "latest">;
     /** The sealed partitions' keys this mesh holds; absent where nothing is written sealed. */
     readonly keys?: BootOptions["keys"];
+    /** Whoever this node's own writes are made for. */
+    readonly person?: BootOptions["person"];
   },
 ): BootOptions {
   const { storage, trust = {} } = options;
@@ -68,6 +70,7 @@ export function bootSettings<C extends ColumnsMap, D extends SqlDialect, PC exte
       oneCopy: storage?.oneCopy,
       sealedKinds: options.schema.sealedKinds,
       keys: opened.keys,
+      person: opened.person,
       undoDepth: options.undoDepth,
       lineageSettleAfter: options.lineageSettleAfter,
       docAdapters:

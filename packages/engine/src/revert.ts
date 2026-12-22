@@ -14,9 +14,10 @@ import type {
   TableName,
 } from "@syncmesh/kernel";
 
-import { Result } from "@syncmesh/result";
+import { Result, omitUndefined } from "@syncmesh/result";
 
 import type { Engine, MutateOptions } from "./engine.js";
+import type { EngineOptions } from "./options.js";
 import type { DocWrite, Tx } from "./tx.js";
 import type { Validator } from "./validate.js";
 
@@ -75,6 +76,8 @@ export interface RevertDeps {
   /** Names the retired columns a compensating insert leaves out (D31). */
   readonly validate: Validator | undefined;
   readonly mutate: Engine["mutate"];
+  /** Whoever is at this device (`EngineOptions.person`): an undo is theirs, not its first author's. */
+  readonly person?: EngineOptions["person"] | undefined;
 }
 
 /** `entry` back at `index` in the ring, the oldest dropped if writes meanwhile filled it. */
@@ -93,7 +96,7 @@ function restore(undo: Undo[], undoDepth: number, index: number, entry: Undo): v
  * leaves the write revertable.
  */
 export function createRevert(deps: RevertDeps): Engine["revert"] {
-  const { undo, undoDepth, getState, merge, validate, mutate } = deps;
+  const { undo, undoDepth, getState, merge, validate, mutate, person } = deps;
   return (id, docs) => {
     const index = undo.findIndex((u) => u.event.id === id);
     const entry = undo[index];
@@ -124,10 +127,14 @@ export function createRevert(deps: RevertDeps): Engine["revert"] {
     }
     // out of the ring before the write, so a second revert of it cannot run alongside this one
     undo.splice(index, 1);
-    const { partition, local } = entry.event;
-    const options: MutateOptions = {};
-    if (partition !== undefined) Object.assign(options, { partition });
-    if (local === true) Object.assign(options, { local });
+    const { partition, local, user } = entry.event;
+    // taken back by a server at work for itself, a write made for somebody is still theirs: the
+    // rules that let them make it are asked whether they may unmake it
+    const options: MutateOptions = omitUndefined({
+      partition,
+      local,
+      user: local === true ? undefined : (person?.(partition) ?? user),
+    });
     // the rows are compensated against the state as it stands when the event is written, not
     // before the document compensator's wait, so an edit that folds meanwhile is seen
     const write = (

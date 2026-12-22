@@ -1,4 +1,5 @@
 import type {
+  EventUser,
   Hlc,
   HlcClock,
   MergeSpec,
@@ -125,6 +126,12 @@ export interface EngineOptions extends DocEngineOptions {
    * the write is stored: what a sealed partition this engine holds no key for answers.
    */
   readonly sign?: (event: SyncEvent) => Result<StoredEvent, ValidationError>;
+  /**
+   * Whoever this device's own writes are made for, asked as each is made: the person at it, where
+   * its key is the one that may write for itself. A write that says neither its `user` nor
+   * `server` names them. Absent, or answering nobody, such a write is the server's own.
+   */
+  readonly person?: (partition: PartitionKey | undefined) => EventUser | undefined;
   /** What to start from; `openEngine` builds it. Absent, the engine starts empty. */
   readonly boot?: Boot;
   /**
@@ -153,13 +160,21 @@ export interface AtomicStores {
   readonly docs?: DocStore;
 }
 
-/** Where a write goes, and the action it belongs to (event keys 10 and 11, RFC-0023 §5.2). */
-/** `user` is the server's to pass: any other device's write that names somebody is refused. */
+/**
+ * Where a write goes, and the action it belongs to (event keys 10 and 11, RFC-0023 §5.2). `user`
+ * is the server's to pass: any other device's write that names somebody is refused.
+ */
 export interface MutateOptions extends Pick<SyncEvent, "action" | "undoOf" | "user"> {
   /** Rechecks local authorization after waiting for the writer, immediately before append. */
   readonly beforeAppend?: () => void;
   readonly partition?: PartitionKey;
   readonly local?: boolean;
+  /**
+   * The server makes this write for itself: it names nobody, and the tables' rules, which are the
+   * members', do not bind it. Without it, a write made where a person is at work names them
+   * ({@link EngineOptions.person}). Says nothing on a device that is not the authority.
+   */
+  readonly server?: true;
   /**
    * A stamp this write must be stamped after. A correction names the stamp of the write it
    * overrules: that write was refused, so this engine's clock never took its stamp, and an

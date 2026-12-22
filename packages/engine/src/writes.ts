@@ -12,6 +12,7 @@ import type { MutateError, ValidationError } from "./errors.js";
 import type { FoldPath, PersistInto } from "./fold.js";
 import type { Hub } from "./listeners.js";
 import type { OnDemandRows } from "./on-demand.js";
+import type { EngineOptions } from "./options.js";
 import type { OwnPosition } from "./own-position.js";
 import type { Admitted } from "./receive.js";
 import type { StoredEvent, StoreFailure } from "./store.js";
@@ -61,6 +62,8 @@ export interface WriteDeps {
   readonly keyHolder: PeerId | undefined;
   readonly acks: ReadonlyMap<PeerId, Ack>;
   readonly validate?: Validator | undefined;
+  /** Whoever this device's own writes are made for (`EngineOptions.person`). */
+  readonly person?: EngineOptions["person"] | undefined;
   readonly before: StateLookup;
   readonly undoDepth: number;
   /** How long after a replace its lineage counts as settled (`DocEngineOptions.lineageSettleAfter`). */

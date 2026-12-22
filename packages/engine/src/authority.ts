@@ -14,6 +14,7 @@ import type { PolicyDoc } from "@syncmesh/policy";
 import type { Result } from "@syncmesh/result";
 import type { Grant } from "@syncmesh/wire";
 
+import { omitUndefined } from "@syncmesh/result";
 import { RESERVED } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 
@@ -104,6 +105,7 @@ export function setPolicy(
     cells.set(column("grace"), options.grace.total({ unit: "milliseconds" }));
   return engine.mutate(SET_POLICY, (tx) => tx.insert(RESERVED.policy, rowKey(partition), cells), {
     partition,
+    server: true,
   } satisfies MutateOptions);
 }
 
@@ -153,7 +155,7 @@ export function correct(
       fix(tx); // the overwrite and its reason are one event: a peer cannot fold one without the other
       tx.insert(RESERVED.corrections, correctionKey(event, table, key), cells);
     },
-    (after === undefined ? { partition } : { partition, after }) satisfies MutateOptions,
+    { partition, server: true, ...omitUndefined({ after }) } satisfies MutateOptions,
   );
 }
 
@@ -262,6 +264,7 @@ export function revokeDevice(
       },
       {
         partition,
+        server: true,
         ...(notices && {
           record: (event: SyncEvent) => notices.record(partition, device, event),
         }),

@@ -275,7 +275,7 @@ export async function createServer<
   // a server given `auth` signs with one key it finds itself; any other is built as it was
   const clientOptions = await keyed(meshOptions, { secret, log, signs: auth !== undefined });
   // the same construction a device makes: a server is a node with extra duties (ch. 19)
-  const client = createClient(withoutOwnLinks(clientOptions));
+  const client = createClient({ ...withoutOwnLinks(clientOptions), server: true });
   await client.$ready;
   for (const name of unserved)
     log.warn(

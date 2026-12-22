@@ -851,6 +851,11 @@ impl Validator {
             let expires_at_ms = entry.map_or(grant.expires_at_ms, |e| e.expires_at_ms);
             check_stale(event, expires_at_ms, before, now_ms, by_server)?;
         }
+        let stood = entry.map(|e| e.standings_at(event.hlc.map(|hlc| hlc.ms as f64)));
+        // the server writes for nobody where its own access has ended
+        if stood.as_ref().is_some_and(Vec::is_empty) {
+            return Err(access_ended(event));
+        }
         if let Some(user) = event.user {
             let own = Author::standing(&grant, &Standing::default());
             return Ok(writer(vec![Some(Author {
@@ -858,16 +863,12 @@ impl Validator {
                 ..Author::named(user)
             })]));
         }
-        let Some(entry) = entry else {
+        let Some(stood) = stood else {
             let standing = grant.standing(event.partition);
             return Ok(writer(vec![Some(Author::standing(&grant, &standing))]));
         };
-        let standings = entry.standings_at(event.hlc.map(|hlc| hlc.ms as f64));
-        if standings.is_empty() {
-            return Err(access_ended(event));
-        }
         Ok(writer(
-            standings
+            stood
                 .into_iter()
                 .map(|was| Some(Author::standing(&grant, was)))
                 .collect(),

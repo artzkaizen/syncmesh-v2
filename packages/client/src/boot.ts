@@ -34,7 +34,7 @@ import type { Grant, Identity, KeyRing } from "@syncmesh/wire";
 
 import { createValidator, openEngine } from "@syncmesh/engine";
 import { DEFAULT_MAX_DRIFT, createHlcClock, parseAdapterId } from "@syncmesh/kernel";
-import { Result, panic } from "@syncmesh/result";
+import { Result, omitUndefined, panic } from "@syncmesh/result";
 import { syncedTables } from "@syncmesh/schema";
 import { sqlNoticeArchive, installRls, openStores } from "@syncmesh/storage";
 
@@ -91,6 +91,8 @@ export interface BootOptions {
    * with as it is written. A device seals as an event leaves, and reads none of this.
    */
   readonly keys?: Pick<KeyRing, "currentKey" | "crypto">;
+  /** Threaded to `EngineOptions.person`: whoever this node's own writes are made for. */
+  readonly person?: EngineOptions["person"];
   /** Install RLS from the read rules on boot; postgres drivers only. */
   readonly rls?: boolean;
   readonly now: () => Temporal.Instant;
@@ -286,10 +288,8 @@ function engineSettings(
     Object.assign(engineOptions, { lineageSettleAfter: options.lineageSettleAfter });
   if (options.docAdapters !== undefined)
     Object.assign(engineOptions, { docAdapters: options.docAdapters });
-  if (options.onError !== undefined) Object.assign(engineOptions, { onError: options.onError });
-  if (options.log !== undefined) Object.assign(engineOptions, { log: options.log });
-  if (options.traceparent !== undefined)
-    Object.assign(engineOptions, { traceparent: options.traceparent });
+  const { onError, log, person, traceparent } = options;
+  Object.assign(engineOptions, omitUndefined({ onError, log, person, traceparent }));
   return Object.assign(engineOptions, oneCopyEngine(options), keyHolding(options));
 }
 

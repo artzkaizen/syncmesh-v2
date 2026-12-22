@@ -186,6 +186,8 @@ export interface Engine
 export function createEngine(options: EngineOptions): Engine {
   const { peerId, clock, store, undoDepth = 0, validate, stateStore, boot, atomic } = options;
   const undo: Undo[] = [];
+  // what a write of this device's own is made by, and what taking one back is
+  const writer = { undo, undoDepth, validate, person: options.person };
   const docPath = createDocPath(options, peerId, undo);
   const { merge, hasAdapter, store: docStore } = docPath;
   const plain = omitUndefined({ events: store, docs: docStore, state: stateStore });
@@ -277,11 +279,9 @@ export function createEngine(options: EngineOptions): Engine {
     unfold: (entries) => unfold(coverage, entries),
     peerId,
     clock,
-    validate,
+    ...writer,
     before,
-    undoDepth,
     settleAfter: settleWindow(options.lineageSettleAfter),
-    undo,
     atomically,
     atomic: atomic !== undefined,
     outbound,
@@ -301,7 +301,7 @@ export function createEngine(options: EngineOptions): Engine {
       }),
   });
 
-  const revert = createRevert({ ...held, undo, undoDepth, validate, mutate: writes.mutate });
+  const revert = createRevert({ ...held, ...writer, mutate: writes.mutate });
 
   const blanks = { ...purging, ...compaction, coverage, exclusive, stored, errors, options };
   const { foreign, ...blanking } = foreignRows(
@@ -313,7 +313,7 @@ export function createEngine(options: EngineOptions): Engine {
     peerId,
     ...(options.getGrant && { getGrant: options.getGrant }),
     ...(options.notices && { notices: options.notices }),
-    ...createDocEditor({ validate, docs: options.docs, getState, before }),
+    ...createDocEditor({ ...writer, docs: options.docs, getState, before, peerId }),
     ...writes,
     adoptOwnPosition: saidResumed(log, writes.adoptOwnPosition),
     receiveBatch: receiveAndRetry,
