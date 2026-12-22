@@ -96,6 +96,7 @@
   "devDependencies": {
     "@syncmesh/config": "workspace:*",
     "@syncmesh/docs": "workspace:*",
+    "@syncmesh/transport": "workspace:*",
     "@types/bun": "catalog:",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
