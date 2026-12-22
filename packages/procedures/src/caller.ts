@@ -1,7 +1,12 @@
 import type { Principal } from "@syncmesh/engine";
 import type { JsonValue } from "@syncmesh/kernel";
 
+import { belongsTo } from "@syncmesh/engine";
+import { omitUndefined } from "@syncmesh/result";
+
 import type { ActivePartitions } from "./acting.js";
+
+import { NotAllowed, SignedOut } from "./errors.js";
 
 /**
  * Who is calling, as the host's own sign-in established it: what a grant would say about the
@@ -19,7 +24,7 @@ export interface Caller {
   readonly role?: string;
   /** Facts the host vouches for, read by `claimHas`-style rules. */
   readonly claims?: Readonly<Record<string, JsonValue>>;
-  /** The instances the role holds in — `"org:acme"`. A call about any other is made with no role. */
+  /** The partitions the caller belongs to, `"org:acme"`. A call about any other is refused. */
   readonly partitions?: readonly string[];
   /**
    * The role held in each partition, by its key: `{ "organization:acme": "admin" }`. Where a
@@ -38,17 +43,41 @@ const NOBODY = { account: "", claims: {} } satisfies Principal;
 
 /**
  * The principal the schema's rules are judged for when `caller` asks about `scope`: its role
- * inside the partitions it was given, no role outside them, and nobody when there is no caller.
+ * inside the partitions it was given, no role outside them, whether it belongs there, and nobody
+ * when there is no caller.
  */
 export const callerPrincipal = (
   caller: Caller | undefined,
   scope: string | undefined,
 ): Principal => {
   if (caller === undefined) return NOBODY;
-  const known = { account: caller.account, claims: caller.claims ?? {} };
-  const named = scope === undefined ? undefined : caller.roles?.[scope];
-  if (named !== undefined) return { ...known, role: named };
-  const holds =
-    caller.role !== undefined && scope !== undefined && caller.partitions?.includes(scope) === true;
-  return holds ? { ...known, role: caller.role } : known;
+  const { account, role, roles, partitions = [], claims = {} } = caller;
+  const known = { account, claims };
+  if (scope === undefined) return known;
+  const belongs = belongsTo({ ...known, partitions, ...omitUndefined({ roles }) }, scope);
+  if (!belongs) return { ...known, partitions: [] };
+  const held = roles?.[scope] ?? (partitions.includes(scope) ? role : undefined);
+  return omitUndefined({ ...known, role: held, partitions: [scope] });
 };
+
+/**
+ * Why whoever a call is made as may not make one about `scope`, and `undefined` where they may:
+ * nobody is signed in, or they do not belong to the partition. What they may do inside it is the
+ * rules' to say; that they are in it at all is settled before a body runs, because a rule that
+ * asks no role says nothing about it.
+ */
+export function outsiderRefusal(
+  principal: Principal,
+  scope: string | undefined,
+): SignedOut | NotAllowed | undefined {
+  if (belongsTo(principal, scope)) return undefined;
+  return principal.account === ""
+    ? new SignedOut({
+        message:
+          "nobody is signed in, and this call is about a partition, which only its members use",
+      })
+    : new NotAllowed({
+        rule: "belongs to this partition",
+        message: `${principal.account} does not belong to ${String(scope)}, which this call is about`,
+      });
+}

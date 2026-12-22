@@ -200,7 +200,7 @@ describe("server.as(user)", () => {
     const elsewhere = await api.notes.remove({ ...globex, id: "globex" });
     expect(elsewhere.isErr() && elsewhere.error._tag).toBe("NotAllowed");
     const nowhere = await api.notes.list({ organizationId: "initech" });
-    expect(nowhere.isErr() || nowhere.value.data).toEqual([]);
+    expect(nowhere.isErr() && nowhere.error._tag).toBe("NotAllowed");
     const outside = await api.notes.add({ organizationId: "initech", id: "i1", body: "x" });
     expect(outside.isErr() && outside.error._tag).toBe("NotAllowed");
     for (const each of [hers, his, server]) await each.close();

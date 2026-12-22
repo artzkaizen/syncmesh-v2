@@ -6,7 +6,7 @@ import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant } from "@syncmesh/wire";
 import { mkdirSync } from "node:fs";
 
-import { authorityHandlers } from "../authority.js";
+import { authenticate, authorityHandlers } from "../authority.js";
 import { WORKSPACE } from "../domain.js";
 import { procedures } from "../procedures.js";
 import { issuesSchema } from "../schema.js";
@@ -106,6 +106,7 @@ const server = await createServer({
   schema: issuesSchema(),
   procedures,
   handlers: authorityHandlers,
+  authenticate,
   identity: authority,
   trust: { issuer: issuer.peerId, authority: authority.peerId },
   storage: await storage(),

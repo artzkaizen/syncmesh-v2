@@ -171,10 +171,11 @@ describe("syncmesh as an Elysia plugin", () => {
       body: [{ id: "n1", body: "first" }],
     });
 
-    // nobody reads no rows and writes nothing
-    expect((await call("GET", "/orgs/acme/notes")).body).toEqual([]);
+    // nobody neither reads nor writes
+    const unread = await call("GET", "/orgs/acme/notes");
+    expect(unread).toMatchObject({ status: 401, body: { code: "SignedOut" } });
     const unsigned = await call("POST", "/orgs/acme/notes", undefined, { id: "n2", body: "x" });
-    expect(unsigned).toMatchObject({ status: 403, body: { code: "PolicyDenied" } });
+    expect(unsigned).toMatchObject({ status: 401, body: { code: "SignedOut" } });
 
     // the schema decides, by the caller's role
     const renamed = { body: "renamed" };

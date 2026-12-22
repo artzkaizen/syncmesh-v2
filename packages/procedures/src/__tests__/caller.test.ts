@@ -132,18 +132,23 @@ const eventCount = async (server: Awaited<ReturnType<typeof authority>>) =>
   (await server.mesh.engine.eventsSince(new Map())).unwrap().length;
 
 describe("server.call runs a procedure as the caller the host names", () => {
-  test("a caller without a grant gets nothing: no rows, and no write", async () => {
+  test("a caller who does not belong gets nothing: neither body runs", async () => {
     const server = await authority();
     const before = await eventCount(server);
-    // nobody at all, and somebody the host knows but vouches no role for
-    for (const options of [{}, { caller: { account: "acct_stranger" } }]) {
-      expect(await server.call("jobs.list", ACME, options)).toEqual({
-        outcome: "answered",
-        data: [],
-      });
-      const written = await server.call("jobs.assign", assignment, options);
-      expect(written).toMatchObject({ outcome: "refused", error: { _tag: "PolicyDenied" } });
-      expect(httpAnswer(written)).toMatchObject({ status: 403, body: { code: "PolicyDenied" } });
+    // nobody at all, and somebody the host knows but says no partition of
+    for (const [options, code, status] of [
+      [{}, "SignedOut", 401],
+      [{ caller: { account: "acct_stranger" } }, "NotAllowed", 403],
+    ] as const) {
+      for (const [name, input] of [
+        ["jobs.list", ACME],
+        ["jobs.assign", assignment],
+        ["jobs.open", ACME],
+      ] as const) {
+        const ended = await server.call(name, input, options);
+        expect(ended).toMatchObject({ outcome: "refused", error: { _tag: code } });
+        expect(httpAnswer(ended)).toMatchObject({ status, body: { code } });
+      }
     }
     expect(await eventCount(server)).toBe(before);
     // the server's own code still reads everything: it calls the api, as the server
@@ -177,37 +182,35 @@ describe("server.call runs a procedure as the caller the host names", () => {
     await server.stop();
   });
 
-  test("a role holds only in the partitions the host named: the same session asks another org as nobody", async () => {
+  test("a role holds only in the partitions the host named: the same session is refused in another org", async () => {
     const server = await authority();
     const seeded = server.mesh.on("org:globex").unwrap();
     await seeded.db.insert(jobs).values({ id: "g1", title: "roof", status: "open" });
     const dispatcher = { caller: member("dispatcher") };
-    expect(await server.call("jobs.list", { orgId: "globex" }, dispatcher)).toEqual({
-      outcome: "answered",
-      data: [],
+    expect(await server.call("jobs.list", { orgId: "globex" }, dispatcher)).toMatchObject({
+      outcome: "refused",
+      error: { _tag: "NotAllowed" },
     });
     const elsewhere = await server.call(
       "jobs.assign",
       { ...assignment, orgId: "globex", id: "g1" },
       dispatcher,
     );
-    expect(elsewhere).toMatchObject({ outcome: "refused", error: { _tag: "PolicyDenied" } });
+    expect(elsewhere).toMatchObject({ outcome: "refused", error: { _tag: "NotAllowed" } });
     await server.stop();
   });
 
   test("an authority body is handed the caller, decides with it, and reads as the server and as the caller", async () => {
     const server = await authority();
-    const unsigned = await server.call("jobs.open", ACME);
-    expect(unsigned).toMatchObject({ outcome: "refused", error: { _tag: "SIGN_IN" } });
-    expect(httpAnswer(unsigned)).toMatchObject({ status: 422, body: { code: "SIGN_IN" } });
     expect(await server.call("jobs.open", ACME, { caller: member("viewer") })).toEqual({
       outcome: "answered",
       data: { all: 2, visible: 2, asked: "acct_viewer" },
     });
-    // a known account with no role: the authority still counts, the caller's own view is empty
-    expect(await server.call("jobs.open", ACME, { caller: { account: "acct_stranger" } })).toEqual({
+    // a member with no role: the authority still counts, the caller's own view is empty
+    const plain = { account: "acct_plain", partitions: ["org:acme"] };
+    expect(await server.call("jobs.open", ACME, { caller: plain })).toEqual({
       outcome: "answered",
-      data: { all: 2, visible: 0, asked: "acct_stranger" },
+      data: { all: 2, visible: 0, asked: "acct_plain" },
     });
     await server.stop();
   });

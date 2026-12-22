@@ -55,7 +55,8 @@ export function openProtectedWorkspace<
             meterHandles(tally, openHandles<C, D, PC>(schema, booted, { ...extras, check }))(
               request.partition,
               {
-                as: actor,
+                // the workspace opened on this device's verified access to the partition
+                as: { ...actor, partitions: [request.partition] },
                 selective: request.selective,
               },
             ).unwrap(),

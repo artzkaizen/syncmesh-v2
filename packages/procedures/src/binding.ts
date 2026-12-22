@@ -14,6 +14,7 @@ import type { MutationDef, ProcedureDef } from "./procedures.js";
 
 import { personalKey } from "./access/choice.js";
 import { parseCall } from "./acting.js";
+import { outsiderRefusal } from "./caller.js";
 import { createLazyApiMesh, notOpen } from "./deferred.js";
 import { NothingWritten, asError } from "./errors.js";
 import { procedureScope, scopeKinds } from "./scope.js";
@@ -47,9 +48,15 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
     const caller = acting === undefined ? lazy.current()?.auth.principal() : acting(undefined);
     return caller === undefined ? undefined : personalKey(lazy.schema, caller.account);
   };
-  /** The replica this call is about — opened per call, because the scope arrives per call. */
+  /**
+   * The replica this call is about — opened per call, because the scope arrives per call.
+   *
+   * @throws The refusal of somebody who does not belong to the partition the call is about.
+   */
   const handle = (def: ProcedureDef, input: unknown, acting?: Acting): Handle => {
     const about = scope(def, input, acting);
+    const refused = acting && outsiderRefusal(acting(about), about);
+    if (refused !== undefined) throw refused;
     return mesh()
       .on(about, acting === undefined ? {} : { as: acting(about) })
       .unwrap();

@@ -53,10 +53,10 @@ describe("which partition a call is about, on the server", () => {
       data: [{ id: "r1", bookedBy: "ada", bookedByName: "Ada" }],
     });
 
-    // 1. an id passed wins over the active one: Ada holds no role in globex, so nothing is read
+    // 1. an id passed wins over the active one: Ada does not belong to globex, so she is refused
     expect(
       await server.call("rooms.list", { organizationId: GLOBEX }, { caller: working }),
-    ).toEqual({ outcome: "answered", data: [] });
+    ).toMatchObject({ outcome: "refused", error: { _tag: "NotAllowed" } });
     // and the write went to the organization that was active, and nowhere else
     const held = async (organizationId: string) => {
       const replica = server.mesh.on(`organization:${organizationId}`).unwrap();

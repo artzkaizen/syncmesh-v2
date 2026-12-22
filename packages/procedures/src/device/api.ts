@@ -25,7 +25,7 @@ import { isDef } from "../procedures.js";
 import { createQueryCall } from "../read.js";
 import { servedLives } from "../served-live.js";
 import { bodyFailed, named, nobodys } from "./errors.js";
-import { actingBefore, askedBy, createActorLookup } from "./named-actor.js";
+import { actingBefore, askedBy, createOpening } from "./named-actor.js";
 import { callServer } from "./server-call.js";
 import { createWrite } from "./write.js";
 
@@ -86,7 +86,10 @@ export function deviceApi<
     const principal = deps.named?.principal ?? lazy.current()?.auth.principal();
     return principal === undefined || principal.account === "" ? undefined : principal;
   };
-  const whose = createActorLookup(deps.named);
+  const open = createOpening(deps.named, usable);
+  /** Who one call is made as, once it may be made here at all. */
+  const opening = (path: string, def: ProcedureDef, input: unknown) =>
+    open(about(path, def, input), input);
   /** The key of one question: the procedure, what was passed, and {@link askedBy}. */
   const key = (path: string, def: ProcedureDef, input: unknown): string =>
     JSON.stringify([path, input ?? null, ...askedBy(acting(), def, input, active())]);
@@ -136,12 +139,10 @@ export function deviceApi<
     const call = createQueryCall(reads, path, def, input);
     const answer = async (): Promise<ResultType<ReadAnswer<unknown>, ReadError>> => {
       const partition = about(path, def, input);
-      const open = await usable(partition);
-      if (open.isErr()) return open;
+      const who = await opening(path, def, input);
+      if (who.isErr()) return failed(path, def, who.error);
       // asked before the rows are, so what it says is what they were read under
       settling.ask(partition);
-      const who = await whose(input);
-      if (who.isErr()) return failed(path, def, who.error);
       const asked = deps.named ? createQueryCall(readsAs(who.value), path, def, input) : call;
       const rows = await Result.tryPromise({ try: async () => await asked, catch: asError });
       const read = rows.andThen((inner) => inner);
@@ -172,9 +173,7 @@ export function deviceApi<
     const run = async (): Promise<ResultType<void, WriteError>> => {
       const call = parseCall<never>(path, def, input, active());
       if (call.isErr()) return failed(path, def, call.error);
-      const open = await usable(scope(def, call.value.sent));
-      if (open.isErr()) return open;
-      const who = await whose(input);
+      const who = await opening(path, def, input);
       if (who.isErr()) return failed(path, def, who.error);
       const rehearsed = await Result.tryPromise({
         try: () => {
@@ -207,9 +206,7 @@ export function deviceApi<
 
   const statement = async (path: string, def: MutationDef<never, unknown>, input: unknown) => {
     const chosen = active();
-    const open = await usable(about(path, def, input));
-    if (open.isErr()) return open;
-    const who = await whose(input);
+    const who = await opening(path, def, input);
     if (who.isErr()) return failed<WriteError>(path, def, who.error);
     const committed = await Result.tryPromise({
       try: () => write(path, def, input, crypto.randomUUID(), who.value, chosen),

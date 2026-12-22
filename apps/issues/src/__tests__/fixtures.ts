@@ -9,7 +9,7 @@ import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant } from "@syncmesh/wire";
 
-import { authorityHandlers } from "../authority.js";
+import { authenticate, authorityHandlers } from "../authority.js";
 import { WORKSPACE } from "../domain.js";
 import { procedures } from "../procedures.js";
 import { issuesSchema, type IssuesPresence } from "../schema.js";
@@ -102,7 +102,11 @@ export const openDevice = async (who: Who) => {
  * would actually use, error tags and all.
  */
 export const openAuthority = async () => {
-  const server = await createServer({ ...base("authority"), handlers: authorityHandlers });
+  const server = await createServer({
+    ...base("authority"),
+    handlers: authorityHandlers,
+    authenticate,
+  });
   register(server.mesh);
   const listening = Bun.serve({ port: 0, fetch: server.fetch });
   return {

@@ -5,9 +5,16 @@ import { eq, max } from "drizzle-orm";
 
 import type { Procedures } from "./procedures.js";
 
-import { issueIdentifier } from "./domain.js";
+import { WORKSPACE, issueIdentifier } from "./domain.js";
 import { record } from "./history.js";
 import { issue, team } from "./tables.js";
+
+/**
+ * Who a request to the authority is from. This demo has no sign-in: whoever reaches the port is
+ * taken for a member of its one workspace, with no role in it, since a call about a partition is
+ * refused unless its caller belongs there. An app with a sign-in answers from its session here.
+ */
+export const authenticate = () => ({ account: "acct_visitor", partitions: [WORKSPACE] });
 
 /**
  * The server's half of the API: a body for every `.authority()` leaf and nothing else.

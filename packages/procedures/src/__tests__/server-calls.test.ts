@@ -225,15 +225,19 @@ describe("a refusal is a tag and a sentence", () => {
     expect(await tagged("rooms.add", { ...about, id: "x", name: "Hall" })).toMatchObject([
       "refused",
       401,
-      { code: "SignedOut", message: "nobody is signed in, and this call acts as a user" },
+      { code: "SignedOut" },
     ]);
-    // somebody with no role in that organization
+    // somebody who does not belong to that organization
     expect(
       await tagged("rooms.add", { organizationId: GLOBEX, id: "x", name: "Hall" }, ada),
     ).toMatchObject([
       "refused",
       403,
-      { code: "NotAllowed", message: "ada holds no role in the partition this call is about" },
+      {
+        code: "NotAllowed",
+        rule: "belongs to this partition",
+        message: `ada does not belong to organization:${GLOBEX}, which this call is about`,
+      },
     ]);
     // a rule refused: only an admin deletes, and the sentence says which part failed
     expect(await tagged("rooms.remove", { ...about, id: "a1" }, ada)).toEqual([
@@ -256,7 +260,7 @@ describe("a refusal is a tag and a sentence", () => {
     await server.close();
   });
 
-  test("nobody calling, where somebody must be, is SignedOut before the body runs; somebody with no role reads what the rules let them", async () => {
+  test("nobody calling, where somebody must be, is SignedOut before the body runs, and somebody who does not belong is NotAllowed", async () => {
     const server = await startServer();
     await seed(server);
     const about = { organizationId: ACME };
@@ -265,11 +269,11 @@ describe("a refusal is a tag and a sentence", () => {
       outcome: "refused",
       error: { _tag: "SignedOut" },
     });
-    // somebody signed in who holds no role there: the rules decide, and let them read nothing
+    // this body reads no `user` either, and does not run for somebody of another organization
     const outsider = { account: "eve", claims: { name: "Eve" } };
-    expect(await server.call("rooms.list", about, as(outsider))).toEqual({
-      outcome: "answered",
-      data: [],
+    expect(await server.call("rooms.list", about, as(outsider))).toMatchObject({
+      outcome: "refused",
+      error: { _tag: "NotAllowed" },
     });
     expect(await server.call("rooms.list", about, as(member("Ada")))).toMatchObject({
       outcome: "answered",

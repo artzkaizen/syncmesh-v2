@@ -10,7 +10,7 @@ import type {
 import type { Change, EventId, PartitionKey, Procedure, SyncEvent } from "@syncmesh/kernel";
 import type { Table } from "@syncmesh/schema";
 
-import { createPolicyDenied, can, readKeys, why, type PolicyDenied } from "@syncmesh/engine";
+import { PolicyDenied, belongsTo, can, createPolicyDenied, readKeys, why } from "@syncmesh/engine";
 import { Result, TaggedError, omitUndefined } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
@@ -121,12 +121,24 @@ class Rehearsed extends TaggedError("Rehearsed")<{ message?: string }> {}
 const procedure = (label: string): Procedure => label as Procedure;
 /* oxlint-enable anti-slop/require-safety-comment-for-type-assertion */
 
+/**
+ * Why a server's write for `actor` could not say truly whose it is: nobody is signed in to be
+ * named, or whoever is does not belong to its partition. Stored all the same, it would be the
+ * server's own on every device, or a stranger's that no device can tell from a member's.
+ */
+function unnameable(actor: Principal, partition: PartitionKey | undefined): string | undefined {
+  if (actor.account === "")
+    return "nobody is signed in, and a write for nobody would be the server's own";
+  if (belongsTo(actor, partition)) return undefined;
+  return `${actor.account} does not belong to ${String(partition)}`;
+}
+
 export function createWriter(deps: WriterDeps): Write {
   const { engine, validate, driver, tables, actor, schema } = deps;
   /** This node is the server: the one whose events may name a user, or be bound by no rule. */
   const serves = validate.authority !== undefined && validate.authority === engine.peerId;
   const itself = serves && deps.server === true;
-  // nobody is no user to name: what an anonymous caller may do is asked here, and here alone
+  /** Whoever this node writes for: named in the event, so that no device takes it for the server's. */
   const user =
     serves && !itself && actor !== undefined && actor.account !== ""
       ? omitUndefined({ id: actor.account, role: actor.role, claims: actor.claims })
@@ -136,6 +148,7 @@ export function createWriter(deps: WriterDeps): Write {
       .filter((entry) => entry.partition === "local")
       .map((entry) => String(entry.table.name)),
   );
+  const isLocal = ({ table }: Change) => localTables.has(String(table));
   const before: StateLookup = {
     row: engine.row,
     partition: engine.rowPartition,
@@ -172,7 +185,7 @@ export function createWriter(deps: WriterDeps): Write {
     const mutateOptions = {};
     if (options.partition !== undefined)
       Object.assign(mutateOptions, { partition: options.partition });
-    if (captured.length > 0 && captured.every((c) => localTables.has(String(c.table))))
+    if (captured.length > 0 && captured.every(isLocal))
       Object.assign(mutateOptions, { local: true });
     else if (user !== undefined) Object.assign(mutateOptions, { user });
     return mutateOptions;
@@ -182,7 +195,17 @@ export function createWriter(deps: WriterDeps): Write {
     options: WriteOptions,
     captured: readonly Change[],
   ): Result<void, WriteError> => {
-    if (captured.length === 0) return Result.ok(undefined);
+    const [first] = captured;
+    if (first === undefined) return Result.ok(undefined);
+    // what never leaves this node is no event anybody else reads a name in
+    const named = serves && deps.asItself !== true && !captured.every(isLocal) ? actor : undefined;
+    const unnamed = named && unnameable(named, options.partition);
+    if (unnamed !== undefined) {
+      const { table, key, kind } = first;
+      return Result.err(
+        new PolicyDenied({ table, key, op: kind, message: `${kind} on ${table}: ${unnamed}` }),
+      );
+    }
     const denied = captured
       .map((change) => actorDenies(change, options.partition))
       .find((d) => d !== undefined);

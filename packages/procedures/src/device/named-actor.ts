@@ -9,6 +9,7 @@ import type { Acting } from "../binding.js";
 import type { ProcedureDef } from "../procedures.js";
 
 import { partitionField } from "../acting.js";
+import { outsiderRefusal } from "../caller.js";
 import { procedureScope } from "../scope.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters -- `input` is a call's own argument, read here only for the id of the partition it is about, which grants nothing */
@@ -20,11 +21,27 @@ export interface NamedActor {
   readonly lookUp: (input: unknown) => Promise<ResultType<Acting, Error>>;
 }
 
-/** Who one call runs as: nothing where that is the device's own session. */
-export const createActorLookup =
-  (named: NamedActor | undefined) =>
-  async (input: unknown): Promise<ResultType<Acting | undefined, Error>> =>
-    named === undefined ? Result.ok(undefined) : named.lookUp(input);
+/**
+ * Who one call about `partition` runs as, nothing where that is the device's own session, once
+ * this copy can be used for it. Somebody named is looked up and held to the partition before the
+ * copy takes it up: a name in an input is a claim, and opens nothing.
+ */
+export const createOpening =
+  <E extends Error>(
+    named: NamedActor | undefined,
+    usable: (partition: string | undefined) => Promise<ResultType<void, E>>,
+  ) =>
+  async (
+    partition: string | undefined,
+    input: unknown,
+  ): Promise<ResultType<Acting | undefined, Error>> => {
+    if (named === undefined) return (await usable(partition)).map(() => undefined);
+    const who = await named.lookUp(input);
+    if (who.isErr()) return who;
+    const refused = outsiderRefusal(who.value(partition), partition);
+    if (refused !== undefined) return Result.err(refused);
+    return (await usable(partition)).map(() => who.value);
+  };
 
 /** Who a read is built as before anybody is looked up: somebody named is no member of anything yet. */
 export const actingBefore = (named: NamedActor | undefined): Acting | undefined =>

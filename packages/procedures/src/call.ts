@@ -13,7 +13,7 @@ import type { CallOutcome } from "./wire.js";
 
 import { parseCall, resolveUser } from "./acting.js";
 import { bindMesh } from "./binding.js";
-import { callerPrincipal } from "./caller.js";
+import { callerPrincipal, outsiderRefusal } from "./caller.js";
 import { InputInvalid, NoBodyBound, SignedOut, asError, createThrowers } from "./errors.js";
 import { ended } from "./outcome.js";
 import { findProcedure } from "./routes.js";
@@ -90,6 +90,21 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
           : new InputInvalid({ message: asError(cause).message }),
     });
 
+  /**
+   * The refusal of a caller who does not belong to the partition a call is about, made before its
+   * body runs. A `.public()` body runs for anybody, and has no `db` where its caller has no place.
+   */
+  const refusedOutside = (def: ServerDef, sent: unknown, caller?: Caller) =>
+    Result.try({
+      try: () => {
+        const acting: Acting = (scope) => callerPrincipal(caller, scope);
+        const about = bound.scope(def, sent, acting);
+        return def.public === true ? undefined : outsiderRefusal(acting(about), about);
+      },
+      // one input that names two partitions of the earlier grammar
+      catch: (cause) => new InputInvalid({ message: asError(cause).message }),
+    }).andThen((refused) => (refused === undefined ? Result.ok(undefined) : Result.err(refused)));
+
   /** What a `.server()` body is handed, or the refusal of a caller it does not answer. */
   const serverFields = (
     name: string,
@@ -112,7 +127,10 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
       device: mesh.engine.peerId,
       errors: createThrowers(def.errors),
       get db() {
-        return bound.context(def, parsed, open(def, sent, acting).unwrap(), undefined, acting).db;
+        const replica = open(def, sent, acting);
+        // thrown inside the body's own run, which turns it back into the call's refusal
+        if (replica.isErr()) throw replica.error;
+        return bound.context(def, parsed, replica.value, undefined, acting).db;
       },
       get database() {
         return open(def, sent).unwrap().whole;
@@ -150,6 +168,8 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
     const call = parseCall<never>(name, def, input, caller?.active);
     if (call.isErr()) return Result.err(call.error);
     const { sent, parsed } = call.value;
+    const outside = refusedOutside(def, sent, caller);
+    if (outside.isErr()) return Result.err(outside.error);
     const fields =
       def.legacy === true
         ? Result.ok(gateFields(def, parsed, caller))

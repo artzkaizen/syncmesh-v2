@@ -174,9 +174,12 @@ describe.if(root !== "")("the notes server, end to end", () => {
     const onPhone = async () => (await phone.api.notes.list()).unwrap().data;
     expect(await until(async () => (await onPhone()).length === 2)).toBe(true);
 
-    // Bob signed up, and is in no organization: a caller with no role there
+    // Bob signed up, and is in no organization: neither body runs for him
     const bob = await person("Bob");
-    expect((await bob.call("GET", routes)).body).toEqual([]);
+    expect(await bob.call("GET", routes)).toMatchObject({
+      status: 403,
+      body: { code: "NotAllowed" },
+    });
     const refused = await bob.call("POST", routes, { id: "b1", body: "from outside" });
     expect(refused).toMatchObject({ status: 403, body: { code: "NotAllowed" } });
     // his device is signed in and may sync nothing; the organization's connection never opens
@@ -262,6 +265,17 @@ describe.if(root !== "")("the notes server, end to end", () => {
       }),
     );
     expect(took).toBeLessThan(5_000);
+
+    // his session goes on, and the server's routes refuse him as his device does
+    const routes = `/api/organizations/${organizationId}/notes`;
+    for (const asked of [
+      await ben.call("GET", routes),
+      await ben.call("DELETE", `${routes}/bens`),
+      await ben.call("POST", routes, { id: "late", body: "after he left" }),
+    ])
+      expect(asked).toMatchObject({ status: 403, body: { code: "NotAllowed" } });
+    const his = await server.pg`select id, body from notes where id in ('bens', 'late')`;
+    expect([...his]).toMatchObject([{ id: "bens", body: "still a member" }]);
 
     // it is no longer served: what the owner writes next never reaches it, and its socket is shut
     (await owners.api.notes.add({ organizationId, id: "after", body: "not for Ben" })).unwrap();

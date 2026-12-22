@@ -394,7 +394,7 @@ for (const dialect of ["sqlite", "postgres"] as const) {
       });
       // a member of acme alone reads none of globex's rows, whatever id the call names
       const elsewhere = await server.call("notes.list", { organizationId: GLOBEX }, as("Ada"));
-      expect(elsewhere).toMatchObject({ outcome: "answered", data: [] });
+      expect(elsewhere).toMatchObject({ outcome: "refused", error: { _tag: "NotAllowed" } });
       await server.close();
     });
 

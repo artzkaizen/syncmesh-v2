@@ -232,7 +232,7 @@ export { divergentRows, divergentTables, rowDigest, rowDigests, tableDigests } f
 export type { SuiteCase } from "./suite.js";
 export { SuiteFailure, check, equal, spreadable } from "./suite.js";
 export { graceMillis } from "./rules.js";
-export { principalWithin, type Author, type Principal } from "./validate.js";
+export { belongsTo, principalWithin, type Author, type Principal } from "./validate.js";
 export type { Durations, Inspector, InspectorOptions, TelemetryStats } from "./inspector.js";
 export { createInspector } from "./inspector.js";
 export { workspaceAccess, type AccessLease, type WorkspaceAuthority } from "./access.js";

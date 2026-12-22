@@ -53,9 +53,9 @@ const acting = (draft: Draft): ActingFacts => ({ roles: draft.partition?.roles, 
 
 /**
  * The fields a body is handed. Nobody acting, in a partition with roles, is `SignedOut` before the
- * body runs. Somebody acting with no role there is settled when the body reads `user`: a body
- * that takes none runs for them and reads what the rules let them read, and one that takes it
- * fails with `NotAllowed`.
+ * body runs. A server has already refused whoever does not belong to the partition
+ * (`outsiderRefusal`); on a device, whose own access may name no role there, a body that reads
+ * `user` fails with `NotAllowed` and one that reads none sees what the rules let it see.
  */
 const fields = (draft: Draft, running: Running) => {
   const user = resolveUser(acting(draft), running.principal);
