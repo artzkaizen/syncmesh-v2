@@ -26,6 +26,8 @@ export interface WaitingSql {
    * Binds `(tag)`.
    */
   readonly selectLanded: string;
+  /** `key` of everything writes wait for under one table name. Binds `(tbl)`. */
+  readonly selectAwaited: string;
   /** `core, sig` of one author's writes that wait for any of the rows named. Binds `(rows, peer)`. */
   readonly selectByAuthorRows: string;
   /** `core, sig` of one author's writes that wait under one tag. Binds `(peer, tag)`. */
@@ -124,6 +126,7 @@ const postgres = (): WaitingSql => ({
     WHERE w.tag = $1 AND NOT EXISTS
       (SELECT 1 FROM syncmesh.waiting_rows r WHERE r.peer = w.peer AND r.seq = w.seq)
     ORDER BY w.at`,
+  selectAwaited: `SELECT DISTINCT key FROM syncmesh.waiting_rows WHERE tbl = $1`,
   selectByAuthorRows: `SELECT DISTINCT w.core, w.sig, w.at
     FROM jsonb_array_elements($1::text::jsonb) AS k
     JOIN syncmesh.waiting_rows r ON r.tbl = k ->> 0 AND r.key = k ->> 1 AND r.peer = $2
@@ -218,6 +221,7 @@ const sqlite = (driver: SqlDriver): WaitingSql => {
       WHERE w.tag = ? AND NOT EXISTS
         (SELECT 1 FROM ${rows} AS r WHERE r.peer = w.peer AND r.seq = w.seq)
       ORDER BY w.at`,
+    selectAwaited: `SELECT DISTINCT key FROM ${rows} WHERE tbl = ?`,
     selectByAuthorRows: `SELECT DISTINCT w.core, w.sig, w.at FROM json_each(?1) AS k
       JOIN ${rows} AS r ON r.tbl = ${pair} AND r.key = ${key} AND r.peer = ?2
       JOIN ${waiting} AS w ON w.peer = r.peer AND w.seq = r.seq

@@ -2,7 +2,7 @@ import type { Ruling, StoreFailure, StoredEvent, WriteKeys } from "@syncmesh/eng
 import type { EventId, PeerId, RowKey, SeqNum, TableName } from "@syncmesh/kernel";
 
 import { StoreFailure as Failure } from "@syncmesh/engine";
-import { eventId, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
+import { eventId, parseEventId, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
@@ -59,10 +59,15 @@ export interface WaitingStore {
     charged: Charged,
   ) => Promise<Result<KeptWaiting, StoreFailure>>;
   /**
-   * Rows arrived: no write waits for them any longer. Answers the writes that waited for a row
-   * and now wait for none, oldest first: the ones to judge again.
+   * Rows arrived, and events: no write waits for them any longer. Answers the writes that waited
+   * for a row or an event and now wait for none, oldest first: the ones to judge again.
    */
-  readonly landed: (keys: WriteKeys) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
+  readonly landed: (
+    keys: WriteKeys,
+    events?: readonly EventId[],
+  ) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
+  /** The events some write waits for ({@link Ruling}'s `events`). */
+  readonly awaited: () => Promise<Result<readonly EventId[], StoreFailure>>;
   /** One author's writes that wait for any of these rows: a blank ruled the rows' insert out. */
   readonly ruledOut: (
     keys: WriteKeys,
@@ -99,6 +104,14 @@ const dueAt = (entry: StoredEvent, ruling: Ruling): number | null =>
 
 const entries = (rows: readonly SqlRow[]): Result<readonly StoredEvent[], StoreFailure> =>
   Result.all(rows.map(([core, sig]) => decodeStoredEvent([core ?? null, 0, sig ?? null])));
+
+/**
+ * An event a write waits for, kept among the rows writes wait for: under the empty name, which no
+ * table has.
+ */
+const AWAITED = "";
+
+const awaitedRow = (id: EventId) => [AWAITED, id] as const;
 
 const pairs = (keys: WriteKeys): [TableName, RowKey][] => {
   const out: [TableName, RowKey][] = [];
@@ -210,7 +223,10 @@ export async function openWaitingStore(
             kept.stray ? 1 : 0,
             kept.keptAt.epochMilliseconds,
           ]);
-          for (const [table, key] of ruling.rows ?? [])
+          for (const [table, key] of [
+            ...(ruling.rows ?? []),
+            ...(ruling.events ?? []).map(awaitedRow),
+          ])
             await driver.run(sql.upsertRow, [table, key, kept.author, kept.seq]);
           pools.add(event.id, kept);
           const dropped: Dropped[] = [];
@@ -219,8 +235,8 @@ export async function openWaitingStore(
           return { dropped, news: already?.tag !== kept.tag };
         }),
       ),
-    landed: (keys) => {
-      const named = pairs(keys);
+    landed: (keys, events = []) => {
+      const named = [...pairs(keys), ...events.map(awaitedRow)];
       if (named.length === 0 || pools.size() === 0) return none;
       return attempt("the waiting writes could not be read", () =>
         inTransaction(driver, async () => {
@@ -229,6 +245,17 @@ export async function openWaitingStore(
         }),
       ).then((rows) => rows.andThen(entries));
     },
+    awaited: () =>
+      attempt("the waiting writes could not be read", () =>
+        onConnection(driver, () => driver.all(sql.selectAwaited, [AWAITED])),
+      ).then((rows) =>
+        rows.map((found) =>
+          found.flatMap(([id]) => {
+            const parsed = parseEventId(String(id));
+            return parsed.isErr() ? [] : [eventId(parsed.value.peerId, parsed.value.seqNum)];
+          }),
+        ),
+      ),
     ruledOut: (keys, author) => {
       const named = pairs(keys);
       if (named.length === 0 || pools.size() === 0) return none;

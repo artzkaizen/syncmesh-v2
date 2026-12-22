@@ -1,5 +1,13 @@
 import type { StoredEvent } from "@syncmesh/engine";
-import type { Change, ColumnName, Procedure, RowKey, SyncEvent, TableName } from "@syncmesh/kernel";
+import type {
+  CellValue,
+  Change,
+  ColumnName,
+  Procedure,
+  RowKey,
+  SyncEvent,
+  TableName,
+} from "@syncmesh/kernel";
 
 import {
   createEngine,
@@ -12,7 +20,13 @@ import { seed } from "@syncmesh/kernel/test-fixtures";
 import { partition, ranked, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { openServerRooms, openStores } from "@syncmesh/storage";
-import { createGrantRegistry, createIdentity, signEvent, verifyAnswer } from "@syncmesh/wire";
+import {
+  contentHash,
+  createGrantRegistry,
+  createIdentity,
+  signEvent,
+  verifyAnswer,
+} from "@syncmesh/wire";
 import { expect, test } from "bun:test";
 
 import { ACME, ISSUER, T0, createRelayGrant } from "./fixtures.js";
@@ -43,6 +57,7 @@ const write = (
   n: number,
   ms: number,
   changes: readonly Change[],
+  basis?: SyncEvent["basis"],
 ): StoredEvent => {
   const seqNum = parseSeqNum(n).unwrap();
   const event: SyncEvent = {
@@ -54,6 +69,7 @@ const write = (
     procedure: "notes.write" as Procedure,
     partition: ACME,
     changes,
+    ...(basis !== undefined && { basis }),
   };
   const { core, sig } = signEvent(event, author);
   return { event, core, sig };
@@ -66,16 +82,12 @@ const grants = () => {
 };
 
 /**
- * Not built: plan/api-redesign.md is silent on a write that is denied against the row the server
- * holds and allowed against a version of that row the server has not received yet (15.1 part 5
- * lists three waits, and none is this one). An event carries nothing of what its author had
- * seen, so the server cannot tell this write from one that is simply not allowed. The smallest
- * record of it is, per changed row, the stamp of the row version the write was made over: the
- * server then waits (`row-not-arrived`) while its log holds no entry at that stamp, and refuses
- * for good once it does. That is one more field in every event, in TypeScript, Rust and the
- * vectors, and the owner's to rule on.
+ * Bob's edit names the transfer his permission came from (event key 13, D53), so the server that
+ * has not been sent the transfer waits for it where it used to refuse the edit for good. The
+ * arrival orders of longer chains, and references that do not hold, are in the driver suite
+ * (`storage/src/driver-tests/hand-over.ts`), which runs on SQLite and Postgres.
  */
-test.todo("a write the rules allow is not refused for good when it reaches the server before the write it builds on", async () => {
+test("a write the rules allow is not refused for good when it reaches the server before the write it builds on", async () => {
   // Ada makes the note "k" and hands it over to Bob, who then edits it
   const adaInsert = write(ADA, 1, 10, [
     {
@@ -88,9 +100,14 @@ test.todo("a write the rules allow is not refused for good when it reaches the s
   const handOver = write(ADA, 2, 20, [
     { kind: "update", table: NOTES, key: "k" as RowKey, patch: cells({ ownerId: "acct_bob" }) },
   ]);
-  const bobEdit = write(BOB, 1, 30, [
-    { kind: "update", table: NOTES, key: "k" as RowKey, patch: cells({ body: "Bob's, edited" }) },
-  ]);
+  const { peerId, seqNum } = handOver.event;
+  const bobEdit = write(
+    BOB,
+    1,
+    30,
+    [{ kind: "update", table: NOTES, key: "k" as RowKey, patch: cells({ body: "Bob's, edited" }) }],
+    [{ peerId, seqNum, hash: contentHash(handOver.core ?? new Uint8Array()) }],
+  );
   // Bob reaches the server before Ada's second write does: two authors' writes arrive in no fixed order
   const arrival = [adaInsert, bobEdit, handOver];
 
@@ -140,24 +157,19 @@ test.todo("a write the rules allow is not refused for good when it reaches the s
     );
   });
   for (const entry of arrival) await log.append(entry);
+  // the edit is judged again on a turn of its own, behind the one that took the transfer
+  await log.append(adaInsert);
   const onServer = await engine.read(() =>
     engine.row(NOTES, "k" as RowKey)?.get("body" as ColumnName),
   );
-  const held = (await log.all())
-    .unwrap()
-    .map(
-      ({ event }) =>
-        `${event.peerId === ADA.peerId ? "ada" : "bob"}#${event.seqNum}${event.blank === undefined ? "" : "(blank)"}`,
-    );
-  console.log(
-    "a device ends with:",
-    onDevice,
-    "| the server ends with:",
-    onServer,
-    "| the server answered:",
-    said,
-    "| its log:",
-    held,
-  );
+  const held = (await log.all()).unwrap().map(({ event }) => event.blank === undefined);
+  expect(said).toEqual([
+    "ada#1:accepted",
+    "bob#1:waiting:row-not-arrived",
+    "ada#2:accepted",
+    "bob#1:accepted",
+  ]);
+  expect(held).toEqual([true, true, true]);
+  expect<CellValue | undefined>(onServer).toBe("Bob's, edited");
   expect(onServer).toBe(onDevice);
 });

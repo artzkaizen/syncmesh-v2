@@ -1,4 +1,4 @@
-import type { PeerId, RowKey, SyncEvent, TableName } from "@syncmesh/kernel";
+import type { EventId, PeerId, RowKey, SyncEvent, TableName } from "@syncmesh/kernel";
 
 import type { ValidationError } from "./errors.js";
 import type { RowReadApi } from "./row-reads.js";
@@ -16,6 +16,8 @@ export type Ruling =
       readonly tag: WaitTag;
       /** The rows whose arrival has the write judged again, with `row-not-arrived`. */
       readonly rows?: readonly (readonly [TableName, RowKey])[];
+      /** The events it refers to whose arrival has the write judged again, with `row-not-arrived`. */
+      readonly events?: readonly EventId[];
       /** The author whose access has the write judged again, with `access`. */
       readonly author?: PeerId;
     }
@@ -65,18 +67,20 @@ export const missingRows = (
 
 /**
  * Rules on one verdict. `missing` is {@link missingRows} for the event, less the rows a blank
- * already named: a row whose own insert was refused is not on its way.
+ * already named: a row whose own insert was refused is not on its way. `events` are the ones it
+ * refers to ({@link SyncEvent.basis}) that the key holder has not been sent.
  */
 export function ruleOn(
   event: Pick<SyncEvent, "peerId">,
   verdict: ValidationError,
   missing: readonly (readonly [TableName, RowKey])[],
+  events: readonly EventId[] = [],
 ): Ruling {
   const tag = verdict._tag;
   if (ACCESS.has(tag)) return { kind: "waiting", tag: "access", author: event.peerId };
   if (UNKNOWN.has(tag)) return { kind: "waiting", tag: "unknown-table" };
   if (tag === "ClockAhead") return { kind: "waiting", tag: "clock-ahead" };
-  if (READS_ROW.has(tag) && missing.length > 0)
-    return { kind: "waiting", tag: "row-not-arrived", rows: missing };
+  if (READS_ROW.has(tag) && missing.length + events.length > 0)
+    return { kind: "waiting", tag: "row-not-arrived", rows: missing, events };
   return { kind: "refused", tag: refusalTag(tag) };
 }

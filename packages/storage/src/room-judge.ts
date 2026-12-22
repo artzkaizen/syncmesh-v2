@@ -1,5 +1,6 @@
 import type {
   Engine,
+  EventStore,
   Hub,
   LogAnswer,
   Ruling,
@@ -13,7 +14,6 @@ import type { Identity } from "@syncmesh/wire";
 
 import { NotTaken, missingRows, readsRow, ruleOn } from "@syncmesh/engine";
 import { Result } from "@syncmesh/result";
-import { issueBlank } from "@syncmesh/wire";
 
 import type { BlankLog } from "./blank-log.js";
 import type { CarrierLog } from "./carrier-log.js";
@@ -21,6 +21,8 @@ import type { Outcome } from "./room-slice.js";
 import type { WaitingStore } from "./waiting-store.js";
 
 import { createAnswers } from "./room-answers.js";
+import { createBlanker, insertedRows } from "./room-blanker.js";
+import { createReferences } from "./room-references.js";
 import { type Arriving, failedLater, granted, notTaken, noteBrought } from "./room-settling.js";
 
 export type { Arriving } from "./room-settling.js";
@@ -34,6 +36,8 @@ export interface JudgeDeps {
   >;
   readonly waiting: WaitingStore;
   readonly blanks: BlankLog;
+  /** The log the engine writes: what it holds of the events a write refers to. */
+  readonly events: Pick<EventStore, "has" | "holding" | "compacted">;
   /** Which seat brought which write of another author: who is owed its answer. */
   readonly carriers: Pick<CarrierLog, "note" | "owed">;
   /** The key holder's own key: what its answers and its blanks are signed with. */
@@ -61,10 +65,6 @@ interface Settling {
   readonly landed: SyncEvent[];
 }
 
-/** The rows a write inserts: what its blank says are not on their way from its author. */
-const insertedRows = (event: SyncEvent): Row[] =>
-  event.changes.flatMap((change) => (change.kind === "insert" ? [[change.table, change.key]] : []));
-
 const keysOf = (rows: readonly Row[]) => {
   const keys = new Map<TableName, Set<RowKey>>();
   for (const [table, key] of rows) keys.set(table, (keys.get(table) ?? new Set()).add(key));
@@ -79,78 +79,33 @@ const keysOf = (rows: readonly Row[]) => {
  */
 export function createJudge(deps: JudgeDeps) {
   const { engine, waiting, blanks, holder, answers } = deps;
+  const references = createReferences(deps);
   const { answer, accepted, answered, derived } = createAnswers(deps);
+  const blank = createBlanker(deps);
 
   /** What the key holder rules on one write its engine did not take. */
-  const rule = async (event: SyncEvent, verdict: ValidationError): Promise<Ruling> => {
+  const rule = async (entry: StoredEvent, verdict: ValidationError): Promise<Ruling> => {
+    const { event } = entry;
     const missing = await missingRows(engine, event);
     // a row its own author's refused write would have made is not on its way; one anybody else's
     // refused write named still may be, from the author who does hold it
     const ruledOut =
       missing.length === 0 ? new Set<string>() : await blanks.named(missing, event.peerId);
     const awaited = missing.filter(([table, key]) => !ruledOut.has(`${table}\u0000${key}`));
-    return ruleOn(event, verdict, awaited);
+    // read again: one its own batch brought may have been held back or refused beside it
+    const lacking = (await references.lacking([entry])).unwrapOr(undefined);
+    return ruleOn(event, verdict, awaited, lacking?.get(event.id));
   };
 
-  /**
-   * Stores the blanks of writes refused for good, each in its write's place, and then records
-   * them. Answers the writes whose blank the log now holds: a refusal is said only for those.
-   */
-  const blank = async (
-    refused: readonly (readonly [StoredEvent, string])[],
-  ): Promise<readonly (readonly [StoredEvent, string, StoredEvent])[]> => {
-    if (refused.length === 0) return [];
-    const signed = refused.map(([entry, tag]) => {
-      // over the bytes its author signed: what every other holder of the write has too
-      const ruling = { reason: "refused", tag } as const;
-      const { event, core, sig } = issueBlank(holder, entry.event, ruling, entry.core);
-      return [entry, tag, { event, core, sig }] as const;
-    });
-    const stored = await engine.receiveJudged(signed.map(([, , made]) => made));
-    if (stored.isErr()) {
-      engine.log.warn("storage.notice", "a refused write could not be blanked", {
-        cause: stored.error,
-      });
-      return [];
-    }
-    const recorded = await blanks.record(
-      signed.map(([entry, , made]) => ({ blank: made, inserted: insertedRows(entry.event) })),
-      deps.position(),
-    );
-    if (recorded.isErr())
-      engine.log.warn("storage.notice", "a blank was stored and could not be recorded", {
-        cause: recorded.error,
-      });
-    return signed;
-  };
-
-  /** Settles one write the engine did not take: it waits, or it is refused for good. */
-  const settle = async (
+  /** Keeps one write waiting, inside its budget, and has its author told when that is news. */
+  const hold = async (
     { entry, from }: Arriving,
-    first: ValidationError,
+    ruling: Extract<Ruling, { kind: "waiting" }>,
     batch: Settling,
+    verdict?: ValidationError,
   ): Promise<Outcome> => {
     const { event } = entry;
-    let verdict = first;
-    let ruling = await rule(event, verdict);
-    if (ruling.kind === "refused" && readsRow(verdict)) {
-      // the verdict read a row, and a row may have landed since it was reached: a write of the
-      // server's own takes no turn. Refused for good only on a second look with the row in hand
-      const again = await engine.receiveJudged([entry]);
-      if (again.isErr()) return Result.err(again.error);
-      if (again.value.stored.includes(event.id)) {
-        batch.settled.push(event.id);
-        batch.landed.push(event);
-        return Result.ok("stored");
-      }
-      verdict = again.value.refused.find((one) => one.event.id === event.id)?.reason ?? verdict;
-      ruling = await rule(event, verdict);
-    }
     const span = [event.seqNum, event.seqNum] as const;
-    if (ruling.kind === "refused") {
-      batch.refused.push([entry, ruling.tag]);
-      return notTaken(event, verdict.message, { verdict });
-    }
     const room = eventRoom(event.partition);
     const charged = {
       seat: from?.seat,
@@ -170,19 +125,54 @@ export function createJudge(deps: JudgeDeps) {
     return Result.err(
       new NotTaken({
         id: event.id,
-        verdict,
+        ...(verdict !== undefined && { verdict }),
         waiting: !mine,
-        message: `the server did not take this write: ${verdict.message}`,
+        message: `the server did not take this write: ${verdict?.message ?? "an event it refers to has not arrived"}`,
       }),
     );
+  };
+
+  /** Settles one write the engine did not take: it waits, or it is refused for good. */
+  const settle = async (
+    { entry, from }: Arriving,
+    first: ValidationError,
+    batch: Settling,
+  ): Promise<Outcome> => {
+    const { event } = entry;
+    let verdict = first;
+    let ruling = await rule(entry, verdict);
+    if (ruling.kind === "refused" && readsRow(verdict)) {
+      // the verdict read a row, and a row may have landed since it was reached: a write of the
+      // server's own takes no turn. Refused for good only on a second look with the row in hand
+      const again = await engine.receiveJudged([entry]);
+      if (again.isErr()) return Result.err(again.error);
+      if (again.value.stored.includes(event.id)) {
+        batch.settled.push(event.id);
+        batch.landed.push(event);
+        return Result.ok("stored");
+      }
+      verdict = again.value.refused.find((one) => one.event.id === event.id)?.reason ?? verdict;
+      ruling = await rule(entry, verdict);
+    }
+    if (ruling.kind === "refused") {
+      batch.refused.push([entry, ruling.tag]);
+      const fault = await references.fault(event);
+      const why = fault === undefined ? verdict.message : `${verdict.message}; ${fault}`;
+      return notTaken(event, why, { verdict });
+    }
+    return hold({ entry, from }, ruling, batch, verdict);
   };
 
   const judge = async (items: readonly Arriving[]): Promise<readonly Outcome[]> => {
     // a blank is the key holder's to issue: one signed by anybody else never reaches the engine
     const forged = (event: SyncEvent) =>
       event.blank !== undefined && event.blank.signer !== holder.peerId;
-    const judged = items.filter(({ entry }) => !forged(entry.event));
-    const taken = await engine.receiveJudged(judged.map(({ entry }) => entry));
+    const judged = items.flatMap(({ entry }) => (forged(entry.event) ? [] : [entry]));
+    const lacking = await references.lacking(judged);
+    const taken = await lacking.match({
+      err: (failure) => Promise.resolve(Result.err(failure)),
+      ok: (lacks) => engine.receiveJudged(judged.filter(({ event }) => !lacks.has(event.id))),
+    });
     if (taken.isErr()) {
       if (items.length === 1) return [Result.err(taken.error)];
       // one event the database will not take must not fail the events queued beside it
@@ -197,7 +187,10 @@ export function createJudge(deps: JudgeDeps) {
     for (const item of items) {
       const { event } = item.entry;
       const verdict = verdicts.get(event.id);
+      const events = lacking.unwrapOr(undefined)?.get(event.id);
       if (forged(event)) outcomes.push(notTaken(event, "a blank is not a device's to sign"));
+      else if (events !== undefined)
+        outcomes.push(await hold(item, { kind: "waiting", tag: "row-not-arrived", events }, batch));
       else if (stored.has(event.id)) {
         batch.settled.push(event.id);
         batch.landed.push(event);
@@ -227,7 +220,7 @@ export function createJudge(deps: JudgeDeps) {
 
   /**
    * Hands back to the turns the writes a batch may have unblocked: the ones that waited for
-   * rows and now wait for none, and an author's own writes that waited for a row its refused
+   * rows or events and now wait for none, and an author's own writes that waited for a row its refused
    * insert would have made. A write still waiting for another row is left where it is.
    */
   const again = async (
@@ -237,7 +230,9 @@ export function createJudge(deps: JudgeDeps) {
     const rows = landed.flatMap((event) =>
       event.changes.map(({ table, key }): Row => [table, key]),
     );
-    const due = [...(await waiting.landed(keysOf(rows))).unwrapOr([])];
+    // an event counts as arrived whichever way it was settled: a blank stands where it would
+    const arrived = [...landed, ...blanked.map(([{ event }]) => event)].map(({ id }) => id);
+    const due = [...(await waiting.landed(keysOf(rows), arrived)).unwrapOr([])];
     for (const [{ event }] of blanked) {
       const made = insertedRows(event);
       if (made.length > 0)
@@ -253,5 +248,11 @@ export function createJudge(deps: JudgeDeps) {
   const owed = async (carrier: PeerId): Promise<readonly LogAnswer[]> =>
     derived((await deps.carriers.owed(carrier)).unwrapOr([]));
 
-  return { judge, answered, failed, owed };
+  return {
+    judge,
+    answered,
+    failed,
+    owed,
+    interrupted: () => references.interrupted(waiting),
+  };
 }

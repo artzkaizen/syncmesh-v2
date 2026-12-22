@@ -147,6 +147,25 @@ export interface ServerRooms {
 
 export type { OpenedRoomLog } from "./room-slice.js";
 
+/** What the database says of the rooms as they open. */
+const readRooms = ({ driver, budget }: Pick<ServerRoomsOptions, "driver" | "budget">) =>
+  Result.gen(async function* () {
+    const read = yield* Result.await(readRoomAuthors(driver));
+    const [last] = yield* Result.await(
+      attempt("the log's position could not be read", () =>
+        onConnection(driver, () => driver.all(serverLogSql(driver).lastArrival)),
+      ),
+    );
+    const kept = yield* Result.await(openWaitingStore(driver, budget));
+    return Result.ok({
+      /** Per room, the authors that have written in it; `""` is the room of events in no partition. */
+      authors: new Map([...read].map(([room, set]) => [room, new Set(set)])),
+      position: Number(last?.[0] ?? 0),
+      kept,
+      stamps: yield* Result.await(roomCounts(driver)),
+    });
+  });
+
 /**
  * Opens the rooms of a server over its one log (plan/api-redesign.md, 15.1). Each room's six
  * store calls are answered from the event table; `append` hands the event to the server's engine,
@@ -156,22 +175,11 @@ export async function openServerRooms(
   options: ServerRoomsOptions,
 ): Promise<Result<ServerRooms, StoreFailure>> {
   const { driver, events, engine } = options;
-  const sql = serverLogSql(driver);
-  const read = await readRoomAuthors(driver);
+  const read = await readRooms(options);
   if (read.isErr()) return Result.err(read.error);
-  const first = await attempt("the log's position could not be read", () =>
-    onConnection(driver, () => driver.all(sql.lastArrival)),
-  );
-  if (first.isErr()) return Result.err(first.error);
-  const kept = await openWaitingStore(driver, options.budget);
-  if (kept.isErr()) return Result.err(kept.error);
-  /** Per room, the authors that have written in it; `""` is the room of events in no partition. */
-  const authors = new Map([...read.value].map(([room, set]) => [room, new Set(set)]));
-  let position = Number(first.value[0]?.[0] ?? 0);
+  const { kept, authors, stamps } = read.value;
+  let position = read.value.position;
   const open = new Set<Listeners>();
-  const totals = await roomCounts(driver);
-  if (totals.isErr()) return Result.err(totals.error);
-  const stamps = totals.value;
   /**
    * What the log holds, as of the last transaction that committed: the engine's own coverage
    * counts an event from the moment it is folded, which is before its transaction commits.
@@ -208,13 +216,14 @@ export async function openServerRooms(
   const answers = createHub<LogAnswer>();
   const blanks = createBlankLog(driver);
   // a write a stop left listed as waiting though the log took it: it waits for nothing
-  const reconciled = await kept.value.reconcile((id) => events.has(id));
+  const reconciled = await kept.reconcile((id) => events.has(id));
   if (reconciled.isErr()) return Result.err(reconciled.error);
   const carriers = await openCarrierLog(driver);
   if (carriers.isErr()) return Result.err(carriers.error);
-  const { judge, answered, failed, owed } = createJudge({
+  const { judge, answered, failed, owed, interrupted } = createJudge({
     engine,
-    waiting: kept.value,
+    events,
+    waiting: kept,
     blanks,
     carriers: carriers.value,
     holder: options.holder,
@@ -223,10 +232,7 @@ export async function openServerRooms(
     waits,
     access: options.access ?? (() => undefined),
     position: () => position,
-    // on the turns, with whatever else is queued: never inside the turn that found them
-    requeue: (entries) => {
-      for (const entry of entries) void inTurns(eventRoom(entry.event.partition), entry);
-    },
+    requeue,
   });
   // to every open room: an author is told its answer wherever it is seated, and so is the
   // device that carried the write in, which may be a room the write is not in
@@ -237,6 +243,11 @@ export async function openServerRooms(
     run: (_lane, items) => judge(items),
     ...(options.batch !== undefined && { most: options.batch }),
   });
+
+  /** Judges writes again on the turns, with whatever else is queued: never inside the turn that found them. */
+  function requeue(entries: readonly StoredEvent[]): void {
+    for (const entry of entries) void inTurns(eventRoom(entry.event.partition), entry);
+  }
 
   /** One event through its lane's turn; a turn that throws is the log failing. */
   function inTurns(
@@ -252,7 +263,7 @@ export async function openServerRooms(
   }
 
   const run = (readers: ReadonlySet<string> | undefined, author: PeerId): SeqNum | undefined => {
-    const elsewhere = kept.value.rooms().get(author);
+    const elsewhere = kept.rooms().get(author);
     return roomRun({
       cursor: committed.current().synced.get(author),
       held: committed.ahead().get(author) ?? [],
@@ -266,19 +277,19 @@ export async function openServerRooms(
 
   const retry: ServerRooms["retry"] = async ({ author, due }) => {
     // the strays kept past their time go as the clock is read, each answered "send again later"
-    if (due !== undefined) await kept.value.expire(due);
+    if (due !== undefined) await kept.expire(due);
     const waiting =
       author !== undefined
-        ? await kept.value.forAuthor(author)
+        ? await kept.forAuthor(author)
         : due !== undefined
-          ? await kept.value.due(due)
-          : await kept.value.unread();
+          ? await kept.due(due)
+          : await kept.unread();
     for (const entry of waiting.unwrapOr([]))
       await inTurns(eventRoom(entry.event.partition), entry);
   };
 
   const roomRuns = (room: string): Cursors =>
-    runsIn(room, [...(authors.get(room) ?? []), ...waitingIn(kept.value.rooms(), room)], run);
+    runsIn(room, [...(authors.get(room) ?? []), ...waitingIn(kept.rooms(), room)], run);
 
   const hub: RoomsHub = {
     driver,
@@ -311,12 +322,15 @@ export async function openServerRooms(
     },
   };
 
+  const resumed = await interrupted();
+  if (resumed.isErr()) return Result.err(resumed.error);
+  requeue(resumed.value);
   return Result.ok({
     open: (room) => createRoomSlice(hub, room),
     take: (lane, entry, turn) => inTurns(lane, entry, turn),
     runs: (room) => sliceRuns(hub, room),
     waiting: turns.waiting,
-    kept: kept.value,
+    kept: kept,
     retry,
     close: () => {
       offStored();
