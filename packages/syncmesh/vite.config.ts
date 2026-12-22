@@ -2,6 +2,7 @@ import { library } from "@syncmesh/config/vite";
 
 // one entry per role (plan/api-redesign.md 5.1); an entry with nothing behind it yet is not here
 export default library({
+  testEnv: ["SYNCMESH_PG_URL"],
   entries: [
     "src/server.ts",
     "src/react.ts",
