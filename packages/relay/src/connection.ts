@@ -277,7 +277,7 @@ export function createConnection(
   const onGrant = (bytes: Uint8Array, wire: Uint8Array): void => {
     const admitted = takeGrant(room, wire);
     if (admitted === undefined) return;
-    // the received frame bytes, untouched: grants forward byte-identical, never re-encoded
+    // records forward byte-identical, never re-encoded: each seat is handed the ones it may read
     forwardGrant(room, bytes, admitted, me);
     room.publish(bytes);
   };

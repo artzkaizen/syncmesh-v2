@@ -1,10 +1,10 @@
 import type { Mesh } from "@syncmesh/client";
 import type { Logger } from "@syncmesh/engine";
 import type { PartitionKey, PeerId } from "@syncmesh/kernel";
+import type { Temporal } from "@syncmesh/temporal";
 import type { Grant } from "@syncmesh/wire";
 
-import { revocations, revokeDevices, revokedAt } from "@syncmesh/engine";
-import { Temporal } from "@syncmesh/temporal";
+import { isWithdrawn, revocations, revokeDevices } from "@syncmesh/engine";
 
 /** One partition a device's access ended in, and the signed record that says so, where it is kept. */
 export interface Ended {
@@ -21,8 +21,8 @@ export interface EndingsDeps {
 
 /**
  * Where the server has ended a device's access, read from the log every peer folds, and the
- * writing of an end into it. A grant goes on naming what it named: it is what its device's
- * earlier writes are judged by, so the end is in the log and never in the grant.
+ * writing of an end into it. A grant goes on naming what it named, since it is what its device's
+ * earlier writes are judged by; signed again, it says that it ended and when.
  */
 export function createEndings(deps: EndingsDeps) {
   const { now, log } = deps;
@@ -32,14 +32,9 @@ export function createEndings(deps: EndingsDeps) {
   const withdrawn = (device: PeerId, partition: string): boolean => {
     // SAFETY: a membership's key is `<kind>:<id>` of a kind the schema declares, which is a partition key
     const key = partition as PartitionKey;
-    const at = revokedAt(engine, key, device);
-    if (at === undefined) return false;
     const held = grants.latest(device);
-    return !(
-      held !== undefined &&
-      held.partitions.includes(key) &&
-      Temporal.Instant.compare(held.issuedAt, at) > 0
-    );
+    const ended = held?.entries.get(key)?.endedAt !== undefined;
+    return ended || isWithdrawn(engine, held, key, device);
   };
 
   /** The partitions a grant still gives its device: the ones it names that the server has not ended since. */

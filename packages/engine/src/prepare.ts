@@ -1,7 +1,7 @@
 import type { Change, Hlc, PeerId, Procedure, Stamp } from "@syncmesh/kernel";
 import type { Temporal } from "@syncmesh/temporal";
 
-import { Result } from "@syncmesh/result";
+import { Result, omitUndefined } from "@syncmesh/result";
 
 import type { MutateError, ValidationError } from "./errors.js";
 import type { MutateOptions } from "./options.js";
@@ -39,9 +39,14 @@ const probeEvent = (
   changes: ProbeEvent["changes"],
   options: MutateOptions,
 ): ProbeEvent => {
-  const probe: ProbeEvent =
-    options.local === true ? { peerId, changes, local: true } : { peerId, changes };
-  return options.partition === undefined ? probe : { ...probe, partition: options.partition };
+  const { local, partition, user } = options;
+  return omitUndefined({
+    peerId,
+    changes,
+    partition,
+    user,
+    local: local === true ? local : undefined,
+  });
 };
 
 /** The first half of a write of this device's own: judged as a probe, before it is numbered. */

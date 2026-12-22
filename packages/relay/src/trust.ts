@@ -3,7 +3,8 @@ import type { Grant } from "@syncmesh/wire";
 
 import { topPartition } from "@syncmesh/kernel";
 import { Temporal, addToInstant } from "@syncmesh/temporal";
-import { BadSignature, verifyGrant } from "@syncmesh/wire";
+import { grantFrame } from "@syncmesh/transport";
+import { BadSignature, grantAt, openGrant } from "@syncmesh/wire";
 
 import type { RoomState } from "./state.js";
 
@@ -40,26 +41,35 @@ const DEFAULT_WAIT = Temporal.Duration.from({ seconds: 5 });
 
 export const grantWait = (trust: RoomTrust): Temporal.Duration => trust.wait ?? DEFAULT_WAIT;
 
+/** A grant a gated room admitted: what it says, and the bytes of the records that verified. */
+export interface AdmittedGrant {
+  readonly grant: Grant;
+  readonly wire: Uint8Array;
+}
+
+/** What a wire the room holds was found to say: its signatures are checked once. */
+const opened = new WeakMap<Uint8Array, AdmittedGrant>();
+
 /**
- * A grant's wire, verified against the room's issuers, or `undefined` when none signed it. Expiry
- * is judged `grace` earlier than now, so a grant inside its grace still reads as live.
+ * The records of a grant's wire the room's issuers signed, or `undefined` when they signed none.
+ * Expiry is judged `grace` earlier than now, so a grant inside its grace still reads as live.
  */
-function verified(room: RoomState, wire: Uint8Array): Grant | undefined {
+function verified(room: RoomState, wire: Uint8Array): AdmittedGrant | undefined {
   const trust = room.trust;
   if (trust === undefined) return undefined;
   const judged =
     trust.grace === undefined ? room.now() : addToInstant(room.now(), trust.grace.negated());
-  for (const issuer of trust.issuers) {
-    const grant = verifyGrant(wire, issuer, judged);
-    if (grant.isOk()) return grant.value;
-  }
-  return undefined;
+  const held = opened.get(wire) ?? openGrant(wire, trust.issuers).unwrapOr(undefined);
+  if (held === undefined) return undefined;
+  opened.set(wire, held);
+  const grant = grantAt(held.grant, judged);
+  return grant && { grant, wire: held.wire };
 }
 
 /** The grant this room holds for a device, verified, or `undefined` when it holds none that is. */
 export function entitlement(room: RoomState, device: PeerId): Grant | undefined {
   const wire = room.grants.wire(device);
-  const grant = wire === undefined ? undefined : verified(room, wire);
+  const grant = wire === undefined ? undefined : verified(room, wire)?.grant;
   return grant?.device === device ? grant : undefined;
 }
 
@@ -97,19 +107,20 @@ export function reconsider(room: RoomState, device: PeerId): void {
 /** Whether a grant is this room's to keep: always, but in one organization's slice of a shared log. */
 const namesRoom = (room: RoomState, grant: Grant): boolean => {
   const slice = room.store.shared?.room;
-  if (slice === undefined || grant.partitions.length === 0) return true;
-  return grant.partitions.some((partition) => topPartition(partition) === slice);
+  if (slice === undefined || grant.entries.size === 0) return true;
+  // one its device's access ended in as well: what it wrote there is judged by what it was then
+  return [...grant.entries.keys()].some((partition) => topPartition(partition) === slice);
 };
 
 /**
  * One grant arriving at the room, from a socket or another instance: whether to pass it on. One
  * it admits is offered to every held join, so a device is seated the moment its ticket arrives.
  *
- * A gated room caches only grants that verify against its issuers. The cache keeps one grant per
- * device, newest mint wins, and reads the mint time without a signature check — so an ungated
- * cache lets anyone evict a device's real grant with a forged core stamped later. Where that grant
- * is the ticket, that eviction is a revocation anyone could send. An ungated room keeps today's
- * rule: it forwards what it cannot judge.
+ * A gated room caches only records that verify against its issuers. The cache keeps the newest
+ * record of each partition per device, and reads the mint time without a signature check — so an
+ * ungated cache lets anyone evict a device's real record with a forged core stamped later. Where
+ * that record is the ticket, that eviction is a revocation anyone could send. An ungated room
+ * keeps today's rule: it forwards what it cannot judge.
  *
  * A room that is one organization's slice of a server's log keeps only the grants that name it:
  * the server's own seat hands every grant it issues to every room it sits in, and a room pages
@@ -121,37 +132,40 @@ export function admitGrant(room: RoomState, wire: Uint8Array): boolean {
 }
 
 /**
- * {@link admitGrant}, answering what it admitted: the grant as verified in a gated room, `true`
- * in an open one, which verifies nothing. `undefined` when the room does not pass it on.
+ * {@link admitGrant}, answering what it admitted: in a gated room everything it now holds of the
+ * device, `true` in an open one, which verifies nothing. `undefined` when it does not pass it on.
  */
-export function takeGrant(room: RoomState, wire: Uint8Array): Grant | true | undefined {
+export function takeGrant(room: RoomState, wire: Uint8Array): AdmittedGrant | true | undefined {
   if (room.trust === undefined) return room.grants.admit(wire) ? true : undefined;
-  const grant = verified(room, wire);
-  if (grant === undefined || !namesRoom(room, grant)) return undefined;
-  if (!room.grants.admit(wire, grant.partitions)) return undefined;
-  reconsider(room, grant.device);
+  const arrived = verified(room, wire);
+  if (arrived === undefined || !namesRoom(room, arrived.grant)) return undefined;
+  if (!room.grants.admit(arrived.wire)) return undefined;
+  const { device } = arrived.grant;
+  reconsider(room, device);
   // a join waiting on its ticket: this grant may be it, whichever socket or instance carried it
   for (const offer of room.held) offer();
-  return grant;
+  const held = room.grants.wire(device);
+  return held === undefined ? undefined : { grant: arrived.grant, wire: held };
 }
 
 /**
- * Hands an admitted grant's frame to the seats it is for: every seat in an open room, and in a
- * gated one each seat its {@link AccessView} says takes it.
+ * Hands an admitted grant to the seats it is for: the frame as it came to every seat in an open
+ * room, and in a gated one what each seat's {@link AccessView} says it is handed of it.
  */
 export function forwardGrant(
   room: RoomState,
   frame: Uint8Array,
-  admitted: Grant | true,
+  admitted: AdmittedGrant | true,
   except?: PeerId,
 ): void {
   for (const client of room.clients.values()) {
     if (client.peer === except) continue;
-    const taken =
-      admitted === true ||
-      client.access === undefined ||
-      client.access.takes(admitted.device, admitted.partitions);
-    if (taken) client.sender.send(frame);
+    if (admitted === true || client.access === undefined) {
+      client.sender.send(frame);
+      continue;
+    }
+    const cut = client.access.takes(admitted.grant.device, admitted.wire);
+    if (cut !== undefined) client.sender.send(grantFrame(cut));
   }
 }
 

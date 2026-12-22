@@ -1,8 +1,8 @@
 import type { PartitionKey } from "@syncmesh/kernel";
-import type { Grant, GrantRegistry } from "@syncmesh/wire";
+import type { Grant, GrantRegistry, GrantRequest } from "@syncmesh/wire";
 
 import { parsePartitionKey } from "@syncmesh/kernel";
-import { Result, panic, TaggedError } from "@syncmesh/result";
+import { Result, omitUndefined, panic, TaggedError } from "@syncmesh/result";
 import { addToInstant, type Temporal } from "@syncmesh/temporal";
 import { equalClaims, issueGrant, verifyGrant } from "@syncmesh/wire";
 
@@ -25,10 +25,11 @@ function matches(
   issued: Temporal.Instant,
   options: MeshGrantsOptions,
 ) {
+  const role = (scope: PartitionKey) => request.roles?.[scope] ?? request.role;
   return (
     issued.epochMilliseconds === previous.issuedAt.epochMilliseconds &&
     previous.account === request.account &&
-    previous.role === request.role &&
+    partitions.every((scope) => previous.roles[scope] === role(scope)) &&
     equalClaims(previous.claims, request.claims ?? {}) &&
     addToInstant(issued, request.validFor).epochMilliseconds ===
       previous.expiresAt.epochMilliseconds &&
@@ -75,16 +76,18 @@ export function grantIssuer(registry: GrantRegistry, options: MeshGrantsOptions)
           }),
         );
       }
-      const base = {
-        account: request.account,
-        device: request.device,
+      const { account, device, role, roles, claims, validFor } = request;
+      const full = {
+        ...omitUndefined({ role, roles, claims }),
+        account,
+        device,
         partitions,
-        validFor: request.validFor,
+        validFor,
         now: issued,
-      };
-      const withRole = request.role === undefined ? base : { ...base, role: request.role };
-      const full =
-        request.claims === undefined ? withRole : { ...withRole, claims: request.claims };
+        // what it held goes on being said: earlier writes are judged by it, on every device
+        replaces: registry.latest(device),
+        withdrawnAt: (partition: PartitionKey) => options.standing?.revokedAt?.(device, partition),
+      } satisfies GrantRequest;
       // the grant is the key's only carrier: what it admits to, sealed, it hands the keys for
       const keys = yield* Result.try({
         try: () => options.partitionKeys?.wrap(request.device, partitions) ?? [],
@@ -92,9 +95,13 @@ export function grantIssuer(registry: GrantRegistry, options: MeshGrantsOptions)
           new GrantPreparationFailed({ message: "Partition keys unavailable", cause }),
       });
       const wire = issueGrant(issuerKey, keys.length === 0 ? full : { ...full, keys });
-      if (stage) yield* verifyGrant(wire, issuerKey.peerId, issued);
-      else yield* registry.register(wire);
-      return Result.ok(wire);
+      if (stage) {
+        yield* verifyGrant(wire, issuerKey.peerId, issued);
+        return Result.ok(wire);
+      }
+      yield* registry.register(wire);
+      // with what ended before this, which the new records leave as it was said then
+      return Result.ok(registry.wire(device) ?? wire);
     });
   };
 }

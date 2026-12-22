@@ -26,6 +26,7 @@ pub mod strategy;
 
 pub use apply::{apply_change, merge_record};
 pub use cbor::{Key, Value, decode as decode_cbor, encode as encode_cbor};
+pub use claims::Claims;
 pub use doc::{
     DocBlobRef, DocChange, DocColumns, DocUpdate, GENESIS_RULE, Genesis, Id16, LINEAGE_RULE,
     LineageCell, LineageCellRefused, SETTLED_RULE, Settled, derive_lineage, doc_change_id,
@@ -34,7 +35,9 @@ pub use doc::{
 };
 pub use doc_checkpoint::{DocCheckpoint, decode_doc_checkpoint, sign_doc_checkpoint};
 pub use envelope::{VerifiedEvent, decode_and_verify, sign_event, split_envelope};
-pub use event::{Blank, BlankReason, Change, PeerId, SchemaVersion, SyncEvent, event_id};
+pub use event::{
+    Blank, BlankReason, Change, EventUser, PeerId, SchemaVersion, SyncEvent, event_id,
+};
 pub use event_codec::{decode_event_core, encode_event_core};
 pub use hex::{from_hex, to_hex};
 pub use hlc::{DEFAULT_MAX_DRIFT_MS, Hlc, HlcClock};
@@ -49,6 +52,7 @@ pub use strategy::{MergeSpec, StrategyName, compare_value, counter_value};
 pub mod account;
 pub mod answer;
 pub mod checkpoint;
+pub mod claims;
 pub mod grant;
 pub mod receipt;
 pub mod record_codec;

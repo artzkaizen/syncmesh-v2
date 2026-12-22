@@ -4,7 +4,8 @@ import { parsePartitionKey } from "@syncmesh/kernel";
 import { Temporal } from "@syncmesh/temporal";
 import { describe, expect, test } from "bun:test";
 
-import { issueGrant, verifyGrant } from "../grant.js";
+import { issueGrant } from "../grant-issue.js";
+import { verifyGrant } from "../grant.js";
 import { createIdentity } from "../identity.js";
 import { createKeyRing } from "../keyring.js";
 import { createPartitionKeys } from "../partition-keys.js";

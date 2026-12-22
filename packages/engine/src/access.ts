@@ -1,5 +1,5 @@
 import type { PartitionKey, PeerId } from "@syncmesh/kernel";
-import type { Grant, GrantRegistry } from "@syncmesh/wire";
+import type { Grant, GrantEntry, GrantRegistry } from "@syncmesh/wire";
 
 import { DEFAULT_MAX_DRIFT } from "@syncmesh/kernel";
 import { RESERVED } from "@syncmesh/schema";
@@ -43,15 +43,14 @@ export interface AccessLease {
   readonly subscribe: (invalidate: () => void) => () => void;
 }
 
-function sameRights(fresh: Grant, grant: Grant, partition: PartitionKey) {
-  return (
-    fresh.device === grant.device &&
-    fresh.partitions.includes(partition) &&
-    fresh.account === grant.account &&
-    fresh.role === grant.role &&
-    equalClaims(fresh.claims, grant.claims)
-  );
-}
+/** What a grant gives in one partition now; `undefined` once it has ended there. */
+export const liveEntry = (grant: Grant, partition: PartitionKey): GrantEntry | undefined =>
+  grant.partitions.includes(partition) ? grant.entries.get(partition) : undefined;
+
+const sameRights = (fresh: GrantEntry, held: GrantEntry): boolean =>
+  fresh.account === held.account &&
+  fresh.role === held.role &&
+  equalClaims(fresh.claims, held.claims);
 
 /** Present access only. Historical writes still go through checkAuthor at their own stamp. */
 export function workspaceAccess(
@@ -63,40 +62,52 @@ export function workspaceAccess(
   let wire = grants.wire(device);
   if (!wire) return;
   const first = verifyGrant(wire, issuer, now()).unwrapOr(undefined);
-  if (!first || first.device !== device || !first.partitions.includes(partition)) return;
+  const issued = first && liveEntry(first, partition);
+  if (!first || !issued || first.device !== device) return;
   let grant = first;
+  let held = issued;
   const policy = () => engine.state().get(RESERVED.policy)?.get(rowKey(partition));
   const initial = policy();
   const grace = device === authority ? 0 : (graceMillis(partition, engine.row) ?? 0);
-  const deadline = (g: Grant) => g.expiresAt.subtract({ milliseconds: Math.max(0, grace) });
-  let until = deadline(grant);
+  const deadline = (entry: GrantEntry) =>
+    entry.expiresAt.subtract({ milliseconds: Math.max(0, grace) });
+  let until = deadline(held);
+  /** Takes another wire for the device as this lease's, when it gives here what the held one does. */
+  const renewed = (
+    next: Uint8Array,
+    instant: Temporal.Instant,
+  ): "grant" | "narrowed" | undefined => {
+    const fresh = verifyGrant(next, issuer, instant).unwrapOr(undefined);
+    const entry = fresh && liveEntry(fresh, partition);
+    if (!fresh) return "grant";
+    if (!entry) return "narrowed";
+    const time = instant.epochMilliseconds;
+    if (
+      !sameRights(entry, held) ||
+      entry.issuedAt.epochMilliseconds > time + drift ||
+      entry.issuedAt.epochMilliseconds < held.issuedAt.epochMilliseconds ||
+      time >= deadline(entry).epochMilliseconds
+    )
+      return "grant";
+    grant = fresh;
+    held = entry;
+    wire = next;
+    until = deadline(entry);
+    return undefined;
+  };
   const failure: AccessLease["failure"] = () => {
     const instant = now();
     const time = instant.epochMilliseconds;
-    if (time + drift < grant.issuedAt.epochMilliseconds) return "grant";
+    if (time + drift < held.issuedAt.epochMilliseconds) return "grant";
     if (time >= until.epochMilliseconds) return "expired";
     if (policy() !== initial) return "policy";
     const at = revokedAt(engine, partition, device);
     // A reissue can arrive ahead of the cutoff on catch-up. Only a new generation
     // may use that reissue to cross a gap in rights.
-    if (at && first.issuedAt.epochMilliseconds <= at.epochMilliseconds) return "revoked";
+    if (at && issued.issuedAt.epochMilliseconds <= at.epochMilliseconds) return "revoked";
     const next = grants.wire(device);
     if (!next) return "forgotten";
-    if (next !== wire) {
-      const fresh = verifyGrant(next, issuer, instant).unwrapOr(undefined);
-      if (
-        !fresh ||
-        !sameRights(fresh, grant, partition) ||
-        fresh.issuedAt.epochMilliseconds > time + drift ||
-        fresh.issuedAt.epochMilliseconds <= grant.issuedAt.epochMilliseconds ||
-        time >= deadline(fresh).epochMilliseconds
-      )
-        return fresh && !fresh.partitions.includes(partition) ? "narrowed" : "grant";
-      grant = fresh;
-      wire = next;
-      until = deadline(fresh);
-    }
-    return undefined;
+    return next === wire ? undefined : renewed(next, instant);
   };
   const current = () => failure() === undefined;
   if (!current()) return;

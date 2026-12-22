@@ -4,6 +4,7 @@ import type { PresenceMap } from "@syncmesh/schema";
 import type { TxReceipt } from "@syncmesh/storage";
 
 import { readOnly, scopeReads } from "@syncmesh/drizzle";
+import { principalWithin } from "@syncmesh/engine";
 import { Result } from "@syncmesh/result";
 
 import type { ActivePartitions } from "./acting.js";
@@ -67,13 +68,18 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
     open: Handle,
     writing?: { readonly db: Handle["db"] },
     acting?: Acting,
-  ) => ({
-    input,
-    db: scopeReads(writing?.db ?? open.db, open.read),
-    // the caller a host named for this call, and otherwise the device's own session
-    principal: acting === undefined ? mesh().auth.principal() : acting(scope(def, input, acting)),
-    self: mesh().self,
-  });
+  ) => {
+    const about = scope(def, input, acting);
+    const session = acting === undefined ? mesh().auth.principal() : undefined;
+    return {
+      input,
+      db: scopeReads(writing?.db ?? open.db, open.read),
+      // the caller a host named for this call, and otherwise the device's own session: as either
+      // is in the partition the call is about
+      principal: acting?.(about) ?? (session && principalWithin(session, about)),
+      self: mesh().self,
+    };
+  };
 
   /**
    * The same context with the write verbs taken off, for a `query` body (§2.4).

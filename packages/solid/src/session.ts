@@ -13,6 +13,7 @@ export interface SessionSource {
 const same = (a: AuthStatus, b: AuthStatus): boolean =>
   a.principal?.account === b.principal?.account &&
   a.principal?.role === b.principal?.role &&
+  JSON.stringify(a.principal?.roles) === JSON.stringify(b.principal?.roles) &&
   (a.expiresAt === null
     ? b.expiresAt === null
     : b.expiresAt !== null && a.expiresAt.equals(b.expiresAt));

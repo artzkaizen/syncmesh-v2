@@ -1,64 +1,62 @@
-import type { PartitionKey, PeerId } from "@syncmesh/kernel";
+import type { PeerId } from "@syncmesh/kernel";
 import type { Frame } from "@syncmesh/transport";
+import type { GrantReader } from "@syncmesh/wire";
 
 import { cursorsFrame } from "@syncmesh/transport";
+import { deviceRecord, sliceGrant } from "@syncmesh/wire";
 
 import type { RoomState } from "./state.js";
 
 /**
  * Which access records one seat is handed, in a room that seats by them (plan/api-redesign.md,
- * 15.1 T3). A record names its device, the account behind it and every partition that account
- * is in, so a record naming a partition this seat's own access does not is handed over only
- * when the seat needs it: to judge an event it is being sent, written by that record's device.
- * A record naming nothing outside the seat's own partitions goes to it as before, which is what
- * lets two devices of one organization admit each other with no server in reach.
- *
- * What is still told: a device that writes in this seat's organization and is also in another
- * shows the other's name in its record. Leaving that out takes a record per partition, which
- * this build's access format does not have.
+ * 15.1 T3). A device's access is a record per partition, each signed by itself, and a seat is
+ * handed the ones about partitions it is in: none names an organization its device is not in,
+ * the server's own included. A device sharing no partition is told of only when it wrote
+ * something the seat is sent, which is then in no partition, and by the record that names none.
  */
 export interface AccessView {
   /** Whether this seat has already been given this author's access record. */
   readonly knows: (author: PeerId) => boolean;
-  /** The records a catch-up pages: every one naming nothing outside, and each author's of what it sends. */
+  /** The records a catch-up pages: every device's it shares a partition with, and each author's of what it sends. */
   readonly paged: (authors: ReadonlySet<PeerId>) => readonly Uint8Array[];
-  /** The record of `author` to hand over ahead of an event of theirs, when it was not handed yet. */
+  /** The records of `author` to hand over ahead of an event of theirs, when none were handed yet. */
   readonly before: (author: PeerId) => Uint8Array | undefined;
-  /** Whether a record arriving now is this seat's to be handed: a newer one of a device it knows, or one naming nothing outside. */
-  readonly takes: (device: PeerId, partitions: readonly PartitionKey[] | undefined) => boolean;
+  /** What this seat is handed of a device's access that has just changed, if anything. */
+  readonly takes: (device: PeerId, wire: Uint8Array) => Uint8Array | undefined;
 }
 
 /**
- * One seat's view of the room's access records. `own` is what the seat's access names; absent
- * in an open room, which hands every record to everyone as it always has.
+ * One seat's view of the room's access records.
+ *
+ * @param reader The seat's own device, and the partitions its access names.
  */
 export function createAccessView(
   room: Pick<RoomState, "grants">,
-  own: readonly PartitionKey[] | undefined,
+  reader: Required<GrantReader>,
 ): AccessView {
-  /** The devices whose record this seat has been handed. */
+  /** The devices whose records this seat has been handed. */
   const handed = new Set<PeerId>();
-  const within = (partitions: readonly PartitionKey[] | undefined): boolean =>
-    own === undefined || partitions === undefined || partitions.every((p) => own.includes(p));
+  const hand = (device: PeerId, wire: Uint8Array | undefined): Uint8Array | undefined => {
+    if (wire !== undefined) handed.add(device);
+    return wire;
+  };
   return {
     knows: (author) => handed.has(author),
     paged: (authors) =>
-      room.grants.entries().flatMap(({ device, wire, partitions }) => {
-        if (!within(partitions) && !authors.has(device)) return [];
-        handed.add(device);
-        return [wire];
+      room.grants.entries().flatMap(({ device, wire }) => {
+        const cut =
+          sliceGrant(wire, reader) ?? (authors.has(device) ? deviceRecord(wire) : undefined);
+        return hand(device, cut) ?? [];
       }),
     before: (author) => {
-      if (handed.has(author)) return undefined;
-      const wire = room.grants.wire(author);
-      if (wire !== undefined) handed.add(author);
-      return wire;
+      const wire = handed.has(author) ? undefined : room.grants.wire(author);
+      return wire && hand(author, sliceGrant(wire, reader) ?? deviceRecord(wire));
     },
-    takes: (device, partitions) => {
-      if (!within(partitions) && !handed.has(device)) return false;
-      handed.add(device);
-      return true;
-    },
+    takes: (device, wire) =>
+      hand(
+        device,
+        sliceGrant(wire, reader) ?? (handed.has(device) ? deviceRecord(wire) : undefined),
+      ),
   };
 }
 

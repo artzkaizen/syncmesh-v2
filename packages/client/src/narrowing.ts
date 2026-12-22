@@ -3,12 +3,17 @@ import type { PartitionKey, PeerId, SyncEvent } from "@syncmesh/kernel";
 import type { BlobHash, BlobStore } from "@syncmesh/storage";
 import type { GrantRegistry } from "@syncmesh/wire";
 
-import { entitledInterest, revocationKey, revokedAt, scopeFrom, scopeText } from "@syncmesh/engine";
+import {
+  entitledInterest,
+  isWithdrawn,
+  revocationKey,
+  scopeFrom,
+  scopeText,
+} from "@syncmesh/engine";
 import { getRecord } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import { RESERVED } from "@syncmesh/schema";
 import { blobNamesIn, memoryBlobStore } from "@syncmesh/storage";
-import { Temporal } from "@syncmesh/temporal";
 
 export interface NarrowingDeps {
   readonly engine: Engine;
@@ -190,10 +195,7 @@ export function watchNarrowing(deps: NarrowingDeps) {
   const withdrawn = (): readonly PartitionKey[] => {
     const own = grants.latest(self);
     if (own === undefined) return [];
-    return own.partitions.filter((partition) => {
-      const at = revokedAt(engine, partition, self);
-      return at !== undefined && Temporal.Instant.compare(own.issuedAt, at) <= 0;
-    });
+    return own.partitions.filter((partition) => isWithdrawn(engine, own, partition, self));
   };
   const withdraw = (): void => {
     const fresh = new Set(withdrawn().filter((partition) => !lost.has(partition)));

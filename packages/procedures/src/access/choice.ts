@@ -58,40 +58,33 @@ export const fitsSchema = (schema: AccessSchema, held: Membership): boolean => {
 export const topRole = (schema: AccessSchema, kind: string): string | undefined =>
   schema.kindRoles(kind).names[0];
 
-/**
- * What one device's access says: one role, and the partitions that role is held in.
- *
- * Access carries one role for all the partitions it names. Somebody whose memberships hold
- * different roles gets the role of the partition they are working in, in every partition
- * where they hold that role; `left` is the rest, which that device does not sync until it
- * works in one of them.
- */
+/** What one device's access says: the partitions its user is in, and the role held in each. */
 export interface AccessChoice {
-  readonly role: string | undefined;
-  /** The partition the role was taken from first: what a later re-issue keeps to. */
   readonly partitions: readonly string[];
-  readonly left: readonly Membership[];
+  /** By partition key; a partition that declares no roles is not named. */
+  readonly roles: Readonly<Record<string, string>>;
 }
 
+/** Whether `next` is held above `held` where the partition ranks its roles. */
+const outranks = (schema: AccessSchema, next: Membership, held: Membership): boolean => {
+  const { names, ordered } = schema.kindRoles(next.partition);
+  return ordered && names.indexOf(next.role ?? "") < names.indexOf(held.role ?? "");
+};
+
 /**
- * Settles what a device's access names.
- *
- * @param prefer Partition keys, most wanted first: where the device works, then what it held.
+ * What a device's access names: every membership, each with its own role. Of two memberships of
+ * one partition the more senior role stands, and where roles have no order the first.
  */
 export function chooseAccess(
+  schema: AccessSchema,
   memberships: readonly Membership[],
-  prefer: readonly string[],
 ): AccessChoice {
-  const wanted = prefer
-    .map((key) => memberships.find((held) => membershipKey(held) === key))
-    .find((held) => held !== undefined);
-  const first = wanted ?? memberships[0];
-  if (first === undefined) return { role: undefined, partitions: [], left: [] };
-  const same = memberships.filter((held) => held.role === first.role);
-  const keys = [first, ...same.filter((held) => held !== first)].map(membershipKey);
-  return {
-    role: first.role,
-    partitions: [...new Set(keys)],
-    left: memberships.filter((held) => held.role !== first.role),
-  };
+  const held = new Map<string, Membership>();
+  for (const each of memberships) {
+    const key = membershipKey(each);
+    const known = held.get(key);
+    if (known === undefined || outranks(schema, each, known)) held.set(key, each);
+  }
+  const roles = [...held].flatMap(([key, { role }]) => (role === undefined ? [] : [[key, role]]));
+  return { partitions: [...held.keys()], roles: Object.fromEntries(roles) };
 }

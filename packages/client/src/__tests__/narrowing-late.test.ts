@@ -1,3 +1,5 @@
+import type { Grant } from "@syncmesh/wire";
+
 import {
   createEngine,
   createMemoryEventStore,
@@ -68,7 +70,7 @@ const heldCommits = () => {
   };
 };
 
-const grantOf = (partitions: readonly (typeof ACME)[], at: number) =>
+const grantOf = (partitions: readonly (typeof ACME)[], at: number, replaces?: Grant) =>
   issueGrant(ISSUER, {
     account: "acct_a",
     device: DEVICE.peerId,
@@ -76,6 +78,7 @@ const grantOf = (partitions: readonly (typeof ACME)[], at: number) =>
     partitions,
     validFor: Temporal.Duration.from({ days: 1 }),
     now: T0.add({ milliseconds: at }),
+    replaces,
   });
 
 describe("an event of a lost partition that arrives after the purge (D45)", () => {
@@ -101,11 +104,11 @@ describe("an event of a lost partition that arrives after the purge (D45)", () =
     };
     const holds = (id: string) => device.engine.row(NOTES, key(id))?.get(TITLE) === id;
 
-    grants.register(grantOf([ACME, PAYROLL], 0)).unwrap();
+    const wide = grants.register(grantOf([ACME, PAYROLL], 0)).unwrap();
     (await device.engine.receiveBatch(await write("before"))).unwrap();
     expect(holds("before")).toBe(true);
 
-    grants.register(grantOf([ACME], 1)).unwrap();
+    grants.register(grantOf([ACME], 1, wide)).unwrap();
     await watch.idle();
     expect(holds("before")).toBe(false);
     expect(told.length).toBe(1);
@@ -151,12 +154,12 @@ describe("an event of a lost partition that arrives after the purge (D45)", () =
       ).unwrap();
     const partitions = () => scopeFrom(device.engine.coverage().scope).interest?.partitions;
 
-    grants.register(grantOf([ACME, PAYROLL], 0)).unwrap();
+    const wide = grants.register(grantOf([ACME, PAYROLL], 0)).unwrap();
     await write("kept", ACME);
     await write("bonus", PAYROLL);
     (await device.engine.receiveBatch((await author.store.all()).unwrap())).unwrap();
 
-    grants.register(grantOf([ACME], 1)).unwrap();
+    grants.register(grantOf([ACME], 1, wide)).unwrap();
     await held.entered;
     // an unscoped snapshot lands mid-purge: its rows merge now, its write and coverage wait
     const installing = device.engine.installSnapshot(author.engine.snapshot());
@@ -184,14 +187,14 @@ describe("an event of a lost partition that arrives after the purge (D45)", () =
     });
     const partitions = () => scopeFrom(device.engine.coverage().scope).interest?.partitions;
 
-    grants.register(grantOf([ACME, PAYROLL], 0)).unwrap();
+    const wide = grants.register(grantOf([ACME, PAYROLL], 0)).unwrap();
     (
       await author.engine.mutate(CREATE, (tx) => tx.insert(NOTES, key("x"), row({ title: "x" })), {
         partition: PAYROLL,
       })
     ).unwrap();
     (await device.engine.receiveBatch((await author.store.all()).unwrap())).unwrap();
-    grants.register(grantOf([ACME], 1)).unwrap();
+    grants.register(grantOf([ACME], 1, wide)).unwrap();
     await watch.idle();
     expect(partitions()).toEqual([ACME]);
 

@@ -3,6 +3,7 @@ import type { PartitionKey, PeerId, SyncEvent } from "@syncmesh/kernel";
 import type { GrantRegistry } from "@syncmesh/wire";
 
 import { entitledInterest, interestText, targetTime } from "@syncmesh/engine";
+import { deviceRecord, readGrantOrigin, sliceGrant } from "@syncmesh/wire";
 
 /**
  * What a peer may be sent in a granted mesh (D40): the read half of a grant, asked by the sender
@@ -30,6 +31,13 @@ export interface ReadGate {
    * the peer its own handshake proved.
    */
   readonly withholds: (peer: PeerId | undefined, event: SyncEvent) => boolean;
+  /**
+   * The part of a device's access `peer` may be sent (E3): the records about partitions `peer` is
+   * in, which name no other; `undefined` when it shares none of them. The authority's own says at
+   * least which device it is, since a write of its that is in no partition goes to everybody.
+   * Whole to the issuer, to the device itself, and on a link with no handshake.
+   */
+  readonly discloses: (peer: PeerId | undefined, wire: Uint8Array) => Uint8Array | undefined;
   /** The entitlement `peer` is judged by, as the scope text a withheld frame carries. */
   readonly scope: (peer: PeerId | undefined) => string;
   /** What a snapshot for `peer` is served under: what it asked for, cut to its grant. */
@@ -87,6 +95,13 @@ export function createReadGate(options: ReadGateOptions): ReadGate {
       )
         return false;
       return !granted(peer).includes(partition);
+    },
+    discloses: (peer, wire) => {
+      if (peer === undefined || peer === issuer) return wire;
+      const cut = sliceGrant(wire, { device: peer, partitions: granted(peer) });
+      if (cut !== undefined || options.authority === undefined) return cut;
+      const { device } = readGrantOrigin(wire).unwrapOr({ device: undefined });
+      return device === options.authority ? deviceRecord(wire) : undefined;
     },
     scope,
     serves: (peer, interest) =>

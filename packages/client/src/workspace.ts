@@ -162,10 +162,10 @@ export function openWorkspace<D extends SqlDialect>(
 ): Workspace<D> {
   const life = lifetime(deps, options);
   try {
-    const handle = deps.open(life.grant, life.check);
+    const handle = deps.open(life.actor, life.check);
     const owned = new WeakSet<object>();
     const db = readOnly(scopeReads(handle.db, handle.read, owned));
-    const guarded = resources(deps, options, life, life.grant);
+    const guarded = resources(deps, options, life, life.actor);
     life.activate();
     return {
       ...guarded,
@@ -175,7 +175,7 @@ export function openWorkspace<D extends SqlDialect>(
       write: async (work) => {
         life.check();
         // Keep concurrent callers' receipts separate, including a commit racing a lock.
-        const writer = deps.open(life.grant, life.check);
+        const writer = deps.open(life.actor, life.check);
         const receipts: TxReceipt[] = [];
         const off = writer.onCommit((receipt) => receipts.push(receipt));
         try {

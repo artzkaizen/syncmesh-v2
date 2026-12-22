@@ -1,14 +1,15 @@
 //! The event core: a CBOR map with the keys the vectors froze (RFC-0002).
 //! `v`0 `peerId`1 `seq`2 `hlc`3 `procedure`5 `partition`6 `changes`7 `sealed`8, and RFC-0023's
-//! `schemaVersion`9 (D31), `action`10 `undoOf`11, then `blank`12 and `basis`13 (D53).
+//! `schemaVersion`9 (D31), `action`10 `undoOf`11, then `blank`12, `basis`13 (D53) and `user`14 (D54).
 
 use sha2::{Digest, Sha256};
 
 use crate::cbor::{Key, MalformedCbor, Value, decode, encode};
+use crate::claims::{claims_from_cbor, claims_to_cbor};
 use crate::doc::{doc_data_to_cbor, doc_from_cbor, id16};
 use crate::event::{
-    Blank, BlankReason, Change, EventRef, MAX_BASIS, PartitionKey, PeerId, SchemaVersion, SeqNum,
-    SyncEvent,
+    Blank, BlankReason, Change, EventRef, EventUser, MAX_BASIS, PartitionKey, PeerId,
+    SchemaVersion, SeqNum, SyncEvent,
 };
 use crate::hex::to_hex;
 use crate::hlc::Hlc;
@@ -35,6 +36,7 @@ const KEY_BLANK: i64 = 12;
 /// `[peerId, seq, hash]` for one another device wrote. A reading: a list that is not one of these
 /// forms decodes as empty.
 const KEY_BASIS: i64 = 13;
+const KEY_USER: i64 = 14;
 
 /// One change's map keys.
 const CHANGE_KIND: i64 = 0;
@@ -139,6 +141,9 @@ pub fn encode_event_core_with(event: &SyncEvent, sealed: Option<Vec<u8>>) -> Vec
         let refs = event.basis.iter().map(ref_to_cbor).collect();
         core.push((Key::Int(KEY_BASIS), Value::Array(refs)));
     }
+    if let Some(user) = &event.user {
+        core.push((Key::Int(KEY_USER), user_to_cbor(user)));
+    }
     // exactly one of the two: a sealed event has no plaintext to be inconsistent with
     match sealed {
         Some(bytes) => core.push((Key::Int(KEY_SEALED), Value::Bytes(bytes))),
@@ -149,6 +154,37 @@ pub fn encode_event_core_with(event: &SyncEvent, sealed: Option<Vec<u8>>) -> Vec
 
 fn malformed<T>(m: &'static str) -> Result<T, EventDecodeError> {
     Err(EventDecodeError::Malformed(m))
+}
+
+fn user_to_cbor(user: &EventUser) -> Value {
+    Value::Array(vec![
+        Value::Text(user.id.clone()),
+        user.role.clone().map_or(Value::Null, Value::Text),
+        claims_to_cbor(&user.claims),
+    ])
+}
+
+/// Key 14, whole or not at all. Unlike the readings beside it, a value in any other form refuses
+/// the event: read as absent, a write made for a user would be judged as one the server made for
+/// itself, which the members' rules do not bind.
+fn user_from_cbor(value: Option<&Value>) -> Result<Option<EventUser>, EventDecodeError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let Some([id, role, claims]) = value.as_array() else {
+        return malformed("the user is not [id, role, claims]");
+    };
+    let id = match id {
+        Value::Text(id) if !id.is_empty() => id.clone(),
+        _ => return malformed("the user's id is not text"),
+    };
+    let role = match role {
+        Value::Null => None,
+        Value::Text(role) => Some(role.clone()),
+        _ => return malformed("the user's role is not text"),
+    };
+    let claims = claims_from_cbor(Some(claims)).map_err(EventDecodeError::Malformed)?;
+    Ok(Some(EventUser { id, role, claims }))
 }
 
 fn blank_to_cbor(blank: &Blank) -> Value {
@@ -429,6 +465,7 @@ pub fn decode_event_core_with(
     Ok(SyncEvent {
         blank,
         basis: basis_from_cbor(m.get(&Key::Int(KEY_BASIS)), &peer_id, seq_num),
+        user: user_from_cbor(m.get(&Key::Int(KEY_USER)))?,
         peer_id,
         seq_num,
         hlc: Hlc::new(

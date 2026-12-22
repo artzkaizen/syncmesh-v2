@@ -1,7 +1,12 @@
+import type { Principal } from "@syncmesh/engine";
+
+import { principalWithin } from "@syncmesh/engine";
 import { Result } from "@syncmesh/result";
 
-import type { ActivePartitions } from "../acting.js";
+import type { ActingUser, ActivePartitions } from "../acting.js";
 import type { AccessDesk } from "./access.js";
+
+import { workingKeys } from "../access/choice.js";
 
 /** Where one tab's choice of partitions is kept, so a reload finds it again. */
 export interface ActiveKeep {
@@ -83,6 +88,20 @@ export interface Active {
    */
   readonly set: (next: ActivePartitions) => void;
 }
+
+/**
+ * Whoever is acting on a device, with the role they hold where this tab is working, or the one
+ * they hold everywhere when it works in no partition with roles.
+ */
+export const workingUser = (
+  principal: Principal,
+  active: ActivePartitions,
+  kinds: readonly string[],
+): ActingUser => {
+  const [working] = workingKeys(active, kinds);
+  const { account, claims } = principal;
+  return { ...claims, id: account, role: principalWithin(principal, working).role };
+};
 
 const NONE: ActivePartitions = {};
 const chosen = (active: ActivePartitions): boolean =>

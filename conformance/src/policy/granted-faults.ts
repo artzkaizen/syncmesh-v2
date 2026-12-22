@@ -33,33 +33,44 @@ const endedGrant = ({ sign }: Authors): Step => ({
   ],
 });
 
-const corrections = ({ by }: Authors): Step => ({
-  description: "the authority's correction overwrites a row its own role could not write",
+/** A write the server made for a member, who no more than anybody may insert the ranks below. */
+const forMember = { partition: ACME, user: { id: "acct_member", role: "member", claims: {} } };
+
+const corrections = ({ by, sign }: Authors): Step => ({
+  description: "the authority's correction overwrites a row whoever it writes for could not write",
   events: [
     // no role may insert this rank: the rule reads the score and the title, and both fail
-    by(AUTHORITY, [insert("ranks", "fix1", { title: "abc", score: 1 })]),
+    sign(AUTHORITY, [insert("ranks", "fix1", { title: "abc", score: 1 })], forMember),
     // the same write, as the overwrite a correction carries
-    by(AUTHORITY, [
-      insert("ranks", "fix1", { title: "abc", score: 1 }),
-      insert("_corrections", "e:ranks:fix1", {
-        eventId: "e",
-        table: "ranks",
-        key: "fix1",
-        reason: "PolicyDenied",
-        detail: null,
-      }),
-    ]),
+    sign(
+      AUTHORITY,
+      [
+        insert("ranks", "fix1", { title: "abc", score: 1 }),
+        insert("_corrections", "e:ranks:fix1", {
+          eventId: "e",
+          table: "ranks",
+          key: "fix1",
+          reason: "PolicyDenied",
+          detail: null,
+        }),
+      ],
+      forMember,
+    ),
     // a correction names one row, and covers no other
-    by(AUTHORITY, [
-      insert("ranks", "fix2", { title: "abc", score: 1 }),
-      insert("_corrections", "e:ranks:other", {
-        eventId: "e",
-        table: "ranks",
-        key: "other",
-        reason: "PolicyDenied",
-        detail: null,
-      }),
-    ]),
+    sign(
+      AUTHORITY,
+      [
+        insert("ranks", "fix2", { title: "abc", score: 1 }),
+        insert("_corrections", "e:ranks:other", {
+          eventId: "e",
+          table: "ranks",
+          key: "other",
+          reason: "PolicyDenied",
+          detail: null,
+        }),
+      ],
+      forMember,
+    ),
     // and nobody but the authority writes one
     by(ADMIN, [
       insert("ranks", "fix3", { title: "abc", score: 1 }),

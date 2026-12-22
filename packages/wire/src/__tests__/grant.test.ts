@@ -2,7 +2,10 @@ import { parsePartitionKey } from "@syncmesh/kernel";
 import { Temporal } from "@syncmesh/temporal";
 import { describe, expect, test } from "bun:test";
 
-import { encodeGrant, issueGrant, verifyGrant, type GrantRequest } from "../grant.js";
+import { joinGrant, splitGrant } from "../grant-bundle.js";
+import { issueGrant, type GrantRequest } from "../grant-issue.js";
+import { GRANT_VERSION, decodeGrantRecord, encodeGrantRecord } from "../grant-record.js";
+import { verifyGrant } from "../grant.js";
 import { bytesEqual, bytesToHex, hexToBytes } from "../hex.js";
 import { decodeCbor, encodeCbor, type CborKey, type CborValue } from "../index.js";
 import { IDENTITY_A, IDENTITY_B } from "./fixtures.js";
@@ -38,7 +41,10 @@ describe("issueGrant / verifyGrant", () => {
     });
     expect(grant.issuedAt.epochMilliseconds).toBe(NOW.epochMilliseconds);
     expect(grant.expiresAt.epochMilliseconds).toBe(NOW.add(HOUR).epochMilliseconds);
-    expect(bytesEqual(encodeGrant(grant), decodeCore(wire))).toBe(true);
+    for (const { core } of splitGrant(wire).unwrap()) {
+      const record = decodeCbor(core).andThen(decodeGrantRecord).unwrap();
+      expect(bytesEqual(encodeGrantRecord(record), core)).toBe(true);
+    }
   });
 
   test("role is absent bytes when omitted; claims default to an empty map", () => {
@@ -47,14 +53,16 @@ describe("issueGrant / verifyGrant", () => {
     const grant = verifyGrant(wire, IDENTITY_A.peerId, NOW).unwrap();
     expect(grant.role).toBeUndefined();
     expect(grant.claims).toEqual({});
-    expect(bytesToHex(decodeCore(wire))).toStartWith("a7");
+    // the record that names no partition: v, account, device, issuedAt, expiresAt, claims
+    expect(bytesToHex(splitGrant(wire).unwrap()[0]?.core ?? new Uint8Array())).toStartWith("a6");
   });
 
   test("a wrong issuer or a flipped byte is BadGrantSignature; never a throw", () => {
     const wire = issueGrant(IDENTITY_A, request());
     expect(verifyGrant(wire, IDENTITY_B.peerId, NOW).isErr()).toBe(true);
-    const tampered = Uint8Array.from(wire);
-    tampered[8] = (tampered[8] ?? 0) ^ 1;
+    const [own] = splitGrant(wire).unwrap();
+    const tampered = joinGrant([own!]);
+    tampered[12] = (tampered[12] ?? 0) ^ 1;
     const r = verifyGrant(tampered, IDENTITY_A.peerId, NOW);
     expect(r.isErr() && r.error._tag).toBe("BadGrantSignature");
     for (const bad of ["", "80", "82", "824041"])
@@ -84,23 +92,17 @@ describe("issueGrant / verifyGrant", () => {
   test("a well-signed core with the wrong shape is MalformedGrant", () => {
     const badPartition = encodeCbor(
       new Map<CborKey, CborValue>([
-        [0, 1],
+        [0, GRANT_VERSION],
         [1, "acct"],
         [2, hexToBytes(IDENTITY_B.peerId).unwrap()],
-        [4, ["acme"]],
+        [4, [0, "acme"]],
         [5, 1],
         [6, 2],
         [7, new Map()],
       ]),
     );
-    const wire = encodeCbor([badPartition, IDENTITY_A.sign(badPartition)]);
+    const wire = joinGrant([{ core: badPartition, sig: IDENTITY_A.sign(badPartition) }]);
     const r = verifyGrant(wire, IDENTITY_A.peerId, NOW);
     expect(r.isErr() && r.error._tag === "MalformedGrant" && r.error.message).toContain("kind:id");
   });
 });
-
-const decodeCore = (wire: Uint8Array): Uint8Array => {
-  const outer = decodeCbor(wire).unwrap();
-  if (!Array.isArray(outer) || !(outer[0] instanceof Uint8Array)) throw new Error("fixture");
-  return outer[0];
-};

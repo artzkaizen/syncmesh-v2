@@ -43,6 +43,7 @@ use syncmesh_core::frames::{
     refusal_frame, tag, version_frame,
 };
 use syncmesh_core::framing::{DEFAULT_MAX_FRAME_BYTES, FrameReader, frame_with_length};
+use syncmesh_core::grant::slice_grant;
 use syncmesh_core::handshake::{
     HELLO, Hello, KEY_BYTES, SessionKeys, read_hello, seal, session_keys, unseal, write_hello,
 };
@@ -417,7 +418,8 @@ impl PeerSession {
         let mut out = Vec::new();
         let mut turn = Turn::default();
         if let Some(registry) = &session.grants {
-            for wire in lock(registry).all_wires() {
+            let own = session.identity.peer_id();
+            for wire in lock(registry).disclosed(own, &session.peer) {
                 turn.push(tag::GRANT, grant_frame(&wire));
             }
         }
@@ -625,6 +627,12 @@ impl PeerSession {
         if let Some(registry) = &self.grants {
             // released before the retry: the validator reads the same registry
             let registered = lock(registry).register_newer(&wire, now_ms);
+            if registered
+                .as_ref()
+                .is_ok_and(|d| d.as_ref() == Some(&self.peer))
+            {
+                self.disclose(out);
+            }
             match registered {
                 Ok(None) => {}
                 Ok(Some(device)) => match engine.retry_author(&device) {
@@ -872,12 +880,30 @@ impl PeerSession {
         ))]
     }
 
-    /// Grants for the far side: one this device learned, or the answer to a request.
+    /// Grants for the far side: one this device learned, or the answer to a request. Each is cut
+    /// to the partitions the far side is in, where this session knows them, and one that shares
+    /// none of them is not sent.
     pub fn send_grants(&self, wires: &[Vec<u8>]) -> Vec<PeerAction> {
+        let registry = self.grants.as_ref().map(|held| lock(held));
+        let access = registry.as_ref().and_then(|held| held.latest(&self.peer));
         wires
             .iter()
-            .map(|wire| PeerAction::Send(grant_frame(wire)))
+            .filter_map(|wire| match access {
+                None => Some(wire.clone()),
+                Some(theirs) => slice_grant(wire, &self.peer, &theirs.partitions),
+            })
+            .map(|wire| PeerAction::Send(grant_frame(&wire)))
             .collect()
+    }
+
+    /// What this device holds that the far side may read, sent when its own access is learned.
+    fn disclose(&self, out: &mut Vec<PeerAction>) {
+        if let Some(registry) = &self.grants {
+            let own = self.identity.peer_id();
+            for wire in lock(registry).disclosed(own, &self.peer) {
+                out.push(PeerAction::Send(grant_frame(&wire)));
+            }
+        }
     }
 
     /// One ephemeral value, slotted so a medium that backs up keeps only the newest (D16).

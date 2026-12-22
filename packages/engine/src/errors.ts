@@ -80,6 +80,15 @@ export class GrantRevoked extends TaggedError("GrantRevoked")<{
   message: string;
 }> {}
 /**
+ * The write names a user it was made for (plan/api-redesign.md, E2) and its author is not the
+ * server, whose word alone that is. Nothing reverses it: it is refused wherever it arrives.
+ */
+export class UserForged extends TaggedError("UserForged")<{
+  peer: PeerId;
+  user: string;
+  message: string;
+}> {}
+/**
  * The author's grant was too old when the write was made: it had ended, or the instance being
  * written to set a grace window (RFC-0016) and the grant was inside it. Its own tag and not
  * `NoGrant`: "renew and try again" is a different thing to put in front of a person than "we do
@@ -232,7 +241,7 @@ export class ClockAhead extends TaggedError("ClockAhead")<{
   message: string;
 }> {}
 
-/** Why an event is refused, in ladder order: clock → grant → device → revocation → grace → partition → schema → policy; a reserved row also answers to its table's author class. */
+/** Why an event is refused, in ladder order: clock → user → grant → device → revocation → grace → partition → schema → policy; a reserved row also answers to its table's author class. */
 export type ValidationError =
   | ClockAhead
   | NoGrant
@@ -240,6 +249,7 @@ export type ValidationError =
   | UnknownChangeKind
   | GrantDeviceMismatch
   | GrantRevoked
+  | UserForged
   | GrantStale
   | UnknownTable
   | TableDropped

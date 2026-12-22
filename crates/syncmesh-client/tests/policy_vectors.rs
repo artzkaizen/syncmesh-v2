@@ -151,6 +151,7 @@ fn every_batch_folds_and_parks_as_the_typescript_did() {
             );
             let event = entry(&probe["event"]).event;
             let judged = Probe {
+                user: event.user.as_ref(),
                 peer_id: &event.peer_id,
                 partition: event.partition.as_ref(),
                 changes: &event.changes,

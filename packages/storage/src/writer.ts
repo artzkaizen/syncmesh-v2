@@ -67,7 +67,8 @@ export interface WriterDeps {
   /**
    * Act as this principal: each captured change is also judged by the schema's rules for them,
    * before COMMIT — what a server does on a caller's behalf, refused as `PolicyDenied` when the
-   * caller may not. Needs `schema`. The event stays the device's.
+   * caller may not. Needs `schema`. The event stays the device's; where this node is the
+   * authority it names the principal (E2), and every other device judges the same rules for them.
    */
   readonly actor?: Principal;
   /**
@@ -76,6 +77,12 @@ export interface WriterDeps {
    * write those is asked of the event's author, which the schema's ladder does next.
    */
   readonly asItself?: boolean;
+  /**
+   * `actor` is the server itself and no person. Where this node is the authority its write names
+   * nobody, and the tables' rules, which are the members', are not asked. An owner's phone is an
+   * authority too, and what its person writes is named as theirs and judged by the rules.
+   */
+  readonly server?: boolean;
   readonly schema?: ValidatorSchema;
   /**
    * Writes each synced commit's durable operation record inside the same transaction (book
@@ -116,8 +123,14 @@ const procedure = (label: string): Procedure => label as Procedure;
 
 export function createWriter(deps: WriterDeps): Write {
   const { engine, validate, driver, tables, actor, schema } = deps;
-  /** This node writes as itself, and is the one whose events may write what a kind alone rules. */
-  const authoring = deps.asItself === true && validate.authority === engine.peerId;
+  /** This node is the server: the one whose events may name a user, or be bound by no rule. */
+  const serves = validate.authority !== undefined && validate.authority === engine.peerId;
+  const itself = serves && deps.server === true;
+  // nobody is no user to name: what an anonymous caller may do is asked here, and here alone
+  const user =
+    serves && !itself && actor !== undefined && actor.account !== ""
+      ? omitUndefined({ id: actor.account, role: actor.role, claims: actor.claims })
+      : undefined;
   const localTables = new Set(
     (schema?.entries ?? [])
       .filter((entry) => entry.partition === "local")
@@ -136,7 +149,7 @@ export function createWriter(deps: WriterDeps): Write {
     change: Change,
     partition: PartitionKey | undefined,
   ): PolicyDenied | undefined => {
-    if (actor === undefined || schema === undefined) return undefined;
+    if (actor === undefined || schema === undefined || itself) return undefined;
     const row = before.row(change.table, change.key);
     const patch =
       change.kind === "insert" ? change.row : change.kind === "update" ? change.patch : undefined;
@@ -146,7 +159,7 @@ export function createWriter(deps: WriterDeps): Write {
     // the same why the receivers would give, asked only now that the answer is no
     const answer = why(schema, actor, what, row, patch, source);
     // no rule to pass: the kind says who authors these rows, and this node is who it names
-    if (answer.rung === "kind" && authoring) return undefined;
+    if (answer.rung === "kind" && serves && deps.asItself === true) return undefined;
     return createPolicyDenied(change.table, change.key, change.kind, answer);
   };
   /**
@@ -161,6 +174,7 @@ export function createWriter(deps: WriterDeps): Write {
       Object.assign(mutateOptions, { partition: options.partition });
     if (captured.length > 0 && captured.every((c) => localTables.has(String(c.table))))
       Object.assign(mutateOptions, { local: true });
+    else if (user !== undefined) Object.assign(mutateOptions, { user });
     return mutateOptions;
   };
   /** The verdict on one transaction's changes: the actor's rules, then the schema's ladder. */

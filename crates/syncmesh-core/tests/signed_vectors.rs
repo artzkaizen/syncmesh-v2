@@ -108,8 +108,9 @@ fn grant_vectors_verify_decode_reencode_and_remint() {
         request("acct_a", None, &[], 30 * DAY),
     ];
 
+    // the vectors after these carry a role per partition and a past, which `grant_vectors.rs` reads
     let list = wires(&doc);
-    assert_eq!(list.len(), requests.len());
+    assert!(list.len() > requests.len());
     for ((description, wire), request) in list.iter().zip(&requests) {
         let signed = grant::verify_grant(wire, &issuer_id, NOW)
             .unwrap_or_else(|e| panic!("{description}: {e}"));
@@ -122,12 +123,6 @@ fn grant_vectors_verify_decode_reencode_and_remint() {
         assert!(g.keys.is_empty(), "{description}");
         assert_eq!(g.issued_at_ms, NOW, "{description}");
         assert_eq!(g.expires_at_ms, NOW + request.valid_for_ms, "{description}");
-        assert_eq!(
-            to_hex(&grant::encode_grant(g)),
-            to_hex(&signed.core),
-            "{description}: re-encode"
-        );
-        assert_eq!(envelope(&signed.core, &signed.sig), *wire, "{description}");
         assert_eq!(
             to_hex(&grant::issue_grant(&issuer, request)),
             to_hex(wire),
@@ -438,8 +433,7 @@ fn rust_minted_cores_round_trip() {
     let g = grant::verify_grant(&wire, server.peer_id(), NOW).unwrap();
     assert_eq!(g.value.claims, request.claims);
     assert_eq!(g.value.keys, request.keys);
-    assert_eq!(g.wire, wire);
-    assert_eq!(grant::encode_grant(&g.value), g.core);
+    assert_eq!(grant::join_grant(g.records.iter().map(|r| &r.signed)), wire);
 
     let r = receipt::verify_receipt(&receipt::issue_receipt(
         &phone,

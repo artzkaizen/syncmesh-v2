@@ -25,12 +25,8 @@ export const rooms = sqliteTable("rooms", {
 });
 export const notices = sqliteTable("notices", { id: text().primaryKey(), line: text().notNull() });
 
-/**
- * The server's own node holds the top role, because an event it writes for a caller is its own
- * until an event can name the user it was written for (E2).
- */
 export const organization = partition("organization", {
-  roles: ranked("server", "owner", "admin", "member"),
+  roles: ranked("owner", "admin", "member"),
 });
 
 export const schema = syncSchema({
@@ -39,13 +35,14 @@ export const schema = syncSchema({
     rooms: {
       table: rooms,
       partition: organization,
-      allow: ({ user, row, and, or, eq: is, changesOnly }) => ({
+      allow: ({ user, row, and, eq: is, changesOnly }) => ({
         read: user.role("member"),
-        insert: or(
-          user.role("server"),
-          and(user.role("member"), is(row.bookedBy, user.id), is(row.bookedByName, user.name)),
+        insert: and(
+          user.role("member"),
+          is(row.bookedBy, user.id),
+          is(row.bookedByName, user.name),
         ),
-        update: or(user.role("server"), and(is(row.bookedBy, user.id), changesOnly(row.name))),
+        update: and(is(row.bookedBy, user.id), changesOnly(row.name)),
         delete: user.role("admin"),
       }),
     },
@@ -148,7 +145,7 @@ export const byHeader = (request: Request): Caller | undefined => {
   return name === null ? undefined : member(name, request.headers.get("x-role") ?? "member");
 };
 
-/** The server: its own node holds the top role in the two organizations the tests use. */
+/** The server: its own node may write in the two organizations the tests use. */
 export const startServer = async (options: StartOptions = {}) => {
   const built = {
     schema,
@@ -169,7 +166,7 @@ export const startServer = async (options: StartOptions = {}) => {
       issueGrant(issuer, {
         account: "acct_server",
         device: serverKey.peerId,
-        role: "server",
+        role: "owner",
         // SAFETY: test fixture partitions in the documented kind:id form
         partitions: [`organization:${ACME}`, `organization:${GLOBEX}`] as never,
         validFor: Temporal.Duration.from({ hours: 1 }),

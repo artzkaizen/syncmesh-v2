@@ -105,7 +105,9 @@ describe("onboarding through the mesh — a grant is bytes, any peer can carry t
     tampered[tampered.length - 20] = (tampered[tampered.length - 20]! + 1) % 256;
 
     const n = await open(newcomer, issuer);
-    expect(n.grants.register(tampered).isErr()).toBe(true);
+    // the record that was changed gives nothing: the grant is one with no partition in it
+    expect(n.grants.register(tampered).unwrap().partitions).toEqual([]);
+    expect(n.can("controls.insert", undefined, "org:acme")).toBe(false);
 
     // the carrier registering N's grant gains nothing: the grant names N's device key
     const c = await open(carrier, issuer);

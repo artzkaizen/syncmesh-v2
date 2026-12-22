@@ -1,5 +1,6 @@
 import type { Logger } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
+import type { Result as ResultType } from "@syncmesh/result";
 import type { Temporal } from "@syncmesh/temporal";
 import type { Identity } from "@syncmesh/wire";
 
@@ -14,7 +15,8 @@ import type { Challenge, DeviceProof } from "./proof.js";
 import type { OpenedAccess } from "./server.js";
 
 import { authHooks } from "../auth.js";
-import { SERVER_ACCOUNT, membershipKey, personalKey, workingKeys } from "./choice.js";
+import { SignedOut } from "../errors.js";
+import { SERVER_ACCOUNT, chooseAccess, membershipKey, personalKey, workingKeys } from "./choice.js";
 import { createChallenge, provesDevice } from "./proof.js";
 import { RevocationsUnread } from "./revoked.js";
 import { RESERVED_ID } from "./server.js";
@@ -166,7 +168,7 @@ export function serveAccess(deps: ServedAccessDeps) {
         },
         { status: PROOF_REQUIRED },
       );
-    // where the device works first, then where the session does
+    // only `devAuth()` reads these: everybody belongs wherever they say they work
     const working = [
       ...workingKeys(readWorking(sent["working"]), schema.kinds),
       ...workingKeys(active, schema.kinds),
@@ -176,10 +178,7 @@ export function serveAccess(deps: ServedAccessDeps) {
       { id: user.id, claims: claims.value },
       device.value,
       memberships,
-      {
-        prefer: working,
-        deliberate: false,
-      },
+      { deliberate: false },
     );
     if (signed.isErr()) return unsigned(signed.error);
     return Response.json({
@@ -206,13 +205,17 @@ export function serveAccess(deps: ServedAccessDeps) {
     return undefined;
   };
 
-  /** Who is calling a route: the signed-in user, with the role they hold in each partition. */
-  const caller = async (request: Request, input?: unknown): Promise<Caller | undefined> => {
-    const user = await acting(request);
-    if (user === undefined) return undefined;
+  /**
+   * One user as a caller: the role they hold in each partition, asked of the app now, so a
+   * membership that has ended since they signed in is not one. `input` is what their call says.
+   */
+  const callerAs = async (
+    user: AuthUser,
+    active: ActivePartitions,
+    input?: unknown,
+  ): Promise<ResultType<Caller, Error>> => {
     const claims = opened.vouch(user);
-    if (claims.isErr()) return undefined;
-    const active = (await auth.active?.(user, request)) ?? {};
+    if (claims.isErr()) return Result.err(claims.error);
     // with `devAuth()` a caller holds the top role wherever the call says it is about: the id
     // in its input, where a route's path has already been put over its query and its body
     const asked =
@@ -224,12 +227,32 @@ export function serveAccess(deps: ServedAccessDeps) {
     const keys = [...memberships.map(membershipKey), ...(own === undefined ? [] : [own])];
     // the server's own node writes for a caller, so its access has to name the partition too
     await opened.serve(keys);
-    const roles = Object.fromEntries(
-      memberships.flatMap((held) =>
-        held.role === undefined ? [] : [[membershipKey(held), held.role]],
-      ),
-    );
-    return { account: user.id, claims: claims.value, partitions: keys, roles, active };
+    const { roles } = chooseAccess(schema, memberships);
+    return Result.ok({
+      account: user.id,
+      claims: claims.value,
+      partitions: keys,
+      roles,
+      active,
+    });
+  };
+
+  /** Who is calling a route: the signed-in user, with the role they hold in each partition. */
+  const caller = async (request: Request, input?: unknown): Promise<Caller | undefined> => {
+    const user = await acting(request);
+    if (user === undefined) return undefined;
+    const active = (await auth.active?.(user, request)) ?? {};
+    return (await callerAs(user, active, input)).unwrapOr(undefined);
+  };
+
+  /** {@link caller} for a user the app's own code names: `server.as(user)`. */
+  const callerNamed = async (
+    user: AuthUser,
+    input?: unknown,
+  ): Promise<ResultType<Caller, Error>> => {
+    const why = await opened.shut(user.id);
+    if (why !== undefined) return Result.err(new SignedOut({ message: why }));
+    return callerAs(user, {}, input);
   };
 
   /** Whether a socket may open onto one partition's room: only for somebody who belongs to it. */
@@ -245,7 +268,7 @@ export function serveAccess(deps: ServedAccessDeps) {
     return true;
   };
 
-  return { answer, caller, admitsJoin };
+  return { answer, caller, callerNamed, admitsJoin };
 }
 
 /* oxlint-enable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion */

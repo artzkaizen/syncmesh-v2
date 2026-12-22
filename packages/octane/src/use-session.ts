@@ -12,6 +12,7 @@ export interface SessionSource {
 const same = (a: AuthStatus, b: AuthStatus): boolean =>
   a.principal?.account === b.principal?.account &&
   a.principal?.role === b.principal?.role &&
+  JSON.stringify(a.principal?.roles) === JSON.stringify(b.principal?.roles) &&
   (a.expiresAt === null
     ? b.expiresAt === null
     : b.expiresAt !== null && a.expiresAt.equals(b.expiresAt));
@@ -19,8 +20,8 @@ const same = (a: AuthStatus, b: AuthStatus): boolean =>
 /**
  * Who is signed in on this device, and until when — `principal: null` when nobody is.
  *
- * The principal is what the issuer signed: an account, a role, and whatever claims it vouched
- * for. It is **not** an actor a screen chose; the demo tracker's "go in as Bo" is that app's own
+ * The principal is what the issuer signed: an account, the role held in each partition, and whatever
+ * claims it vouched for. It is **not** an actor a screen chose; the demo tracker's "go in as Bo" is that app's own
  * picker over the top of this, and does not belong here.
  *
  * Re-renders on sign-in, sign-out and a refreshed session, and not otherwise.

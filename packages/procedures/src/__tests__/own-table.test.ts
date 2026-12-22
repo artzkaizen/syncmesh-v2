@@ -43,17 +43,17 @@ const notes = pgTable("notes", {
   writtenAt: timestamp("written_at", { withTimezone: true }).notNull(),
 });
 
-const organization = partition("organization", { roles: ranked("server", "admin", "member") });
+const organization = partition("organization", { roles: ranked("admin", "member") });
 
 const schema = syncSchema({
   tables: {
     notes: {
       table: notes,
       partition: organization,
-      allow: ({ user, row, and: both, or, eq: is }) => ({
+      allow: ({ user, row, and: both, eq: is }) => ({
         read: user.role("member"),
-        insert: or(user.role("server"), both(user.role("member"), is(row.authorId, user.id))),
-        update: or(user.role("server"), is(row.authorId, user.id)),
+        insert: both(user.role("member"), is(row.authorId, user.id)),
+        update: is(row.authorId, user.id),
         delete: user.role("admin"),
       }),
     },
@@ -304,7 +304,7 @@ const start = async (dialect: Dialect) => {
       issueGrant(issuer, {
         account: "acct_server",
         device: serverKey.peerId,
-        role: "server",
+        role: "admin",
         // SAFETY: test fixture partitions in the documented kind:id form
         partitions: [`organization:${ACME}`, `organization:${GLOBEX}`] as never,
         validFor: Temporal.Duration.from({ hours: 1 }),
@@ -325,7 +325,7 @@ const device = async (account: string, link: ReturnType<typeof loopbackPair>["a"
     { schema, procedures, storage: sqlite({ driver }), clock: () => T0, log: () => undefined },
     {
       vault: createPlaintextVault(),
-      trust: { issuer: issuer.peerId },
+      trust: { issuer: issuer.peerId, authority: serverKey.peerId },
       transports: [linkTransport(`loopback:${account}`, () => link)],
       server: serverKey.peerId,
     },

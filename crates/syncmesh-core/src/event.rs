@@ -301,6 +301,20 @@ pub struct SyncEvent {
     /// the ones the key holder was known to hold; empty for none. A key holder that lacks one
     /// waits for it before it judges this event. Never a permission.
     pub basis: Vec<EventRef>,
+    /// The user the server made this write for (key 14, plan/decisions/D54.md): the schema's
+    /// rules are judged for them and not for the event's author. Believed from the server's key
+    /// alone; any other author naming somebody is refused.
+    pub user: Option<EventUser>,
+}
+
+/// Who a server's write was made for, whole: what a device needs to judge the rules for them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventUser {
+    pub id: String,
+    /// The role held in the event's partition when the server made the write.
+    pub role: Option<String>,
+    /// What the server vouches for about them beside their id and role.
+    pub claims: crate::claims::Claims,
 }
 
 impl SyncEvent {

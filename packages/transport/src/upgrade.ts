@@ -3,6 +3,7 @@ import type { GrantRegistry, Identity } from "@syncmesh/wire";
 
 import { Result, omitUndefined } from "@syncmesh/result";
 import { Temporal, durationMs } from "@syncmesh/temporal";
+import { sliceGrant } from "@syncmesh/wire";
 
 import type { Bridge } from "./bridge.js";
 import type { ByteStream } from "./framing.js";
@@ -96,7 +97,7 @@ export interface UpgraderDeps {
    * it, and a peer's presented grant is registered before the door is asked a second time. See
    * {@link PRESENTATION_WAIT}.
    */
-  readonly grants?: Pick<GrantRegistry, "register" | "wire">;
+  readonly grants?: Pick<GrantRegistry, "register" | "wire" | "get">;
   readonly onDropped?: (why: string) => void;
   /** The protocol version this build says it speaks. Default `PROTOCOL_VERSION`. */
   readonly version?: number;
@@ -249,9 +250,15 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
     // a medium that delivered the far side's hello inside our own send proved it before this line
     if (peer !== undefined) versions.announce();
 
-    /** Our own grant, first, so a door that has not heard of us can read it (see `PRESENTATION_WAIT`). */
+    /**
+     * Our own grant, first, so a door that has not heard of us can read it (see
+     * `PRESENTATION_WAIT`): cut to what the far side is in where its access is held here, and
+     * whole where it is not, since only the grant itself says which partitions the two share.
+     */
     const present = (): void => {
-      const own = deps.grants?.wire(deps.identity.peerId);
+      const theirs = peer === undefined ? undefined : deps.grants?.get(peer);
+      const wire = deps.grants?.wire(deps.identity.peerId);
+      const own = theirs === undefined || wire === undefined ? wire : sliceGrant(wire, theirs);
       const secured = session;
       if (own === undefined || secured === undefined) return;
       const sent = Result.try({

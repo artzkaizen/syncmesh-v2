@@ -13,7 +13,7 @@ const member = (id: string): Membership => organization.membership(id, "member")
 describe("how far a read was answered", () => {
   test("settled only for an organization this device's access names and has caught up on", async () => {
     const server = await createTestServer({ schema, procedures });
-    // a member of one, an admin of another: access carries one role, so it names one of them
+    // a member of one, an admin of another: her access names both, each with its own role
     const phone = await createTestDevice(server, {
       user: ada,
       memberships: [member("acme"), organization.membership("globex", "admin")],
@@ -24,10 +24,10 @@ describe("how far a read was answered", () => {
 
     const hers = (await phone.api.notes.list({ organizationId: "acme" })).unwrap();
     expect(hers).toEqual({ data: [], answered: "settled" });
-    // one she belongs to and this device does not sync: nothing here can say it is empty
-    const unsynced = (await phone.api.notes.list({ organizationId: "globex" })).unwrap();
-    expect(unsynced).toEqual({ data: [], answered: "local" });
-    // one she is not in at all
+    const other = async () =>
+      (await phone.api.notes.list({ organizationId: "globex" })).unwrap().answered;
+    expect(await until(async () => (await other()) === "settled")).toBe(true);
+    // one she is not in at all: nothing here can say it is empty
     const foreign = (await phone.api.notes.list({ organizationId: "initech" })).unwrap();
     expect(foreign).toEqual({ data: [], answered: "local" });
     await phone.close();
@@ -121,10 +121,8 @@ describe("how far a read was answered", () => {
     expect(await until(async () => (await hers.api.notes.list()).isOk())).toBe(true);
     (await hers.api.notes.add({ organizationId: "acme", id: "a1", body: "in acme" })).unwrap();
     await server.settled();
-    // her access is signed again for the other role, and no longer names where she wrote: a
-    // device that first connects now could not judge that write as an event (one role per access,
-    // until step 6). It is not sent the event: it is sent the row as the server holds it, under
-    // the server's signed statement over the organization's rows (15.1 part 7)
+    // a device that first connects now is not sent her event: it is sent the row as the server
+    // holds it, under the server's signed statement over the organization's rows (15.1 part 7)
     time.advance(hours(1));
     hers.active.set({ organizationId: "globex" });
     const there = () => hers.api.notes.add.can({ id: "g1", body: "x" });

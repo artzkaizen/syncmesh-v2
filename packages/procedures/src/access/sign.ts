@@ -1,5 +1,5 @@
 import type { IssueRequest, Mesh } from "@syncmesh/client";
-import type { Logger } from "@syncmesh/engine";
+import type { Logger, Principal } from "@syncmesh/engine";
 import type { JsonValue, PartitionKey, PeerId } from "@syncmesh/kernel";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { Membership } from "@syncmesh/schema";
@@ -14,9 +14,9 @@ import type { Ended } from "./endings.js";
 import type { RevocationKeep, RevocationUnkept, RevocationsUnread } from "./revoked.js";
 
 import { asError } from "../errors.js";
-import { SERVER_ACCOUNT, chooseAccess, membershipKey, personalKey } from "./choice.js";
+import { chooseAccess, membershipKey, personalKey } from "./choice.js";
 import { createEndings } from "./endings.js";
-import { SERVER_LIFETIME, createTurns, heldWire, issueWith, serverRole } from "./issuing.js";
+import { SERVER_LIFETIME, createTurns, heldWire, issueWith, serverPrincipal } from "./issuing.js";
 import { rememberRevoked } from "./revoked.js";
 
 export interface SignerDeps {
@@ -28,6 +28,8 @@ export interface SignerDeps {
   readonly lifetime: Temporal.Duration;
   readonly now: () => Temporal.Instant;
   readonly log: Logger;
+  /** Told who the server's own node acts as, each time it takes up another partition. */
+  readonly acts?: (principal: Principal) => void;
 }
 
 /** Whoever access is signed for: their id, and what the schema says is known about them. */
@@ -52,8 +54,6 @@ export interface Issued {
 }
 
 export interface SigningPlan {
-  /** Partition keys, most wanted first: where the device works, then what it held. */
-  readonly prefer: readonly string[];
   /**
    * The app said memberships changed, which lets a device back in where its access ended with a
    * membership. A device asking by itself is never let back in, and a device the app revoked is
@@ -80,23 +80,23 @@ const FRESH_SHARE = 4;
 const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((each) => b.includes(each));
 
+/** Whether two sets of roles give the same one in each of these partitions. */
+const sameRoles = (
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+  partitions: readonly string[],
+): boolean => partitions.every((partition) => a[partition] === b[partition]);
+
 const sameClaims = (held: Grant, who: Vouched): boolean =>
   JSON.stringify(held.claims) === JSON.stringify(who.claims);
 
-/** The partitions a device held that its user has since left: set aside for another role is not left. */
+/** The partitions a device held that its user has since left. */
 const departed = (
   held: Grant | undefined,
   who: Vouched,
   kept: readonly string[],
-  memberships: readonly Membership[],
 ): readonly PartitionKey[] =>
-  held?.account === who.id
-    ? held.partitions.filter(
-        (partition) =>
-          !kept.includes(partition) &&
-          !memberships.some((each) => membershipKey(each) === partition),
-      )
-    : [];
+  held?.account === who.id ? held.partitions.filter((each) => !kept.includes(each)) : [];
 
 /** Signing itself: the server's own access, a device's, and the record of a withdrawal. */
 export function createSigner(deps: SignerDeps) {
@@ -110,20 +110,21 @@ export function createSigner(deps: SignerDeps) {
   const exclusive = createTurns();
 
   /** Lets the server's own node write in these partitions too. */
-  const serve = async (partitions: readonly string[]): Promise<void> => {
-    const fresh = partitions.filter((partition) => !served.has(partition));
+  const serve = async (asked: readonly string[]): Promise<void> => {
+    const fresh = asked.filter((partition) => !served.has(partition));
     // with nothing new to name it is still signed once: what belongs to no partition is the
     // server's to write from the start, and every device judges that by its access too
     if (fresh.length === 0 && grants.latest(self) !== undefined) return;
-    const role = serverRole(schema);
+    const partitions = [...served, ...fresh];
     const request = {
-      account: SERVER_ACCOUNT,
+      ...serverPrincipal(schema, partitions),
       device: self,
-      partitions: [...served, ...fresh],
+      partitions,
       validFor: SERVER_LIFETIME,
     };
-    (await issue(role === undefined ? request : { ...request, role })).unwrap();
+    (await issue(request)).unwrap();
     for (const partition of fresh) served.add(partition);
+    deps.acts?.(serverPrincipal(schema, partitions));
   };
 
   const { withdrawn, live, ended, end } = createEndings(deps);
@@ -142,16 +143,17 @@ export function createSigner(deps: SignerDeps) {
       : memberships.filter((held) => !withdrawn(device, membershipKey(held)));
 
   /**
-   * Whether what a device holds stands for what it would be signed. A grant is what its device's
-   * earlier writes are judged by, on every device that receives them later, so it is not replaced
-   * to name less: where access ended, the end is in the log, and the grant goes on naming it.
+   * Whether what a device holds stands for what it would be signed. Where access ended, the end is
+   * in the log and nothing need be signed for it: the grant goes on naming the partition until
+   * it is signed again for a reason of its own, and says then that it ended and when.
    */
   const stands = (held: Grant | undefined, who: Vouched, choice: AccessChoice): held is Grant => {
     if (held === undefined || held.account !== who.id) return false;
     if (!sameSet(live(held), choice.partitions)) return false;
     // nothing is left to sign for: a fresh grant would only erase what the ended one records
     if (choice.partitions.length === 0 && held.partitions.length > 0) return true;
-    return held.role === choice.role && sameClaims(held, who) && stillFresh(held);
+    const { roles, partitions } = choice;
+    return sameRoles(held.roles, roles, partitions) && sameClaims(held, who) && stillFresh(held);
   };
 
   /**
@@ -178,17 +180,13 @@ export function createSigner(deps: SignerDeps) {
     const { held, barred } = asked.value;
     const allowed = barred ? [] : admitted(device, memberships, plan.deliberate);
     const refused = barred || allowed.length < memberships.length;
-    const chosen = chooseAccess(allowed, plan.prefer);
+    const chosen = chooseAccess(schema, allowed);
     // what is the person's own is theirs on every device they are signed in on, bar one revoked
     const own = barred ? undefined : personalKey(schema, who.id);
     const choice =
       own === undefined ? chosen : { ...chosen, partitions: [...chosen.partitions, own] };
     await serve(choice.partitions);
-    const left = await end(
-      device,
-      departed(held, who, choice.partitions, memberships),
-      "membership ended",
-    );
+    const left = await end(device, departed(held, who, choice.partitions), "membership ended");
     const wire = heldWire(grants, device);
     if (stands(held, who, choice) && wire !== undefined) {
       const over = await ended(device);
@@ -200,21 +198,18 @@ export function createSigner(deps: SignerDeps) {
         ended: over,
       });
     }
-    const request = {
+    const minted = await issue({
       account: who.id,
       device,
-      partitions: choice.partitions,
+      ...choice,
       claims: who.claims,
       validFor: deps.lifetime,
-    };
-    const minted = await issue(
-      choice.role === undefined ? request : { ...request, role: choice.role },
-    );
+    });
     if (minted.isErr()) return Result.err(asError(minted.error));
     const grant = grants.latest(device);
     if (grant === undefined) return Result.err(new Error("the access just signed is not held"));
     log.info("access.changed", "a device's access was signed", {
-      fields: { partitions: choice.partitions.length, role: choice.role ?? "" },
+      fields: { partitions: choice.partitions.length },
     });
     const over = await ended(device);
     return Result.ok({

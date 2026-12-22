@@ -223,7 +223,7 @@ describe("auth, in its three forms", () => {
     expect(grant).toMatchObject({
       account: "dev",
       // the first role the partition names
-      role: "server",
+      role: "owner",
       partitions: ["organization:acme"],
     });
     // a request the mount says came from another machine is nobody, whatever host it names
@@ -290,32 +290,24 @@ describe("the server's key", () => {
   });
 });
 
-describe("one role per access", () => {
+describe("a role per partition", () => {
   const admin = (id: string) => organization.membership(id, "admin");
   const member = (id: string) => organization.membership(id, "member");
 
-  test("every partition held under the role of the one somebody works in", () => {
-    const held = [member("a"), admin("b"), member("c")];
-    expect(chooseAccess(held, [])).toMatchObject({
-      role: "member",
-      partitions: ["organization:a", "organization:c"],
-      left: [admin("b")],
+  test("every membership is in the access, each under its own role", () => {
+    expect(chooseAccess(schema, [member("a"), admin("b"), member("c")])).toEqual({
+      partitions: ["organization:a", "organization:b", "organization:c"],
+      roles: { "organization:a": "member", "organization:b": "admin", "organization:c": "member" },
     });
-    // working where the role is another one moves the access there
-    expect(chooseAccess(held, ["organization:b"])).toMatchObject({
-      role: "admin",
-      partitions: ["organization:b"],
-    });
-    // a preference for somewhere they do not belong is passed over
-    expect(chooseAccess(held, ["organization:x", "organization:c"]).partitions).toEqual([
-      "organization:c",
-      "organization:a",
-    ]);
-    expect(chooseAccess([], ["organization:a"])).toEqual({
-      role: undefined,
-      partitions: [],
-      left: [],
-    });
+    expect(chooseAccess(schema, [])).toEqual({ partitions: [], roles: {} });
+  });
+
+  test("of two memberships of one partition the more senior stands", () => {
+    for (const held of [
+      [member("a"), admin("a")],
+      [admin("a"), member("a")],
+    ])
+      expect(chooseAccess(schema, held).roles).toEqual({ "organization:a": "admin" });
   });
 });
 

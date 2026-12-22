@@ -23,6 +23,7 @@ const createTestGrant = (device: Peer, partitions: readonly PartitionKey[], at =
   createPeerGrant(device.identity, `acct_${device.identity.peerId.slice(0, 6)}`, {
     partitions,
     now: T0.add({ milliseconds: at }),
+    replaces: device.grants.latest(device.identity.peerId),
   });
 
 const write = (author: Peer, id: string, body: string, partition: PartitionKey) =>
@@ -197,8 +198,9 @@ describe("the read gate on peer links (D40)", () => {
     expect(gatedNoteBody(reader, "g1")).toBe("globex before");
 
     // the authority re-issues the reader's grant without globex; the author learns it
-    author.grants.register(createTestGrant(reader, [ACME], 1000)).unwrap();
-    reader.grants.register(createTestGrant(reader, [ACME], 1000)).unwrap();
+    const narrower = createTestGrant(reader, [ACME], 1000);
+    author.grants.register(narrower).unwrap();
+    reader.grants.register(narrower).unwrap();
     (await write(author, "g2", "globex after", GLOBEX)).unwrap();
     (await write(author, "a1", "acme after", ACME)).unwrap();
     await room.settle(() => gatedNoteBody(reader, "a1") !== undefined);

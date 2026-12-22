@@ -42,6 +42,7 @@ import {
   policySchema,
   table,
 } from "./policy/schema.js";
+import { standingGrants } from "./policy/standing-grants.js";
 import { ungrantedMesh } from "./policy/ungranted.js";
 
 export { policySchema } from "./policy/schema.js";
@@ -53,10 +54,12 @@ const verdictFields = (error: ValidationError) => ({
   ...("op" in error && { op: error.op }),
 });
 
+const grantWires = [...grants.map(grantWire), ...standingGrants];
+
 /** Runs one mesh's steps on a fresh TypeScript device and records what it did. */
 export async function runPolicyMesh(mesh: Mesh) {
   const registry = createGrantRegistry({ issuer: ISSUER.peerId, now: () => NOW });
-  for (const spec of grants) registry.register(hexToBytes(grantWire(spec)).unwrap()).unwrap();
+  for (const wire of grantWires) registry.register(hexToBytes(wire).unwrap()).unwrap();
   const validate = createValidator({
     schema: policySchema,
     getGrant: mesh.granted ? registry.latest : null,
@@ -148,7 +151,7 @@ export async function policyVectors() {
     device: DEVICE.peerId,
     nowMs: NOW_MS,
     maxDriftMs: 5 * MINUTE,
-    grants: grants.map(grantWire),
+    grants: grantWires,
     schema: portableSchema(policySchema),
     meshes: [await runPolicyMesh(grantedMesh()), await runPolicyMesh(ungrantedMesh())],
   };

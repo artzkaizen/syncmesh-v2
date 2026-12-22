@@ -11,7 +11,7 @@ import { assertType, organization, procedures, rooms, schema, type Equal } from 
 
 const { query, mutation } = schema;
 
-type Roles = "server" | "owner" | "admin" | "member";
+type Roles = "owner" | "admin" | "member";
 
 describe("const { query, mutation } = schema", () => {
   test("each line is on the procedure as data, and a procedure a device calls has no path", () => {

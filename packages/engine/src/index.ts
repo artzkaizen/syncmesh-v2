@@ -127,6 +127,7 @@ export {
   NoGrant,
   PartitionNotGranted,
   PolicyDenied,
+  UserForged,
   ReadOnlyPartition,
   RetiredWrite,
   SchemaViolation,
@@ -179,9 +180,8 @@ export type {
 } from "./validate.js";
 export type { RetiredAuthority } from "./rotation.js";
 export { createValidator } from "./validate.js";
-export type { Author } from "./validate.js";
-export type { PolicySource } from "./can.js";
-export { can, why } from "./can.js";
+
+export { can, why, type PolicySource } from "./can.js";
 export type { ExplainedRule, PolicyWhy } from "./policy-why.js";
 export { createPolicyDenied, policyContext } from "./policy-why.js";
 export { WARM_ROWS, packedTable } from "./packed-rows.js";
@@ -222,6 +222,7 @@ export {
   corrections,
   revocationKey,
   revocations,
+  isWithdrawn,
   revokedAt,
   revokeDevice,
   setPolicy,
@@ -231,7 +232,7 @@ export { divergentRows, divergentTables, rowDigest, rowDigests, tableDigests } f
 export type { SuiteCase } from "./suite.js";
 export { SuiteFailure, check, equal, spreadable } from "./suite.js";
 export { graceMillis } from "./rules.js";
-export type { Principal } from "./validate.js";
+export { principalWithin, type Author, type Principal } from "./validate.js";
 export type { Durations, Inspector, InspectorOptions, TelemetryStats } from "./inspector.js";
 export { createInspector } from "./inspector.js";
 export { workspaceAccess, type AccessLease, type WorkspaceAuthority } from "./access.js";

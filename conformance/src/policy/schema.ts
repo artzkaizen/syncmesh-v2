@@ -34,6 +34,14 @@ export const REVOKED = createIdentity(seed(17)).unwrap();
 export const LEAD = createIdentity(seed(49)).unwrap();
 /** A device whose grant ended two hours before `NOW`. */
 export const ENDED = createIdentity(seed(145)).unwrap();
+/** Admin of `org:acme` and member of `org:gamma`: one device, a role in each. */
+export const SPLIT = createIdentity(seed(209)).unwrap();
+/** Admin of `org:acme` until half an hour before `NOW`, and a member since. */
+export const LOWERED = createIdentity(seed(3)).unwrap();
+/** Member of `org:acme` until half an hour before `NOW`, and an admin since. */
+export const RAISED = createIdentity(seed(7)).unwrap();
+/** Left `org:acme` half an hour before `NOW`, and is still in `org:gamma`. */
+export const LEFT = createIdentity(seed(5)).unwrap();
 export const ACCOUNT = createIdentity(seed(81)).unwrap();
 export const LINKED = createIdentity(seed(113)).unwrap();
 

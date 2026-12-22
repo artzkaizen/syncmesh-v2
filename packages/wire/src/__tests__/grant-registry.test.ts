@@ -2,8 +2,8 @@ import { parsePartitionKey } from "@syncmesh/kernel";
 import { Temporal } from "@syncmesh/temporal";
 import { describe, expect, test } from "bun:test";
 
+import { issueGrant, type GrantRequest } from "../grant-issue.js";
 import { createGrantRegistry } from "../grant-registry.js";
-import { issueGrant, type GrantRequest } from "../grant.js";
 import { bytesEqual } from "../hex.js";
 import { createIdentity } from "../identity.js";
 import { IDENTITY_A, IDENTITY_B, SEED_B } from "./fixtures.js";

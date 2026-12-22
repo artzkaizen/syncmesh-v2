@@ -154,7 +154,8 @@ export interface AtomicStores {
 }
 
 /** Where a write goes, and the action it belongs to (event keys 10 and 11, RFC-0023 §5.2). */
-export interface MutateOptions extends Pick<SyncEvent, "action" | "undoOf"> {
+/** `user` is the server's to pass: any other device's write that names somebody is refused. */
+export interface MutateOptions extends Pick<SyncEvent, "action" | "undoOf" | "user"> {
   /** Rechecks local authorization after waiting for the writer, immediately before append. */
   readonly beforeAppend?: () => void;
   readonly partition?: PartitionKey;

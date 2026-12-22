@@ -33,6 +33,7 @@ import {
   createIdentity,
   decodeAndVerify,
   issueGrant,
+  parseGrant,
   signEvent,
   type Identity,
 } from "@syncmesh/wire";
@@ -78,12 +79,14 @@ const key = (k: string) => k as RowKey;
 interface MintOptions {
   readonly now?: Temporal.Instant;
   readonly partitions?: readonly PartitionKey[];
+  /** The grant this one is issued over: a partition only it names has ended. */
+  readonly replaces?: Uint8Array | undefined;
 }
 
 export const createRelayGrant = (
   device: Identity,
   account: string,
-  { now = T0, partitions = [ACME, GLOBEX] }: MintOptions = {},
+  { now = T0, partitions = [ACME, GLOBEX], replaces }: MintOptions = {},
 ) =>
   issueGrant(ISSUER, {
     account,
@@ -92,6 +95,7 @@ export const createRelayGrant = (
     partitions,
     validFor: Temporal.Duration.from({ days: 1 }),
     now,
+    replaces: replaces && parseGrant(replaces, ISSUER.peerId).unwrap(),
   });
 
 /**

@@ -257,14 +257,14 @@ export function retryRefused(
 }
 
 /**
- * One author's events parked on a {@link CAPABILITY_VERDICTS capability verdict}, re-offered; the
- * rest left where they are. What a grant registering for that author calls (gaps U42).
+ * One author's events parked on a {@link CAPABILITY_VERDICTS capability verdict} or refused by a
+ * rule, re-offered; the rest left where they are. What a grant registering for that author calls (gaps U42).
  *
  * An event that arrives before its author's grant is parked `NoGrant`, and the grant is new state
  * that no fold announces: over any path where grants and events travel separately — two relay
  * instances, a relay and a radio — the grant can land second, and in a quiet room no later batch
- * would ever run {@link withRetry} for it. Only the capability verdicts are re-offered, because
- * a grant decides nothing else; whatever the ladder still refuses is parked again.
+ * would ever run {@link withRetry} for it. A rule's refusals are re-offered with them, because a
+ * newer grant may give or remember another role; whatever is still refused is parked again.
  */
 export function retryAuthor(
   parked: QuarantineStore,
@@ -273,7 +273,9 @@ export function retryAuthor(
 ): Promise<Result<JudgedReport, StoreFailure>> {
   return retryWhere(
     parked,
-    ({ entry, verdict }) => entry.event.peerId === author && CAPABILITY_VERDICTS.has(verdict._tag),
+    ({ entry, verdict }) =>
+      entry.event.peerId === author &&
+      (CAPABILITY_VERDICTS.has(verdict._tag) || verdict._tag === "PolicyDenied"),
     receive,
   );
 }

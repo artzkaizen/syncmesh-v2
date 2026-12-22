@@ -5,6 +5,7 @@ import type { ActionId } from "./doc.js";
 import type { Hlc } from "./hlc.js";
 import type { PartitionKey } from "./partition.js";
 import type { Brand } from "./primitives.js";
+import type { JsonValue } from "./record.js";
 import type { Stamp } from "./stamp.js";
 
 import { PEER_ID_HEX, parsePeerId, type PeerId } from "./peer-id.js";
@@ -65,6 +66,15 @@ export interface EventRef {
 /** The most references one event carries; a list with more reads as none. */
 export const MAX_BASIS = 16;
 
+/** Who a server's write was made for, whole: what a device needs to judge the rules for them. */
+export interface EventUser {
+  readonly id: string;
+  /** The role they held in the event's partition when the server made the write. */
+  readonly role?: string;
+  /** What the server vouches for about them beside their id and role. */
+  readonly claims: Readonly<Record<string, JsonValue>>;
+}
+
 /** One local write as every peer will see it. Unsigned: the wire envelope carries the signature. See RFC-0002. */
 export interface SyncEvent {
   readonly v: ProtocolVersion;
@@ -108,6 +118,12 @@ export interface SyncEvent {
    * decide.
    */
   readonly basis?: readonly EventRef[];
+  /**
+   * The user the server made this write for (event key 14, plan/api-redesign.md, E2): the
+   * schema's rules are judged for them and not for the event's author. Believed from the server's
+   * key alone; any other author naming somebody is refused.
+   */
+  readonly user?: EventUser;
   /** Never leaves this device; numbered in its own sequence namespace. */
   readonly local?: true;
 }

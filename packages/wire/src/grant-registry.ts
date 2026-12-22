@@ -1,16 +1,38 @@
 import type { PeerId } from "@syncmesh/kernel";
+import type { Result as ResultType } from "@syncmesh/result";
+import type { Temporal } from "@syncmesh/temporal";
 
 import { Result } from "@syncmesh/result";
-import { Temporal } from "@syncmesh/temporal";
 
-import { parseGrant, type Grant, type GrantError } from "./grant.js";
+import type { GrantRecord } from "./grant-record.js";
+
+import { decodeCbor } from "./cbor-decode.js";
+import {
+  joinGrant,
+  recordSlot,
+  sameRecord,
+  splitGrant,
+  supersedes,
+  type SignedRecord,
+} from "./grant-bundle.js";
+import { decodeRecordOrigin } from "./grant-record.js";
+import {
+  createGrant,
+  grantAt,
+  keepVerified,
+  verifyRecord,
+  type Grant,
+  type GrantError,
+} from "./grant.js";
 
 /** What an engine holds about other peers' grants, so it can answer "who is this author?" offline. */
 export interface GrantRegistry {
   /**
-   * Newest-issued wins; an older grant for the same device is ignored, so a replay cannot
-   * downgrade anyone. A grant that has already ended is kept too: `get` reads it as absent, and
-   * `latest` is what a write made before it ended is judged by.
+   * Takes each record of a grant by itself: for each partition the newest-issued wins and an
+   * older one is ignored, so a replay cannot raise or readmit anyone, and a grant that carries
+   * some of a device's partitions leaves what is held of the others. A grant that has already
+   * ended is kept too: `get` reads it as absent, and `latest` is what a write made before it
+   * ended is judged by.
    */
   readonly register: (wire: Uint8Array) => Result<Grant, GrantError>;
   /** The device's grant, or `undefined` once it has expired — staleness, not a tombstone. */
@@ -22,9 +44,12 @@ export interface GrantRegistry {
    * asks `get`.
    */
   readonly latest: (device: PeerId) => Grant | undefined;
-  /** The signed bytes received for this device, or `undefined` if missing or expired. Treat them as credentials. */
+  /**
+   * Every record held for this device, as signed bytes, or `undefined` if missing or expired.
+   * Treat them as credentials, and cut them to their reader with `sliceGrant` before they leave.
+   */
   readonly wire: (device: PeerId) => Uint8Array | undefined;
-  /** Every wire held; these travel first in every sync session. */
+  /** Every wire held, each for `sliceGrant` to cut to whoever it is sent to. */
   readonly allWires: () => readonly Uint8Array[];
   /**
    * Every grant held, expired ones included — the same population `allWires` reports, decoded.
@@ -49,40 +74,93 @@ export interface GrantRegistryOptions {
   readonly now: () => Temporal.Instant;
 }
 
+interface HeldRecord extends SignedRecord {
+  readonly record: GrantRecord;
+}
+
+/** One device's records by the partition each is about, and what they say together. */
+interface HeldGrant {
+  readonly records: ReadonlyMap<string, HeldRecord>;
+  readonly grant: Grant;
+  readonly wire: Uint8Array;
+}
+
+const newestRecord = (records: readonly HeldRecord[]) =>
+  records.reduce((a, b) => (supersedes(b.record, a.record) ? b : a)).record;
+
+/** `next` over what is held: the newer record of each partition, all of one account. */
+function mergeRecords(current: HeldGrant | undefined, next: readonly HeldRecord[]): HeldGrant {
+  const records = new Map(current?.records);
+  let moved = current === undefined;
+  for (const arrived of next) {
+    const slot = recordSlot(arrived.record);
+    const held = records.get(slot);
+    if (held !== undefined && !supersedes(arrived.record, held.record)) continue;
+    records.set(slot, arrived);
+    moved = true;
+  }
+  // a device signed over to another account keeps nothing it held under the first
+  const { account } = newestRecord([...records.values()]);
+  for (const [slot, { record }] of records) if (record.account !== account) records.delete(slot);
+  if (current !== undefined && (!moved || sameRecords(current.records, records))) return current;
+  const held = [...records.values()];
+  return {
+    records,
+    grant: keepVerified(held.map(({ record }) => Result.ok(record)))
+      .map(createGrant)
+      .unwrap(),
+    wire: joinGrant(held),
+  };
+}
+
+const sameRecords = (a: HeldGrant["records"], b: HeldGrant["records"]): boolean =>
+  a.size === b.size && [...a].every(([slot, held]) => b.get(slot) === held);
+
 export function createGrantRegistry(options: GrantRegistryOptions): GrantRegistry {
-  const held = new Map<PeerId, { readonly grant: Grant; readonly wire: Uint8Array }>();
+  const held = new Map<PeerId, HeldGrant>();
   const listeners = new Set<(grant: Grant, wire: Uint8Array) => void>();
   const forgotten = new Set<(device: PeerId) => void>();
-
-  const register: GrantRegistry["register"] = (wire) => {
-    const verified = parseGrant(wire, options.issuer);
-    if (verified.isErr()) return verified;
-    const grant = verified.value;
-    const current = held.get(grant.device);
-    if (
-      current !== undefined &&
-      Temporal.Instant.compare(grant.issuedAt, current.grant.issuedAt) <= 0
-    ) {
-      return Result.ok(current.grant);
-    }
-    held.set(grant.device, { grant, wire });
-    for (const listener of listeners) listener(grant, wire);
-    return Result.ok(grant);
+  /** The record held already that these bytes are: one that comes back needs no second check. */
+  const known = (signed: SignedRecord): HeldRecord | undefined => {
+    const origin = decodeCbor(signed.core).andThen(decodeRecordOrigin).unwrapOr(undefined);
+    if (origin === undefined) return undefined;
+    const back = held.get(origin.device)?.records.get(recordSlot(origin));
+    return back !== undefined && sameRecord(back, signed) ? back : undefined;
   };
 
-  const live = (device: PeerId) => {
+  const register: GrantRegistry["register"] = (wire) =>
+    splitGrant(wire).andThen((signed): ResultType<Grant, GrantError> => {
+      const read = signed.map((each): ResultType<HeldRecord, GrantError> => {
+        const back = known(each);
+        return back === undefined
+          ? verifyRecord(each, [options.issuer]).map((record) => ({ ...each, record }))
+          : Result.ok(back);
+      });
+      const arrived = read.flatMap((each) => each.map((record) => [record]).unwrapOr([]));
+      const kept = keepVerified(read.map((each) => each.map(({ record }) => record)));
+      if (kept.isErr()) return Result.err(kept.error);
+      const { device } = kept.value[0];
+      const current = held.get(device);
+      const next = mergeRecords(
+        current,
+        arrived.filter(({ record }) => record.device === device),
+      );
+      if (next === current) return Result.ok(next.grant);
+      held.set(device, next);
+      for (const listener of listeners) listener(next.grant, next.wire);
+      return Result.ok(next.grant);
+    });
+
+  const live = (device: PeerId): Grant | undefined => {
     const entry = held.get(device);
-    return entry !== undefined &&
-      Temporal.Instant.compare(options.now(), entry.grant.expiresAt) <= 0
-      ? entry
-      : undefined;
+    return entry === undefined ? undefined : grantAt(entry.grant, options.now());
   };
 
   return {
     register,
-    get: (device) => live(device)?.grant,
+    get: live,
     latest: (device) => held.get(device)?.grant,
-    wire: (device) => live(device)?.wire,
+    wire: (device) => (live(device) === undefined ? undefined : held.get(device)?.wire),
     allWires: () => [...held.values()].map((e) => e.wire),
     all: () => [...held.values()].map((e) => e.grant),
     onRegistered: (listener) => {

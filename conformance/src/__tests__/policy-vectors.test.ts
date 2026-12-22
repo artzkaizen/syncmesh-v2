@@ -24,6 +24,7 @@ describe("policy vectors — frozen (gap U3)", () => {
       "ClockAhead",
       "NoGrant",
       "GrantRevoked",
+      "UserForged",
       "GrantStale",
       "LinkRefused",
       "UnknownTable",

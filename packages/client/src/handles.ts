@@ -7,6 +7,7 @@ import type { Temporal } from "@syncmesh/temporal";
 import type { KeyRing } from "@syncmesh/wire";
 
 import { meshDrizzle, type MeshHandle } from "@syncmesh/drizzle";
+import { principalWithin } from "@syncmesh/engine";
 import { partitionKind, parsePartitionKey } from "@syncmesh/kernel";
 import { Result, panic } from "@syncmesh/result";
 
@@ -22,7 +23,8 @@ export interface OnOptions {
   readonly selective?: boolean | undefined;
   /**
    * Act as this principal: `read()` sources admit only rows their `read` rule admits, and a
-   * write their rules deny rejects the transaction before COMMIT. The events stay this device's.
+   * write their rules deny rejects the transaction before COMMIT. The events stay this device's;
+   * on the authority they name the principal, and every device judges the write as theirs.
    */
   readonly as?: Principal;
 }
@@ -50,7 +52,9 @@ export interface HandleExtras {
    * Who this device's handles act as when the caller names nobody (book ch. 14). A server names
    * one per request; a device has one, and it comes from the session rather than a call site.
    */
-  readonly sessionPrincipal?: () => Principal | undefined;
+  readonly sessionPrincipal?: (partition?: string) => Principal | undefined;
+  /** Whether that session is the server's own, whose writes name nobody (`Session.server`). */
+  readonly isServer?: () => boolean;
   /**
    * Whether this device can read a sealed partition's content (book ch. 14). Absent, nothing is
    * sealed here, which is every mesh that declares no sealed kind.
@@ -70,6 +74,20 @@ export const readableWith =
   (schema: { readonly sealedKinds: ReadonlySet<string> }, keys: Pick<KeyRing, "currentKey">) =>
   (partition: PartitionKey): boolean =>
     !schema.sealedKinds.has(partitionKind(partition)) || keys.currentKey(partition) !== undefined;
+
+/** Who one handle acts as, and whether that is this node itself: its person, or the server. */
+const resolveActor = (
+  named: Principal | undefined,
+  extras: HandleExtras,
+  partition: PartitionKey | undefined,
+) => {
+  // the device acting as itself, which is not the same handle as acting for somebody equal to it
+  const asItself = named === undefined;
+  const acting =
+    named === undefined ? extras.sessionPrincipal?.(partition) : principalWithin(named, partition);
+  const server = asItself && (acting === undefined || extras.isServer?.() === true);
+  return { acting, asItself, server };
+};
 
 export function openHandles<C extends ColumnsMap, D extends SqlDialect, PC extends PresenceMap>(
   schema: Schema<C, PC>,
@@ -96,10 +114,8 @@ export function openHandles<C extends ColumnsMap, D extends SqlDialect, PC exten
             message: `${partition} is sealed and this device holds no key for it: the key arrives inside a grant`,
           }),
         );
-      const acting = options.as ?? extras.sessionPrincipal?.();
-      // the device acting as itself, which is not the same handle as acting for somebody equal to it
-      const asItself = options.as === undefined;
-      const slot = [instance ?? null, acting ?? null, options.selective === true, asItself];
+      const { acting, asItself, server } = resolveActor(options.as, extras, partition);
+      const slot = [instance ?? null, acting ?? null, options.selective === true, asItself, server];
       const key = JSON.stringify(slot);
       const held = handles.get(key);
       if (held !== undefined) return Result.ok(held);
@@ -113,7 +129,7 @@ export function openHandles<C extends ColumnsMap, D extends SqlDialect, PC exten
         schema,
       };
       if (partition !== undefined) Object.assign(drizzleOptions, { partition });
-      if (acting !== undefined) Object.assign(drizzleOptions, { as: acting, asItself });
+      if (acting !== undefined) Object.assign(drizzleOptions, { as: acting, asItself, server });
       if (extras.operations !== undefined)
         Object.assign(drizzleOptions, { operations: extras.operations });
       if (extras.now !== undefined) Object.assign(drizzleOptions, { now: extras.now });

@@ -12,6 +12,7 @@ import type {
 import type { PeerId } from "@syncmesh/kernel";
 import type { PolicyDoc } from "@syncmesh/policy";
 import type { Result } from "@syncmesh/result";
+import type { Grant } from "@syncmesh/wire";
 
 import { RESERVED } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
@@ -298,6 +299,24 @@ export function revokedAt(
   const record = engine.state().get(RESERVED.revocations)?.get(revocationKey(partition, device));
   if (record === undefined || record.deleteStamp !== undefined) return undefined;
   return Temporal.Instant.fromEpochMilliseconds(moment(record.cells.get(column("at"))?.value));
+}
+
+/**
+ * Whether a device was withdrawn from an instance since its access there was issued. A grant goes
+ * on naming an instance its device was withdrawn from until it is issued again, so anything
+ * deciding what a device may do now asks this beside it.
+ *
+ * @param grant What is held for the device; with none, any withdrawal stands.
+ */
+export function isWithdrawn(
+  engine: Engine,
+  grant: Pick<Grant, "entries"> | undefined,
+  partition: PartitionKey,
+  device: PeerId,
+): boolean {
+  const at = revokedAt(engine, partition, device);
+  const issued = grant?.entries.get(partition)?.issuedAt;
+  return at !== undefined && (issued === undefined || Temporal.Instant.compare(issued, at) <= 0);
 }
 
 /** Every revocation this device holds for the instances it syncs, oldest first. */

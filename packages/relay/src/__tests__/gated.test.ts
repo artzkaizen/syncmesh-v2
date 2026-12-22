@@ -4,10 +4,11 @@ import { entitledInterest, interestText } from "@syncmesh/engine";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { Temporal } from "@syncmesh/temporal";
 import { eventFrame, grantFrame } from "@syncmesh/transport";
-import { createIdentity, issueGrant } from "@syncmesh/wire";
+import { createIdentity, issueGrant, joinGrant, splitGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
 import { joinFrame } from "../frames.js";
+import { createGrantCache } from "../grant-cache.js";
 import { relayTransport } from "../transport.js";
 import { REGRANTED, REVOKED, UNGRANTED } from "../trust.js";
 import {
@@ -266,7 +267,8 @@ describe("a grant-gated room (D40)", () => {
   });
 
   test("a forged later grant cannot evict a device's real one", async () => {
-    const room = await gatedRoom();
+    const grants = createGrantCache();
+    const room = await gatedRoom({ grants });
     const { author, t: ta } = await authorIn(room);
     await write(author, "a1", "acme one", ACME);
     await tick(20);
@@ -285,9 +287,16 @@ describe("a grant-gated room (D40)", () => {
       validFor: Temporal.Duration.from({ days: 1 }),
       now: later(60_000),
     });
-    const socket = fakeSocket();
-    const conn = room.connect(socket.socket);
-    conn.receive(grantFrame(forged));
+    // behind a join, as any device's grants come: before one the room reads nothing
+    const probe = await secureProbe(dialTo(room).dial, createIdentity(seed(97)).unwrap());
+    probe.join();
+    probe.send(grantFrame(forged));
+    // and one carried beside a record the issuer did sign, which by itself would be believed
+    const real = splitGrant(reader.grants.wire(reader.identity.peerId) ?? forged).unwrap();
+    probe.send(grantFrame(joinGrant([...real, ...splitGrant(forged).unwrap()])));
+    await tick(40);
+    const held = grants.wire(reader.identity.peerId);
+    expect(held).toEqual(reader.grants.wire(reader.identity.peerId));
     await write(author, "a2", "acme two", ACME);
     expect(await until(() => relayNoteBody(reader, "a2") === "acme two")).toBe(true);
 
@@ -317,7 +326,12 @@ describe("revocation at the room (D40)", () => {
     partitions: readonly PartitionKey[],
     at: number,
     device: ReturnType<typeof peer>,
-  ) => createRelayGrant(device.identity, "acct_reader", { partitions, now: later(at) });
+  ) =>
+    createRelayGrant(device.identity, "acct_reader", {
+      partitions,
+      now: later(at),
+      replaces: device.grants.wire(device.identity.peerId),
+    });
 
   test("a narrower grant closes the reader's socket; after it re-joins, nothing of the dropped partition reaches it", async () => {
     const { room, author, ta, reader, tr } = await caughtUpReader();
@@ -351,12 +365,12 @@ describe("revocation at the room (D40)", () => {
     const first = fakeSocket();
     const one = room.connect(first.socket);
     one.receive(signedJoin(device, relayChallenge(first)));
-    one.receive(grantFrame(createRelayGrant(device, "acct_d", { partitions: [ACME, GLOBEX] })));
+    const wide = createRelayGrant(device, "acct_d", { partitions: [ACME, GLOBEX] });
+    one.receive(grantFrame(wide));
     await tick(20);
     expect(first.ofKind("hello")).toHaveLength(1);
-    one.receive(
-      grantFrame(createRelayGrant(device, "acct_d", { partitions: [ACME], now: later(1000) })),
-    );
+    const narrow = { partitions: [ACME], now: later(1000), replaces: wide };
+    one.receive(grantFrame(createRelayGrant(device, "acct_d", narrow)));
     expect(first.ofKind("error").map((f) => f.code)).toEqual([REVOKED]);
 
     const second = fakeSocket();

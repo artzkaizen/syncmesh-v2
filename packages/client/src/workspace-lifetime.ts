@@ -4,7 +4,7 @@ import type { SqlDialect } from "@syncmesh/storage";
 import { workspaceAccess } from "@syncmesh/engine";
 import { getRecord } from "@syncmesh/kernel";
 import { MAX_TIMER_MS, Temporal } from "@syncmesh/temporal";
-import { equalClaims } from "@syncmesh/wire";
+import { equalClaims, partitionPrincipal } from "@syncmesh/wire";
 
 import type { WorkspaceDeps, WorkspaceOptions, LockReason } from "./workspace.js";
 
@@ -36,7 +36,7 @@ export function lifetime<D extends SqlDialect>(deps: WorkspaceDeps<D>, options: 
   const lease = workspaceAccess(deps, partition, engine.peerId);
   if (!lease) throw new WorkspaceUnavailable({ message: "No workspace grant" });
   const version = access?.current();
-  const initial = auth?.principal();
+  const initial = auth?.principal(partition);
   let until = auth?.status().expiresAt?.epochMilliseconds ?? Infinity;
   const owned = new Set<() => void>();
   let active = false;
@@ -79,7 +79,7 @@ export function lifetime<D extends SqlDialect>(deps: WorkspaceDeps<D>, options: 
     if (auth && (auth.principal()?.account !== account || now().epochMilliseconds >= until))
       return "auth";
     if (access && (version === undefined || version !== access.current())) return "access";
-    if (member && !member(lease.grant)) return "membership";
+    if (member && !member(partitionPrincipal(lease.grant, partition))) return "membership";
     return undefined;
   };
   const available = () => {
@@ -115,7 +115,7 @@ export function lifetime<D extends SqlDialect>(deps: WorkspaceDeps<D>, options: 
     };
     own(
       auth.subscribe(() => {
-        const next = auth.principal();
+        const next = auth.principal(partition);
         if (
           !initial ||
           !next ||
@@ -146,6 +146,8 @@ export function lifetime<D extends SqlDialect>(deps: WorkspaceDeps<D>, options: 
     report,
     own,
     grant: lease.grant,
+    /** Who this device is in the workspace, with the role it holds there. */
+    actor: partitionPrincipal(lease.grant, partition),
     activate() {
       check();
       active = true;

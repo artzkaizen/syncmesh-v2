@@ -26,6 +26,7 @@ import { createDispatch } from "./dispatch.js";
 import { answerDigest } from "./divergence.js";
 import { KIND } from "./frame-parts.js";
 import { decodeFrame, grantFrame, grantRequestFrame, presenceFrame } from "./frame.js";
+import { createGrantExchange } from "./grant-exchange.js";
 import { blanksBelow } from "./hand-over.js";
 import { createHoldback } from "./holdback.js";
 import { announceProgress, createOutbound, outboundDeps } from "./outbound.js";
@@ -311,8 +312,13 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
   });
 
   /** A newly learned grant propagates live — including the answer to a grant-request. */
-  const offRegistered = grants.onRegistered((grant, wire) => {
-    send(KIND.grant, "grant", grantFrame(wire));
+  const access = createGrantExchange({
+    grants,
+    gate: options.readGate,
+    reader,
+    send: (wire) => send(KIND.grant, "grant", grantFrame(wire)),
+  });
+  const offRegistered = grants.onRegistered((grant) => {
     // our own grant widened past what our cursors describe: ask this link again, from nothing
     if (grant.device === identity.peerId && repage.stale()) resync();
   });
@@ -344,7 +350,7 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
   // session open: grants first, always; then our cursors, which is how the far side learns
   // whose link this is; then our routes, which are meaningless until it does — an ad that
   // arrives before the cursors names a next hop the receiver cannot identify, and is dropped.
-  for (const wire of grants.allWires()) send(KIND.grant, "grant", grantFrame(wire));
+  access.open();
   resync();
   scheduleRoutes();
   // a route learned on another link is one this peer may want: that is how a chain converges
@@ -374,6 +380,7 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
       closed = true;
       offFrame();
       offRegistered();
+      access.close();
       offOutbound();
       offProgress();
       offRoutes();

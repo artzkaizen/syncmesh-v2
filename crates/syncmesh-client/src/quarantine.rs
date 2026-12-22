@@ -132,6 +132,7 @@ mod tests {
             schema_version: None,
             blank: None,
             basis: Vec::new(),
+            user: None,
         };
         Parked {
             entry: StoredEvent {

@@ -17,6 +17,12 @@ import type { DevtoolsGrant, DevtoolsGrants } from "../contract.js";
  * never needs to read it.
  */
 
+/** `admin in org:acme, member in org:globex`: what a grant with no one role says; nothing where it names none. */
+const rolesByPartition = (roles: Readonly<Record<string, string>>): string | undefined =>
+  Object.entries(roles)
+    .map(([partition, role]) => `${role} in ${partition}`)
+    .join(", ") || undefined;
+
 /** Everything held, expired included: expiry is a staleness bound rather than a tombstone (D08). */
 const projected = (
   grant: ReturnType<Mesh["grants"]["all"]>[number],
@@ -24,7 +30,7 @@ const projected = (
 ): DevtoolsGrant => ({
   device: grant.device,
   account: grant.account,
-  role: grant.role,
+  role: grant.role ?? rolesByPartition(grant.roles),
   partitions: grant.partitions,
   sealed: (grant.keys ?? []).map((key) => key.partition),
   claims: Object.keys(grant.claims),

@@ -1236,8 +1236,13 @@ impl RelayLink {
     fn own_partitions(&self) -> Option<BTreeSet<String>> {
         let me = self.identity.peer_id();
         self.grant_wires.iter().rev().find_map(|wire| {
-            let (core, _) = syncmesh_core::envelope::split_envelope(wire).ok()?;
-            let grant = syncmesh_core::grant::decode_grant_core(&core).ok()?;
+            let records: Vec<_> = syncmesh_core::grant::split_grant(wire)
+                .ok()?
+                .iter()
+                .filter_map(|signed| syncmesh_core::grant::decode_grant_record(&signed.core).ok())
+                .collect();
+            let grant =
+                syncmesh_core::grant::Grant::from_records(&records.iter().collect::<Vec<_>>())?;
             (&grant.device == me).then(|| {
                 grant
                     .partitions
@@ -2257,6 +2262,7 @@ mod tests {
                 hash: [0; 32],
             }),
             basis: Vec::new(),
+            user: None,
         };
         syncmesh_core::sign_event(event, &identity(signer)).wire
     }

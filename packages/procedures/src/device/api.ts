@@ -8,10 +8,12 @@ import { servedTables } from "@syncmesh/schema";
 
 import type { ActivePartitions } from "../acting.js";
 import type { ApiMesh } from "../api.js";
+import type { Acting } from "../binding.js";
 import type { LazyApiMesh } from "../deferred.js";
 import type { AuthorityLink, MutationDef, ProcedureDef, QueryDef, Router } from "../procedures.js";
 import type { ActiveMode, DeviceApi, Read, ReadAnswer, Rehearsal } from "./call-types.js";
 import type { ReadError, StoreFailed, WriteError } from "./errors.js";
+import type { NamedActor } from "./named-actor.js";
 import type { Settling } from "./settling.js";
 import type { StatusSource } from "./write.js";
 
@@ -23,6 +25,7 @@ import { isDef } from "../procedures.js";
 import { createQueryCall } from "../read.js";
 import { servedLives } from "../served-live.js";
 import { bodyFailed, named, nobodys } from "./errors.js";
+import { actingBefore, askedBy, createActorLookup } from "./named-actor.js";
 import { callServer } from "./server-call.js";
 import { createWrite } from "./write.js";
 
@@ -49,6 +52,8 @@ export interface ApiDeps extends StatusSource {
   readonly settling: Settling;
   /** The client's own log: where a body that throws what it never declared is said. */
   readonly log: Pick<Logger, "error">;
+  /** Who every call is made as, when that is not this device's own session: `server.as(user)`. */
+  readonly named?: NamedActor | undefined;
 }
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns -- every `input` below is a call's own argument on its way to its procedure's schema, which is the parser; `DeviceApi<R>` types each leaf for its caller */
@@ -78,19 +83,13 @@ export function deviceApi<
   const active = (): ActivePartitions => deps.active.get();
   /** Whoever this device acts as; an empty account is how a device says nobody. */
   const acting = () => {
-    const principal = lazy.current()?.auth.principal();
+    const principal = deps.named?.principal ?? lazy.current()?.auth.principal();
     return principal === undefined || principal.account === "" ? undefined : principal;
   };
-  /**
-   * The key of one question: the procedure, what was passed, the partition it will be about, and
-   * who is asking with which role, because the rules answer by both.
-   */
-  const key = (path: string, def: ProcedureDef, input: unknown): string => {
-    const chosen = def.partition === undefined ? null : active()[partitionField(def.partition)];
-    const asking = acting();
-    const who = asking === undefined ? null : [asking.account, asking.role ?? null];
-    return JSON.stringify([path, input ?? null, chosen ?? null, who]);
-  };
+  const whose = createActorLookup(deps.named);
+  /** The key of one question: the procedure, what was passed, and {@link askedBy}. */
+  const key = (path: string, def: ProcedureDef, input: unknown): string =>
+    JSON.stringify([path, input ?? null, ...askedBy(acting(), def, input, active())]);
   /** Calls `listener` when what a call with no id is about, or who is asking, changes. */
   const onMoved = (listener: () => void): (() => void) => {
     const offActive = deps.active.subscribe(listener);
@@ -119,17 +118,19 @@ export function deviceApi<
       .map((call) => scope(def, call.sent))
       .unwrapOr(undefined);
 
-  const reads = {
+  /** What a read runs over, as whoever it is made as; the device's own session when nobody is named. */
+  const readsAs = (who?: Acting) => ({
     lazy,
-    handle,
+    handle: (def: ProcedureDef, sent: unknown) => handle(def, sent, who),
     parse: <I>(path: string, def: ProcedureDef, input: unknown) =>
       parseCall<I>(path, def, input, active()),
     running: (def: QueryDef<never, unknown>, parsed: never, sent: unknown) =>
-      def.run(reading(def, parsed, handle(def, sent))),
+      def.run(reading(def, parsed, handle(def, sent, who), who)),
     settled: () => mesh().settled(),
     served: new Set([...servedTables(lazy.schema), ...servedTables(lazy.schema, "sqlite")]),
     windows: deps.windows === undefined ? undefined : servedLives(deps.windows),
-  };
+  });
+  const reads = readsAs(actingBefore(deps.named));
 
   const read = (path: string, def: QueryDef<never, unknown>, input: unknown): Read<unknown> => {
     const call = createQueryCall(reads, path, def, input);
@@ -139,7 +140,10 @@ export function deviceApi<
       if (open.isErr()) return open;
       // asked before the rows are, so what it says is what they were read under
       settling.ask(partition);
-      const rows = await Result.tryPromise({ try: async () => await call, catch: asError });
+      const who = await whose(input);
+      if (who.isErr()) return failed(path, def, who.error);
+      const asked = deps.named ? createQueryCall(readsAs(who.value), path, def, input) : call;
+      const rows = await Result.tryPromise({ try: async () => await asked, catch: asError });
       const read = rows.andThen((inner) => inner);
       if (read.isErr()) return failed(path, def, read.error);
       return Result.ok({ data: read.value.data, answered: settling.answered(partition) });
@@ -170,11 +174,13 @@ export function deviceApi<
       if (call.isErr()) return failed(path, def, call.error);
       const open = await usable(scope(def, call.value.sent));
       if (open.isErr()) return open;
+      const who = await whose(input);
+      if (who.isErr()) return failed(path, def, who.error);
       const rehearsed = await Result.tryPromise({
         try: () => {
-          const held = handle(def, call.value.sent);
+          const held = handle(def, call.value.sent, who.value);
           return held.rehearse(async (span) => {
-            await def.run(context(def, call.value.parsed, held, span));
+            await def.run(context(def, call.value.parsed, held, span, who.value));
           });
         },
         catch: asError,
@@ -203,8 +209,10 @@ export function deviceApi<
     const chosen = active();
     const open = await usable(about(path, def, input));
     if (open.isErr()) return open;
+    const who = await whose(input);
+    if (who.isErr()) return failed<WriteError>(path, def, who.error);
     const committed = await Result.tryPromise({
-      try: () => write(path, def, input, crypto.randomUUID(), undefined, chosen),
+      try: () => write(path, def, input, crypto.randomUUID(), who.value, chosen),
       catch: asError,
     });
     const done = committed.andThen((inner) => inner);

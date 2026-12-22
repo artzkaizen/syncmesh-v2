@@ -105,6 +105,7 @@ fn events() -> Vec<SyncEvent> {
         schema_version: None,
         blank: None,
         basis: Vec::new(),
+        user: None,
     };
     let action = id16("a0a1a2a3a4a5a6a7a8a9aaabacadaeaf");
     let undone = id16("b0b1b2b3b4b5b6b7b8b9babbbcbdbebf");

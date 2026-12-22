@@ -3,6 +3,7 @@ import type {
   CellValue,
   Change,
   DocChange,
+  EventUser,
   JsonValue,
   PartitionKey,
   PeerId,
@@ -89,7 +90,7 @@ function createSigner() {
   return (
     author: Identity,
     changes: readonly Change[],
-    options: { partition?: PartitionKey; atMs?: number; seq?: number } = {},
+    options: { partition?: PartitionKey; atMs?: number; seq?: number; user?: EventUser } = {},
   ) => {
     const n = options.seq ?? (seqs.get(author.peerId) ?? 0) + 1;
     seqs.set(author.peerId, Math.max(n, seqs.get(author.peerId) ?? 0));
@@ -108,6 +109,7 @@ function createSigner() {
       procedure: procedure("policy.vector"),
       changes: withLineage,
       ...(options.partition !== undefined && { partition: options.partition }),
+      ...(options.user !== undefined && { user: options.user }),
     };
     return bytesToHex(signEvent(event, author).wire);
   };

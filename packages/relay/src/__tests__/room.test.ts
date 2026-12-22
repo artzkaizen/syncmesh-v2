@@ -216,7 +216,11 @@ describe("the room's grant cache", () => {
   test("a re-issued grant supersedes the older one: one wire per device, the newest", async () => {
     const { a, room, ca, watcher } = await roomWithClient();
     const broad = createRelayGrant(a.identity, "acct_a");
-    const narrow = createRelayGrant(a.identity, "acct_a", { now: later, partitions: [ACME] });
+    const narrow = createRelayGrant(a.identity, "acct_a", {
+      now: later,
+      partitions: [ACME],
+      replaces: broad,
+    });
     ca.receive(grantFrame(broad));
     ca.receive(grantFrame(narrow));
     await tick();
@@ -229,7 +233,11 @@ describe("the room's grant cache", () => {
   test("an older grant arriving late is not cached and stops at the relay", async () => {
     const { a, room, ca, watcher } = await roomWithClient();
     const broad = createRelayGrant(a.identity, "acct_a");
-    const narrow = createRelayGrant(a.identity, "acct_a", { now: later, partitions: [ACME] });
+    const narrow = createRelayGrant(a.identity, "acct_a", {
+      now: later,
+      partitions: [ACME],
+      replaces: broad,
+    });
     ca.receive(grantFrame(narrow));
     ca.receive(grantFrame(broad)); // a replay, or a slower path's copy
     ca.receive(grantFrame(narrow)); // and the echo of what it already holds

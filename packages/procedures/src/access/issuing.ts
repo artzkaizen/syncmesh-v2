@@ -1,6 +1,7 @@
 import type { IssueRequest, Mesh } from "@syncmesh/client";
 import type { PeerId } from "@syncmesh/kernel";
 
+import { omitUndefined } from "@syncmesh/result";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 import { readGrantOrigin } from "@syncmesh/wire";
 
@@ -19,12 +20,23 @@ const CLOCK_TRIES = 4;
 export const serverRole = (schema: AccessSchema): string | undefined =>
   schema.kinds.map((kind) => topRole(schema, kind)).find((name) => name);
 
-/** Whoever the server's own node acts as: the account its own access is signed for. */
-export const serverPrincipal = (schema: AccessSchema) => {
+/**
+ * Whoever the server's own node acts as: the account its own access is signed for, with the most
+ * senior role of each partition it serves, and of the first that declares any where it serves none.
+ */
+export const serverPrincipal = (schema: AccessSchema, partitions: readonly string[] = []) => {
   const role = serverRole(schema);
-  const principal = { account: SERVER_ACCOUNT, claims: {} };
-  return role === undefined ? principal : { ...principal, role };
+  const roles = Object.fromEntries(
+    partitions.flatMap((key) => {
+      const held = topRole(schema, partitionKind(key));
+      return held === undefined ? [] : [[key, held]];
+    }),
+  );
+  return { account: SERVER_ACCOUNT, claims: {}, ...omitUndefined({ role }), roles };
 };
+
+// a key's kind ends at its first colon, and the id after it may hold more
+const partitionKind = (key: string): string => key.slice(0, key.indexOf(":"));
 
 /** Signs, waiting out the millisecond a changed grant must be later than the one it replaces. */
 export const issueWith = async (grants: Grants, request: IssueRequest) => {

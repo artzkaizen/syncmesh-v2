@@ -85,16 +85,35 @@ export {
   parseFeedHead,
   verifyChunk,
 } from "./feed.js";
-export type { Grant, WrappedKey, GrantError, GrantOrigin, GrantRequest } from "./grant.js";
+export type { Claims } from "./claims-codec.js";
+export { equalClaims } from "./claims-codec.js";
+export type { GrantOrigin, GrantReader, SignedRecord } from "./grant-bundle.js";
+export {
+  deviceRecord,
+  joinGrant,
+  mergeGrantWires,
+  readGrantOrigin,
+  sliceGrant,
+  splitGrant,
+} from "./grant-bundle.js";
+export type { GrantRequest } from "./grant-issue.js";
+export { issueGrant } from "./grant-issue.js";
+export type { GrantRecord, GrantScope, PastStanding, Standing } from "./grant-record.js";
+export {
+  GRANT_VERSION,
+  MalformedGrant,
+  decodeGrantRecord,
+  encodeGrantRecord,
+} from "./grant-record.js";
+export type { Grant, GrantEntry, GrantError, WrappedKey } from "./grant.js";
 export {
   BadGrantSignature,
   GrantExpired,
-  MalformedGrant,
-  equalClaims,
-  encodeGrant,
-  issueGrant,
-  readGrantOrigin,
+  grantAt,
+  openGrant,
   parseGrant,
+  partitionPrincipal,
+  standingsAt,
   verifyGrant,
 } from "./grant.js";
 export type { AccountCore, LinkError } from "./account.js";

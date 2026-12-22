@@ -1,0 +1,93 @@
+import type { PartitionKey, PeerId } from "@syncmesh/kernel";
+
+import { Result } from "@syncmesh/result";
+
+import type { Author, ProbeEvent, ValidatorSchema } from "./validate.js";
+
+import {
+  LocalOnly,
+  PartitionNotGranted,
+  ReadOnlyPartition,
+  WrongPartition,
+  type ValidationError,
+} from "./errors.js";
+
+type Entry = ValidatorSchema["entries"][number];
+
+const RESERVED = new Set(["global", "user", "local"]);
+
+/** Whether an event's partition is one its table is in, and one whatever vouched for its author names. */
+export function checkPartition(
+  table: string,
+  entry: Entry,
+  event: ProbeEvent,
+  author: Author | undefined,
+  authority: PeerId | undefined,
+): Result<void, ValidationError> {
+  const kind = entry.partition;
+  if (entry.visibility === "authority") {
+    // D24-A: the authority is the only author. Checked on authorship, never on a local flag —
+    // the same event must reach the same verdict on every peer, and a device that authored one
+    // would hold a row the authority quarantined with nothing able to correct it
+    return authority !== undefined && event.peerId === authority
+      ? Result.ok(undefined)
+      : Result.err(
+          new ReadOnlyPartition({
+            table,
+            message: "an authority-visibility table is written by the authority",
+          }),
+        );
+  }
+  if (kind === "local") {
+    return event.local === true
+      ? Result.ok(undefined)
+      : Result.err(new LocalOnly({ table, message: "a local table never travels" }));
+  }
+  if (kind === "global") {
+    // authorship, never a local flag: the same event must get the same verdict on every peer
+    const allowed = authority !== undefined && event.peerId === authority;
+    return allowed
+      ? Result.ok(undefined)
+      : Result.err(
+          new ReadOnlyPartition({ table, message: "global tables are written by the authority" }),
+        );
+  }
+  const prefix = `${kind}:`;
+  const actual = event.partition === undefined ? "" : String(event.partition);
+  const matches =
+    kind === "user" && author !== undefined
+      ? actual === `user:${author.account}`
+      : actual.startsWith(prefix) && actual.length > prefix.length;
+  if (!matches) {
+    return Result.err(
+      new WrongPartition({ table, expected: kind, message: `expected a ${kind} partition` }),
+    );
+  }
+  return checkConfined(table, kind, actual, author);
+}
+
+/**
+ * Whether whatever vouched for the author confined it to instances, and named this one.
+ *
+ * `entries === undefined` is "nothing here has anything to hold this to" and not "no
+ * partitions": a link signs no partition list, so refusing on its absence would mean switching
+ * accounts on in a device-key-only mesh refused every `org:` write.
+ */
+function checkConfined(
+  table: string,
+  kind: string,
+  actual: string,
+  author: Author | undefined,
+): Result<void, ValidationError> {
+  const named = author?.entries;
+  if (named === undefined || RESERVED.has(kind)) return Result.ok(undefined);
+  // SAFETY: `checkPartition` matched it against the kind, so it is the event's own partition key
+  if (named.has(actual as PartitionKey)) return Result.ok(undefined);
+  return Result.err(
+    new PartitionNotGranted({
+      table,
+      partition: actual,
+      message: "the author's grant does not list this partition",
+    }),
+  );
+}

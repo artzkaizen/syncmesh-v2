@@ -1,15 +1,16 @@
-import type { ColumnName } from "@syncmesh/kernel";
-import type { Grant } from "@syncmesh/wire";
+import type { ColumnName, EventUser, PeerId } from "@syncmesh/kernel";
+import type { Grant, Standing } from "@syncmesh/wire";
 
 import { Result } from "@syncmesh/result";
 import { RESERVED } from "@syncmesh/schema";
+import { partitionPrincipal, standingsAt } from "@syncmesh/wire";
 
 import type { ValidationError } from "./errors.js";
 import type { Author, ProbeEvent, RowLookup, StateLookup, ValidatorOptions } from "./validate.js";
 
 import { linkedAuthor } from "./accounts.js";
 import { moment, revocationKey } from "./authority.js";
-import { GrantDeviceMismatch, GrantRevoked, GrantStale, NoGrant } from "./errors.js";
+import { GrantDeviceMismatch, GrantRevoked, GrantStale, NoGrant, UserForged } from "./errors.js";
 import { graceMillis } from "./rules.js";
 
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- the reserved revocation table's own name and column */
@@ -19,12 +20,28 @@ const AT_COLUMN = "at" as ColumnName;
 /** What deciding an author needs from the validator's options; a `ValidatorOptions` is one. */
 export type AuthorOptions = Pick<ValidatorOptions, "getGrant" | "now" | "authority" | "accounts">;
 
+/** Who one write is judged as. */
+export interface Writer {
+  /**
+   * What its author was in the event's partition when it was made, then each thing they have
+   * been there since: the write stands if the rules let any of them make it. The first is what a
+   * refusal is told of. Holds `undefined` alone where nothing says who the author is.
+   */
+  readonly standings: readonly [Author | undefined, ...Author[]];
+  /** The server made it for itself, naming no user: the rules of the schema's tables are the members'. */
+  readonly server: boolean;
+}
+
 /**
  * Who is writing, and whether they may still write at all: a grant held, naming this device, not
  * withdrawn since it was issued, and recent enough for the instance being written to. The first
- * four rungs of the ladder, together because they are one question.
+ * rungs of the ladder, together because they are one question.
  *
- * `getGrant: null` is ungranted mode, where none of those four is asked. It is the **only** arm
+ * A write the server made for a user is judged as that user ({@link SyncEvent.user}), whole: the
+ * role and the vouched fields are the ones the server wrote into it, never this device's reading
+ * of that user's own grant. Only the server's key may name anybody.
+ *
+ * `getGrant: null` is ungranted mode, where no grant is asked for. It is the **only** arm
  * that reads a link, and only where `accounts` is on: a mesh with an issuer already answers
  * `owner()` across a person's devices, because the issuer mints each of their grants with the
  * same `account`. Reading a link there would let a key nobody vetted contradict a configured
@@ -34,25 +51,29 @@ export function checkAuthor(
   event: ProbeEvent,
   state: StateLookup,
   options: AuthorOptions,
-): Result<Author | undefined, ValidationError> {
+): Result<Writer, ValidationError> {
   const { getGrant, now, authority } = options;
+  const { peerId, user, partition } = event;
+  const byServer = authority !== undefined && peerId === authority;
+  if (user !== undefined && !byServer) return Result.err(userForged(peerId, user));
+  const server = byServer && user === undefined;
   if (getGrant === null)
-    return Result.ok(options.accounts === true ? linkedAuthor(event, state) : undefined);
-  const grant = getGrant(event.peerId);
+    return Result.ok({ standings: [ungranted(event, state, options.accounts)], server });
+  const grant = getGrant(peerId);
   if (grant === undefined)
-    return Result.err(
-      new NoGrant({ peer: event.peerId, message: "no grant held for this author" }),
-    );
-  if (grant.device !== event.peerId) {
+    return Result.err(new NoGrant({ peer: peerId, message: "no grant held for this author" }));
+  if (grant.device !== peerId) {
     return Result.err(
       new GrantDeviceMismatch({
-        peer: event.peerId,
+        peer: peerId,
         device: grant.device,
         message: "the grant names another device",
       }),
     );
   }
-  const revoked = checkRevoked(event, grant, state.row);
+  const entry = partition === undefined ? undefined : grant.entries.get(partition);
+  const held = entry ?? grant;
+  const revoked = checkRevoked(event, held, state.row);
   if (revoked.isErr()) return revoked;
   // the authority is exempt from the window it publishes. It is the peer that writes
   // `_revocations` and `_policy`, so a grace wider than its own remaining validity would lock it
@@ -60,9 +81,51 @@ export function checkAuthor(
   // window that is stopping it. Revocation still binds it: that one is a fact about a device,
   // and an authority is not exempt from facts
   // an ended grant still binds it, as it binds everyone
-  const stale = checkStale(event, grant, state.row, now, event.peerId === authority);
-  return stale.isErr() ? stale : Result.ok(grant);
+  const stale =
+    entry?.endedAt === undefined
+      ? checkStale(event, held, state.row, now, byServer)
+      : Result.ok(undefined);
+  if (stale.isErr()) return stale;
+  return resolveStandings(event, grant).map((standings) => ({ standings, server }));
 }
+
+/** Who an event is judged as, once the grant behind its author is known to have been good. */
+function resolveStandings(
+  event: ProbeEvent,
+  grant: Grant,
+): Result<Writer["standings"], GrantRevoked> {
+  const { user, partition } = event;
+  const { entries } = grant;
+  if (user !== undefined) return Result.ok([{ ...namedAuthor(user), entries }]);
+  const entry = partition === undefined ? undefined : entries.get(partition);
+  if (entry === undefined) return Result.ok([{ ...partitionPrincipal(grant, partition), entries }]);
+  const { account } = entry;
+  const [first, ...since] = standingsAt(entry, event.hlc?.[0]);
+  if (first === undefined) return Result.err(accessEnded(event));
+  const standing = ({ role, claims }: Standing): Author =>
+    role === undefined ? { account, claims, entries } : { account, role, claims, entries };
+  return Result.ok([standing(first), ...since.map(standing)]);
+}
+
+/** Who an event is judged as where no grant is asked for: whoever it names, or a link does. */
+const ungranted = (
+  event: ProbeEvent,
+  state: StateLookup,
+  accounts: boolean | undefined,
+): Author | undefined => {
+  if (event.user !== undefined) return namedAuthor(event.user);
+  return accounts === true ? linkedAuthor(event, state) : undefined;
+};
+
+const userForged = (peer: PeerId, { id }: EventUser) =>
+  new UserForged({
+    peer,
+    user: id,
+    message: `only the server writes for somebody else, and ${peer} is not the server`,
+  });
+
+const namedAuthor = ({ id, role, claims }: EventUser): Author =>
+  role === undefined ? { account: id, claims } : { account: id, role, claims };
 
 /**
  * Whether the grant was still good *when the event was written*: not ended, and not inside the
@@ -88,7 +151,7 @@ export function checkAuthor(
  */
 function checkStale(
   event: ProbeEvent,
-  grant: Grant,
+  grant: Pick<Grant, "expiresAt">,
   row: RowLookup,
   now: ValidatorOptions["now"],
   exempt: boolean,
@@ -135,7 +198,7 @@ function checkStale(
  */
 function checkRevoked(
   event: ProbeEvent,
-  grant: Grant,
+  grant: Pick<Grant, "issuedAt">,
   row: RowLookup,
 ): Result<void, ValidationError> {
   if (event.partition === undefined) return Result.ok(undefined);
@@ -145,11 +208,12 @@ function checkRevoked(
   if (grant.issuedAt.epochMilliseconds > at) return Result.ok(undefined);
   // a probe has no stamp, so it is happening now, which is after any revocation already folded
   if (event.hlc !== undefined && event.hlc[0].epochMilliseconds < at) return Result.ok(undefined);
-  return Result.err(
-    new GrantRevoked({
-      peer: event.peerId,
-      partition: String(event.partition),
-      message: `this device was revoked from ${String(event.partition)}`,
-    }),
-  );
+  return Result.err(accessEnded(event));
 }
+
+const accessEnded = ({ peerId, partition }: Pick<ProbeEvent, "peerId" | "partition">) =>
+  new GrantRevoked({
+    peer: peerId,
+    partition: String(partition),
+    message: `this device was revoked from ${String(partition)}`,
+  });

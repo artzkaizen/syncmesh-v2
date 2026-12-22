@@ -100,7 +100,6 @@ export function openAccess(deps: AccessDeps) {
       for (const held of devices(userId)) {
         const memberships = await belongs({ ...held.claims, id: userId }, held.partitions);
         const signed = await sign({ id: userId, claims: held.claims }, held.device, memberships, {
-          prefer: held.partitions,
           deliberate: true,
         });
         if (signed.isErr())

@@ -8,7 +8,7 @@ import type {
 } from "@syncmesh/transport";
 import type { Answer, KeyRing } from "@syncmesh/wire";
 
-import { revokedAt } from "@syncmesh/engine";
+import { isWithdrawn } from "@syncmesh/engine";
 import { partitionKind } from "@syncmesh/kernel";
 import { omitUndefined } from "@syncmesh/result";
 import {
@@ -126,11 +126,8 @@ export function createTransportContext(base: {
     ...omitUndefined({ group: base.shaping?.group, handler: base.shaping?.admit }),
   });
   const sessions = createPeerSessions();
-  const revoked = (peer: PeerId, partition: PartitionKey) => {
-    const at = revokedAt(base.engine, partition, peer);
-    const issued = base.grants.get(peer)?.issuedAt;
-    return at !== undefined && (!issued || issued.epochMilliseconds <= at.epochMilliseconds);
-  };
+  const revoked = (peer: PeerId, partition: PartitionKey) =>
+    isWithdrawn(base.engine, base.grants.get(peer), partition, peer);
   const context = {
     engine: base.engine,
     identity: base.identity,

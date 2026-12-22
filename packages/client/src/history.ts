@@ -19,7 +19,10 @@ import { fromWirePatch, fromWireRow } from "@syncmesh/schema";
 export interface Revision<T extends Table> {
   /** The write's HLC instant — the author's clock, not the reader's. */
   readonly at: Temporal.Instant;
-  /** The account the writing device belonged to, when a grant is known. */
+  /**
+   * Who the write was made by: the user the server made it for, or the account the writing device
+   * belonged to, when a grant is known.
+   */
   readonly by: string | undefined;
   readonly peerId: PeerId;
   readonly eventId: EventId;
@@ -78,7 +81,7 @@ export function rowHistory<T extends Table>(
       const cells = readRow(state, table.name, key);
       revisions.push({
         at: event.hlc[0],
-        by: options.peerAccount(event.peerId),
+        by: event.user?.id ?? options.peerAccount(event.peerId),
         peerId: event.peerId,
         eventId: event.id,
         procedure: String(event.procedure),

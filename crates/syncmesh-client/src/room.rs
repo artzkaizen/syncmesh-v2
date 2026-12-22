@@ -20,7 +20,6 @@ use syncmesh_core::cbor::{Key, Value};
 use syncmesh_core::envelope::{decode_and_verify, split_envelope};
 use syncmesh_core::event::{PeerId, SeqNum, SyncEvent};
 use syncmesh_core::frames::{Frame, cursors_frame, presence_frame};
-use syncmesh_core::grant::read_grant_origin;
 use syncmesh_core::handshake::SEAL_OVERHEAD;
 use syncmesh_core::identity::{Identity, verify};
 use syncmesh_core::join_proof::verify_join_proof;
@@ -32,6 +31,7 @@ use syncmesh_core::relay_frames::{
 };
 
 use crate::coverage::CoverageTracker;
+use crate::grants::GrantCache;
 use crate::interest::{Interest, interest_from, interest_text, matches_interest};
 use crate::relay::{SealedLink, cursors_to_map, cursors_to_pairs};
 use crate::store::{Coverage, Cursors, EventStore, StoreError, StoredEvent};
@@ -101,7 +101,7 @@ pub struct Room {
     /// `relayed` for a human reading a trace, and nothing folds it.
     offset: u64,
     /// One grant per device, newest mint wins, so a revocation retires what it replaces.
-    grants: BTreeMap<PeerId, (i64, Vec<u8>)>,
+    grants: GrantCache,
     /// The ephemeral tier at the middle hop (D16): the latest wire per sender, so a joiner learns
     /// who is here without any history.
     presence: BTreeMap<PeerId, Vec<u8>>,
@@ -243,7 +243,7 @@ impl Room {
             options,
             coverage,
             offset: boot.len() as u64,
-            grants: BTreeMap::new(),
+            grants: GrantCache::new(),
             presence: BTreeMap::new(),
             blobs: BTreeMap::new(),
             sockets: BTreeMap::new(),
@@ -281,7 +281,7 @@ impl Room {
 
     /// Every grant wire held, newest mint per device, in the bytes it arrived as.
     pub fn grant_wires(&self) -> Vec<Vec<u8>> {
-        self.grants.values().map(|(_, w)| w.clone()).collect()
+        self.grants.all()
     }
 
     pub fn store(&self) -> &dyn EventStore {
@@ -660,7 +660,7 @@ impl Room {
         match frame {
             Frame::Event { wire } => self.ingest_event(socket, &wire, out),
             Frame::Grant { wire } => {
-                if !self.admit_grant(&wire) {
+                if !self.grants.admit(&wire) {
                     return;
                 }
                 // the received frame bytes, untouched: grants forward byte-identical
@@ -680,23 +680,6 @@ impl Room {
             }
             _ => {}
         }
-    }
-
-    /// Takes a grant and answers whether the room should pass it on: `false` for a mint the room
-    /// has already superseded. A grant whose core will not decode is passed on uncached — the
-    /// relay is not the place that judges grants, so it forwards what it cannot read.
-    fn admit_grant(&mut self, wire: &[u8]) -> bool {
-        let Ok(origin) = read_grant_origin(wire) else {
-            return true;
-        };
-        if let Some((issued_at, _)) = self.grants.get(&origin.device)
-            && origin.issued_at_ms <= *issued_at
-        {
-            return false;
-        }
-        self.grants
-            .insert(origin.device, (origin.issued_at_ms, wire.to_vec()));
-        true
     }
 
     /// One event: verify, dedup by id, append, fan out to whoever asked for it, ack. The ack is
@@ -771,6 +754,7 @@ mod tests {
                 schema_version: None,
                 blank: None,
                 basis: Vec::new(),
+                user: None,
             },
             core: None,
             sig,

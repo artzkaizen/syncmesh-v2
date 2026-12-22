@@ -41,6 +41,7 @@ const SENTENCES = new Map([
   ["NotAllowed", "a rule of the schema refused it"],
   ["SchemaViolation", "a row in it does not fit the table's schema"],
   ["WrongPartition", "it writes a row that belongs to another partition"],
+  ["UserForged", "it names a user it was made for, which only the server may say"],
   ["TableDropped", "it writes a table that device no longer has"],
 ]);
 

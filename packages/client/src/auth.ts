@@ -1,6 +1,9 @@
 import type { Principal } from "@syncmesh/engine";
 import type { Temporal } from "@syncmesh/temporal";
 
+import { principalWithin } from "@syncmesh/engine";
+import { omitUndefined } from "@syncmesh/result";
+
 /**
  * Who the user is, and how to prove it (book ch. 14) — the session, as distinct from the grant.
  * `auth` says who the *user* is; a grant says whose *events* peers admit. A device needs both,
@@ -20,6 +23,12 @@ export interface SessionAsk {
 /** What a provider hands back: who is calling, and until when. */
 export interface Session {
   readonly principal: Principal;
+  /**
+   * This node is the server and acts for itself, not for a person: what it writes names nobody,
+   * and the tables' rules, which are the members', do not bind it. An owner's phone holds the
+   * same key and is a person's: its writes name them and are judged as theirs.
+   */
+  readonly server?: true;
   readonly expiresAt: Temporal.Instant | null;
 }
 
@@ -47,8 +56,15 @@ export interface Auth {
   readonly signOut: (options?: { readonly then?: () => Promise<void> | void }) => Promise<void>;
   /** Fires when the session changed — a refresh landed, or it was signed out. */
   readonly subscribe: (listener: () => void) => () => void;
-  /** The principal every handle acts as by default; `undefined` before the first session. */
-  readonly principal: () => Principal | undefined;
+  /**
+   * The principal every handle acts as by default; `undefined` before the first session.
+   *
+   * @param partition Answers with the role held in this partition, by its key. Absent, the role is
+   *   the one held everywhere, and `roles` says it for each partition where they differ.
+   */
+  readonly principal: (partition?: string) => Principal | undefined;
+  /** Whether the session is the server's own ({@link Session.server}). */
+  readonly isServer?: () => boolean;
 }
 
 export interface AuthDeps {
@@ -60,13 +76,17 @@ export interface AuthDeps {
 
 export function createAuth(deps: AuthDeps): Auth {
   let held: Session | undefined;
+  let serves = false;
   const listeners = new Set<() => void>();
   const changed = (): void => {
     for (const listener of listeners) listener();
   };
 
-  const update = (session: Session): void => {
-    held = session;
+  const update = ({ principal, expiresAt, server }: Session): void => {
+    // a grant is handed here whole by some callers: what a session keeps is who it names
+    const { account, claims, role, roles } = principal;
+    held = { principal: omitUndefined({ account, claims, role, roles }), expiresAt };
+    serves = server === true;
     changed();
   };
 
@@ -95,7 +115,8 @@ export function createAuth(deps: AuthDeps): Auth {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    principal: () => {
+    isServer: () => held !== undefined && serves,
+    principal: (partition) => {
       if (held === undefined) return undefined;
       // an expired credential is not a caller: the rules would otherwise read a role nobody holds
       if (
@@ -103,7 +124,7 @@ export function createAuth(deps: AuthDeps): Auth {
         deps.now().epochMilliseconds > held.expiresAt.epochMilliseconds
       )
         return undefined;
-      return held.principal;
+      return partition === undefined ? held.principal : principalWithin(held.principal, partition);
     },
   };
 }

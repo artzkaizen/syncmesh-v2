@@ -14,7 +14,13 @@ import { createHlcClock, parsePartitionKey, type PartitionKey } from "@syncmesh/
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
-import { createGrantRegistry, createIdentity, issueGrant, type Identity } from "@syncmesh/wire";
+import {
+  createGrantRegistry,
+  createIdentity,
+  issueGrant,
+  type Grant,
+  type Identity,
+} from "@syncmesh/wire";
 
 import type { TransportContext } from "../transport.js";
 
@@ -43,12 +49,14 @@ export const ISSUER = createIdentity(seed(1)).unwrap();
 interface MintOptions {
   readonly now?: Temporal.Instant;
   readonly partitions?: readonly PartitionKey[];
+  /** The grant this one is issued over: a partition only it names has ended. */
+  readonly replaces?: Grant | undefined;
 }
 
 export const createPeerGrant = (
   device: Identity,
   account: string,
-  { now = T0, partitions = [ACME, GLOBEX] }: MintOptions = {},
+  { now = T0, partitions = [ACME, GLOBEX], replaces }: MintOptions = {},
 ) =>
   issueGrant(ISSUER, {
     account,
@@ -57,6 +65,7 @@ export const createPeerGrant = (
     partitions,
     validFor: Temporal.Duration.from({ days: 1 }),
     now,
+    replaces,
   });
 
 export const peer = (

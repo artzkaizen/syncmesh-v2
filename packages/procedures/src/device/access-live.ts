@@ -1,10 +1,10 @@
 import type { Mesh } from "@syncmesh/client";
+import type { Principal } from "@syncmesh/engine";
 import type { PartitionKey, PeerId } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
-import { applyNotice, revokedAt } from "@syncmesh/engine";
+import { applyNotice, isWithdrawn } from "@syncmesh/engine";
 import { RESERVED } from "@syncmesh/schema";
-import { Temporal } from "@syncmesh/temporal";
 
 import type { EndedAccess } from "./access-answer.js";
 
@@ -20,22 +20,24 @@ export function createLiveAccess(mesh: Pick<Mesh, "engine">, server: PeerId) {
   const self = engine.peerId;
 
   /** The partitions a grant names that the server has not ended for this device since it was issued. */
-  const partitions = (grant: Grant): readonly PartitionKey[] =>
-    grant.partitions.filter((partition) => {
-      const at = revokedAt(engine, partition, self);
-      return at === undefined || Temporal.Instant.compare(grant.issuedAt, at) > 0;
-    });
+  const partitions = (grant: Pick<Grant, "partitions" | "entries">): readonly PartitionKey[] =>
+    grant.partitions.filter((partition) => !isWithdrawn(engine, grant, partition, self));
 
   return {
     partitions,
     /**
-     * Whoever an access names, as who a device acts as under it. Once everything it named has
-     * ended, that is somebody with no role anywhere.
+     * Whoever an access names, as who a device acts as under it: the role held in each partition
+     * it still gives them, and none where it has ended.
      */
-    principal: (grant: Grant) => {
-      const principal = { account: grant.account, claims: grant.claims };
-      const ended = grant.partitions.length > 0 && partitions(grant).length === 0;
-      return grant.role === undefined || ended ? principal : { ...principal, role: grant.role };
+    principal: ({ account, claims, role, ...grant }: Grant): Principal => {
+      const live = new Set<string>(partitions(grant));
+      const roles = Object.fromEntries(
+        Object.entries(grant.roles).filter(([partition]) => live.has(partition)),
+      );
+      const ended = grant.partitions.length > 0 && live.size === 0;
+      return role === undefined || ended
+        ? { account, claims, roles }
+        : { account, claims, role, roles };
     },
     /**
      * Folds the server's signed word that this device's access ended somewhere. From then on the

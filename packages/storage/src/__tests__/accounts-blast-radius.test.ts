@@ -46,9 +46,11 @@ import {
   bytesToHex,
   createIdentity,
   decodeCbor,
-  encodeGrant,
+  decodeGrantRecord,
+  encodeGrantRecord,
   hexToBytes,
   issueGrant,
+  splitGrant,
   verifyGrant,
 } from "@syncmesh/wire";
 import { Database } from "bun:sqlite";
@@ -350,12 +352,12 @@ describe("the migration guard: adding accounts moved nothing that already shippe
       const wire = hexToBytes(vector.wireHex).unwrap();
       const held = verifyGrant(wire, issuer, NOW).unwrap();
       expect(String(held.device)).toBe(frozen.deviceId);
-      const envelope = decodeCbor(wire).unwrap();
-      if (!Array.isArray(envelope) || !(envelope[0] instanceof Uint8Array))
-        throw new Error("the frozen vectors are not [core, sig]");
-      // re-encoding from the decoded grant reproduces the frozen core, so every integer key in
-      // GrantCore's map is exactly where D08 left it — `AccountCore` took a table, not a slot
-      expect(bytesToHex(encodeGrant(held))).toBe(bytesToHex(envelope[0]));
+      // re-encoding each decoded record reproduces the frozen core, so every integer key of a
+      // record is exactly where the vectors left it — `AccountCore` took a table, not a slot
+      for (const { core } of splitGrant(wire).unwrap()) {
+        const record = decodeCbor(core).andThen(decodeGrantRecord).unwrap();
+        expect(bytesToHex(encodeGrantRecord(record))).toBe(bytesToHex(core));
+      }
     }
   });
 });

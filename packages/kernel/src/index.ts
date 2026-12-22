@@ -63,6 +63,7 @@ export type {
   Blank,
   EventId,
   EventRef,
+  EventUser,
   ParsedEventId,
   Procedure,
   ProtocolVersion,

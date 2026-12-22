@@ -21,6 +21,7 @@ import {
 
 import type { Engine } from "./engine.js";
 
+import { liveEntry } from "./access.js";
 import { column, revokedAt, revokeDevice, revocationKey, type Revocation } from "./authority.js";
 
 /** The authority cannot serve a notice or the device cannot accept it. */
@@ -45,15 +46,12 @@ export async function revokeDevices(
       at.epochMilliseconds;
     const result = held() ? undefined : await revokeDevice(engine, request);
     const grant = (registry?.get ?? engine.getGrant)?.(device);
+    const entry = grant && liveEntry(grant, partition);
     const cutoff = revokedAt(engine, partition, device);
     if (result?.isErr() && !held())
       outcomes.push({ request, status: "failed" as const, error: result.error });
-    else if (
-      grant?.partitions.includes(partition) &&
-      cutoff &&
-      grant.issuedAt.epochMilliseconds > cutoff.epochMilliseconds
-    )
-      outcomes.push({ request, status: "superseded" as const, issuedAt: grant.issuedAt, cutoff });
+    else if (entry && cutoff && entry.issuedAt.epochMilliseconds > cutoff.epochMilliseconds)
+      outcomes.push({ request, status: "superseded" as const, issuedAt: entry.issuedAt, cutoff });
     else if (result?.isOk())
       outcomes.push({ request, status: "committed" as const, event: result.value });
     else outcomes.push({ request, status: "held" as const });

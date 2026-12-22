@@ -1,6 +1,7 @@
 import type { Mesh, Trust } from "@syncmesh/client";
-import type { Logger } from "@syncmesh/engine";
+import type { Logger, Principal } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
+import type { Result as ResultType } from "@syncmesh/result";
 import type { SqlDriver } from "@syncmesh/storage";
 import type { Identity } from "@syncmesh/wire";
 
@@ -8,7 +9,8 @@ import { Result, panic } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { AccessSchema } from "./access/choice.js";
-import type { AccessOptions, Auth, ServerAccess } from "./auth.js";
+import type { AccessOptions, Auth, AuthUser, ServerAccess } from "./auth.js";
+import type { ProcedureCall } from "./call.js";
 import type { Caller } from "./caller.js";
 import type { Custody } from "./custody.js";
 
@@ -92,6 +94,11 @@ export interface ServerAuth {
   readonly access: ServerAccess;
   /** Who is calling a route; absent, the server's own `authenticate` or nobody. */
   readonly caller?: (request: Request) => Promise<Caller | undefined>;
+  /** A user the app's own code names, as a caller; absent on a server given no `auth`. */
+  readonly callerNamed?: (
+    user: AuthUser,
+    input?: Parameters<ProcedureCall>[1],
+  ) => Promise<ResultType<Caller, Error>>;
   /** Where a device asks for its access, for a mount to route. */
   readonly address?: string;
   /** The enrolment answer, when a request is for it. */
@@ -136,11 +143,13 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
       ? DEFAULT_LIFETIME
       : Temporal.Duration.from(deps.access.lifetime);
   const keep = openRevocationKeep(deps.storage?.driver ?? deps.storage?.stores?.driver);
-  const opened = openAccess({ ...deps, auth, lifetime, keep });
+  const acts = (principal: Principal): void =>
+    deps.mesh.auth.update({ principal, expiresAt: null, server: true });
+  const opened = openAccess({ ...deps, auth, lifetime, keep, acts });
   const self = deps.mesh.engine.peerId;
   // what the server's own code calls runs as the server itself: the account its own access
-  // names, with the most senior role, which is what every device judges its writes by
-  deps.mesh.auth.update({ principal: serverPrincipal(deps.schema), expiresAt: null });
+  // names, with the most senior role in each partition it serves
+  acts(serverPrincipal(deps.schema, deps.mesh.grants.latest(self)?.partitions));
   const key = deps.identity ?? panic("a server given `auth` signs with a key, and none was found");
   const served = serveAccess({
     auth,
@@ -157,6 +166,7 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
   return {
     access: opened.access,
     caller: served.caller,
+    callerNamed: served.callerNamed,
     address,
     take: (request) =>
       request.method === "POST" && new URL(request.url).pathname === address

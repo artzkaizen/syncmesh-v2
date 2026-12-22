@@ -3,6 +3,8 @@ import type { Change, SyncEvent } from "@syncmesh/kernel";
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 
+import { decodeCbor } from "../cbor-decode.js";
+import { encodeCbor } from "../cbor.js";
 import { decodeEventCore, encodeEventCore } from "../event-codec.js";
 import { bytesEqual, bytesToHex, hexToBytes } from "../hex.js";
 import { column, event, key, row, table } from "./fixtures.js";
@@ -147,5 +149,31 @@ describe("encodeEventCore / decodeEventCore", () => {
       }),
       { numRuns: 500 },
     );
+  });
+});
+
+describe("the user a write was made for (E2)", () => {
+  const e = event([{ kind: "delete", table: NOTES, key: K }]);
+
+  test("travels whole: id, role and vouched fields", () => {
+    for (const user of [
+      { id: "ada", role: "admin", claims: { name: "Ada", teams: ["a", "b"] } },
+      { id: "ada", claims: {} },
+    ]) {
+      const core = encodeEventCore({ ...e, user });
+      const decoded = decodeEventCore(core).unwrap();
+      expect(decoded.user).toEqual(user);
+      expect(bytesEqual(encodeEventCore(decoded), core)).toBe(true);
+    }
+    expect(decodeEventCore(encodeEventCore(e)).unwrap().user).toBeUndefined();
+  });
+
+  test("in any other form the event is refused, never read as the server's own", () => {
+    const core = decodeCbor(encodeEventCore(e)).unwrap();
+    for (const user of [null, "ada", ["ada"], ["", null, new Map()], ["ada", 1, new Map()]]) {
+      if (!(core instanceof Map)) throw new Error("fixture");
+      const forged = encodeCbor(new Map([...core, [14, user]]));
+      expect(decodeEventCore(forged).isErr()).toBe(true);
+    }
   });
 });

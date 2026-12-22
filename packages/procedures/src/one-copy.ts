@@ -119,7 +119,8 @@ export async function openOneCopy(deps: OneCopyDeps): Promise<OneCopy> {
       withheld: deps.withheld,
       docs: deps.docs,
       sealed: (room) => roomSealed(room, deps.sealedKinds),
-      access: (device) => deps.grants.get(device)?.partitions,
+      // the ones its access ended in too: a write made before the end is still its author's
+      access: (device) => [...(deps.grants.get(device)?.entries.keys() ?? [])],
     });
     if (rooms.isErr()) return rooms;
     const epoch = await storage.readLogEpoch(driver);

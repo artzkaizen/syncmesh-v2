@@ -68,10 +68,14 @@ const marked = (salt: number) => ({
   seal: (_partition: PartitionKey, plain: Uint8Array) => Uint8Array.from([salt, ...plain]),
 });
 
+/** The hand-over the vectors turn on: one event in `org:acme`, by the holder's key. */
+export const createTransfer = () =>
+  update(createIdentity(HOLDER_SEED).unwrap().peerId, 2, OWNER, "acct_author");
+
 export function basisVectors() {
   const giver = createIdentity(HOLDER_SEED).unwrap();
   const author = createIdentity(AUTHOR_SEED).unwrap();
-  const transfer = update(giver.peerId, 2, OWNER, "acct_author");
+  const transfer = createTransfer();
   const hash = contentHash(encodeEventCore(transfer));
   const theirs = { peerId: giver.peerId, seqNum: seq(2), hash };
   const own = { peerId: author.peerId, seqNum: seq(3) };

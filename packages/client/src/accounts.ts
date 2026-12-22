@@ -12,6 +12,7 @@ import {
 } from "@syncmesh/engine";
 import { getRecord, parsePartitionKey } from "@syncmesh/kernel";
 import { Result, panic } from "@syncmesh/result";
+import { partitionPrincipal } from "@syncmesh/wire";
 
 /**
  * The client's half of the account layer (D21): the one place a device is turned into somebody.
@@ -134,7 +135,10 @@ export function openAccounts(config: AccountsConfig, deps: AccountsDeps) {
    * the whole property `can` exists to have.
    */
   const author = (partition?: PartitionKey): Author | undefined => {
-    if (granted) return grants.latest(identity.peerId);
+    if (granted) {
+      const own = grants.latest(identity.peerId);
+      return own && { ...partitionPrincipal(own, partition), entries: own.entries };
+    }
     if (!accounts) return undefined;
     if (partition !== undefined)
       return linkedAuthor({ peerId: identity.peerId, partition, changes: [] }, lookup);

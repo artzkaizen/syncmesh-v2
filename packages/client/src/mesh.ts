@@ -153,7 +153,7 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
   const wiredDeps = { engine, self: identity.peerId, now };
   Object.assign(wiredDeps, omitUndefined({ store: booted.operations, answers: booted.answers }));
   const wired = wireOperations(wiredDeps);
-  Object.assign(wired.extras, { sessionPrincipal: auth.principal });
+  Object.assign(wired.extras, { sessionPrincipal: auth.principal, isServer: auth.isServer });
   Object.assign(wired.extras, { canRead: readableWith(schema, keys) });
   const on = meterHandles<D>(tally, openHandles<C, D, PC>(schema, booted, wired.extras));
   const flush = createFlush({ transports: () => links.list() });

@@ -20,7 +20,8 @@ import type { DeviceId } from "./status.js";
 import type { StatusLedger } from "./write.js";
 import type { Writes } from "./writes.js";
 
-import { createActive, memoryKeep } from "./active.js";
+import { scopeKinds } from "../scope.js";
+import { createActive, memoryKeep, workingUser } from "./active.js";
 import { deviceApi } from "./api.js";
 import { createSettling } from "./settling.js";
 import { clientStatus } from "./status-reading.js";
@@ -308,8 +309,7 @@ export function assembleClient<
     auth: {
       get user() {
         const principal = acting();
-        if (principal === undefined) return undefined;
-        return { ...principal.claims, id: principal.account, role: principal.role };
+        return principal && workingUser(principal, active.get(), scopeKinds(seat.lazy.schema));
       },
       refresh: () => access?.refresh() ?? Promise.resolve(),
       signOut: () => access?.signOut() ?? deps.signOut?.() ?? Promise.resolve(),

@@ -7,18 +7,62 @@
 //! received, because a re-encode of a decoded grant can be shorter than what was signed.
 
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 
 use syncmesh_core::event::PeerId;
-use syncmesh_core::grant::{Grant, GrantError, parse_grant, read_grant_origin};
-use syncmesh_core::signed::Signed;
+use syncmesh_core::grant::{
+    Grant, GrantError, GrantRecord, HeldRecord, join_grant, merge_grant_wires, parse_grant,
+    read_grant_origin, slice_grant,
+};
 
-/// What an engine holds about other peers' grants. Newest-issued wins, so a replay of an older
-/// grant cannot downgrade anyone; expiry is a staleness bound rather than a tombstone.
+/// One device's records by the partition each is about, and what they say together.
+#[derive(Debug)]
+struct HeldGrant {
+    records: Vec<HeldRecord>,
+    grant: Grant,
+    wire: Vec<u8>,
+}
+
+impl HeldGrant {
+    /// `arrived` over what is held: the newer record of each partition, all of one account.
+    /// `None` when that is what was held already.
+    fn merge(current: Option<&HeldGrant>, arrived: Vec<HeldRecord>) -> Option<HeldGrant> {
+        let mut records = current.map(|held| held.records.clone()).unwrap_or_default();
+        for next in arrived {
+            match records
+                .iter_mut()
+                .find(|held| held.record.scope == next.record.scope)
+            {
+                Some(held) if next.record.issued_at_ms <= held.record.issued_at_ms => {}
+                Some(held) => *held = next,
+                None => records.push(next),
+            }
+        }
+        let read: Vec<&GrantRecord> = records.iter().map(|held| &held.record).collect();
+        // a device signed over to another account keeps nothing it held under the first
+        let account = Grant::from_records(&read)?.account;
+        records.retain(|held| held.record.account == account);
+        if current.is_some_and(|held| held.records == records) {
+            return None;
+        }
+        let read: Vec<&GrantRecord> = records.iter().map(|held| &held.record).collect();
+        let grant = Grant::from_records(&read)?;
+        let wire = join_grant(records.iter().map(|held| &held.signed));
+        Some(HeldGrant {
+            records,
+            grant,
+            wire,
+        })
+    }
+}
+
+/// What an engine holds about other peers' grants. Each record is taken by itself: for each
+/// partition the newest-issued wins, so a replay of an older one cannot raise or readmit anyone,
+/// and a grant that carries some of a device's partitions leaves what is held of the others.
+/// Expiry is a staleness bound rather than a tombstone.
 #[derive(Debug)]
 pub struct GrantRegistry {
     issuer: PeerId,
-    held: BTreeMap<PeerId, Signed<Grant>>,
+    held: BTreeMap<PeerId, HeldGrant>,
     /// Wires that became current since `take_registered` last ran — the sans-IO `onRegistered`.
     registered: Vec<Vec<u8>>,
 }
@@ -36,15 +80,15 @@ impl GrantRegistry {
         &self.issuer
     }
 
-    /// Verifies under the issuer's key and against `now_ms`, then keeps it if it is the newest
-    /// mint for its device. An older re-registration is not an error: the grant now held is
+    /// Verifies each record under the issuer's key, then keeps the ones that are the newest of
+    /// their partition. An older re-registration is not an error: the grant now held is
     /// returned, since that is the one the caller should be reasoning from.
     pub fn register(&mut self, wire: &[u8], now_ms: i64) -> Result<&Grant, GrantError> {
         self.hold(wire, now_ms).map(|(_, grant)| grant)
     }
 
-    /// [`GrantRegistry::register`], answering with the device the grant names when it became
-    /// the one held, and `None` when the registry already held it or a newer mint. What a link
+    /// [`GrantRegistry::register`], answering with the device the grant names when anything of
+    /// it became held, and `None` when the registry already held it or newer mints. What a link
     /// re-offers parked events on (gaps U42): a grant that changed nothing clears nothing.
     pub(crate) fn register_newer(
         &mut self,
@@ -55,57 +99,62 @@ impl GrantRegistry {
             .map(|(newer, grant)| newer.then(|| grant.device.clone()))
     }
 
-    /// The grant held for the device after `wire` is offered, and whether `wire` became it. A
+    /// The grant held for the device after `wire` is offered, and whether `wire` changed it. A
     /// grant that has already ended is kept too: `get` reads it as absent, and `latest` is what a
     /// write made before it ended is judged by. So the clock is not read here.
     fn hold(&mut self, wire: &[u8], _now_ms: i64) -> Result<(bool, &Grant), GrantError> {
-        let signed = parse_grant(wire, &self.issuer)?;
-        let device = signed.value.device.clone();
-        match self.held.entry(device) {
-            Entry::Occupied(mut current) => {
-                let newer = signed.value.issued_at_ms > current.get().value.issued_at_ms;
-                if newer {
-                    current.insert(signed);
-                    self.registered.push(wire.to_vec());
-                }
-                Ok((newer, &current.into_mut().value))
-            }
-            Entry::Vacant(slot) => {
-                self.registered.push(wire.to_vec());
-                Ok((true, &slot.insert(signed).value))
-            }
+        let open = parse_grant(wire, &self.issuer)?;
+        let device = open.value.device;
+        let merged = HeldGrant::merge(self.held.get(&device), open.records);
+        let newer = merged.is_some();
+        if let Some(next) = merged {
+            self.registered.push(next.wire.clone());
+            self.held.insert(device.clone(), next);
         }
-    }
-
-    fn live(&self, device: &PeerId, now_ms: i64) -> Option<&Signed<Grant>> {
-        self.held
-            .get(device)
-            .filter(|signed| now_ms <= signed.value.expires_at_ms)
+        match self.held.get(&device) {
+            Some(held) => Ok((newer, &held.grant)),
+            // a parsed grant holds a record, so there is always one held here
+            None => Err(GrantError::Malformed("the grant holds no record")),
+        }
     }
 
     /// The device's grant, or `None` once it has expired — staleness, not a tombstone. Anything
     /// deciding what a device may do asks here.
-    pub fn get(&self, device: &PeerId, now_ms: i64) -> Option<&Grant> {
-        self.live(device, now_ms).map(|signed| &signed.value)
+    pub fn get(&self, device: &PeerId, now_ms: i64) -> Option<Grant> {
+        self.held.get(device)?.grant.at(now_ms)
     }
 
     /// The newest grant held for the device, ended or not. What a write is judged by, against
     /// the write's own time. Anything deciding what a device may do now asks `get`.
     pub fn latest(&self, device: &PeerId) -> Option<&Grant> {
-        self.held.get(device).map(|signed| &signed.value)
+        self.held.get(device).map(|held| &held.grant)
     }
 
-    /// The exact bytes received for a live grant, for byte-identical re-forwarding.
+    /// The exact bytes of every record held of a live grant. Cut them to their reader
+    /// ([`GrantRegistry::disclosed`]) before they leave.
     pub fn wire(&self, device: &PeerId, now_ms: i64) -> Option<&[u8]> {
-        self.live(device, now_ms)
-            .map(|signed| signed.wire.as_slice())
+        self.get(device, now_ms)?;
+        self.held.get(device).map(|held| held.wire.as_slice())
     }
 
-    /// Every wire held; these travel first in every sync session.
+    /// Every wire held.
     pub fn all_wires(&self) -> Vec<Vec<u8>> {
+        self.held.values().map(|held| held.wire.clone()).collect()
+    }
+
+    /// What one peer may be sent of the grants held: of each, the records about partitions the
+    /// peer's own access names, which name no other. Everything to the issuer, and this device's
+    /// own whole to a peer whose access it has not heard, since only the grant itself says which
+    /// partitions the two share.
+    pub fn disclosed(&self, own: &PeerId, reader: &PeerId) -> Vec<Vec<u8>> {
+        let access = self.latest(reader);
         self.held
-            .values()
-            .map(|signed| signed.wire.clone())
+            .iter()
+            .filter_map(|(device, held)| match access {
+                _ if reader == &self.issuer => Some(held.wire.clone()),
+                Some(theirs) => slice_grant(&held.wire, reader, &theirs.partitions),
+                None => (device == own).then(|| held.wire.clone()),
+            })
             .collect()
     }
 
@@ -114,7 +163,7 @@ impl GrantRegistry {
     /// on; filtering here would leave an authority unable to see the devices that most need
     /// renewing.
     pub fn all(&self) -> Vec<&Grant> {
-        self.held.values().map(|signed| &signed.value).collect()
+        self.held.values().map(|held| &held.grant).collect()
     }
 
     /// Withdraws it here only; the propagating form is a `_revocations` row. `true` when a grant
@@ -131,12 +180,12 @@ impl GrantRegistry {
 }
 
 /// The grants circulating in one room, one per device — what a joiner is handed on its first
-/// catch-up page. Keyed by device rather than by bytes so a re-issued, narrower grant *replaces*
-/// the broad one it revokes. Not a `GrantRegistry` — the relay holds no issuer key and verifies
-/// nothing.
+/// catch-up page. Keyed by device and partition rather than by bytes, so a re-issued record
+/// *replaces* the one it revokes. Not a `GrantRegistry` — the relay holds no issuer key and
+/// verifies nothing.
 #[derive(Debug, Default)]
 pub struct GrantCache {
-    held: BTreeMap<PeerId, (i64, Vec<u8>)>,
+    held: BTreeMap<PeerId, Vec<u8>>,
 }
 
 impl GrantCache {
@@ -152,23 +201,21 @@ impl GrantCache {
         let Ok(origin) = read_grant_origin(wire) else {
             return true;
         };
-        match self.held.entry(origin.device) {
-            Entry::Occupied(mut current) => {
-                if origin.issued_at_ms <= current.get().0 {
-                    return false;
-                }
-                current.insert((origin.issued_at_ms, wire.to_vec()));
-            }
-            Entry::Vacant(slot) => {
-                slot.insert((origin.issued_at_ms, wire.to_vec()));
-            }
-        }
+        let next = match self.held.get(&origin.device) {
+            None => Some(wire.to_vec()),
+            Some(held) => merge_grant_wires(held, wire),
+        };
+        let Some(next) = next else {
+            return false;
+        };
+        self.held.insert(origin.device, next);
         true
     }
 
-    /// Every wire held, newest mint per device, in the bytes it arrived as.
+    /// Every wire held, the newest record of each partition per device, in the bytes they
+    /// arrived as.
     pub fn all(&self) -> Vec<Vec<u8>> {
-        self.held.values().map(|(_, wire)| wire.clone()).collect()
+        self.held.values().cloned().collect()
     }
 
     pub fn len(&self) -> usize {
@@ -214,39 +261,46 @@ mod tests {
         )
     }
 
+    fn partitions(grant: &Grant) -> Vec<&str> {
+        grant.partitions.iter().map(|p| p.as_str()).collect()
+    }
+
     #[test]
-    fn registry_keeps_the_newest_mint_and_never_downgrades() {
+    fn registry_keeps_the_newest_record_of_each_partition() {
         let (issuer, device) = (seed(1), seed(101));
         let mut registry = GrantRegistry::new(issuer.peer_id().clone());
-        let broad = mint(&issuer, &device, &["org:acme", "shelf:s1"], NOW);
-        let narrow = mint(&issuer, &device, &["org:acme"], NOW + 1_000);
+        let first = mint(&issuer, &device, &["org:acme", "shelf:s1"], NOW);
+        let second = mint(&issuer, &device, &["org:acme"], NOW + 1_000);
 
-        let held = registry.register(&broad, NOW).unwrap();
-        assert_eq!(held.partitions.len(), 2);
-        assert_eq!(registry.take_registered(), vec![broad.clone()]);
+        let held = registry.register(&first, NOW).unwrap();
+        assert_eq!(partitions(held), ["org:acme", "shelf:s1"]);
+        assert_eq!(registry.take_registered(), vec![first.clone()]);
 
-        let held = registry.register(&narrow, NOW + 1_000).unwrap();
+        let held = registry.register(&second, NOW + 1_000).unwrap();
         assert_eq!(
-            held.partitions.len(),
-            1,
-            "the newer, narrower grant replaces the broad one"
+            partitions(held),
+            ["org:acme", "shelf:s1"],
+            "a grant that carries one partition says nothing of the others"
         );
-        assert_eq!(registry.take_registered(), vec![narrow.clone()]);
+        let acme = PartitionKey::parse("org:acme").unwrap();
+        assert_eq!(held.entry(&acme).unwrap().issued_at_ms, NOW + 1_000);
+        let merged = registry.take_registered();
+        assert_eq!(merged.len(), 1);
 
-        let held = registry.register(&broad, NOW + 2_000).unwrap();
+        let held = registry.register(&first, NOW + 2_000).unwrap();
         assert_eq!(
-            held.partitions.len(),
-            1,
-            "a replay of the older grant returns the current one"
+            held.entry(&acme).unwrap().issued_at_ms,
+            NOW + 1_000,
+            "a replay of the older record brings nothing back"
         );
         assert!(
             registry.take_registered().is_empty(),
             "nothing became current"
         );
-        assert_eq!(registry.all_wires(), vec![narrow.clone()]);
+        assert_eq!(registry.all_wires(), merged);
         assert_eq!(
             registry.wire(device.peer_id(), NOW + 2_000),
-            Some(narrow.as_slice())
+            Some(merged[0].as_slice())
         );
         assert_eq!(registry.all().len(), 1);
 
@@ -254,6 +308,72 @@ mod tests {
         assert!(!registry.revoke(device.peer_id()), "already gone");
         assert!(registry.all().is_empty());
         assert_eq!(registry.get(device.peer_id(), NOW), None);
+    }
+
+    /// Wires registered one after another, ending on what the TypeScript registry ends on.
+    #[test]
+    fn registry_ends_each_vector_sequence_as_the_typescript_does() {
+        let path: std::path::PathBuf = [
+            env!("CARGO_MANIFEST_DIR"),
+            "..",
+            "..",
+            "conformance",
+            "grant-vectors.json",
+        ]
+        .iter()
+        .collect();
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("vectors")).expect("json");
+        let peer = |key: &str| PeerId::parse(doc[key].as_str().unwrap()).unwrap();
+        let sequences = doc["sequences"].as_array().unwrap();
+        assert_eq!(sequences.len(), 5);
+        for v in sequences {
+            let what = v["description"].as_str().unwrap();
+            let mut registry = GrantRegistry::new(peer("issuerId"));
+            for wire in v["wiresHex"].as_array().unwrap() {
+                let wire = syncmesh_core::from_hex(wire.as_str().unwrap()).unwrap();
+                registry.register(&wire, NOW).unwrap();
+            }
+            let held = registry.latest(&peer("deviceId")).expect(what);
+            let roles: serde_json::Map<String, serde_json::Value> = held
+                .partitions
+                .iter()
+                .filter_map(|p| Some((p.as_str().to_owned(), held.standing(Some(p)).role?.into())))
+                .collect();
+            assert_eq!(
+                held.account,
+                v["says"]["account"].as_str().unwrap(),
+                "{what}"
+            );
+            assert_eq!(
+                serde_json::Value::Object(roles),
+                v["says"]["roles"],
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_peer_is_sent_the_records_about_partitions_it_is_in() {
+        let (issuer, both, acme, stranger) = (seed(1), seed(101), seed(102), seed(103));
+        let mut registry = GrantRegistry::new(issuer.peer_id().clone());
+        let theirs = mint(&issuer, &both, &["org:acme", "org:globex"], NOW);
+        let reader = mint(&issuer, &acme, &["org:acme"], NOW);
+        for wire in [&theirs, &reader] {
+            registry.register(wire, NOW).unwrap();
+        }
+        let sent = registry.disclosed(both.peer_id(), acme.peer_id());
+        assert_eq!(sent.len(), 2);
+        assert!(sent.contains(&reader), "its own, whole");
+        for wire in &sent {
+            let text = String::from_utf8_lossy(wire).into_owned();
+            assert!(!text.contains("org:globex"), "{text}");
+        }
+        // one whose access is not known yet is sent this device's own, and nobody else's
+        assert_eq!(
+            registry.disclosed(both.peer_id(), stranger.peer_id()),
+            vec![theirs]
+        );
     }
 
     #[test]
@@ -344,7 +464,7 @@ mod tests {
         assert!(!cache.admit(&first), "a superseded mint stops here");
         assert_eq!(cache.len(), 2);
         let all = cache.all();
-        assert!(all.contains(&second) && all.contains(&theirs) && !all.contains(&first));
+        assert!(all.contains(&theirs) && !all.contains(&first));
 
         assert!(cache.admit(b"not a grant"), "passed on, uncached");
         assert!(

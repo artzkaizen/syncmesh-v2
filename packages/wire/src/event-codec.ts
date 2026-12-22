@@ -22,6 +22,7 @@ import { wireActionId, docDataToCbor, docFromCbor } from "./doc-codec.js";
 import { bytesToHex, hexToBytes } from "./hex.js";
 import { MalformedEvent, malformed } from "./malformed-event.js";
 import { asKey, asTable, rowFromCbor, rowToCbor } from "./row-codec.js";
+import { userFromCbor, userToCbor } from "./user-codec.js";
 
 /**
  * Event core map keys, frozen by the vectors (RFC-0002). 4 was never used and stays retired.
@@ -65,6 +66,11 @@ const KEY = {
    * these forms decodes as absent, and the event is then judged with no reference at all.
    */
   basis: 13,
+  /**
+   * `[id, role, claims]`: the user the server made this write for (plan/api-redesign.md, E2). Not
+   * a reading: whose rules bind the write depends on it, so a value of another form is refused.
+   */
+  user: 14,
 } as const;
 
 /**
@@ -106,6 +112,7 @@ export function encodeEventCore(event: SyncEvent, crypto?: EventCrypto): Uint8Ar
   if (event.undoOf !== undefined) core.set(KEY.undoOf, hexToBytes(event.undoOf).unwrap());
   if (event.blank !== undefined) core.set(KEY.blank, blankToCbor(event.blank));
   if (event.basis !== undefined) core.set(KEY.basis, event.basis.map(refToCbor));
+  if (event.user !== undefined) core.set(KEY.user, userToCbor(event.user));
   const changes = event.changes.map(encodeChange);
   const sealed =
     event.partition === undefined
@@ -208,6 +215,7 @@ function decodeEventValue(
     if (blank !== undefined && (changes.changes.length > 0 || changes.sealed === true))
       return malformed("a blank carries no changes");
     const basis = basisFromCbor(m.get(KEY.basis), { peerId, seqNum });
+    const user = yield* userFromCbor(m.get(KEY.user));
     const base = {
       v: 1 as const,
       id: eventId(peerId, seqNum),
@@ -223,6 +231,7 @@ function decodeEventValue(
       ...(schemaVersion !== undefined && { schemaVersion }),
       ...(blank !== undefined && { blank }),
       ...(basis !== undefined && { basis }),
+      ...(user !== undefined && { user }),
     };
     return Result.ok(base);
   });

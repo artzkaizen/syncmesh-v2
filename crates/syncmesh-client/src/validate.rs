@@ -2,7 +2,7 @@
 //! reaches the TypeScript's verdict on every event (gap U3): the same ladder, the same refusal
 //! tags, the same quarantine buckets, driven by the manifest as data ([`Manifest`]).
 //!
-//! The ladder, first failure wins: clock → grant → device → revocation → grace → (per change)
+//! The ladder, first failure wins: clock → user → grant → device → revocation → grace → (per change)
 //! reserved tables → table → partition → the row's partition → cells and documents → policy.
 //! `conformance/policy-vectors.json` freezes its verdicts and both runtimes replay them.
 //!
@@ -19,8 +19,8 @@ use sha2::{Digest, Sha256};
 use syncmesh_core::account::{AccountCore, LinkOp, encode_account_core, verify_link};
 use syncmesh_core::doc::DocColumns;
 use syncmesh_core::envelope::split_envelope;
-use syncmesh_core::event::{AccountId, Change, PartitionKey, PeerId, SeqNum, SyncEvent};
-use syncmesh_core::grant::Grant;
+use syncmesh_core::event::{AccountId, Change, EventUser, PartitionKey, PeerId, SeqNum, SyncEvent};
+use syncmesh_core::grant::{Grant, Standing};
 use syncmesh_core::hex::to_hex;
 use syncmesh_core::hlc::Hlc;
 use syncmesh_core::policy::{
@@ -83,6 +83,11 @@ pub enum ValidationError {
     GrantRevoked {
         peer: PeerId,
         partition: String,
+    },
+    /// The write names a user it was made for, and its author is not the server (D54).
+    UserForged {
+        peer: PeerId,
+        user: String,
     },
     /// The instance's grace window says the grant is too old for it (RFC-0016).
     GrantStale {
@@ -158,6 +163,7 @@ impl ValidationError {
             ValidationError::NoGrant { .. } => "NoGrant",
             ValidationError::GrantDeviceMismatch { .. } => "GrantDeviceMismatch",
             ValidationError::GrantRevoked { .. } => "GrantRevoked",
+            ValidationError::UserForged { .. } => "UserForged",
             ValidationError::GrantStale { .. } => "GrantStale",
             ValidationError::LinkRefused { .. } => "LinkRefused",
             ValidationError::UnknownTable { .. } => "UnknownTable",
@@ -226,6 +232,12 @@ impl std::fmt::Display for ValidationError {
             ValidationError::NoGrant { .. } => f.write_str("no grant held for this author"),
             ValidationError::GrantDeviceMismatch { .. } => {
                 f.write_str("the grant names another device")
+            }
+            ValidationError::UserForged { user, .. } => {
+                write!(
+                    f,
+                    "only the server writes for {user}, and the author is not the server"
+                )
             }
             ValidationError::GrantRevoked { partition, .. } => {
                 write!(f, "this device was revoked from {partition}")
@@ -371,6 +383,8 @@ pub struct Probe<'a> {
     /// This device's own local-only write (`Engine::mutate_local`): what a `local` table takes,
     /// and what no document change rides. A numbered event from a peer never is one.
     pub local: bool,
+    /// The user the server made the write for ([`SyncEvent::user`]).
+    pub user: Option<&'a EventUser>,
 }
 
 impl<'a> Probe<'a> {
@@ -383,6 +397,7 @@ impl<'a> Probe<'a> {
             seq: Some(event.seq_num),
             hlc: Some(event.hlc),
             local: false,
+            user: event.user.as_ref(),
         }
     }
 
@@ -395,6 +410,7 @@ impl<'a> Probe<'a> {
             seq: None,
             hlc: None,
             local: false,
+            user: None,
         }
     }
 }
@@ -449,15 +465,36 @@ struct Author {
     partitions: Option<Vec<PartitionKey>>,
 }
 
-impl From<Grant> for Author {
-    fn from(grant: Grant) -> Author {
+impl Author {
+    /// A grant's holder as they stand in one partition.
+    fn standing(grant: &Grant, standing: &Standing) -> Author {
         Author {
-            account: grant.account,
-            role: grant.role,
-            claims: grant.claims,
-            partitions: Some(grant.partitions),
+            account: grant.account.clone(),
+            role: standing.role.clone(),
+            claims: standing.claims.clone(),
+            partitions: Some(grant.entries.iter().map(|e| e.partition.clone()).collect()),
         }
     }
+
+    /// The user the server made a write for.
+    fn named(user: &EventUser) -> Author {
+        Author {
+            account: user.id.clone(),
+            role: user.role.clone(),
+            claims: user.claims.clone(),
+            partitions: None,
+        }
+    }
+}
+
+/// Who one write is judged as (`Writer` in `engine/src/author.ts`).
+struct Writer {
+    /// What its author was in the event's partition when it was made, then each thing they have
+    /// been there since: the write stands if the rules let any of them make it, and the first is
+    /// what a refusal is told of. Holds `None` where nothing says who the author is.
+    standings: Vec<Option<Author>>,
+    /// The server made it for itself, naming no user: the tables' rules are the members'.
+    server: bool,
 }
 
 /// One cell a write's permission was read from.
@@ -587,7 +624,7 @@ impl Validator {
             Some(grants) => grants
                 .latest(peer)
                 .filter(|g| &g.device == peer)
-                .map(Author::from),
+                .map(|g| Author::standing(&g, &g.standing(partition))),
             None if self.accounts => {
                 let signed = |wire: &[u8]| self.link_signed(wire);
                 match partition {
@@ -650,7 +687,26 @@ impl Validator {
         clock: Option<ValidationClock>,
     ) -> Result<(), ValidationError> {
         check_clock(event, clock)?;
-        let author = self.check_author(event, before, clock.map(|c| c.now_ms))?;
+        let writer = self.check_author(event, before, clock.map(|c| c.now_ms))?;
+        let mut refused = None;
+        for author in &writer.standings {
+            match self.judge(event, before, author.as_ref(), !writer.server) {
+                Ok(()) => return Ok(()),
+                Err(e) => refused = refused.or(Some(e)),
+            }
+        }
+        refused.map_or(Ok(()), Err)
+    }
+
+    /// Every change of an event, under one reading of who made it. `ruled` is whether the
+    /// tables' rules bind it: what the server writes for itself, they do not.
+    fn judge(
+        &self,
+        event: &Probe<'_>,
+        before: &dyn StateLookup,
+        author: Option<&Author>,
+        ruled: bool,
+    ) -> Result<(), ValidationError> {
         let corrected = self.corrected_rows(event);
         for (index, change) in event.changes.iter().enumerate() {
             let table = change.table();
@@ -659,7 +715,7 @@ impl Validator {
                 continue;
             }
             let entry = self.resolve_entry(table, event)?;
-            self.check_partition(table, entry, event, author.as_ref())?;
+            self.check_partition(table, entry, event, author)?;
             if let Some(held) = before.partition(table, change.key())
                 && Some(held.as_str()) != event.partition.map(PartitionKey::as_str)
             {
@@ -672,12 +728,12 @@ impl Validator {
                 continue;
             }
             // the authority's overwrite of a row it is correcting is not a member's write
-            if corrected.contains(&(table, change.key())) {
+            if !ruled || corrected.contains(&(table, change.key())) {
                 continue;
             }
             let synced = synced_rules(table, event.partition, before);
             let rules = synced.as_ref().or(entry.allow.as_ref());
-            self.check_policy(table, entry, rules, change, author.as_ref(), before)?;
+            self.check_policy(table, entry, rules, change, author, before)?;
         }
         Ok(())
     }
@@ -685,7 +741,10 @@ impl Validator {
     /// The stored cells the permission of an allowed event was read from, each as its table, key
     /// and column: what its author names the writers of (`Validator.relied`).
     pub fn relied(&self, event: &Probe<'_>, before: &dyn StateLookup) -> Vec<ReliedCell> {
-        let Ok(Some(author)) = self.check_author(event, before, None) else {
+        let Ok(writer) = self.check_author(event, before, None) else {
+            return Vec::new();
+        };
+        let Some(Some(author)) = writer.standings.first().filter(|_| !writer.server) else {
             return Vec::new();
         };
         let mut cells = Vec::new();
@@ -700,7 +759,7 @@ impl Validator {
             let (Some(rules), Some(row), Ok((op, patch))) = (rules, &row, change_op(change)) else {
                 continue;
             };
-            let ctx = self.policy_context(entry, &author, Some(row), patch.as_ref());
+            let ctx = self.policy_context(entry, author, Some(row), patch.as_ref());
             for as_op in judged_ops(entry, op, Some(row)) {
                 let (_, columns) = evaluate_relied(rules.resolve(as_op), &ctx);
                 cells.extend(columns.into_iter().map(|column| ReliedCell {
@@ -746,21 +805,34 @@ impl Validator {
     }
 
     /// Who is writing, and whether they may still write at all: a grant held, naming this
-    /// device, not withdrawn since it was issued, and recent enough for the instance.
+    /// device, not withdrawn since it was issued, and recent enough for the instance. A write the
+    /// server made for a user is judged as that user, by the role and the vouched fields written
+    /// into it; only the server's key may name anybody.
     fn check_author(
         &self,
         event: &Probe<'_>,
         before: &dyn StateLookup,
         now_ms: Option<i64>,
-    ) -> Result<Option<Author>, ValidationError> {
-        let Some(grants) = &self.grants else {
-            return Ok(if self.accounts {
-                linked_author(event, before, &|wire| self.link_signed(wire))
-            } else {
-                None
-            });
-        };
+    ) -> Result<Writer, ValidationError> {
         let peer = event.peer_id;
+        let by_server = self.authority.as_ref() == Some(peer);
+        if let Some(user) = event.user.filter(|_| !by_server) {
+            return Err(ValidationError::UserForged {
+                peer: peer.clone(),
+                user: user.id.clone(),
+            });
+        }
+        let writer = |standings: Vec<Option<Author>>| Writer {
+            standings,
+            server: by_server && event.user.is_none(),
+        };
+        let Some(grants) = &self.grants else {
+            let linked = || linked_author(event, before, &|wire| self.link_signed(wire));
+            return Ok(writer(vec![match event.user {
+                Some(user) => Some(Author::named(user)),
+                None => self.accounts.then(linked).flatten(),
+            }]));
+        };
         let Some(grant) = grants.latest(peer) else {
             return Err(ValidationError::NoGrant { peer: peer.clone() });
         };
@@ -770,12 +842,36 @@ impl Validator {
                 device: grant.device,
             });
         }
-        check_revoked(event, &grant, before)?;
+        let entry = event.partition.and_then(|p| grant.entry(p));
+        let issued_at_ms = entry.map_or(grant.issued_at_ms, |e| e.issued_at_ms);
+        check_revoked(event, issued_at_ms, before)?;
         // the authority is exempt from the window it publishes, never from a revocation, and
         // an ended grant binds it as it binds everyone
-        let exempt = self.authority.as_ref() == Some(peer);
-        check_stale(event, &grant, before, now_ms, exempt)?;
-        Ok(Some(grant.into()))
+        if entry.is_none_or(|e| e.ended_at_ms.is_none()) {
+            let expires_at_ms = entry.map_or(grant.expires_at_ms, |e| e.expires_at_ms);
+            check_stale(event, expires_at_ms, before, now_ms, by_server)?;
+        }
+        if let Some(user) = event.user {
+            let own = Author::standing(&grant, &Standing::default());
+            return Ok(writer(vec![Some(Author {
+                partitions: own.partitions,
+                ..Author::named(user)
+            })]));
+        }
+        let Some(entry) = entry else {
+            let standing = grant.standing(event.partition);
+            return Ok(writer(vec![Some(Author::standing(&grant, &standing))]));
+        };
+        let standings = entry.standings_at(event.hlc.map(|hlc| hlc.ms as f64));
+        if standings.is_empty() {
+            return Err(access_ended(event));
+        }
+        Ok(writer(
+            standings
+                .into_iter()
+                .map(|was| Some(Author::standing(&grant, was)))
+                .collect(),
+        ))
     }
 
     /// The manifest's own tables, held to the signature their author class names.
@@ -1087,7 +1183,7 @@ fn policy_row(partition: Option<&PartitionKey>, before: &dyn StateLookup) -> Opt
 /// and after the grant was issued (RFC-0016).
 fn check_revoked(
     event: &Probe<'_>,
-    grant: &Grant,
+    issued_at_ms: i64,
     before: &dyn StateLookup,
 ) -> Result<(), ValidationError> {
     let Some(partition) = event.partition else {
@@ -1098,17 +1194,24 @@ fn check_revoked(
         return Ok(());
     };
     let at = moment(record.get("at"));
-    if grant.issued_at_ms as f64 > at {
+    if issued_at_ms as f64 > at {
         return Ok(());
     }
     // a probe has no stamp, so it is happening now, which is after any revocation already folded
     if event.hlc.is_some_and(|hlc| (hlc.ms as f64) < at) {
         return Ok(());
     }
-    Err(ValidationError::GrantRevoked {
+    Err(access_ended(event))
+}
+
+fn access_ended(event: &Probe<'_>) -> ValidationError {
+    ValidationError::GrantRevoked {
         peer: event.peer_id.clone(),
-        partition: partition.as_str().to_owned(),
-    })
+        partition: event
+            .partition
+            .map(|p| p.as_str().to_owned())
+            .unwrap_or_default(),
+    }
 }
 
 /// Whether the grant was still good when the event was written: not ended, and not inside the
@@ -1117,7 +1220,7 @@ fn check_revoked(
 /// here at all, because a write this device is about to make is never refused for an ended grant.
 fn check_stale(
     event: &Probe<'_>,
-    grant: &Grant,
+    expires_at_ms: i64,
     before: &dyn StateLookup,
     now_ms: Option<i64>,
     exempt: bool,
@@ -1135,12 +1238,12 @@ fn check_stale(
         (None, Some(_), Some(now_ms)) => now_ms,
         (None, _, _) => return Ok(()),
     } as f64;
-    if at + grace.unwrap_or(0.0) < grant.expires_at_ms as f64 {
+    if at + grace.unwrap_or(0.0) < expires_at_ms as f64 {
         return Ok(());
     }
     Err(ValidationError::GrantStale {
         peer: event.peer_id.clone(),
-        expires_at_ms: grant.expires_at_ms,
+        expires_at_ms,
     })
 }
 

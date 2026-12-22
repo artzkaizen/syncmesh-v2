@@ -18,7 +18,14 @@ export interface IssueRequest {
   readonly account: string;
   /** From the grant-request frame — attacker-writable, and binding it here is exactly the point. */
   readonly device: PeerId;
+  /** The role held in every partition {@link IssueRequest.roles} does not name. */
   readonly role?: string;
+  /** The role held in each partition, by its key: `{ "organization:acme": "admin" }`. */
+  readonly roles?: Readonly<Record<string, string>>;
+  /**
+   * The partitions the device is in from now on. One it was in and that is not here is ended: its
+   * grant goes on saying what its holder was there, so what they wrote before stays valid.
+   */
   readonly partitions: readonly string[];
   readonly claims?: Readonly<Record<string, JsonValue>>;
   readonly validFor: Temporal.Duration;
@@ -239,6 +246,13 @@ export function openGrants(registry: GrantRegistry, options: MeshGrantsOptions) 
   return { grants, bind };
 }
 
+/** What re-issues a grant as it stands: the same account, vouched fields and role per partition. */
+const renewal = (held: Grant, validFor: Temporal.Duration): IssueRequest => {
+  const { account, device, partitions, roles, claims, role } = held;
+  const request = { account, device, partitions, roles, claims, validFor };
+  return role === undefined ? request : { ...request, role };
+};
+
 export function createMeshGrants(registry: GrantRegistry, options: MeshGrantsOptions): MeshGrants {
   const { now } = options;
   const mint = grantIssuer(registry, options);
@@ -250,6 +264,7 @@ export function createMeshGrants(registry: GrantRegistry, options: MeshGrantsOpt
           device: request.device,
           account: request.account,
           role: request.role,
+          roles: request.roles === undefined ? undefined : JSON.stringify(request.roles),
           partitions: request.partitions.map(String).join(","),
         }),
       });
@@ -269,7 +284,8 @@ export function createMeshGrants(registry: GrantRegistry, options: MeshGrantsOpt
     grant.partitions.find((partition) => {
       if (options.pendingRemoval?.(grant.device, partition)) return true;
       const at = standing.revokedAt?.(grant.device, partition);
-      return at !== undefined && Temporal.Instant.compare(grant.issuedAt, at) <= 0;
+      const { issuedAt } = grant.entries.get(partition) ?? grant;
+      return at !== undefined && Temporal.Instant.compare(issuedAt, at) <= 0;
     });
 
   const expiring: MeshGrants["expiring"] = (within) => {
@@ -301,15 +317,7 @@ export function createMeshGrants(registry: GrantRegistry, options: MeshGrantsOpt
         }),
       );
     }
-    const base = {
-      account: held.account,
-      device,
-      partitions: held.partitions,
-      claims: held.claims,
-      validFor,
-    };
-    const request = held.role === undefined ? base : { ...base, role: held.role };
-    return issue(request);
+    return issue(renewal(held, validFor));
   };
 
   const rekey: MeshGrants["rekey"] = (partition) => {
@@ -334,16 +342,7 @@ export function createMeshGrants(registry: GrantRegistry, options: MeshGrantsOpt
         // to its current expiry: a rotation is not a renewal, and must not extend anyone's grant
         const left = instant.until(held.expiresAt);
         if (left.sign <= 0) continue;
-        const base = {
-          account: held.account,
-          device: held.device,
-          partitions: held.partitions,
-          claims: held.claims,
-          validFor: left,
-        };
-        wires.push(
-          yield* mint(held.role === undefined ? base : { ...base, role: held.role }, instant, true),
-        );
+        wires.push(yield* mint(renewal(held, left), instant, true));
       }
       // Validate every target before notifying a single registry listener.
       for (const wire of wires) yield* registry.register(wire);

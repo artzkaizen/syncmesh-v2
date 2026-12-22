@@ -7,7 +7,8 @@ import { describe, expect, test } from "bun:test";
 import type { EventCrypto } from "../sealing.js";
 
 import { decodeEventCore, encodeEventCore } from "../event-codec.js";
-import { issueGrant, verifyGrant } from "../grant.js";
+import { issueGrant } from "../grant-issue.js";
+import { verifyGrant } from "../grant.js";
 import { createIdentity } from "../identity.js";
 import { createKeyRing } from "../keyring.js";
 import {

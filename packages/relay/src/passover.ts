@@ -59,7 +59,7 @@ export interface Viewing {
 export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) {
   const { peer, interest, seat } = viewing;
   /** Which access records the socket is handed: every one in an open room. */
-  const access = seat === undefined ? undefined : createAccessView(room, seat.partitions);
+  const access = seat && createAccessView(room, { device: peer, partitions: seat.partitions });
   /**
    * What the authority said this socket may read of the gated tables; `undefined` until it has
    * said, and every gated event is withheld until then — the catch-up that follows the answer

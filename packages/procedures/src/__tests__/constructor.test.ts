@@ -1,5 +1,6 @@
 import type { MeshOptions } from "@syncmesh/client";
 import type { PartitionKey } from "@syncmesh/kernel";
+import type { Grant } from "@syncmesh/wire";
 
 import { MeshStopped } from "@syncmesh/client";
 import { parsePartitionKey } from "@syncmesh/kernel";
@@ -217,17 +218,18 @@ describe("createClient reaches every mesh option (D47)", () => {
       onNarrowed: (narrowed) => void heard.push(narrowed.partitions.map(String)),
     });
     await client.$ready;
-    const grantOver = (partitions: readonly PartitionKey[]) =>
+    const grantOver = (partitions: readonly PartitionKey[], replaces?: Grant) =>
       issueGrant(ISSUER, {
         account: "a",
         device: DEVICE.peerId,
         partitions,
         validFor: Temporal.Duration.from({ days: 1 }),
         now: clock,
+        replaces,
       });
-    client.$grants.register(grantOver([ACME, HR])).unwrap();
+    const wide = client.$grants.register(grantOver([ACME, HR])).unwrap();
     clock = clock.add({ seconds: 1 });
-    client.$grants.register(grantOver([ACME])).unwrap();
+    client.$grants.register(grantOver([ACME], wide)).unwrap();
     await client.$flush();
     await client.$close(); // the close waits for the purge the narrowing queued
     expect(heard).toEqual([["org:hr"]]);

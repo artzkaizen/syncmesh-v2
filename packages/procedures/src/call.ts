@@ -70,7 +70,7 @@ type ServerDef = Extract<ProcedureDef, { readonly kind: "authority" }>;
  *
  * A `query` runs once and answers its rows; a `mutation` answers what its body returned once it
  * has committed. Both run **as the caller**: the schema's rules decide what is read and what may
- * be written, and the event stays the server's. A `.server()` body is handed the caller as
+ * be written, and the event the server signs names them. A `.server()` body is handed the caller as
  * `user`, a `db` limited as the caller's own would be, and the whole `database` apart.
  */
 export function createCaller<R extends Router, PC extends PresenceMap = Record<string, never>>(

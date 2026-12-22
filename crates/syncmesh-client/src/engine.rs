@@ -631,6 +631,7 @@ impl Engine {
         if let Some(validator) = &self.validator {
             // a probe: not numbered and not stamped yet, which reads as "now"
             let probe = Probe {
+                user: None,
                 peer_id: self.identity.peer_id(),
                 partition: partition.as_ref(),
                 changes: &changes,
@@ -694,6 +695,7 @@ impl Engine {
             _ => Vec::new(),
         };
         let event = SyncEvent {
+            user: None,
             peer_id,
             seq_num,
             hlc,
@@ -1121,12 +1123,16 @@ impl Engine {
     }
 
     /// Re-offers the events of one author that its grant refused — `NoGrant`, `GrantStale` and
-    /// the rest of [`ValidationError::is_capability`] — and leaves everything else parked. What a
+    /// the rest of [`ValidationError::is_capability`] — or a rule did, since a newer grant may give
+    /// or remember another role, and leaves everything else parked. What a
     /// grant registering for that author is followed by (gaps U42): an event can arrive before
     /// the grant that vouches for it, and in a room where no later batch folds nothing else would
     /// offer it again. What the ladder still refuses is parked again.
     pub fn retry_author(&mut self, author: &PeerId) -> Result<Received, StoreError> {
-        let refused = |p: &Parked| &p.entry.event.peer_id == author && p.verdict.is_capability();
+        let refused = |p: &Parked| {
+            let by_role = matches!(p.verdict, ValidationError::PolicyDenied { .. });
+            &p.entry.event.peer_id == author && (p.verdict.is_capability() || by_role)
+        };
         // nothing of theirs is parked: no re-park of the rest, and no empty write to the store
         if !self.parked.list().any(refused) {
             return Ok(Received {

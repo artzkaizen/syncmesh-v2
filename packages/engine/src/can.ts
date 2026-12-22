@@ -10,7 +10,12 @@ import {
   type SourcedRules,
 } from "./policy-why.js";
 import { syncedRules } from "./rules.js";
-import { type Principal, type RowLookup, type ValidatorSchema } from "./validate.js";
+import {
+  principalWithin,
+  type Principal,
+  type RowLookup,
+  type ValidatorSchema,
+} from "./validate.js";
 
 /**
  * Where the rules that actually bind are found: the instance whose `_policy` row governs the
@@ -59,7 +64,8 @@ function resolveQuestion(
     const allowed = op === "read" || entry.partition === "user" || entry.partition === "local";
     return { early: { allowed, rung: "kind" } };
   }
-  const context = policyContext(principal, schema.kindRoles(entry.partition), row, patch);
+  const asked = principalWithin(principal, source?.partition);
+  const context = policyContext(asked, schema.kindRoles(entry.partition), row, patch);
   return { op, rules, context };
 }
 

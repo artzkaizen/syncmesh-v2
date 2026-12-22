@@ -69,6 +69,8 @@ export interface MeshDrizzleOptions<D extends SqlDialect = "sqlite"> {
   readonly as?: Principal;
   /** `as` is this node's own session, not somebody it acts for: see `WriterDeps.asItself`. */
   readonly asItself?: boolean;
+  /** `as` is the server's own session, whose writes name nobody: see `WriterDeps.server`. */
+  readonly server?: boolean;
   /**
    * Writes each synced commit's durable operation record inside the transaction (book ch. 10).
    * Build it on `Stores.driver`, the same driver as `driver`: on a device its rows are the log's,
@@ -93,7 +95,11 @@ export function meshDrizzle<D extends SqlDialect = "sqlite">(
   const tables = syncedTables(schema);
   const writerDeps = { check: options.check, engine, validate, driver, tables, schema };
   if (actor !== undefined)
-    Object.assign(writerDeps, { actor, asItself: options.asItself === true });
+    Object.assign(writerDeps, {
+      actor,
+      asItself: options.asItself === true,
+      server: options.server === true,
+    });
   if (options.operations !== undefined)
     Object.assign(writerDeps, { operations: options.operations });
   if (options.now !== undefined) Object.assign(writerDeps, { now: options.now });
