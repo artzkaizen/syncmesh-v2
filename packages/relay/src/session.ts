@@ -24,7 +24,7 @@ import { scopedCoverage } from "./scoped.js";
 import {
   caughtUpAnnounced,
   createFate,
-  heldParked,
+  heldLog,
   ownCursorsFrame,
   positionFrame,
 } from "./session-position.js";
@@ -363,14 +363,13 @@ export function wireSession(
     // ka and unknown: the rearm above was the whole point
   });
 
-  const offOutbound = engine.onOutbound((event) => {
+  const offSent = engine.onOutbound((event) => {
     // pre-catch-up writes are already in the store; the push after the last page covers them.
     // A held log's room hears of a write from the log itself
     if (!caughtUp || holds) return;
     const wire = outgoingEvent(event, identity, context.crypto);
     if (wire) hooks.sendSafe(eventFrame(wire));
   });
-  const offRegistered = grants.onRegistered(passOn(hooks, identity.peerId));
   /**
    * A fold of peers' events moved our position: say so, and hand over what moved it.
    *
@@ -388,7 +387,8 @@ export function wireSession(
     custody.moved();
     pushOutstanding();
     // our contiguous position, for every other peer's `delivered`; the relay passes it on
-    hooks.sendSafe(positionFrame(engine, identity.peerId, hooks));
+    if (!holds) hooks.sendSafe(positionFrame(engine, identity.peerId, hooks));
   });
-  return [offFrame, offOutbound, offRegistered, offFolds, heldParked(engine, custody, holds)];
+  const offLog = heldLog(engine, custody, hooks, () => caughtUp);
+  return [offFrame, offSent, grants.onRegistered(passOn(hooks, identity.peerId)), offFolds, offLog];
 }

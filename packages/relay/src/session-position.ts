@@ -36,13 +36,29 @@ export const positionFrame = (engine: Engine, self: PeerId, hooks: SessionHooks)
     ? ownCursorsFrame(engine, self)
     : cursorsFrame(self, hooks.holds.cursors());
 
-/** A held log parks an event as its room hands it over, not as a frame arrives: said from here. */
-export const heldParked = (
+/**
+ * What a held log says for itself, nothing on any other device. A parked event is noted as the
+ * room hands it over, not as a frame arrives. How far the log goes is said once what a peer wrote
+ * is stored, a blank included: its runs count an event when it is stored, which is after it is
+ * told as folded, so a position said from the fold was always one batch old.
+ */
+export const heldLog = (
   engine: Engine,
   custody: ReturnType<typeof createRoomCustody>,
-  holds: boolean,
-): Unsubscribe =>
-  holds ? engine.onQuarantine(({ event }) => custody.parked(event.peerId)) : () => undefined;
+  hooks: SessionHooks,
+  caughtUp: () => boolean,
+): Unsubscribe => {
+  if (hooks.holds === undefined) return () => undefined;
+  const offParked = engine.onQuarantine(({ event }) => custody.parked(event.peerId));
+  const offStored = engine.onStored((entries) => {
+    if (caughtUp() && entries.some(({ event }) => event.peerId !== engine.peerId))
+      hooks.sendSafe(positionFrame(engine, engine.peerId, hooks));
+  });
+  return () => {
+    offParked();
+    offStored();
+  };
+};
 
 /**
  * Whether a session has been abandoned, and the way to abandon it: nothing after that is acted
