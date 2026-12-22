@@ -21,6 +21,7 @@ import type { IdempotencyStore } from "./idempotency.js";
 import type { Mounted } from "./mount.js";
 import type { ClientOptions } from "./options.js";
 import type { HttpFace, ProcedureRoute } from "./routes.js";
+import type { ServerAuth } from "./server-auth.js";
 
 import { noteRemoteAddress } from "./auth.js";
 import { createCaller, rememberAnswers } from "./call.js";
@@ -174,6 +175,8 @@ export type Server<R extends Router, PC extends PresenceMap = Record<string, nev
   readonly "~mount": Mounted;
   /** Adapter surface. Has the server's own node hold one partition before its own code works in it. */
   readonly "~serve": (partition: string | undefined) => Promise<void>;
+  /** Adapter surface. A user the app's own code names, as `call` takes a caller. */
+  readonly "~callerNamed"?: ServerAuth["callerNamed"] | undefined;
   /** The OpenAPI 3.1 document for the `.http` routes, as data. */
   readonly openapi: ServerOpenApi;
   /**
@@ -391,6 +394,7 @@ export async function createServer<
       door,
     }),
     "~serve": signing.serve,
+    "~callerNamed": signing.callerNamed,
     openapi,
     close,
     stop: close,

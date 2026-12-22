@@ -5,6 +5,7 @@
  */
 import type {
   Auth,
+  AuthUser,
   Router,
   Server as BuiltServer,
   ServerOptions as BuiltOptions,
@@ -16,7 +17,7 @@ import type { ColumnsMap, PresenceMap, StandardSchemaV1, UserFields } from "@syn
 import type { PostgresDriver } from "@syncmesh/storage";
 
 import { createServer as buildServer, postgres, sqlite } from "@syncmesh/procedures";
-import { serverApi, serverStatus } from "@syncmesh/procedures/internal";
+import { serverApi, serverApiAs, serverStatus } from "@syncmesh/procedures/internal";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { Database } from "./database.js";
@@ -105,15 +106,28 @@ export type ServerOptions<
 };
 
 /** What `createServer` returns (plan/api-redesign.md, 5.4). */
-export type Server<R extends Router, PC extends PresenceMap = Record<string, never>> = Omit<
-  BuiltServer<R, PC>,
-  "api" | "status"
-> & {
+export type Server<
+  R extends Router,
+  PC extends PresenceMap = Record<string, never>,
+  F = unknown,
+> = Omit<BuiltServer<R, PC>, "api" | "status"> & {
   /**
    * The procedures, run as the server itself. The server works in no one organization, so every
    * call names its own.
    */
   readonly api: DeviceApi<R, "explicit">;
+  /**
+   * The procedures, run as that user: a webhook, a job or an import writing for somebody. What
+   * they belong to is asked of `auth` for every call. The rules are judged for them, and a write
+   * is signed by the server and names them, so every device judges it as theirs.
+   *
+   * @param user Their id and what the schema says is known about a user. The server vouches for
+   *   both to every device, so pass what the app itself has checked.
+   *
+   * @example
+   * await server.as({ id: "ada", name: "Ada" }).notes.add({ organizationId, id, body });
+   */
+  readonly as: (user: AuthUser<F>) => DeviceApi<R, "explicit">;
   /** What the server is doing, and what is stuck. */
   readonly status: Watched<ServerStatus>;
 };
@@ -132,7 +146,7 @@ export async function createServer<
   S extends StandardSchemaV1 | undefined = undefined,
 >(
   options: ServerOptions<R, C, PC, UserFields<S>> & { readonly schema: { readonly user?: S } },
-): Promise<Server<R, PC>> {
+): Promise<Server<R, PC, UserFields<S>>> {
   const { clock, database, retention, ...rest } = options;
   const driver = await resolveDatabase(database);
   // the one store: the log by room and in arrival order, rows read as a batch needs them
@@ -150,6 +164,7 @@ export async function createServer<
   // assigned onto the server it built: its members are the same objects a mount already holds
   return Object.assign(built, {
     api: serverApi(built.$mesh, procedures, built),
+    as: (user: AuthUser) => serverApiAs(built.$mesh, procedures, built, user),
     status: serverStatus(built.$mesh),
   });
 }

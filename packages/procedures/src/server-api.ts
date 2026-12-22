@@ -1,16 +1,24 @@
 import type { Mesh } from "@syncmesh/client";
+import type { Principal } from "@syncmesh/engine";
+import type { Result as ResultType } from "@syncmesh/result";
 import type { PresenceMap } from "@syncmesh/schema";
 
 import { Result } from "@syncmesh/result";
 
+import type { AuthUser } from "./auth.js";
+import type { Acting } from "./binding.js";
 import type { ProcedureCall } from "./call.js";
+import type { Caller } from "./caller.js";
+import type { ApiDeps } from "./device/api.js";
 import type { DeviceApi } from "./device/call-types.js";
 import type { Watched } from "./device/client.js";
 import type { AuthorityLink, Router } from "./procedures.js";
+import type { ServerAuth } from "./server-auth.js";
 
+import { callerPrincipal } from "./caller.js";
 import { deviceApi } from "./device/api.js";
 import { createSettling } from "./device/settling.js";
-import { asError } from "./errors.js";
+import { SignedOut, asError } from "./errors.js";
 
 /** One thing the server holds and cannot apply, as `client.recovery` says it on a device. */
 export interface StuckEvent {
@@ -61,6 +69,14 @@ export function serverStatus(mesh: Pick<Mesh, "status" | "recovery">): Watched<S
   };
 }
 
+/** What a server's own code runs its procedures through. */
+export interface OwnCalls {
+  readonly call: ProcedureCall;
+  readonly "~serve": (partition: string | undefined) => Promise<void>;
+  /** Absent on a server given no `auth`, which has nobody to ask what a user belongs to. */
+  readonly "~callerNamed"?: ServerAuth["callerNamed"] | undefined;
+}
+
 const ALWAYS = Promise.resolve();
 const NEVER_MOVES = () => (): void => undefined;
 
@@ -69,18 +85,12 @@ const NEVER_MOVES = () => (): void => undefined;
  * calls have. The server holds every partition, so what it reads is `settled`; it works in no
  * one organization, so every call names its own.
  *
- * @param server What runs a `.server()` procedure's body in this process, and what has the
- *   server's own node take up a partition.
  */
 export function serverApi<R extends Router, PC extends PresenceMap>(
   mesh: Mesh<"sqlite", PC>,
   procedures: R,
-  server: {
-    readonly call: ProcedureCall;
-    readonly "~serve": (partition: string | undefined) => Promise<void>;
-  },
+  server: OwnCalls,
 ): DeviceApi<R, "explicit"> {
-  const { call } = server;
   const self = mesh.engine.peerId;
   /** The server as a caller: whoever its own node acts as, in the partitions its access names. */
   const itself = () => {
@@ -89,8 +99,57 @@ export function serverApi<R extends Router, PC extends PresenceMap>(
     const partitions = mesh.grants.latest(self)?.partitions ?? [];
     return { caller: { ...principal, partitions } };
   };
-  const link: AuthorityLink = async (path, input) => {
-    const ended = await call(path, input, itself());
+  return ownApi(mesh, procedures, server, {
+    link: ownLink(server.call, () => Promise.resolve(Result.ok(itself().caller))),
+  });
+}
+
+/**
+ * `server.as(user)`: the app's procedures, run as that user. What they belong to is asked of
+ * `auth` for every call, so one made after a membership ended is refused, and so is every call
+ * for a user whose access was revoked. The rules are judged for them, `user` in a body is them,
+ * and a write is the server's event naming them, so every device judges the same rules.
+ *
+ * @param user Their id, and what `schema.user` says is known about a user: the server vouches
+ *   for both, so they are the app's to have checked.
+ */
+export function serverApiAs<R extends Router, PC extends PresenceMap>(
+  mesh: Mesh<"sqlite", PC>,
+  procedures: R,
+  server: OwnCalls,
+  user: AuthUser,
+): DeviceApi<R, "explicit"> {
+  const { id, ...claims } = user;
+  const caller: CallerLookup = async (input) =>
+    server["~callerNamed"]?.(user, input) ??
+    Result.err(new SignedOut({ message: "this server has no `auth` to ask what a user may do" }));
+  return ownApi(mesh, procedures, server, {
+    link: ownLink(server.call, caller),
+    named: {
+      // SAFETY: what a caller's lookup answers with is these fields as `schema.user` parsed them
+      principal: { account: id, claims: claims as Principal["claims"], roles: {} },
+      lookUp: async (input) =>
+        (await caller(input)).map(
+          (found): Acting =>
+            (scope) =>
+              callerPrincipal(found, scope),
+        ),
+    },
+  });
+}
+
+/** Who a call is made as, for what its input is about; nobody is `undefined`. */
+type CallerLookup = (
+  input: Parameters<ProcedureCall>[1],
+) => Promise<ResultType<Caller | undefined, Error>>;
+
+/** Carries a `.server()` call to its body in this process, as whoever `caller` says is asking. */
+const ownLink =
+  (call: ProcedureCall, caller: CallerLookup): AuthorityLink =>
+  async (path, input) => {
+    const who = await caller(input);
+    if (who.isErr()) return Result.err(who.error);
+    const ended = await call(path, input, who.value === undefined ? {} : { caller: who.value });
     if (ended.outcome === "answered") return Result.ok(ended.data);
     return Result.err(
       ended.outcome === "unknown"
@@ -98,10 +157,19 @@ export function serverApi<R extends Router, PC extends PresenceMap>(
         : asError(ended.error),
     );
   };
+
+/** The app's procedures over the server's own node. */
+function ownApi<R extends Router, PC extends PresenceMap>(
+  mesh: Mesh<"sqlite", PC>,
+  procedures: R,
+  server: OwnCalls,
+  who: Pick<ApiDeps, "link" | "named">,
+): DeviceApi<R, "explicit"> {
+  const self = mesh.engine.peerId;
   return deviceApi<R, PC, "explicit">({ ...mesh, self }, procedures, {
+    ...who,
     ledger: () => mesh.operations,
     server: () => self,
-    link,
     log: mesh.engine.log,
     active: { get: () => ({}), subscribe: NEVER_MOVES },
     // the server holds every partition: one its own node has not worked in yet, it takes up now
