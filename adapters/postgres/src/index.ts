@@ -2,6 +2,11 @@ import type { PostgresDriver, SqlRow, SqlValue } from "@syncmesh/storage";
 
 import { Temporal } from "@syncmesh/temporal";
 
+import type { BunSqlClient } from "./bun-sql.js";
+import type { HeldConnection, OwnedRun } from "./owner.js";
+
+import { pooledDriver } from "./pooled.js";
+
 /**
  * What this adapter needs from a postgres.js client — the `sql` an app already hands to
  * `drizzle-orm/postgres-js`, so the mesh's log, its state and the app's queries share one pool
@@ -24,6 +29,8 @@ export interface PostgresClient extends PostgresQuerier {
   /** Runs `fn` on one connection inside BEGIN/COMMIT; the handle it passes cannot nest another. */
   begin<T>(fn: (tx: PostgresQuerier) => Promise<T>): Promise<T>;
   end?(): Promise<void>;
+  /** Holds one connection of the pool until it is released. */
+  reserve?(): Promise<PostgresQuerier & { release(): void | Promise<void> }>;
 }
 
 /** The subset of a PGlite instance the driver uses: Postgres in-process, for tests and small tools. */
@@ -89,6 +96,9 @@ const withDates = (rows: PostgresValues): readonly SqlRow[] => {
  * `run`/`all` issued while one is open joins it — the same single-connection semantics the
  * device's SQLite driver has.
  *
+ * @param run The run of the owner process these writes belong to, checked in every transaction;
+ *   absent, nothing is checked.
+ *
  * The client may be one Drizzle wraps too, before or after this: what Drizzle changes on it (how
  * `json` is sent, how a `timestamptz` is read) changes nothing here.
  *
@@ -96,26 +106,16 @@ const withDates = (rows: PostgresValues): readonly SqlRow[] => {
  * const sql = postgres(process.env.DATABASE_URL!);
  * const stores = (await openStores(postgresDriver(sql), { tables })).unwrap();
  */
-export function postgresDriver(sql: PostgresClient): PostgresDriver {
-  let current: PostgresQuerier = sql;
-  return {
-    dialect: "postgres",
-    run: async (query, params = []) => {
-      await current.unsafe(query, bind(params));
+export function postgresDriver(sql: PostgresClient, run?: OwnedRun): PostgresDriver {
+  return pooledDriver<PostgresQuerier>(
+    sql,
+    {
+      query: async (on, query, params) => withDates(await on.unsafe(query, bind(params)).values()),
+      begin: (fn) => sql.begin(fn),
+      close: () => sql.end?.() ?? Promise.resolve(),
     },
-    all: async (query, params = []) =>
-      withDates(await current.unsafe(query, bind(params)).values()),
-    transaction: (fn) =>
-      sql.begin(async (tx) => {
-        current = tx;
-        try {
-          return await fn();
-        } finally {
-          current = sql;
-        }
-      }),
-    close: () => sql.end?.() ?? Promise.resolve(),
-  };
+    run,
+  );
 }
 
 /**
@@ -151,8 +151,43 @@ export function pgliteDriver(db: PgliteClient): PostgresDriver {
   };
 }
 
+/**
+ * A client over a URL, with two connections: for a lock on a server whose own client goes
+ * through a pooler. Bun's own on Bun, and postgres.js elsewhere.
+ */
+export async function openDirect(url: string): Promise<BunSqlClient | PostgresClient> {
+  if ("Bun" in globalThis) {
+    const { SQL } = await import("bun");
+    return new SQL(url, { max: 2, idleTimeout: 0 });
+  }
+  const { default: open } = await import("postgres");
+  return open(url, { max: 2 });
+}
+
+/** One connection of a postgres.js client's pool, held for a lock. */
+export async function holdPostgresConnection(sql: PostgresClient): Promise<HeldConnection> {
+  if (sql.reserve === undefined)
+    throw new Error("this postgres.js client cannot hold one connection: it has no `reserve`");
+  const held = await sql.reserve();
+  return {
+    ask: async (query, params = []) => asRows(await held.unsafe(query, bind(params)).values()),
+    release: async () => {
+      await held.release();
+    },
+  };
+}
+
 export type { BunSqlClient, BunSqlQuerier } from "./bun-sql.js";
-export { bunSqlDriver } from "./bun-sql.js";
+export { bunSqlDriver, holdBunSqlConnection } from "./bun-sql.js";
+export type { AskOne, HeldConnection, OwnedRun, OwnerRow, OwnerSession } from "./owner.js";
+export {
+  CHECK_RUN,
+  RunEnded,
+  SILENT_AFTER,
+  UnsureCommit,
+  answersFromPooler,
+  openOwnerSession,
+} from "./owner.js";
 export type { Lsn } from "./lsn.js";
 export { InvalidLsn, lsnText, lsnWatermark, parseLsn, parseLsnWatermark } from "./lsn.js";
 export type {

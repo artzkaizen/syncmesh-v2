@@ -37,6 +37,7 @@ export {
   type CrashHarness,
   type CrashMode,
 } from "./crash.js";
+export { AUDITED, auditRuns } from "./audit-runs.js";
 export { tornTests, type TornHarness } from "./torn.js";
 import { stateCases } from "./state.js";
 import { tablesCases } from "./tables.js";
