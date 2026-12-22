@@ -66,7 +66,7 @@ export function createAccessView(
  * records it has received. A floor or a gap can name an author absent from the cursors.
  */
 export function forwardCursors(
-  room: RoomState,
+  room: Pick<RoomState, "store" | "trust" | "clients" | "toClients">,
   frame: Extract<Frame, { kind: "cursors" }>,
   bytes: Uint8Array = cursorsFrame(
     frame.from,
@@ -88,8 +88,16 @@ export function forwardCursors(
       sender.send(bytes);
       continue;
     }
+    const knows = (author: PeerId): boolean => author === peer || access?.knows(author) === true;
+    // most devices know every author in it, and are told in the bytes it came in
+    if (
+      [cursors, ahead, floor].every((each) => each === undefined || [...each.keys()].every(knows))
+    ) {
+      sender.send(bytes);
+      continue;
+    }
     const visible = <T>(entries: ReadonlyMap<PeerId, T>) =>
-      new Map([...entries].filter(([author]) => author === peer || access?.knows(author)));
+      new Map([...entries].filter(([author]) => knows(author)));
     sender.send(
       cursorsFrame(
         from,

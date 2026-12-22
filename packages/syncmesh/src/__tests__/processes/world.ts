@@ -69,7 +69,10 @@ const databaseUrl = (name: string): string => {
   return at.toString();
 };
 
-const readLines = async (stream: ReadableStream<Uint8Array>, take: (line: string) => void) => {
+export const readLines = async (
+  stream: ReadableStream<Uint8Array>,
+  take: (line: string) => void,
+) => {
   const text = new TextDecoder();
   let rest = "";
   for await (const chunk of stream) {
@@ -202,7 +205,7 @@ export type World = Awaited<ReturnType<typeof createWorld>>;
  * A device of one person, connecting to whichever port `port` answers when it dials: what a load
  * balancer in front of the processes does.
  */
-async function openDevice(user: string, port: () => number) {
+export async function openDevice(user: string, port: () => number) {
   const driver = bunSqliteDriver(":memory:");
   const headers = () => ({ authorization: `Bearer ${user}` });
   // the port is asked for on every dial and every question

@@ -385,10 +385,9 @@ describe("the room hands a custody frame to its author and nobody else", () => {
     const before = cursorsFrom(spoofer).length;
     conn.receive(cursorsFrame(author.identity.peerId, new Map()));
     conn.receive(cursorsFrame(spoofer.identity.peerId, new Map()));
-    await tick();
 
+    expect(await until(() => cursorsFrom(spoofer).length === before + 1)).toBe(true);
     expect(cursorsFrom(author)).toHaveLength(0);
-    expect(cursorsFrom(spoofer)).toHaveLength(before + 1);
     room.close();
   });
 

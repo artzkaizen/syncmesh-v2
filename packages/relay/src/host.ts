@@ -15,8 +15,17 @@ import type { HeldRoom, OpenedRoom } from "./rooms.js";
 import type { RelaySocket } from "./sender.js";
 
 import { openDurableBlobs } from "./durable-blobs.js";
-import { ROOM_UNAVAILABLE, createGate, postureGate, saidGate, saidOpening } from "./host-gate.js";
+import {
+  BROUGHT_TOO_MUCH,
+  ROOM_UNAVAILABLE,
+  createGate,
+  postureGate,
+  saidGate,
+  saidOpening,
+} from "./host-gate.js";
+import { createIntakes } from "./intake.js";
 import { DEFAULT_LIMITS } from "./limits.js";
+import { pace } from "./pace.js";
 import { createRoomAccess } from "./posture.js";
 import { relayEpoch } from "./relay-meta.js";
 import { assertTruthfulCustody, hostedCustody } from "./room-receipts.js";
@@ -285,6 +294,7 @@ export function createRelayHost(options: RelayHostOptions): RelayHost {
   };
   const gate = saidGate(createGate(access, atCapacity), log, named);
 
+  const intakes = createIntakes(pace, limits.maxBacklogBytes);
   const accept = (socket: RelaySocket, path: string): SocketSession => {
     live += 1;
     let conn: RelayConnection | undefined;
@@ -315,19 +325,27 @@ export function createRelayHost(options: RelayHostOptions): RelayHost {
         if (!gone) socket.close(ROOM_UNAVAILABLE);
       },
     );
-    return {
+    const intake = intakes({
       receive: (frame) => {
         if (conn === undefined) pending?.push(frame);
         else conn.receive(frame);
       },
+      overflowed: () => {
+        if (!gone) socket.close(BROUGHT_TOO_MUCH);
+      },
+    });
+    return {
+      receive: intake.receive,
       drain: () => {
         conn?.drain();
       },
       closed: (code) => {
         live -= 1;
-        gone = true;
-        conn?.closed(code);
-        release?.();
+        intake.closed(() => {
+          gone = true;
+          conn?.closed(code);
+          release?.();
+        });
       },
     };
   };

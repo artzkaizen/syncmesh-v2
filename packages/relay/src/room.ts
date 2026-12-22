@@ -32,6 +32,8 @@ import { hearFleet } from "./fan-in.js";
 import { HANDSHAKE_VERSION, RELAY_PROTOCOL_VERSIONS, kaFrame, speaksHandshake } from "./frames.js";
 import { createGrantCache } from "./grant-cache.js";
 import { DEFAULT_LIMITS, createBudget } from "./limits.js";
+import { paced } from "./pace.js";
+import { createPositionReports } from "./position-reports.js";
 import { protectedConnection, type RoomAuthorization } from "./protected.js";
 import { roomRetention } from "./retention.js";
 import { createRoomLog, reportUnbounded, watchedConnection } from "./room-log.js";
@@ -214,9 +216,8 @@ export async function openRelayRoom(
 ): Promise<Result<RelayRoom, StoreFailure>> {
   const { name, store, epoch, keepaliveMs = 15_000, pageSize = 2000 } = options;
   const maxBacklog = options.maxBacklog ?? 1000;
-  const now = options.now ?? (() => Temporal.Now.instant());
+  const { now = () => Temporal.Now.instant(), authorize } = options;
   const versions = roomVersions(options.versions);
-  const { authorize } = options;
   if (authorize && !speaksHandshake(versions))
     throw new RangeError("Protected rooms require the signed handshake");
   const identity = roomIdentity(options.identity);
@@ -299,6 +300,10 @@ export async function openRelayRoom(
           options.custody,
         );
 
+  // caught: a task that throws would leave the queue rejected, and the room deaf until a restart
+  const enqueue: RoomState["enqueue"] = (work) =>
+    void (queue = queue.then(() => paced(work)).catch(said.taskFailed));
+
   const state: RoomState = {
     store,
     entitled: new Set(),
@@ -332,9 +337,8 @@ export async function openRelayRoom(
       retention.keeper?.note(entry.event);
       if (position.note(entry)) receipts?.appended(entry.event.peerId);
     },
-    // a task that throws must not leave the queue rejected: every later frame would be skipped
-    // and the room would stop taking events until a restart, with nothing said
-    enqueue: (work) => void (queue = queue.then(work).catch(said.taskFailed)),
+    enqueue,
+    reports: createPositionReports({ ...options, clients, toClients, enqueue }),
     now,
     report: said.report,
     said,
@@ -369,6 +373,7 @@ export async function openRelayRoom(
       clearInterval(keepalive);
       receipts?.close();
       retention.stop();
+      state.reports.stop();
       offFan?.();
       offLog();
       fan?.close();

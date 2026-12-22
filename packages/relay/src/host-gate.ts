@@ -16,6 +16,9 @@ import { sentTo } from "./posture.js";
 /** What a socket is hung up on with when the room it dialled could not be opened. */
 export const ROOM_UNAVAILABLE = "room-unavailable";
 
+/** Why a socket is closed that brought more than the room may keep waiting: it joins again and resumes. */
+export const BROUGHT_TOO_MUCH = "brought more than may wait here";
+
 /** The header a refusal carries its reason in, for the client and for the host's log alike. */
 export const REFUSAL_HEADER = "x-syncmesh-refusal";
 

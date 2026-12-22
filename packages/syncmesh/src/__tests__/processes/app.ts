@@ -51,6 +51,17 @@ export const procedures = {
         await db.insert(notes).values({ id: input.id, body: input.body, authorId: user.id });
         return { id: input.id };
       }),
+    /** A handler that waits for something else, with its transaction open: a slow payment service. */
+    addSlowly: mutation
+      .partition(organization)
+      .input(z.object({ id: z.string(), body: z.string(), seconds: z.coerce.number() }))
+      .output(z.object({ id: z.string() }))
+      .http({ method: "POST", path: "/organizations/{organizationId}/slow-notes" })
+      .handler(async ({ db, input, user }) => {
+        await db.insert(notes).values({ id: input.id, body: input.body, authorId: user.id });
+        await new Promise((resolve) => setTimeout(resolve, input.seconds * 1000));
+        return { id: input.id };
+      }),
     remove: mutation
       .partition(organization)
       .input(z.object({ id: z.string() }))

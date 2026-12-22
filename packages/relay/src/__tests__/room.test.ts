@@ -28,6 +28,7 @@ import {
   peer,
   tick,
   write,
+  until,
 } from "./fixtures.js";
 
 const join = (peerId: PeerId, versions: readonly number[] = [1]) =>
@@ -303,6 +304,7 @@ describe("peer-to-peer facts pass through", () => {
     // SAFETY: test fixture seq
     const later = cursorsFrame(b.identity.peerId, new Map([[a.identity.peerId, 3 as never]]));
     cb.receive(later);
+    expect(await until(() => sa.sent.length > 0)).toBe(true);
     expect(sa.sent[0]).toEqual(later); // byte-identical, and never echoed to b
     expect(sb.ofKind("session").filter((f) => f.frame.kind === "cursors")).toHaveLength(0);
     room.close();

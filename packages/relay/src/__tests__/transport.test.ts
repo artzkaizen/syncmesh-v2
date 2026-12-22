@@ -6,7 +6,7 @@ import type { RelayDial } from "../transport.js";
 
 import { challengeFrame, helloFrame } from "../frames.js";
 import { relayTransport } from "../transport.js";
-import { relayNoteBody, dialTo, openRoom, peer, tick, write } from "./fixtures.js";
+import { relayNoteBody, dialTo, openRoom, peer, tick, write, until } from "./fixtures.js";
 
 describe("relayTransport", () => {
   test("two peers converge through the room; a late joiner catches up in pages, then stays live", async () => {
@@ -34,8 +34,11 @@ describe("relayTransport", () => {
     expect(relayNoteBody(a, "n4")).toBe("four");
     expect(room.offset()).toBe(4);
     // each side has heard, in the other's own words, what it holds — what `delivered` settles on
-    expect(Number(a.engine.acks().get(b.identity.peerId)?.get(a.identity.peerId))).toBe(3);
-    expect(Number(b.engine.acks().get(a.identity.peerId)?.get(b.identity.peerId))).toBe(1);
+    // (handed on in rounds, so what a device says twice within one arrives with the next)
+    const heard = (by: typeof a, from: typeof b, of: typeof a) =>
+      Number(by.engine.acks().get(from.identity.peerId)?.get(of.identity.peerId));
+    expect(await until(() => heard(a, b, a) === 3)).toBe(true);
+    expect(await until(() => heard(b, a, b) === 1)).toBe(true);
 
     await ta.stop();
     await tb.stop();
@@ -57,8 +60,7 @@ describe("relayTransport", () => {
     const ta = relayTransport({ dial: dialTo(room).dial, reconnectMs: 10 });
     await ta.start(a.context);
     await ta.whenReady();
-    await tick(50);
-    expect(room.offset()).toBe(LONG);
+    expect(await until(() => room.offset() === LONG)).toBe(true);
 
     const joiner = dialTo(room);
     const tb = relayTransport({ dial: joiner.dial, reconnectMs: 10 });

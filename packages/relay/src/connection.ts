@@ -11,7 +11,6 @@ import type { LinkOffer, LinkSession } from "./secure.js";
 import type { RelaySocket } from "./sender.js";
 import type { Client, Conversation, RoomState } from "./state.js";
 
-import { forwardCursors } from "./access-view.js";
 import { sendCatchUp } from "./catchup.js";
 import { forwardCustody } from "./custody-route.js";
 import { decodeRelayFrame } from "./frame-decode.js";
@@ -142,7 +141,7 @@ function sitDown(
     room.toClientsLatest(seatedSlot(peer), seated, peer);
     room.publish(seated);
     // what the joiner holds, in its own words, for everyone else's `delivered`
-    forwardCursors(room, { kind: "cursors", from: peer, cursors: theirs });
+    room.reports.hand({ kind: "cursors", from: peer, cursors: theirs });
     return here.length;
   });
   room.report(
@@ -294,7 +293,7 @@ export function createConnection(
     // Only the key that joined can announce its progress. A shared room also cuts
     // the list of authors to the ones each recipient already knows.
     else if (frame.frame.kind === "cursors" && frame.frame.from === me)
-      forwardCursors(room, frame.frame, bytes);
+      room.reports.hand(frame.frame, bytes);
     // a signed receipt goes to the author it is about, here and across the fleet (D32)
     else if (frame.frame.kind === "receipt") forwardCustody(room, bytes, frame.frame, me);
   };

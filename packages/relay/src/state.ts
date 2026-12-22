@@ -17,6 +17,7 @@ import type { Gate } from "./admission.js";
 import type { BlobKeeper } from "./blob-keeper.js";
 import type { GrantCache } from "./grant-cache.js";
 import type { Budget, RelayLimits } from "./limits.js";
+import type { PositionReports } from "./position-reports.js";
 import type { Concerning, RoomLog } from "./room-log.js";
 import type { RoomReceipts } from "./room-receipts.js";
 import type { RelaySocket, Sender } from "./sender.js";
@@ -159,6 +160,8 @@ export interface RoomState {
   readonly appended: (entry: StoredEvent) => void;
   /** Room-serialized async work, so offsets and acks stay ordered. */
   readonly enqueue: (work: () => Promise<void>) => void;
+  /** What each device says it holds, handed on to the others. */
+  readonly reports: PositionReports;
   /** The room's clock, injectable so a rate limit can be tested without waiting for one. */
   readonly now: () => Temporal.Instant;
   /** The authority-visibility gate (D24); absent, the room withholds nothing it was not asked to. */

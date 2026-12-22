@@ -88,6 +88,16 @@ const app = new Elysia()
   .listen({ port: Number(Bun.env.DRILL_PORT) });
 said({ event: "ready" });
 
+// how long this process went without looking at its timers, said when it is worth hearing: what
+// asks after the lock is one of them
+const LOOKS_EVERY = 100;
+let looked = performance.now();
+setInterval(() => {
+  const away = performance.now() - looked - LOOKS_EVERY;
+  if (away > 250) said({ event: "away", fields: { ms: Math.round(away) } });
+  looked = performance.now();
+}, LOOKS_EVERY);
+
 process.once("SIGTERM", async () => {
   // the server first: another process takes over while this one still answers
   await server.close();
