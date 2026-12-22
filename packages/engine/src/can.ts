@@ -2,9 +2,15 @@ import type { PartitionKey, Row } from "@syncmesh/kernel";
 
 import { evaluate, resolveAllow, type Operation, type PolicyContext } from "@syncmesh/policy";
 
-import { explainRule, sourced, type PolicyWhy, type SourcedRules } from "./policy-why.js";
+import {
+  explainRule,
+  policyContext,
+  sourced,
+  type PolicyWhy,
+  type SourcedRules,
+} from "./policy-why.js";
 import { syncedRules } from "./rules.js";
-import { policyContext, type Principal, type RowLookup, type ValidatorSchema } from "./validate.js";
+import { type Principal, type RowLookup, type ValidatorSchema } from "./validate.js";
 
 /**
  * Where the rules that actually bind are found: the instance whose `_policy` row governs the

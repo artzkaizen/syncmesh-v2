@@ -23,7 +23,15 @@ export {
 } from "./ast.js";
 export type { PolicyContext, PolicyGrant, PolicyStep, PolicyVerdict, RoleSet } from "./evaluate.js";
 export type { ScalarKind } from "./evaluate.js";
-export { NO_ROLES, claimAt, evaluate, explain, roleAtLeast, scalarKind } from "./evaluate.js";
+export {
+  NO_ROLES,
+  claimAt,
+  evaluate,
+  explain,
+  roleAtLeast,
+  scalarKind,
+  storedColumns,
+} from "./evaluate.js";
 export type { PolicyDoc } from "./doc.js";
 export { MalformedPolicy, parsePolicyDoc } from "./doc.js";
 export { ruleText } from "./text.js";

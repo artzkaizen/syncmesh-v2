@@ -178,12 +178,12 @@ export type {
   ValidatorSchema,
 } from "./validate.js";
 export type { RetiredAuthority } from "./rotation.js";
-export { createValidator, policyContext } from "./validate.js";
+export { createValidator } from "./validate.js";
 export type { Author } from "./validate.js";
 export type { PolicySource } from "./can.js";
 export { can, why } from "./can.js";
 export type { ExplainedRule, PolicyWhy } from "./policy-why.js";
-export { createPolicyDenied } from "./policy-why.js";
+export { createPolicyDenied, policyContext } from "./policy-why.js";
 export { WARM_ROWS, packedTable } from "./packed-rows.js";
 export type { Installed, Snapshot, SnapshotOptions, SnapshotRow } from "./snapshot.js";
 export { installSnapshot, partitionsIn, stateSnapshot, windowRows } from "./snapshot.js";

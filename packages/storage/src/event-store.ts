@@ -196,6 +196,18 @@ export function sqlEventStore(
       attempt("appendBatch failed", () => transaction(() => appendAll(entries))),
     has: (id) => holding([id]).then((held) => held.map((ids) => ids.has(id))),
     holding,
+    stamped: (stamps) =>
+      Result.gen(async function* () {
+        const named = stamps.map(({ hlc: [at, logical], peer }) => ({
+          peer,
+          ms: at.epochMilliseconds,
+          logical,
+        }));
+        const rows = yield* Result.await(
+          query("stamped failed", SQL.selectStamped, [JSON.stringify(named)]),
+        );
+        return decodeRows(rows);
+      }),
     all: () =>
       whole(
         () => query("all failed", SQL.selectAll).then((rows) => rows.andThen(decodeRows)),

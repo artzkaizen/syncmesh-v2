@@ -220,7 +220,8 @@ export function createEngine(options: EngineOptions): Engine {
     onDemand: options.rows === "on-demand",
   });
   const { setState, persist, persistCoverage, notify } = foldPath;
-  const { onDemand, getState, surface, writing, refusing } = residency(options, foldPath);
+  const resident = residency(options, foldPath, fleet.acks);
+  const { onDemand, getState, surface, writing, refusing } = resident;
   const fold: typeof foldPath.fold = (entries, source) => {
     for (const { event } of entries) fleet.note(event);
     return foldPath.fold(entries, source);
@@ -275,7 +276,6 @@ export function createEngine(options: EngineOptions): Engine {
     stored,
     unfold: (entries) => unfold(coverage, entries),
     peerId,
-    schemaVersion: options.schemaVersion,
     clock,
     validate,
     before,

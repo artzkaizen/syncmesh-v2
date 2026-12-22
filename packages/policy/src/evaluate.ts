@@ -158,6 +158,20 @@ function storedCell(ctx: PolicyContext, column: string): CellValue | undefined {
   return cellIn(ctx.row, column) ?? cellIn(ctx.patch, column);
 }
 
+/**
+ * The columns of the stored row one leaf of a rule reads, for the write `patch` is: what an allow
+ * rested on, asked of each leaf {@link explain} names. A leaf that reads the incoming write
+ * first reads the row only where the write does not set the column.
+ */
+export function storedColumns(node: PolicyNode, patch: Row | undefined): readonly string[] {
+  if (node.kind === "owner" || node.kind === "claimHas" || node.kind === "claimEquals")
+    return [node.column];
+  if (node.kind === "rowIs") return Object.keys(node.where);
+  if (node.kind === "compare" || node.kind === "isIn")
+    return cellIn(patch, node.column) === undefined ? [node.column] : [];
+  return [];
+}
+
 /** The value a rule sees for a column whose new value it checks: the incoming write first, then the stored row. */
 function writtenCell(ctx: PolicyContext, column: string): CellValue | undefined {
   return cellIn(ctx.patch, column) ?? cellIn(ctx.row, column);

@@ -3,12 +3,16 @@ import type {
   AllowBlock,
   Operation,
   PolicyContext,
+  PolicyGrant,
   PolicyStep,
   PolicyVerdict,
+  RoleSet,
 } from "@syncmesh/policy";
 import type { Table } from "@syncmesh/schema";
 
 import { allowEntry, evaluate, explain, resolveAllow, ruleText } from "@syncmesh/policy";
+
+import type { Principal } from "./validate.js";
 
 import { PolicyDenied, type PolicyRule } from "./errors.js";
 
@@ -41,6 +45,14 @@ export interface ExplainedRule {
 export interface SourcedRules {
   readonly block: AllowBlock;
   readonly source: PolicyRule["source"];
+}
+
+/** One change as the rules judge it: the operation, the rules in force, and what they read. */
+export interface PolicyQuestion {
+  readonly op: Operation;
+  readonly table: Table;
+  readonly rules: SourcedRules;
+  readonly context: PolicyContext;
 }
 
 /** The block beside its source; nothing at all when there is no block to source. */
@@ -104,7 +116,7 @@ export function createRuleDenied(
 }
 
 /**
- * The first rule a change fails, or `undefined` when it passes them all.
+ * The operations a change is judged as: the one it says it is, and for some the one it amounts to.
  *
  * An insert onto a row that already has its key is a second insert of a row somebody holds: it
  * changes that row, so it must pass as the update it is as well as the insert it says it is.
@@ -112,15 +124,40 @@ export function createRuleDenied(
  * insert. A row with no key yet is what an edit left when it arrived before its insert, and the
  * insert that follows is still the row's first.
  */
-export function refusedOperation(
+export function judgedOperations(
+  op: Operation,
+  row: Row | undefined,
+  table: Table,
+): readonly Operation[] {
+  const key = table.columnNames[table.primaryKey];
+  const again = op === "insert" && row !== undefined && key !== undefined && row.has(key);
+  return again ? ["insert", "update"] : [op];
+}
+
+/** The first rule a change fails, or `undefined` when it passes them all. */
+export const refusedOperation = (
   op: Operation,
   row: Row | undefined,
   table: Table,
   block: AllowBlock,
   context: PolicyContext,
-): Operation | undefined {
-  const key = table.columnNames[table.primaryKey];
-  const again = op === "insert" && row !== undefined && key !== undefined && row.has(key);
-  const judged: readonly Operation[] = again ? ["insert", "update"] : [op];
-  return judged.find((as) => !evaluate(resolveAllow(block, as), context));
+): Operation | undefined =>
+  judgedOperations(op, row, table).find((as) => !evaluate(resolveAllow(block, as), context));
+
+/** What a rule is evaluated over, with absent (not undefined) optionals. */
+export function policyContext(
+  principal: Principal,
+  roles: RoleSet,
+  row: Row | undefined,
+  patch: Row | undefined,
+): PolicyContext {
+  const policyGrant: PolicyGrant =
+    principal.role === undefined
+      ? { account: principal.account, claims: principal.claims }
+      : { account: principal.account, claims: principal.claims, role: principal.role };
+  const base = { grant: policyGrant, roles };
+  if (row !== undefined && patch !== undefined) return { ...base, row, patch };
+  if (row !== undefined) return { ...base, row };
+  if (patch !== undefined) return { ...base, patch };
+  return base;
 }

@@ -13,13 +13,7 @@ import type { TableState } from "@syncmesh/kernel";
 import type { Temporal } from "@syncmesh/temporal";
 import type { Grant } from "@syncmesh/wire";
 
-import {
-  type AllowBlock,
-  type Operation,
-  type PolicyContext,
-  type PolicyGrant,
-  type RoleSet,
-} from "@syncmesh/policy";
+import { type AllowBlock, type Operation, type RoleSet } from "@syncmesh/policy";
 import { Result, omitUndefined } from "@syncmesh/result";
 import { type Table } from "@syncmesh/schema";
 
@@ -34,7 +28,14 @@ import {
   WrongPartition,
   type ValidationError,
 } from "./errors.js";
-import { createRuleDenied, refusedOperation, sourced, type SourcedRules } from "./policy-why.js";
+import {
+  type PolicyQuestion,
+  createRuleDenied,
+  policyContext,
+  refusedOperation,
+  sourced,
+} from "./policy-why.js";
+import { type ReliedCell, reliedColumns } from "./reliance.js";
 import { checkReserved } from "./reserved.js";
 import { resolveEntry, retiredColumn } from "./retired.js";
 import { resolveAuthority, type RetiredAuthority } from "./rotation.js";
@@ -139,6 +140,11 @@ export interface ValidatorOptions {
 export interface Validator {
   /** Ladder: clock → grant → device → revocation → grace → partition → schema → policy. The first failure is the verdict. */
   readonly validate: (event: ProbeEvent, before: StateLookup) => Result<void, ValidationError>;
+  /**
+   * The stored cells the permission of an allowed event was read from: what its author names the
+   * writers of ({@link SyncEvent.basis}). Read over the state the verdict was reached over.
+   */
+  readonly relied?: (event: ProbeEvent, before: StateLookup) => readonly ReliedCell[];
   /** The peer whose events may write `global` tables, as {@link ValidatorOptions.authority} named it. */
   readonly authority?: PeerId;
   /**
@@ -190,17 +196,28 @@ export function createValidator(options: ValidatorOptions): Validator {
       if (cells.value === "settled") continue;
       // the authority's overwrite of a row it is correcting is not a member's write
       if (corrected.has(correctedRow(table, String(change.key)))) continue;
-      const synced = syncedRules(entry.table.name, event.partition, before.row);
-      const rules =
-        synced === undefined ? sourced(entry.allow, "manifest") : sourced(synced, "policy-doc");
-      const policy = checkPolicy(entry, rules, change, author, before.row, schema);
+      const question = policyQuestion(entry, event, change, author, before.row, schema);
+      const policy = question === undefined ? Result.ok(undefined) : checkPolicy(question, change);
       if (policy.isErr()) return policy;
     }
     return Result.ok(undefined);
   };
 
+  const relied: Validator["relied"] = (event, before) => {
+    const author = resolveWriter(event, before, options).unwrapOr(undefined)?.author;
+    return event.changes.flatMap((change) => {
+      const { table, key } = change;
+      const entry = entries.get(String(table));
+      if (entry === undefined || change.kind === "unknown") return [];
+      const question = policyQuestion(entry, event, change, author, before.row, schema);
+      if (question === undefined) return [];
+      return reliedColumns(question).map((column) => ({ table, key, column }));
+    });
+  };
+
   return {
     validate,
+    relied,
     ...(options.authority !== undefined && { authority: options.authority }),
     retiredColumn: (table, column) => {
       const entry = entries.get(table);
@@ -295,26 +312,34 @@ function checkConfined(
   );
 }
 
-function checkPolicy(
+/** What the rules in force are asked of one change; `undefined` when there is no rule or no author. */
+function policyQuestion(
   entry: Entry,
-  rules: SourcedRules | undefined,
+  event: Pick<ProbeEvent, "partition">,
   change: Change,
   author: Author | undefined,
   before: RowLookup,
   schema: ValidatorSchema,
-): Result<void, ValidationError> {
-  if (author === undefined || rules === undefined) return Result.ok(undefined);
+): PolicyQuestion | undefined {
+  const { table } = entry;
+  const synced = syncedRules(table.name, event.partition, before);
+  const rules =
+    synced === undefined ? sourced(entry.allow, "manifest") : sourced(synced, "policy-doc");
+  if (author === undefined || rules === undefined) return undefined;
   const op: Operation =
     change.kind === "doc" ? (change.genesis === true ? "replace" : "update") : change.kind;
   const row = before(change.table, change.key);
-  const patch = policyPatch(change);
-  const context = policyContext(author, schema.kindRoles(entry.partition), row, patch);
-  const refused = refusedOperation(op, row, entry.table, rules.block, context);
-  if (refused === undefined) return Result.ok(undefined);
-  return Result.err(createRuleDenied(entry.table.name, change.key, refused, rules, context));
+  const roles = schema.kindRoles(entry.partition);
+  return { op, table, rules, context: policyContext(author, roles, row, policyPatch(change)) };
 }
 
-/** Builds the evaluator's context with absent (not undefined) optionals. */
+function checkPolicy(question: PolicyQuestion, change: Change): Result<void, ValidationError> {
+  const { op, table, rules, context } = question;
+  const refused = refusedOperation(op, context.row, table, rules.block, context);
+  if (refused === undefined) return Result.ok(undefined);
+  return Result.err(createRuleDenied(table.name, change.key, refused, rules, context));
+}
+
 /** Who a rule is evaluated for: what a grant says about its holder, or an actor a server vouches for. */
 export type Principal = Pick<Grant, "account" | "role" | "claims">;
 
@@ -324,20 +349,3 @@ export type Principal = Pick<Grant, "account" | "role" | "claims">;
  * partitions, and `undefined` is "this rung has nothing to say" rather than "no partitions".
  */
 export type Author = Principal & { readonly partitions?: readonly PartitionKey[] };
-
-export function policyContext(
-  principal: Principal,
-  roles: RoleSet,
-  row: Row | undefined,
-  patch: Row | undefined,
-): PolicyContext {
-  const policyGrant: PolicyGrant =
-    principal.role === undefined
-      ? { account: principal.account, claims: principal.claims }
-      : { account: principal.account, claims: principal.claims, role: principal.role };
-  const base = { grant: policyGrant, roles };
-  if (row !== undefined && patch !== undefined) return { ...base, row, patch };
-  if (row !== undefined) return { ...base, row };
-  if (patch !== undefined) return { ...base, patch };
-  return base;
-}

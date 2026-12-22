@@ -194,6 +194,10 @@ export const POSTGRES: Dialect = {
     selectHeld: `SELECT e.peer, e.seq, e.local
       FROM jsonb_to_recordset($1::text::jsonb) AS h(peer text, seq bigint, local integer)
       JOIN syncmesh.events e ON e.peer = h.peer AND e.seq = h.seq AND e.local = h.local`,
+    selectStamped: `SELECT e.core, e.local, e.sig
+      FROM jsonb_to_recordset($1::text::jsonb) AS h(peer text, ms bigint, logical integer)
+      JOIN syncmesh.events e ON e.hlc_ms = h.ms AND e.hlc_logical = h.logical AND e.peer = h.peer
+        AND e.local = 0`,
     selectLastSeq: `SELECT MAX(seq) FROM (
       SELECT (SELECT seq FROM syncmesh.events WHERE peer = $1 AND local = $2
         ORDER BY seq DESC LIMIT 1) AS seq

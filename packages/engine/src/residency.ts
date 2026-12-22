@@ -1,8 +1,9 @@
-import type { TableName } from "@syncmesh/kernel";
+import type { PeerId, TableName } from "@syncmesh/kernel";
 
 import { Result, panic } from "@syncmesh/result";
 import { RESERVED } from "@syncmesh/schema";
 
+import type { Ack } from "./compaction.js";
 import type { CoverageTracker } from "./coverage.js";
 import type { Engine, EngineOptions } from "./engine.js";
 import type { FoldPath } from "./fold.js";
@@ -47,14 +48,22 @@ export const residentTables = (options: Pick<EngineOptions, "resident">): Readon
 export function residency(
   options: EngineOptions,
   foldPath: Pick<FoldPath, "getState" | "setState">,
+  acks: ReadonlyMap<PeerId, Ack>,
 ) {
   const onDemand = onDemandRows(options, foldPath);
   const getState = onDemand?.view ?? foldPath.getState;
   return {
     onDemand,
     getState,
-    /** What the write path takes of this: the guarded state, the rows held, and the signer. */
-    writing: { getState, rows: onDemand, sign: options.sign },
+    /** What the write path takes of this: the guarded state, the rows held, the signer, and what a write refers to. */
+    writing: {
+      getState,
+      rows: onDemand,
+      sign: options.sign,
+      keyHolder: options.keyHolder,
+      schemaVersion: options.schemaVersion,
+      acks,
+    },
     surface: (replay: NonNullable<Engine["~replay"]>) =>
       onDemand === undefined ? {} : { "~replay": replay, "~rows": onDemand },
     refusing: refusals(onDemand !== undefined),

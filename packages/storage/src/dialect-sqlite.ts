@@ -239,6 +239,10 @@ const sqliteDialect = (log: LogPlacement): Dialect => {
       selectHeld: `SELECT e.peer, e.seq, e.local FROM json_each(?) AS h
         JOIN ${t("events")} AS e ON e.peer = json_extract(h.value, '$.peer')
           AND e.seq = json_extract(h.value, '$.seq') AND e.local = json_extract(h.value, '$.local')`,
+      selectStamped: `SELECT e.core, e.local, e.sig FROM json_each(?) AS h
+        JOIN ${t("events")} AS e ON e.hlc_ms = json_extract(h.value, '$.ms')
+          AND e.hlc_logical = json_extract(h.value, '$.logical')
+          AND e.peer = json_extract(h.value, '$.peer') AND e.local = 0`,
       selectLastSeq: `SELECT MAX(seq) FROM (
         SELECT (SELECT seq FROM ${t("events")} WHERE peer = ?1 AND local = ?2
           ORDER BY seq DESC LIMIT 1) AS seq

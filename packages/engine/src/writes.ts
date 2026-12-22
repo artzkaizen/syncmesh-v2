@@ -1,4 +1,4 @@
-import type { Change, Hlc, HlcClock, PeerId, SchemaVersion, SeqNum, State } from "@syncmesh/kernel";
+import type { HlcClock, PeerId, SchemaVersion, SeqNum, State } from "@syncmesh/kernel";
 import type { Procedure, SyncEvent } from "@syncmesh/kernel";
 import type { Temporal } from "@syncmesh/temporal";
 
@@ -6,7 +6,8 @@ import { Result, omitUndefined } from "@syncmesh/result";
 
 import type { CaptureSettings, CapturedWrite, MutateCaptured } from "./captured-write.js";
 import type { Committing } from "./committing.js";
-import type { AtomicStores, Engine, FoldBatch, FoldSource, MutateOptions } from "./engine.js";
+import type { Ack } from "./compaction.js";
+import type { AtomicStores, Engine, FoldBatch, FoldSource } from "./engine.js";
 import type { MutateError, ValidationError } from "./errors.js";
 import type { FoldPath, PersistInto } from "./fold.js";
 import type { Hub } from "./listeners.js";
@@ -16,50 +17,20 @@ import type { Admitted } from "./receive.js";
 import type { StoredEvent, StoreFailure } from "./store.js";
 import type { TelemetryEvent } from "./telemetry.js";
 import type { Undo } from "./undo.js";
-import type { ProbeEvent, StateLookup, Validator } from "./validate.js";
+import type { StateLookup, Validator } from "./validate.js";
 
 import { buildEvent, nextSeq, replacesAt } from "./build-event.js";
 import { Declined, captureAround } from "./captured-write.js";
 import { createCommitting } from "./committing.js";
-import { EmptyMutation } from "./errors.js";
 import { withDerivedKeys } from "./fold.js";
 import { readKeys } from "./on-demand.js";
 import { adoptOwnPosition, createOwnFloor, pastFloor } from "./own-position.js";
+import { type Prepared, createPrepare, nothingChanged } from "./prepare.js";
 import { asStoreFailure, createReceivePath } from "./receive.js";
 import { reportCommits, timed } from "./telemetry.js";
 import { record } from "./tx.js";
-import { rowsBefore } from "./undo.js";
-
-const nothingChanged = (procedure: Procedure) =>
-  new EmptyMutation({ procedure, message: `${procedure} changed nothing` });
 
 export type { CaptureSettings, CapturedWrite, MutateCaptured } from "./captured-write.js";
-
-/** A write admitted and stamped, ready to be numbered inside its transaction. */
-interface Prepared {
-  readonly procedure: Procedure;
-  readonly changes: readonly Change[];
-  readonly options: MutateOptions;
-  readonly image: Undo["before"];
-  readonly hlc: Hlc;
-}
-
-/** The verdict a probe gets before a local write is numbered; `undefined` when nothing validates. */
-const probeVerdict = (
-  validate: Validator | undefined,
-  probe: ProbeEvent,
-  before: StateLookup,
-): Result<void, ValidationError> | undefined => validate?.validate(probe, before);
-
-const probeEvent = (
-  peerId: PeerId,
-  changes: ProbeEvent["changes"],
-  options: MutateOptions,
-): ProbeEvent => {
-  const probe: ProbeEvent =
-    options.local === true ? { peerId, changes, local: true } : { peerId, changes };
-  return options.partition === undefined ? probe : { ...probe, partition: options.partition };
-};
 
 export interface OwnPositionApi {
   /**
@@ -86,6 +57,9 @@ export interface WriteDeps {
   /** Stamped on each event this device writes (D31); absent, none is. */
   readonly schemaVersion: SchemaVersion | undefined;
   readonly clock: HlcClock;
+  /** The device whose refusal is for good, and what each peer said it holds: see `createBasis`. */
+  readonly keyHolder: PeerId | undefined;
+  readonly acks: ReadonlyMap<PeerId, Ack>;
   readonly validate?: Validator | undefined;
   readonly before: StateLookup;
   readonly undoDepth: number;
@@ -144,45 +118,15 @@ const builtCount = (outcome: { readonly built: unknown }) => (outcome.built === 
  * notification after it.
  */
 export function createWritePath(deps: WriteDeps) {
-  const {
-    peerId,
-    clock,
-    validate,
-    before,
-    undoDepth,
-    undo,
-    atomic,
-    getState,
-    fold,
-    persist,
-    notify,
-    derive,
-    telemetry,
-  } = deps;
+  const { peerId, undoDepth, undo, atomic, getState, fold, persist, notify, derive, telemetry } =
+    deps;
   const durably = reportCommits(deps.atomically, telemetry);
   // own sequences known to exist outside this log (G7): numbering never goes at or below it
   const ownFloor = createOwnFloor();
   const { rows } = deps;
+  const { prepare, references } = createPrepare(deps);
   const tx = createCommitting({ durably, rows, unfold: deps.unfold });
   const { committing, withRows } = tx;
-
-  /** Refuses an empty or invalid write, and stamps one that passes; nothing is numbered yet. */
-  const prepare = (
-    procedure: Procedure,
-    changes: readonly Change[],
-    options: MutateOptions,
-    duration: Temporal.Duration,
-  ): Result<Prepared, MutateError> => {
-    if (changes.length === 0) {
-      return Result.err(nothingChanged(procedure));
-    }
-    const verdict = probeVerdict(validate, probeEvent(peerId, changes, options), before);
-    if (verdict !== undefined && verdict.isErr()) return Result.err(verdict.error);
-    const image = undoDepth > 0 ? rowsBefore(getState(), changes) : [];
-    const hlc = clock.tick(options.after);
-    telemetry.emit({ type: "engine.mutate", sizes: { changes: changes.length }, duration });
-    return Result.ok({ procedure, changes, options, image, hlc });
-  };
 
   /** Numbers, appends, records and folds a prepared write inside the transaction `scoped` is in. */
   const commit = async (scoped: AtomicStores, prepared: Prepared, noted: Committing) => {
@@ -193,15 +137,18 @@ export function createWritePath(deps: WriteDeps) {
     // every peer drops as a duplicate, silently (G7). Local writes never travel, so their run is
     // this log's alone
     const floor = scope === "synced" ? ownFloor.get() : 0;
-    const event = buildEvent(
-      deps,
-      procedure,
-      hlc,
-      nextSeq(pastFloor(last, floor)),
-      changes,
-      mutateOptions,
-      replacesAt(getState, deps.settleAfter, hlc),
-    );
+    const event: SyncEvent = {
+      ...buildEvent(
+        deps,
+        procedure,
+        hlc,
+        nextSeq(pastFloor(last, floor)),
+        changes,
+        mutateOptions,
+        replacesAt(getState, deps.settleAfter, hlc),
+      ),
+      ...(await references(scoped.events, prepared.rests)),
+    };
     mutateOptions.beforeAppend?.();
     // inside the transaction and before the append: a write that cannot be signed stores nothing
     const entry = signedEntry(deps.sign, event);

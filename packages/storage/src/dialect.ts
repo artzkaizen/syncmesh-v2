@@ -54,6 +54,11 @@ export interface EventSql {
    */
   readonly selectHeld: string;
   /**
+   * `core, local, sig` of the synced entries at the stamps named. Binds a JSON array of
+   * `{peer, ms, logical}`.
+   */
+  readonly selectStamped: string;
+  /**
    * The highest sequence an author has in the log or under its compaction floor, read off the end
    * of the primary key rather than the author's whole run. Binds `(peer, local)`.
    */

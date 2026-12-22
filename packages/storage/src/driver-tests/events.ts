@@ -60,6 +60,31 @@ const coreCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
   },
 ];
 
+/** What a write asks of the log for its references (D53). */
+const stampCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
+  {
+    name: "events: stamped finds the synced events written at the stamps named, and leaves out the rest (D53)",
+    run: async () => {
+      const store = await open(await openDriver("events-stamped"));
+      const written = [
+        entry(A, 1, 100),
+        entry(A, 2, 200),
+        entry(B, 1, 100),
+        entry(A, 1, 300, { local: true }),
+      ];
+      (await store.appendBatch(written)).unwrap();
+      const at = (ms: number, peer = A) => ({ hlc: hlc(ms), peer });
+      const found = await store.stamped?.([at(100), at(100, B), at(200, B), at(300), at(400)]);
+      equal(
+        ids(found?.unwrap() ?? []).sort(),
+        [event(A, 1, 100).id, event(B, 1, 100).id].sort(),
+        "each author's own at that stamp, and no local write",
+      );
+      equal(ids((await store.stamped?.([]))?.unwrap() ?? []), [], "and nothing for none");
+    },
+  },
+];
+
 /** What a purge asks of the log (D45): exactly the events named go, and no floor is recorded. */
 const evictCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
   {
@@ -99,6 +124,7 @@ const evictCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
 export const eventCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
   ...coreCases(openDriver),
   ...evictCases(openDriver),
+  ...stampCases(openDriver),
   ...batchCases(openDriver),
   {
     name: "events: core bytes survive, an absent partition stays absent, local survives",
