@@ -8,6 +8,9 @@
  *                      /sync/<partition>         the connection, members only
  *   the web app        everything else           the built client
  *
+ * Any number of these processes serve one database, each with its own INTERNAL_URL: one runs sync
+ * and the others pass it their requests and connections.
+ *
  * syncmesh opens nothing of its own and writes no file. Its one copy of the data is this app's
  * Postgres: the sync log, the rows, the key it signs with and what it remembers of answered calls.
  *
@@ -34,6 +37,8 @@ const server = await createServer({
   auth: betterAuthAdapter(auth, { organization }),
   // Every `.http` route is under /api, and the document that describes them at /api/openapi.json.
   http: { base: "/api", info: { title: "Notes" } },
+  // Where the other processes of this server reach this one. With one process, leave it unset.
+  address: Bun.env.INTERNAL_URL,
   // Everything syncmesh reports, one JSON line each. A production server hands these to its logger.
   log: (entry) => {
     if (entry.level !== "debug") console.log(JSON.stringify({ ...entry.fields, ...entry }));
@@ -58,8 +63,9 @@ app.listen({ port: PORT });
 console.log(JSON.stringify({ event: "server.listening", port: PORT }));
 
 const stop = async () => {
-  await app.stop();
+  // syncmesh first: with more than one process, another has taken over by the time this ends
   await server.close();
+  await app.stop(true);
   await sql.close();
   process.exit(0);
 };

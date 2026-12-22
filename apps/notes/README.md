@@ -11,6 +11,9 @@ A small app, whole: what a syncmesh app looks like when nothing is a stand-in.
 - **One server.** `src/server/index.ts` is one Elysia app on one port: auth, the procedures that
   say `.http` as routes under `/api`, the document that describes them, the sync socket, the
   built client. syncmesh opens nothing: it is a plugin the app uses.
+- **Or several of it.** Start the same code more than once on one database, each with its own
+  `INTERNAL_URL`. One process runs sync, the others pass it their requests and connections, and
+  when it goes another takes over.
 - **Nothing the client says about itself is believed.** A note's author is the member the server
   signed the device's access for, or the member whose session called the route, and the schema
   refuses a note written in anyone else's name.
@@ -52,7 +55,8 @@ while developing this way.
 
 `NOTES_TEST_PG_URL=postgres://… bun test` makes a fresh database, migrates it with drizzle-kit,
 starts the server as its own process and drives it twice: with scripted members and devices
-(`server.test.ts`), and in a real browser (`app.test.ts`).
+(`server.test.ts`), and in a real browser (`app.test.ts`). `two-processes.test.ts` starts two,
+with a page open on each, and kills the one that runs sync.
 
 ## Known edges
 
