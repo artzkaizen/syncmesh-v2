@@ -29,6 +29,7 @@ export type { MeshOptions, PostgresStorage, SqliteStorage, Storage, Trust } from
 export { postgres, sqlite } from "./options.js";
 export type { Fleet, HandleCounts, Inspect, Teardown, TelemetryTap } from "./inspect.js";
 export type { OperationsView } from "./operations.js";
+export { createLatestRead } from "./latest-read.js";
 export { openOperations, operationRefs, wireOperations } from "./operations.js";
 export type { RecoveryIssue, RecoveryView } from "./recovery.js";
 export type { TornIssue } from "./torn.js";

@@ -3,6 +3,8 @@ import type { PeerId, SeqNum } from "@syncmesh/kernel";
 import type { Result } from "@syncmesh/result";
 import type { OperationRow, VouchRow } from "@syncmesh/storage";
 
+import { createLatestRead } from "./latest-read.js";
+
 /**
  * One write's record (book ch. 10), built from what the ledger holds: the durable row, and who
  * signed for holding the event.
@@ -96,16 +98,7 @@ export const operationRefs = <E>(source: RefSource<E>): ((id: string) => Operati
       record = next;
       for (const watcher of watchers) watcher();
     };
-    /** The read in flight, if one is; a refresh during it is remembered, and runs once it lands. */
-    let reading: Promise<void> | undefined;
-    let queued = false;
-    const refresh = (): void => {
-      queued = reading !== undefined;
-      reading ??= read().finally(() => {
-        reading = undefined;
-        if (queued) refresh();
-      });
-    };
+    const refresh = createLatestRead(read);
 
     let off: (() => void) | undefined;
     const ref: OperationRef<E> = {

@@ -123,11 +123,12 @@ function standing(
   return failed;
 }
 
-/** What a tab's live reads are told after a change of host, which sent none of the folds between. */
+/** What a tab's live reads and write statuses hear after a change of host, which told of nothing between. */
 export const everyTable = (schema: { readonly entries: readonly { readonly table: Table }[] }) => {
   const tables = new Set(schema.entries.map((entry) => entry.table.name));
-  return (): readonly (readonly [Topic, FoldBatch])[] => [
+  return (): readonly (readonly [Topic, FoldBatch | null])[] => [
     ["fold", { source: "boot", eventCount: 0, writeTables: tables, writeKeys: new Map() }],
+    ["writes", null],
   ];
 };
 

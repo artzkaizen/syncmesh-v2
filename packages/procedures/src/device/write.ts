@@ -2,6 +2,7 @@ import type { CellValue, Change as EventChange, EventId, PeerId, SeqNum } from "
 import type { Result as ResultType } from "@syncmesh/result";
 import type { OperationRow, VouchRow } from "@syncmesh/storage";
 
+import { createLatestRead } from "@syncmesh/client";
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 import { decodeEventCore } from "@syncmesh/wire";
@@ -66,13 +67,14 @@ export interface StatusSource {
   readonly server: () => DeviceId | undefined;
 }
 
-/** One record with its vouches, or `undefined` when no row carries the id or a read failed. */
-const readRecord = async (ledger: StatusLedger, id: string): Promise<WriteRecord | undefined> => {
-  const row = await ledger.get(id);
-  if (row.isErr() || row.value === undefined) return undefined;
-  const vouches = await ledger.vouches(row.value.peer, row.value.seq);
-  return vouches.isErr() ? undefined : { row: row.value, vouches: vouches.value };
-};
+/** One record with its vouches; `undefined` when no row carries the id. */
+const readRecord = (ledger: StatusLedger, id: string) =>
+  Result.gen(async function* () {
+    const row = yield* Result.await(Promise.resolve(ledger.get(id)));
+    if (row === undefined) return Result.ok(undefined);
+    const vouches = yield* Result.await(ledger.vouches(row.peer, row.seq));
+    return Result.ok<WriteRecord>({ row, vouches });
+  });
 
 /** A status that is read now, watched, or waited on; shared by a write and by the ledger's own list. */
 export function watchStatus(source: StatusSource, id: string) {
@@ -82,12 +84,15 @@ export function watchStatus(source: StatusSource, id: string) {
   const reread = async (): Promise<void> => {
     const ledger = source.ledger();
     if (ledger === undefined) return;
-    const read = writeStatus(await readRecord(ledger, id), source.server());
+    const record = await readRecord(ledger, id);
+    // a read that failed says nothing of the write: what was read last stands
+    if (record.isErr()) return;
+    const read = writeStatus(record.value, source.server());
     if (sameStatus(held, read)) return;
     held = read;
     for (const listener of listeners) listener(held);
   };
-  const refresh = (): void => void reread().catch(() => undefined);
+  const refresh = createLatestRead(() => reread().catch(() => undefined));
   const subscribe = (listener: (status: WriteStatus) => void): (() => void) => {
     listeners.add(listener);
     off ??= source.ledger()?.onChange(refresh);
@@ -134,7 +139,6 @@ export function watchStatus(source: StatusSource, id: string) {
     },
     subscribe,
     until,
-    refresh: reread,
   };
 }
 

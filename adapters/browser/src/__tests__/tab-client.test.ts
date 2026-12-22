@@ -9,7 +9,7 @@ import { openClient } from "@syncmesh/procedures/device";
 import { Result } from "@syncmesh/result";
 import { t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
-import { blobHash } from "@syncmesh/storage";
+import { blobHash, operationStore } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant } from "@syncmesh/wire";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
@@ -355,6 +355,32 @@ describe("createClient in a tab: the whole client, across the worker link", () =
     expect(values(read.value)).toEqual(["before", "after"]);
     (await read.close()).unwrap();
     await three.close();
+    await two.close();
+  });
+
+  test("what a write's ledger heard as its holder went away is read from the next holder", async () => {
+    const where = origin();
+    const held = copy();
+    let holder: Awaited<ReturnType<typeof held.hold>> | undefined;
+    const one = await tabOf(where, { hold: async () => (holder = await held.hold()) }, "one");
+    const two = await tabOf(where, held, "two");
+    const written = (await two.client.api.pages.add({ id: "p1", title: "Plan" })).unwrap();
+    const off = written.subscribe(() => undefined);
+    const row = (await holder?.device.writes.get(written.id))?.unwrap();
+    const { driver, device } = holder ?? {};
+    if (driver === undefined || device === undefined || row === undefined)
+      throw new Error("the first tab holds no copy with the write in it");
+    await settle();
+    expect(written.status().heldBy).toEqual([]);
+    // the holder writes down what it heard, and goes away with no tab told
+    const { peerId } = (await device["~mesh"].opened).engine;
+    const ledger = (await operationStore(driver)).unwrap();
+    const first = parseSeqNum(1).unwrap();
+    (await ledger.vouch(issuer.peerId, peerId, first, "lineage", 1)).unwrap();
+    await one.close();
+    expect(await until(() => two.wire.role() === "leader")).toBe(true);
+    expect(await until(() => written.status().heldBy.length === 1)).toBe(true);
+    off();
     await two.close();
   });
 
