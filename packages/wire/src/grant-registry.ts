@@ -12,7 +12,6 @@ import {
   recordSlot,
   sameRecord,
   splitGrant,
-  supersedes,
   type SignedRecord,
 } from "./grant-bundle.js";
 import { decodeRecordOrigin } from "./grant-record.js";
@@ -20,10 +19,12 @@ import {
   createGrant,
   grantAt,
   keepVerified,
+  standingRecords,
   verifyRecord,
   type Grant,
   type GrantError,
 } from "./grant.js";
+import { bytesToHex } from "./hex.js";
 
 /** What an engine holds about other peers' grants, so it can answer "who is this author?" offline. */
 export interface GrantRegistry {
@@ -72,6 +73,11 @@ export interface GrantRegistry {
 export interface GrantRegistryOptions {
   readonly issuer: PeerId;
   readonly now: () => Temporal.Instant;
+  /**
+   * Told of a record the issuer signed and this build cannot read, once for each. It is left out,
+   * and what is held about its partition goes on standing, so whoever runs the device is told.
+   */
+  readonly onUnread?: (error: GrantError) => void;
 }
 
 interface HeldRecord extends SignedRecord {
@@ -85,25 +91,11 @@ interface HeldGrant {
   readonly wire: Uint8Array;
 }
 
-const newestRecord = (records: readonly HeldRecord[]) =>
-  records.reduce((a, b) => (supersedes(b.record, a.record) ? b : a)).record;
-
-/** `next` over what is held: the newer record of each partition, all of one account. */
+/** `next` over what is held, as {@link standingRecords} reads the two together. */
 function mergeRecords(current: HeldGrant | undefined, next: readonly HeldRecord[]): HeldGrant {
-  const records = new Map(current?.records);
-  let moved = current === undefined;
-  for (const arrived of next) {
-    const slot = recordSlot(arrived.record);
-    const held = records.get(slot);
-    if (held !== undefined && !supersedes(arrived.record, held.record)) continue;
-    records.set(slot, arrived);
-    moved = true;
-  }
-  // a device signed over to another account keeps nothing it held under the first
-  const { account } = newestRecord([...records.values()]);
-  for (const [slot, { record }] of records) if (record.account !== account) records.delete(slot);
-  if (current !== undefined && (!moved || sameRecords(current.records, records))) return current;
-  const held = [...records.values()];
+  const held = standingRecords([...(current?.records.values() ?? []), ...next]);
+  const records = new Map(held.map((each) => [recordSlot(each.record), each]));
+  if (current !== undefined && sameRecords(current.records, records)) return current;
   return {
     records,
     grant: keepVerified(held.map(({ record }) => Result.ok(record)))
@@ -128,13 +120,22 @@ export function createGrantRegistry(options: GrantRegistryOptions): GrantRegistr
     return back !== undefined && sameRecord(back, signed) ? back : undefined;
   };
 
+  /** The signatures of the unreadable records already told of: each comes again with every offer. */
+  const told = new Set<string>();
+  const report = ({ sig }: SignedRecord, error: GrantError): void => {
+    if (error._tag === "BadGrantSignature" || told.has(bytesToHex(sig))) return;
+    told.add(bytesToHex(sig));
+    options.onUnread?.(error);
+  };
+
   const register: GrantRegistry["register"] = (wire) =>
     splitGrant(wire).andThen((signed): ResultType<Grant, GrantError> => {
       const read = signed.map((each): ResultType<HeldRecord, GrantError> => {
         const back = known(each);
-        return back === undefined
-          ? verifyRecord(each, [options.issuer]).map((record) => ({ ...each, record }))
-          : Result.ok(back);
+        if (back !== undefined) return Result.ok(back);
+        const verified = verifyRecord(each, [options.issuer]);
+        if (verified.isErr()) report(each, verified.error);
+        return verified.map((record) => ({ ...each, record }));
       });
       const arrived = read.flatMap((each) => each.map((record) => [record]).unwrapOr([]));
       const kept = keepVerified(read.map((each) => each.map(({ record }) => record)));

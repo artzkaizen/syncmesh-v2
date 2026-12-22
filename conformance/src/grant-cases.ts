@@ -52,10 +52,21 @@ const reissued = (
     ...over,
   });
 
-const both = reissued(undefined, 0, { [ACME]: "admin", [GLOBEX]: "member" });
+const roles = { [ACME]: "admin", [GLOBEX]: "member" };
+const both = reissued(undefined, 0, roles);
 const lowered = reissued(open(both), 10, { [ACME]: "member", [GLOBEX]: "member" });
 const left = reissued(open(lowered), 20, { [GLOBEX]: "admin" }, { withdrawnAt: () => minutes(15) });
 const back = reissued(open(left), 30, { [ACME]: "member", [GLOBEX]: "admin" });
+/** Admin once more, then member again: each role is in the past once, at its latest end. */
+const raised = reissued(open(back), 40, { [ACME]: "admin", [GLOBEX]: "admin" });
+const again = reissued(open(raised), 50, { [ACME]: "member", [GLOBEX]: "admin" });
+/** The withdrawal is stamped a minute after the record: the record says it ended as it was made. */
+const ahead = reissued(open(both), 10, { [GLOBEX]: "member" }, { withdrawnAt: () => minutes(11) });
+/** The fields that change at each sign-in are no rule's to read, and make no past of their own. */
+const unreadFields = reissued(open(both), 10, roles, {
+  claims: { name: "Ada", signedInAt: 7 },
+  reads: () => new Set(["name"]),
+});
 
 /** Grants every peer reads whole. */
 export const issued = [
@@ -89,11 +100,22 @@ export const issued = [
   { description: "a role lowered: the earlier one is kept as past", wire: lowered },
   { description: "left one organization: it is ended, from the withdrawal", wire: left },
   { description: "readmitted: the time before and the new standing", wire: back },
+  { description: "a role held twice before is in the past once, at its latest end", wire: again },
+  {
+    description: "a withdrawal stamped after the record ends the access as it is made",
+    wire: ahead,
+  },
+  { description: "a field no rule reads makes no past standing", wire: unreadFields },
 ];
 
 const [own, acme, globex] = splitGrant(both).unwrap();
 // SAFETY: `both` is a record that names no partition and one for each of its two
 const records = [own, acme, globex] as [SignedRecord, SignedRecord, SignedRecord];
+
+/** The same device under two accounts, as the parts of two grants met in one place. */
+const bobs = splitGrant(
+  reissued(undefined, 25, { [GLOBEX]: "member" }, { account: "acct_b" }),
+).unwrap();
 
 const signed = (core: Uint8Array, by = ISSUER): SignedRecord => ({ core, sig: by.sign(core) });
 const core = (over: readonly (readonly [CborKey, CborValue])[]) =>
@@ -148,6 +170,19 @@ export const partial = [
         }),
       ).unwrap(),
     ]),
+  },
+];
+
+/** Wires that name two accounts for one device: the newest record says whose it is. */
+export const mixed = [
+  {
+    description: "an earlier account's partition first, then all of the later one's",
+    wire: joinGrant([records[1], ...bobs]),
+  },
+  { description: "the later account's records first", wire: joinGrant([...bobs, ...records]) },
+  {
+    description: "two records of one partition, the older one last",
+    wire: joinGrant([...bobs, records[2]]),
   },
 ];
 
@@ -231,5 +266,13 @@ export const sequences = [
   {
     description: "a device signed over to another account keeps nothing of the first",
     wires: [both, reissued(undefined, 25, { [ACME]: "member" }, { account: "acct_b" }), both],
+  },
+  {
+    description: "the later account's grant first, then the earlier one's of another partition",
+    wires: [joinGrant(bobs), joinGrant([records[0], records[1]])],
+  },
+  {
+    description: "the earlier account's partition alone, then the later account's grant",
+    wires: [joinGrant([records[1]]), joinGrant(bobs)],
   },
 ];

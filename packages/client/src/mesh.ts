@@ -21,7 +21,7 @@ import { createPolicyQuestions } from "./can.js";
 import { createDelivered, createReceived } from "./delivered.js";
 import { createSnapshotDocs, openDocuments } from "./documents.js";
 import { createFlush } from "./flush.js";
-import { openGrants, restoreGrants, type MeshGrants } from "./grants.js";
+import { createUnreadReport, openGrants, restoreGrants, type MeshGrants } from "./grants.js";
 import { openHandles, readableWith } from "./handles.js";
 import { historyView } from "./history-view.js";
 import { createHandleTally, createInspect, meterHandles } from "./inspect.js";
@@ -80,9 +80,11 @@ export async function createMesh<
   // before anything else: the first key this mesh mints must come from the source the app named
   if (options.entropy !== undefined) supplyEntropy(options.entropy);
   const now = options.now ?? (() => Temporal.Now.instant());
-  const registry = createGrantRegistry({ issuer: issuer ?? identity.peerId, now });
+  const onUnread = createUnreadReport(options.log);
+  const registry = createGrantRegistry({ issuer: issuer ?? identity.peerId, now, onUnread });
   const { grants, bind } = openGrants(registry, {
     now,
+    schema: options.schema,
     ...omitUndefined({ issuerKey, partitionKeys, pendingRemoval: trust.pendingRemoval }),
   });
   // before boot: a server's one copy seals its own writes with it as they are written

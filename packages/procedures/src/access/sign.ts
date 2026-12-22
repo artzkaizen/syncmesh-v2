@@ -6,7 +6,8 @@ import type { Membership } from "@syncmesh/schema";
 import type { Temporal } from "@syncmesh/temporal";
 import type { Grant } from "@syncmesh/wire";
 
-import { Result, TaggedError } from "@syncmesh/result";
+import { DeviceOfAnother } from "@syncmesh/client";
+import { Result } from "@syncmesh/result";
 import { durationMs } from "@syncmesh/temporal";
 
 import type { AccessChoice, AccessSchema } from "./choice.js";
@@ -61,15 +62,6 @@ export interface SigningPlan {
    */
   readonly deliberate: boolean;
 }
-
-/**
- * The device asking is held for another account. A device's key is one person's copy: signing it
- * for a second person would hand them the first one's earlier writes to answer for.
- */
-export class DeviceOfAnother extends TaggedError("DeviceOfAnother")<{
-  device: PeerId;
-  message: string;
-}> {}
 
 const ANOTHERS =
   "this device's key was signed for somebody else, and a device's key is one person's: whoever is signed in now works in a copy of their own, under a key of its own";

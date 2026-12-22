@@ -4,6 +4,7 @@ export {
   allowEntry,
   allow,
   any,
+  blockClaims,
   claimEquals,
   claimHas,
   claimIncludes,

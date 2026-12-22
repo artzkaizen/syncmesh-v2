@@ -128,3 +128,14 @@ export const isIn = (column: string, values: readonly CellValue[]): PolicyNode =
 export const any = (...of: readonly PolicyNode[]): PolicyNode => ({ kind: "any", of });
 export const all = (...of: readonly PolicyNode[]): PolicyNode => ({ kind: "all", of });
 export const not = (of: PolicyNode): PolicyNode => ({ kind: "not", of });
+
+/** The vouched fields a rule reads, by their own name: a dotted path's first part. */
+const nodeClaims = (node: PolicyNode): readonly string[] => {
+  if ("claim" in node) return node.claim.split(".").slice(0, 1);
+  if (node.kind === "not") return nodeClaims(node.of);
+  return node.kind === "any" || node.kind === "all" ? node.of.flatMap(nodeClaims) : [];
+};
+
+/** The vouched fields an allow block reads in any of its rules. */
+export const blockClaims = (block: AllowBlock): ReadonlySet<string> =>
+  new Set(Object.values(block).flatMap((node) => (node === undefined ? [] : nodeClaims(node))));

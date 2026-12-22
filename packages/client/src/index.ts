@@ -62,7 +62,13 @@ export type {
 export { createSweep, createMeshSweep } from "./sweep.js";
 export { createHandleTally } from "./inspect.js";
 export type { SyncState } from "./sync-state.js";
-export type { GrantsRestored, IssueRequest, MeshGrants, GrantStanding } from "./grants.js";
+export type {
+  GrantStanding,
+  GrantsRestored,
+  IssueError,
+  IssueRequest,
+  MeshGrants,
+} from "./grants.js";
 export { DeviceRevoked, NoGrantHeld, createMeshGrants, rememberGrants } from "./grants.js";
 export type { ForcedMedium, Forcing, ForcingDeps } from "./forced.js";
 export { NoSuchTransport, createForcing, createTransportStandIn } from "./forced.js";
@@ -114,7 +120,7 @@ export {
 } from "./workspace.js";
 export type { PendingDoc, WorkspaceDoc } from "./protected-doc.js";
 export { migrateLocalRecords } from "./migrate-local.js";
-export { GrantClockConflict, GrantPreparationFailed } from "./issue.js";
+export { DeviceOfAnother, GrantClockConflict, GrantPreparationFailed } from "./issue.js";
 
 // the log seam is declared with the telemetry it sits beside (`@syncmesh/engine`), and exported
 // here too for the adapters and apps that build on a mesh without naming the engine

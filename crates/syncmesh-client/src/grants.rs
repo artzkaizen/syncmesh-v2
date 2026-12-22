@@ -7,11 +7,12 @@
 //! received, because a re-encode of a decoded grant can be shorter than what was signed.
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 use syncmesh_core::event::PeerId;
 use syncmesh_core::grant::{
     Grant, GrantError, GrantRecord, HeldRecord, join_grant, merge_grant_wires, parse_grant,
-    read_grant_origin, slice_grant,
+    read_grant_origin, slice_grant, standing_records,
 };
 
 /// One device's records by the partition each is about, and what they say together.
@@ -23,24 +24,11 @@ struct HeldGrant {
 }
 
 impl HeldGrant {
-    /// `arrived` over what is held: the newer record of each partition, all of one account.
-    /// `None` when that is what was held already.
+    /// `arrived` over what is held, as [`standing_records`] reads the two together. `None` when
+    /// that is what was held already.
     fn merge(current: Option<&HeldGrant>, arrived: Vec<HeldRecord>) -> Option<HeldGrant> {
-        let mut records = current.map(|held| held.records.clone()).unwrap_or_default();
-        for next in arrived {
-            match records
-                .iter_mut()
-                .find(|held| held.record.scope == next.record.scope)
-            {
-                Some(held) if next.record.issued_at_ms <= held.record.issued_at_ms => {}
-                Some(held) => *held = next,
-                None => records.push(next),
-            }
-        }
-        let read: Vec<&GrantRecord> = records.iter().map(|held| &held.record).collect();
-        // a device signed over to another account keeps nothing it held under the first
-        let account = Grant::from_records(&read)?.account;
-        records.retain(|held| held.record.account == account);
+        let held = current.map(|held| held.records.clone()).unwrap_or_default();
+        let records = standing_records(held.into_iter().chain(arrived).collect());
         if current.is_some_and(|held| held.records == records) {
             return None;
         }
@@ -65,6 +53,9 @@ pub struct GrantRegistry {
     held: BTreeMap<PeerId, HeldGrant>,
     /// Wires that became current since `take_registered` last ran — the sans-IO `onRegistered`.
     registered: Vec<Vec<u8>>,
+    /// Why each record the issuer signed and this build cannot read was left out, since
+    /// `take_unread` last ran.
+    unread: Vec<GrantError>,
 }
 
 impl GrantRegistry {
@@ -73,6 +64,7 @@ impl GrantRegistry {
             issuer,
             held: BTreeMap::new(),
             registered: Vec::new(),
+            unread: Vec::new(),
         }
     }
 
@@ -104,6 +96,7 @@ impl GrantRegistry {
     /// write made before it ended is judged by. So the clock is not read here.
     fn hold(&mut self, wire: &[u8], _now_ms: i64) -> Result<(bool, &Grant), GrantError> {
         let open = parse_grant(wire, &self.issuer)?;
+        self.unread.extend(open.unread);
         let device = open.value.device;
         let merged = HeldGrant::merge(self.held.get(&device), open.records);
         let newer = merged.is_some();
@@ -173,10 +166,29 @@ impl GrantRegistry {
         self.held.remove(device).is_some()
     }
 
+    /// Why each signed record that arrived since the last call could not be read. It was left
+    /// out, and what was held about its partition still stands.
+    pub fn take_unread(&mut self) -> Vec<GrantError> {
+        std::mem::take(&mut self.unread)
+    }
+
     /// The wires that became current since the last call, in order.
     pub fn take_registered(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.registered)
     }
+}
+
+/// What a link says of the signed records that arrived and could not be read.
+pub(crate) fn unread_records(registry: &Mutex<GrantRegistry>) -> impl Iterator<Item = String> {
+    let unread = registry
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take_unread();
+    unread.into_iter().map(|e| {
+        format!(
+            "a signed record of a device's access cannot be read, so what was held before it still stands: {e}"
+        )
+    })
 }
 
 /// The grants circulating in one room, one per device — what a joiner is handed on its first
@@ -326,7 +338,7 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(path).expect("vectors")).expect("json");
         let peer = |key: &str| PeerId::parse(doc[key].as_str().unwrap()).unwrap();
         let sequences = doc["sequences"].as_array().unwrap();
-        assert_eq!(sequences.len(), 5);
+        assert_eq!(sequences.len(), 7);
         for v in sequences {
             let what = v["description"].as_str().unwrap();
             let mut registry = GrantRegistry::new(peer("issuerId"));

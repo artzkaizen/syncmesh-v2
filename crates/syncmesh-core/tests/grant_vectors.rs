@@ -117,7 +117,8 @@ fn same(got: &Value, want: &Value) -> bool {
 fn every_grant_says_what_the_typescript_reads() {
     let doc = vectors();
     let issuer = peer(&doc, "issuerId");
-    for v in list(&doc, "vectors").iter().chain(list(&doc, "partial")) {
+    let kinds = ["vectors", "partial", "mixed"];
+    for v in kinds.iter().flat_map(|kind| list(&doc, kind)) {
         let what = text(v, "description");
         let open = parse_grant(&wire(v), &issuer).unwrap_or_else(|e| panic!("{what}: {e}"));
         let got = said(&open.value);

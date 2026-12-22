@@ -54,7 +54,7 @@ use syncmesh_core::refusal::{RefusalReceipt, RefusalRequest, issue_refusal, veri
 use crate::answers::Answers;
 use crate::digest::{OurDigest, TheirDigest, digest_pairs, divergence_against, table_digests};
 use crate::engine::{Engine, FoldBatch};
-use crate::grants::GrantRegistry;
+use crate::grants::{GrantRegistry, unread_records};
 use crate::holdback::Holdback;
 use crate::interest::{Interest, interest_key};
 use crate::join::{JoinExchange, JoinOptions, Settled, Ticket, Withheld};
@@ -627,6 +627,7 @@ impl PeerSession {
         if let Some(registry) = &self.grants {
             // released before the retry: the validator reads the same registry
             let registered = lock(registry).register_newer(&wire, now_ms);
+            out.extend(unread_records(registry).map(PeerAction::Dropped));
             if registered
                 .as_ref()
                 .is_ok_and(|d| d.as_ref() == Some(&self.peer))

@@ -7,7 +7,13 @@ import { Temporal } from "@syncmesh/temporal";
 import type { Claims } from "./claims-codec.js";
 
 import { decodeCbor, type MalformedCbor } from "./cbor-decode.js";
-import { joinGrant, splitGrant, type SignedRecord } from "./grant-bundle.js";
+import {
+  joinGrant,
+  recordSlot,
+  splitGrant,
+  supersedes,
+  type SignedRecord,
+} from "./grant-bundle.js";
 import {
   decodeGrantRecord,
   type GrantRecord,
@@ -96,11 +102,34 @@ const isPersonal = (partition: PartitionKey): boolean => partitionKind(partition
 const latest = (instants: readonly Temporal.Instant[]): Temporal.Instant | undefined =>
   [...instants].sort((a, b) => Temporal.Instant.compare(a, b)).at(-1);
 
+/** Newest mint first; of two minted at once, the one every device picks alike. */
+const newer = (a: GrantRecord, b: GrantRecord): GrantRecord => {
+  const order = Temporal.Instant.compare(b.issuedAt, a.issuedAt);
+  return order > 0 || (order === 0 && b.account < a.account) ? b : a;
+};
+
+/**
+ * The records of one device that stand, wherever they are read: the newest about each partition,
+ * and of those only the ones of the account the newest of all names. A device is one person's, so
+ * what an earlier account held on it is over, whichever parts of the two a reader was sent.
+ */
+export function standingRecords<R extends { readonly record: GrantRecord }>(
+  records: readonly R[],
+): readonly R[] {
+  const held = new Map<string, R>();
+  for (const each of records) {
+    const slot = recordSlot(each.record);
+    const current = held.get(slot);
+    if (current === undefined || supersedes(each.record, current.record)) held.set(slot, each);
+  }
+  const [first, ...rest] = [...held.values()].map(({ record }) => record);
+  const account = first && rest.reduce(newer, first).account;
+  return [...held.values()].filter(({ record }) => record.account === account);
+}
+
 /** What a device's records say together: one entry per partition, and the newest word on the rest. */
 export function createGrant(records: readonly [GrantRecord, ...GrantRecord[]]): Grant {
-  const newest = records.reduce((a, b) =>
-    Temporal.Instant.compare(b.issuedAt, a.issuedAt) > 0 ? b : a,
-  );
+  const newest = records.reduce(newer);
   const own = records.find((record) => record.scope === undefined);
   const entries = new Map<PartitionKey, GrantEntry>();
   for (const { scope, past = [], keys: _keys, device: _device, ...entry } of records)
@@ -132,8 +161,9 @@ export function createGrant(records: readonly [GrantRecord, ...GrantRecord[]]): 
 /**
  * Decodes a grant and keeps the records the issuer signed. A record that does not verify, or
  * whose form this build does not know, is left out and the rest stand; with none left the first
- * failure is the answer. It does not ask whether the grant is still good: one that has ended is
- * still what a write made while it was good is judged by. Never throws.
+ * failure is the answer. Records of two accounts read as {@link standingRecords} says. It does not
+ * ask whether the grant is still good: one that has ended is still what a write made while it was
+ * good is judged by. Never throws.
  *
  * @param issuer Whose signature is believed: one key, or each of several across a rotation.
  */
@@ -167,22 +197,32 @@ export function openGrant(
   });
 }
 
-/** The records that verified, of the first one's device alone, or why none did. */
+/** The records of the first one's device that verified and stand, or why none did. */
 export function keepVerified(
   verified: readonly Result<GrantRecord, GrantError>[],
 ): Result<readonly [GrantRecord, ...GrantRecord[]], GrantError> {
-  const records = verified.flatMap((each) => each.map((record) => [record]).unwrapOr([]));
-  const [first, ...rest] = records;
-  if (first === undefined)
-    return Result.err(
-      verified.find((each) => each.isErr())?.error ??
-        new BadGrantSignature({ message: "the grant holds no record" }),
-    );
-  return Result.ok([first, ...rest.filter((record) => sameHolder(record, first))]);
+  const read = verified.flatMap((each) => each.map((record) => [record]).unwrapOr([]));
+  const ofDevice = read.filter(({ device }) => device === read[0]?.device);
+  const [first, ...rest] = standingRecords(ofDevice.map((record) => ({ record })));
+  return first === undefined
+    ? Result.err(
+        verified.find((each) => each.isErr())?.error ??
+          new BadGrantSignature({ message: "the grant holds no record" }),
+      )
+    : Result.ok([first.record, ...rest.map(({ record }) => record)]);
 }
 
-export const sameHolder = (a: GrantRecord, b: GrantRecord): boolean =>
-  a.device === b.device && a.account === b.account;
+/**
+ * The first record of `wire` the issuer signed that cannot be read, if there is one: what an
+ * issuer asks of a grant it just made, since a device leaves such a record out and goes on
+ * reading the one before it.
+ */
+export function unreadRecord(wire: Uint8Array, issuer: PeerId): GrantError | undefined {
+  const read = splitGrant(wire).map((signed) =>
+    signed.map((record) => verifyRecord(record, [issuer])),
+  );
+  return read.isErr() ? read.error : read.value.find((each) => each.isErr())?.error;
+}
 
 /** The grant as it holds at `now`: without the partitions whose record has ended, or `undefined`. */
 export function grantAt(grant: Grant, now: Temporal.Instant): Grant | undefined {

@@ -42,6 +42,7 @@ export type LogEventName =
   | "mesh.grant.issued"
   | "mesh.grant.revoked"
   | "mesh.grant.unsaved"
+  | "mesh.grant.unread"
   | "mesh.custody.unrecorded"
   | "mesh.operation.unread"
   | "mesh.narrowing.failed"

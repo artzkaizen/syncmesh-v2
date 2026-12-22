@@ -8,9 +8,11 @@ import type { GrantRecord, PastStanding, Standing } from "./grant-record.js";
 import type { Grant, GrantEntry, WrappedKey } from "./grant.js";
 import type { Identity } from "./identity.js";
 
-import { equalClaims } from "./claims-codec.js";
+import { encodeCbor } from "./cbor.js";
+import { claimsToCbor } from "./claims-codec.js";
 import { joinGrant } from "./grant-bundle.js";
 import { encodeGrantRecord } from "./grant-record.js";
+import { bytesToHex } from "./hex.js";
 
 export interface GrantRequest {
   readonly account: string;
@@ -32,30 +34,58 @@ export interface GrantRequest {
   readonly replaces?: Grant | undefined;
   /** When the device was withdrawn from a partition, if it was: the end is then, and not now. */
   readonly withdrawnAt?: (partition: PartitionKey) => Temporal.Instant | undefined;
+  /**
+   * The vouched fields a rule of the partition may read: what its past keeps of each standing. A
+   * field no rule reads changes no verdict, and one that is new at every sign-in would make every
+   * sign-in a standing of its own. Absent, every field is kept.
+   */
+  readonly reads?: (partition: PartitionKey) => ReadonlySet<string> | undefined;
 }
 
-/** How many past standings a record keeps. A write older than all of them is judged by the oldest. */
-export const MAX_PAST = 32;
+/** A standing as the past keeps it: its role, and the fields some rule may read. */
+const readable = (was: Standing, reads: ReadonlySet<string> | undefined): Claims =>
+  reads === undefined
+    ? was.claims
+    : Object.fromEntries(Object.entries(was.claims).filter(([field]) => reads.has(field)));
 
-/** The past a new record of `entry`'s partition carries, when it gives `next` from `now`. */
-function pastBefore(
-  entry: GrantEntry | undefined,
-  next: Standing,
-  end: Temporal.Instant | undefined,
-  now: Temporal.Instant,
+const standingKey = ({ role, claims }: Standing): string =>
+  bytesToHex(encodeCbor([role ?? null, claimsToCbor(claims)]));
+
+/**
+ * A past with each standing in it once, at the latest moment it was held, and without the one
+ * held now. It gives the same answer about every write as the whole list does, because a write is
+ * judged by what its author was then **and each thing they have been since**: a standing held
+ * again later covers the writes its earlier time covered. So nothing has to be dropped, and a
+ * device that hears a record late reads what one that heard each change read.
+ *
+ * @param past Oldest first.
+ */
+function foldPast(
+  past: readonly PastStanding[],
+  now: Standing,
+  reads: ReadonlySet<string> | undefined,
 ): readonly PastStanding[] {
-  if (entry === undefined) return [];
-  const { role, claims, past } = entry;
-  if (end === undefined && role === next.role && equalClaims(claims, next.claims)) return past;
-  const was = { until: end ?? now, claims };
-  return [...past, role === undefined ? was : { ...was, role }].slice(-MAX_PAST);
+  const folded = new Map<string, PastStanding>();
+  for (const each of past) {
+    const was = { ...each, claims: readable(each, reads) };
+    // set anew, so the list stays in the order of the moments it names
+    folded.delete(standingKey(was));
+    folded.set(standingKey(was), was);
+  }
+  folded.delete(standingKey({ ...now, claims: readable(now, reads) }));
+  return [...folded.values()];
 }
 
-/** The moment `entry` ended: as it says, or by a withdrawal since it was issued. */
+/**
+ * The moment `entry` ended: as it says, or by a withdrawal since it was issued. Never after the
+ * record that says so: a withdrawal stamped a little ahead of this clock ends it now, since no
+ * device reads a record that names a time later than its own.
+ */
 function entryEnd(entry: GrantEntry | undefined, request: GrantRequest) {
   if (entry === undefined || entry.endedAt !== undefined) return entry?.endedAt;
   const at = request.withdrawnAt?.(entry.partition);
-  return at !== undefined && Temporal.Instant.compare(at, entry.issuedAt) >= 0 ? at : undefined;
+  if (at === undefined || Temporal.Instant.compare(at, entry.issuedAt) < 0) return undefined;
+  return Temporal.Instant.compare(at, request.now) > 0 ? request.now : at;
 }
 
 /** The records one request comes to, before anything is signed. */
@@ -70,19 +100,21 @@ function grantRecords(request: GrantRequest): readonly GrantRecord[] {
     const standing = role === undefined ? { claims } : { claims, role };
     const entry = held?.get(partition);
     const keys = request.keys?.filter((key) => key.partition === partition);
+    const was = entry && [...entry.past, { ...entry, until: entryEnd(entry, request) ?? now }];
     return {
       ...base,
       ...standing,
       expiresAt,
       scope: { kind: "partition", partition },
-      past: pastBefore(entry, standing, entryEnd(entry, request), now),
+      past: foldPast(was ?? [], standing, request.reads?.(partition)),
       ...(keys !== undefined && { keys }),
     } satisfies GrantRecord;
   });
   const ended = [...(held?.values() ?? [])]
     .filter((entry) => entry.endedAt === undefined && !partitions.includes(entry.partition))
     .map((entry) => {
-      const { partition, past, role } = entry;
+      const { partition, role } = entry;
+      const past = foldPast(entry.past, entry, request.reads?.(partition));
       const end = { ...base, claims: entry.claims, expiresAt: now, past };
       const scope = { kind: "partition", partition } as const;
       const endedAt = entryEnd(entry, request) ?? now;

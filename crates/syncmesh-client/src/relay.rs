@@ -44,7 +44,7 @@ use syncmesh_core::snapshot_codec::{PageCheckpoint, SnapshotRow, decode_snapshot
 use crate::answers::{Answers, WriteStatus};
 use crate::blobs::{BLOB_ANSWER_WAIT, PutRefusal, put_answer};
 use crate::engine::{Engine, FoldBatch, FoldSource};
-use crate::grants::GrantRegistry;
+use crate::grants::{GrantRegistry, unread_records};
 use crate::holdback::Holdback;
 use crate::interest::{
     Interest, interest_text, matches_interest, narrows, same_interest, scope_from,
@@ -513,6 +513,7 @@ impl RelayLink {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .register_newer(&wire, now_ms);
+            out.extend(unread_records(registry).map(Action::Dropped));
             match registered {
                 Ok(None) => {}
                 Ok(Some(device)) => match engine.retry_author(&device) {

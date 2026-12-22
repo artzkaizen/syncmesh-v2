@@ -4,6 +4,7 @@ import type { Result as ResultType } from "@syncmesh/result";
 import type { Temporal } from "@syncmesh/temporal";
 import type { Identity } from "@syncmesh/wire";
 
+import { DeviceOfAnother } from "@syncmesh/client";
 import { parsePeerId } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
@@ -20,7 +21,6 @@ import { SERVER_ACCOUNT, chooseAccess, membershipKey, personalKey, workingKeys }
 import { createChallenge, provesDevice } from "./proof.js";
 import { RevocationsUnread } from "./revoked.js";
 import { RESERVED_ID } from "./server.js";
-import { DeviceOfAnother } from "./sign.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- the wire boundary of enrolment: a device's question arrives as untyped JSON and each field is narrowed here before anything is signed */
 

@@ -1,10 +1,11 @@
 import type { ColumnName, PartitionKey, Row, RowKey, TableName } from "@syncmesh/kernel";
 import type { AllowBlock, PolicyDoc } from "@syncmesh/policy";
 
-import { parsePolicyDoc } from "@syncmesh/policy";
+import { partitionKind } from "@syncmesh/kernel";
+import { blockClaims, parsePolicyDoc } from "@syncmesh/policy";
 import { RESERVED } from "@syncmesh/schema";
 
-import type { RowLookup } from "./validate.js";
+import type { RowLookup, ValidatorSchema } from "./validate.js";
 
 import { moment } from "./authority.js";
 
@@ -70,4 +71,21 @@ export function syncedRules(
   if (doc === undefined) return undefined;
   if (held === undefined) parsedDocs.set(rules, doc);
   return doc[String(table)];
+}
+
+/**
+ * The vouched fields any rule in force in one partition reads: those of the bundled manifest and
+ * of the partition's own `_policy` row, for every table of its kind. A field that is in none
+ * changes no verdict there.
+ */
+export function ruleClaims(
+  schema: Pick<ValidatorSchema, "entries">,
+  partition: PartitionKey,
+  rows: RowLookup,
+): ReadonlySet<string> {
+  const kind = partitionKind(partition);
+  const blocks = schema.entries
+    .filter((entry) => entry.partition === kind)
+    .flatMap(({ allow, table }) => [allow, syncedRules(table.name, partition, rows)]);
+  return new Set(blocks.flatMap((block) => (block === undefined ? [] : [...blockClaims(block)])));
 }

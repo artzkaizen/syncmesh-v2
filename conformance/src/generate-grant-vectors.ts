@@ -21,6 +21,7 @@ import {
   NOW,
   both,
   issued,
+  mixed,
   partial,
   refused,
   sequences,
@@ -69,6 +70,7 @@ export function grantVectors() {
     deviceId: DEVICE.peerId,
     vectors: issued.map(read),
     partial: partial.map(read),
+    mixed: mixed.map(read),
     refused: refused.map(({ description, wire }) => ({
       description,
       wireHex: bytesToHex(wire),

@@ -114,6 +114,7 @@ export {
   parseGrant,
   partitionPrincipal,
   standingsAt,
+  unreadRecord,
   verifyGrant,
 } from "./grant.js";
 export type { AccountCore, LinkError } from "./account.js";

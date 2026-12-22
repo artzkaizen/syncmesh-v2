@@ -15,10 +15,10 @@ import {
   sliceGrant,
   splitGrant,
 } from "../grant-bundle.js";
-import { MAX_PAST, issueGrant, type GrantRequest } from "../grant-issue.js";
+import { issueGrant, type GrantRequest } from "../grant-issue.js";
 import { GRANT_VERSION } from "../grant-record.js";
 import { createGrantRegistry } from "../grant-registry.js";
-import { parseGrant, partitionPrincipal, standingsAt, type Grant } from "../grant.js";
+import { parseGrant, partitionPrincipal, standingsAt, unreadRecord, type Grant } from "../grant.js";
 import { hexToBytes } from "../hex.js";
 import { IDENTITY_A as ISSUER, IDENTITY_B as DEVICE } from "./fixtures.js";
 
@@ -144,15 +144,66 @@ describe("what a changed grant says of the time before it", () => {
     expect(rolesAt(again, ACME, at(8))).toEqual(["member"]);
   });
 
-  test("a record keeps a bounded past", () => {
+  test("each standing is in the past once, and no write is judged by another set for it", () => {
     let grant = first;
-    for (let turn = 1; turn <= MAX_PAST + 3; turn += 1) {
-      const role = turn % 2 === 0 ? "admin" : "member";
+    const roles = ["member", "admin", "guest"] as const;
+    const held: { readonly role: string; readonly from: number }[] = [{ role: "admin", from: 0 }];
+    for (let turn = 1; turn <= 90; turn += 1) {
+      const role = roles[(turn * turn) % 3] ?? "member";
+      held.push({ role, from: turn });
       const next = ada(turn, { [ACME]: role }, { replaces: grant });
       grant = parseGrant(next, ISSUER.peerId).unwrap();
     }
-    expect(grant.entries.get(ACME)?.past).toHaveLength(MAX_PAST);
+    expect(grant.entries.get(ACME)?.past.length).toBeLessThan(3);
+    for (let when = 0; when < 90; when += 1) {
+      const since = held.filter(
+        ({ from }, i) => (held[i + 1]?.from ?? Infinity) > when || from > when,
+      );
+      expect(new Set(rolesAt(grant, ACME, at(when)))).toEqual(
+        new Set(since.map(({ role }) => role)),
+      );
+    }
   });
+
+  test("every value of a field some rule reads is kept, and a field none reads makes no standing", () => {
+    let kept = first;
+    let folded = first;
+    const reads = () => new Set(["team"]);
+    for (let turn = 1; turn <= 40; turn += 1) {
+      const claims = { name: "Ada", team: `t${String(turn)}`, seen: turn };
+      const [all, some] = [
+        ada(turn, { [ACME]: "admin" }, { replaces: kept, claims }),
+        ada(
+          turn,
+          { [ACME]: "admin" },
+          { replaces: folded, claims: { ...claims, team: "t" }, reads },
+        ),
+      ];
+      kept = parseGrant(all, ISSUER.peerId).unwrap();
+      folded = parseGrant(some, ISSUER.peerId).unwrap();
+    }
+    expect(kept.entries.get(ACME)?.past).toHaveLength(40);
+    // the one standing with no team at all, and what no rule reads is not in it
+    expect(folded.entries.get(ACME)?.past.map(({ claims }) => claims)).toEqual([{}]);
+    expect(folded.claims["seen"]).toBe(40);
+  });
+
+  test.each([
+    ["live", { [ACME]: "member", [GLOBEX]: "member" }],
+    ["ended", { [GLOBEX]: "member" }],
+  ])(
+    "a withdrawal stamped after the record still leaves it readable, its access %s",
+    (_, roles) => {
+      const wire = ada(10, roles, { replaces: first, withdrawnAt: () => at(11) });
+      expect(unreadRecord(wire, ISSUER.peerId)).toBeUndefined();
+      const grants = registry(12);
+      grants.register(ada(0, both)).unwrap();
+      grants.register(wire).unwrap();
+      const held = grants.get(DEVICE.peerId);
+      expect(held?.partitions.map(String)).toEqual(Object.keys(roles));
+      expect(rolesAt(held!, ACME, at(9))[0]).toBe("admin");
+    },
+  );
 });
 
 describe("what a registry does not take", () => {
@@ -197,5 +248,35 @@ describe("what a registry does not take", () => {
     expect(grants.get(DEVICE.peerId)?.partitions).toEqual([ACME]);
     grants.register(ada(0, both)).unwrap();
     expect(grants.get(DEVICE.peerId)?.partitions).toEqual([ACME]);
+  });
+
+  test("a signed record it cannot read, and says so once", () => {
+    const said: string[] = [];
+    const grants = createGrantRegistry({
+      issuer: ISSUER.peerId,
+      now: () => at(20),
+      onUnread: (error) => said.push(error.message),
+    });
+    grants.register(ada(0, both)).unwrap();
+    const records = splitGrant(ada(10, { [GLOBEX]: "member" })).unwrap();
+    // an end later than the record that says it: what an older issuer signed
+    const ended = encodeCbor(
+      new Map<CborKey, CborValue>([
+        [0, GRANT_VERSION],
+        [1, "ada"],
+        [2, hexToBytes(DEVICE.peerId).unwrap()],
+        [4, [0, ACME]],
+        [5, at(10).epochMilliseconds],
+        [6, at(10).epochMilliseconds],
+        [10, at(11).epochMilliseconds],
+      ]),
+    );
+    const wire = joinGrant([...records, { core: ended, sig: ISSUER.sign(ended) }]);
+    for (let offered = 0; offered < 3; offered += 1) grants.register(wire).unwrap();
+    // one somebody else signed is not the issuer's word, and nothing is said of it
+    grants.register(joinGrant([...records, { core: ended, sig: DEVICE.sign(ended) }])).unwrap();
+    expect(said).toEqual(["endedAt is not an epoch ms before the record was issued"]);
+    expect(unreadRecord(wire, ISSUER.peerId)?.message).toBe(said[0]!);
+    expect(grants.get(DEVICE.peerId)?.partitions).toEqual([ACME, GLOBEX]);
   });
 });

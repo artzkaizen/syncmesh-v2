@@ -1,17 +1,22 @@
-import type { Engine, Logger, StoreFailure } from "@syncmesh/engine";
+import type { Engine, Log, Logger, RowLookup, StoreFailure } from "@syncmesh/engine";
 import type { JsonValue, PartitionKey, PeerId } from "@syncmesh/kernel";
 import type { InvalidPartitionKey } from "@syncmesh/kernel";
 import type { GrantStore, SqlDriver } from "@syncmesh/storage";
 import type { Grant, GrantError, GrantRegistry, Identity, PartitionKeys } from "@syncmesh/wire";
 
-import { createLogger, graceMillis, revokedAt } from "@syncmesh/engine";
+import { createLogger, graceMillis, revokedAt, ruleClaims } from "@syncmesh/engine";
 import { Result, TaggedError, omitUndefined, panic } from "@syncmesh/result";
 import { sqlGrantStore } from "@syncmesh/storage";
 import { Temporal, addToInstant } from "@syncmesh/temporal";
 import { readGrantOrigin } from "@syncmesh/wire";
 
 import { createGrantRetry } from "./grant-retry.js";
-import { grantIssuer, type GrantClockConflict, GrantPreparationFailed } from "./issue.js";
+import {
+  grantIssuer,
+  type DeviceOfAnother,
+  type GrantClockConflict,
+  GrantPreparationFailed,
+} from "./issue.js";
 
 /** What flow B's approval screen fills in; `now` and the signature come from the mesh. */
 export interface IssueRequest {
@@ -44,15 +49,18 @@ export class DeviceRevoked extends TaggedError("DeviceRevoked")<{
   message: string;
 }> {}
 
+/** Why nothing was signed, and nothing registered. */
+export type IssueError =
+  | InvalidPartitionKey
+  | GrantError
+  | GrantClockConflict
+  | GrantPreparationFailed
+  | DeviceOfAnother;
+
 /** The registry every mesh has, plus minting where this process holds the issuer key. */
 export interface MeshGrants extends GrantRegistry {
   /** Mints, registers locally (the issuer must validate the grantee too), and returns the wire bytes to send. Panics unless `createClient` was given `trust.issuerKey`. */
-  readonly issue: (
-    request: IssueRequest,
-  ) => Result<
-    Uint8Array,
-    InvalidPartitionKey | GrantError | GrantClockConflict | GrantPreparationFailed
-  >;
+  readonly issue: (request: IssueRequest) => Result<Uint8Array, IssueError>;
   /**
    * Grants that lapse inside `within`, soonest first, counting the ones that already have.
    *
@@ -71,15 +79,7 @@ export interface MeshGrants extends GrantRegistry {
   readonly renew: (
     device: PeerId,
     validFor: Temporal.Duration,
-  ) => Result<
-    Uint8Array,
-    | InvalidPartitionKey
-    | GrantError
-    | GrantClockConflict
-    | GrantPreparationFailed
-    | NoGrantHeld
-    | DeviceRevoked
-  >;
+  ) => Result<Uint8Array, IssueError | NoGrantHeld | DeviceRevoked>;
   /**
    * Rotates a sealed partition's content key and re-issues every held grant that still names it,
    * each to its current expiry, so the members carry the new epoch (D40). The removal comes
@@ -94,19 +94,9 @@ export interface MeshGrants extends GrantRegistry {
    * mesh.grants.rekey(hr); // everyone still in HR now carries epoch 2
    * ```
    */
-  readonly rekey: (
-    partition: PartitionKey,
-  ) => Result<
-    readonly Uint8Array[],
-    InvalidPartitionKey | GrantError | GrantClockConflict | GrantPreparationFailed
-  >;
+  readonly rekey: (partition: PartitionKey) => Result<readonly Uint8Array[], IssueError>;
   /** Re-issue current durable epochs after a rotation or interrupted delivery. */
-  readonly redistribute: (
-    partition: PartitionKey,
-  ) => Result<
-    readonly Uint8Array[],
-    InvalidPartitionKey | GrantError | GrantClockConflict | GrantPreparationFailed
-  >;
+  readonly redistribute: (partition: PartitionKey) => Result<readonly Uint8Array[], IssueError>;
 }
 
 /**
@@ -131,6 +121,8 @@ export interface MeshGrantsOptions {
   /** The issuer's content keys for sealed partitions (D40); every minted grant carries its share. */
   readonly partitionKeys?: PartitionKeys;
   readonly now: () => Temporal.Instant;
+  /** The vouched fields a rule of the partition reads: what a grant's past keeps of each standing. */
+  readonly reads?: (partition: PartitionKey) => ReadonlySet<string>;
   /** Absent, renewal sees only grants — right for a mesh with no authority, wrong for one with. */
   readonly standing?: GrantStanding;
   /** Where a minted grant is said, once the engine it is said through exists. */
@@ -195,6 +187,14 @@ export async function rememberGrants(
   return Result.ok({ restored, dropped, saved: () => saving });
 }
 
+/** Says a signed record of somebody's access that this build cannot read, and so left out. */
+export const createUnreadReport = (log: Log | undefined) => (cause: GrantError) =>
+  createLogger(log).warn(
+    "mesh.grant.unread",
+    "a signed record of a device's access cannot be read, so what was held before it still stands",
+    { cause },
+  );
+
 /** The grants this device already knew, back from its own database; nothing to restore without one. */
 export async function restoreGrants(
   registry: GrantRegistry,
@@ -232,10 +232,18 @@ const createStanding = (getEngine: () => Engine | undefined): GrantStanding => (
  * and `bind` is where it is repaid rather than a construction order nobody can follow. `bind`
  * also starts {@link createGrantRetry} on that engine, and answers what closes it.
  */
-export function openGrants(registry: GrantRegistry, options: MeshGrantsOptions) {
+export function openGrants(
+  registry: GrantRegistry,
+  options: MeshGrantsOptions & { readonly schema?: Parameters<typeof ruleClaims>[0] },
+) {
   let engine: Engine | undefined;
+  const { schema } = options;
+  const rows: RowLookup = (table, key) => engine?.row(table, key);
   const grants = createMeshGrants(registry, {
     ...options,
+    ...(schema !== undefined && {
+      reads: (partition: PartitionKey) => ruleClaims(schema, partition, rows),
+    }),
     standing: createStanding(() => engine),
     log: () => engine?.log,
   });

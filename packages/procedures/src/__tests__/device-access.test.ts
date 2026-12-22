@@ -178,8 +178,9 @@ describe("a device's access, as the device keeps it", () => {
     expect(phone.actingAs()).toBe("ada");
 
     // access for this device under another account reaches it over a connection: the server
-    // signed it for somebody who named this device, which the server no longer does
+    // signed it for somebody who named this device, which a server that remembers it does not
     world.time.advance({ seconds: 5 });
+    world.server.$mesh.grants.revoke(PHONE.peerId);
     const forged = world.server.$mesh.grants
       .issue({
         account: "mal",

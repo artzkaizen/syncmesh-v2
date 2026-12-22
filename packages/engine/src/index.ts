@@ -236,7 +236,7 @@ export { belongsTo, principalWithin, type Author, type Principal } from "./valid
 export type { Durations, Inspector, InspectorOptions, TelemetryStats } from "./inspector.js";
 export { createInspector } from "./inspector.js";
 export { workspaceAccess, type AccessLease, type WorkspaceAuthority } from "./access.js";
-export { syncedRules } from "./rules.js";
+export { ruleClaims, syncedRules } from "./rules.js";
 export {
   NOTICE_LIFETIME,
   NoticeRejected,

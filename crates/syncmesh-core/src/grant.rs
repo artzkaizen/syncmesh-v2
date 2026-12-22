@@ -149,10 +149,7 @@ impl Grant {
     /// What a device's records say together: one entry per partition, and the newest word on the
     /// rest. `None` for no record at all.
     pub fn from_records(records: &[&GrantRecord]) -> Option<Grant> {
-        let newest = records
-            .iter()
-            .rev()
-            .max_by_key(|record| record.issued_at_ms)?;
+        let newest = newest(records.iter().copied())?;
         let own = records.iter().find(|record| record.scope.is_none());
         let mut entries = Vec::new();
         let mut keys = Vec::new();
@@ -422,41 +419,82 @@ pub struct HeldRecord {
     pub signed: SignedRecord,
 }
 
-/// A grant whose records verified, and exactly the records that did.
+/// A grant whose records verified, and exactly the records that stand.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenGrant {
     pub value: Grant,
     pub records: Vec<HeldRecord>,
+    /// Why each record the issuer signed and this build cannot read was left out. What was held
+    /// about its partition goes on standing, so whoever runs the device is told.
+    pub unread: Vec<GrantError>,
+}
+
+/// The records of one device that stand, wherever they are read: the newest about each partition,
+/// and of those only the ones of the account the newest of all names. A device is one person's,
+/// so what an earlier account held on it is over, whichever parts of the two a reader was sent.
+pub fn standing_records(records: Vec<HeldRecord>) -> Vec<HeldRecord> {
+    let mut held: Vec<HeldRecord> = Vec::new();
+    for next in records {
+        match held
+            .iter_mut()
+            .find(|h| h.record.scope == next.record.scope)
+        {
+            Some(h) if next.record.issued_at_ms <= h.record.issued_at_ms => {}
+            Some(h) => *h = next,
+            None => held.push(next),
+        }
+    }
+    let account = newest(held.iter().map(|h| &h.record)).map(|record| record.account.clone());
+    held.retain(|h| Some(&h.record.account) == account.as_ref());
+    held
+}
+
+/// The newest mint; of two minted at once, the one every device picks alike.
+fn newest<'a>(records: impl Iterator<Item = &'a GrantRecord>) -> Option<&'a GrantRecord> {
+    records.reduce(|a, b| {
+        let later = b.issued_at_ms > a.issued_at_ms
+            || (b.issued_at_ms == a.issued_at_ms && b.account < a.account);
+        if later { b } else { a }
+    })
 }
 
 /// Decodes a grant and keeps the records the issuer signed. One that does not verify, or whose
 /// form this build does not know, is left out and the rest stand; with none left the first
-/// failure is the answer. It does not ask whether the grant is still good: one that has ended is
-/// still what a write made while it was good is judged by. Never panics.
+/// failure is the answer. Records of two accounts read as [`standing_records`] says. It does not
+/// ask whether the grant is still good: one that has ended is still what a write made while it
+/// was good is judged by. Never panics.
 pub fn parse_grant(wire: &[u8], issuer: &PeerId) -> Result<OpenGrant, GrantError> {
-    let mut records: Vec<HeldRecord> = Vec::new();
+    let mut read: Vec<HeldRecord> = Vec::new();
+    let mut unread = Vec::new();
     let mut failed = None;
     for signed in split_grant(wire)? {
-        let read = if verify(&signed.core, &signed.sig, &issuer.key_bytes()) {
-            decode_grant_record(&signed.core)
-        } else {
-            Err(GrantError::BadSignature)
-        };
-        match read {
+        if !verify(&signed.core, &signed.sig, &issuer.key_bytes()) {
+            failed = failed.or(Some(GrantError::BadSignature));
+            continue;
+        }
+        match decode_grant_record(&signed.core) {
             Ok(record) => {
-                let one_holder = records.first().is_none_or(|first| {
-                    first.record.device == record.device && first.record.account == record.account
-                });
-                if one_holder {
-                    records.push(HeldRecord { record, signed });
+                let of_device = read
+                    .first()
+                    .is_none_or(|first| first.record.device == record.device);
+                if of_device {
+                    read.push(HeldRecord { record, signed });
                 }
             }
-            Err(e) => failed = failed.or(Some(e)),
+            Err(e) => {
+                failed = failed.or(Some(e.clone()));
+                unread.push(e);
+            }
         }
     }
-    let read: Vec<&GrantRecord> = records.iter().map(|held| &held.record).collect();
-    match Grant::from_records(&read) {
-        Some(value) => Ok(OpenGrant { value, records }),
+    let records = standing_records(read);
+    let standing: Vec<&GrantRecord> = records.iter().map(|held| &held.record).collect();
+    match Grant::from_records(&standing) {
+        Some(value) => Ok(OpenGrant {
+            value,
+            records,
+            unread,
+        }),
         None => Err(failed.unwrap_or(GrantError::BadSignature)),
     }
 }
