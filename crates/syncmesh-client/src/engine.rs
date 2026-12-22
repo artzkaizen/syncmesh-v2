@@ -262,6 +262,10 @@ pub struct EngineOptions {
     /// The key holder: the device whose blanks this engine believes (plan/api-redesign.md, 15.0
     /// part 3). `None` takes the validator's authority, and with neither every blank is dropped.
     pub key_holder: Option<PeerId>,
+    /// This node is a server with nobody at it: where it is the authority, what it writes names
+    /// nobody and is bound by no table's rules. Otherwise an authority writes as whoever its
+    /// access is signed for, as an owner's phone does (D54).
+    pub server: bool,
 }
 
 impl Default for EngineOptions {
@@ -280,6 +284,7 @@ impl Default for EngineOptions {
             schema_version: None,
             validator: None,
             key_holder: None,
+            server: false,
         }
     }
 }
@@ -322,6 +327,8 @@ pub struct Engine {
     acks: BTreeMap<PeerId, Ack>,
     parked: Quarantine,
     key_holder: Option<PeerId>,
+    /// Nobody is at this node ([`EngineOptions::server`]).
+    server: bool,
     validator: Option<Validator>,
     max_drift_ms: Option<i64>,
     /// Empty when none were declared: the genesis rungs still run, as they do in TypeScript.
@@ -469,6 +476,7 @@ impl Engine {
         }
         let mut engine = Engine {
             key_holder,
+            server: options.server,
             identity,
             clock,
             now_ms,
@@ -627,11 +635,16 @@ impl Engine {
                 procedure: procedure.to_owned(),
             });
         }
+        let user = self
+            .validator
+            .as_ref()
+            .filter(|_| !local && !self.server)
+            .and_then(|v| v.person(self.identity.peer_id(), partition.as_ref()));
         let mut rests = Vec::new();
         if let Some(validator) = &self.validator {
             // a probe: not numbered and not stamped yet, which reads as "now"
             let probe = Probe {
-                user: None,
+                user: user.as_ref(),
                 peer_id: self.identity.peer_id(),
                 partition: partition.as_ref(),
                 changes: &changes,
@@ -695,7 +708,7 @@ impl Engine {
             _ => Vec::new(),
         };
         let event = SyncEvent {
-            user: None,
+            user,
             peer_id,
             seq_num,
             hlc,

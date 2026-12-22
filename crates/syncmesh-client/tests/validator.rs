@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use syncmesh_client::engine::RevertError;
 use syncmesh_client::{
     Engine, EngineOptions, GrantRegistry, GrantSource, Manifest, MemoryEventStore, MutateError,
     ValidationError, ValidatorOptions,
@@ -850,4 +851,62 @@ fn an_edit_names_the_write_its_permission_was_read_from() {
         .expect("an admin edits")
         .entry;
     assert!(ruled.event.basis.is_empty(), "a role is read off no cell");
+}
+
+/// The device whose key every other believes, with its member's access and nobody else at it.
+fn key_holder(server: bool) -> Engine {
+    let doc = vectors();
+    let now = doc["nowMs"].as_i64().expect("now");
+    let me = identity(MEMBER);
+    Engine::open(
+        identity(MEMBER),
+        Box::new(MemoryEventStore::new()),
+        None,
+        EngineOptions {
+            now_ms: Some(Box::new(move || now)),
+            undo_depth: 4,
+            server,
+            validator: Some(ValidatorOptions {
+                grants: Some(Box::new(registry())),
+                authority: Some(me.peer_id().clone()),
+                ..ValidatorOptions::new(Manifest::from_json(&doc["schema"]).expect("manifest"))
+            }),
+            ..EngineOptions::default()
+        },
+    )
+    .expect("open")
+}
+
+/// An owner's phone holds the authority's key and is a person's: what is done on it names them,
+/// and the rules bind them, an undo too (D54). A server says that nobody is at it.
+#[test]
+fn what_a_person_does_on_the_device_that_holds_the_key_is_theirs() {
+    let theirs = note("n1", "acct_member");
+    let mut phone = key_holder(false);
+    let written = phone
+        .mutate("notes.add", vec![theirs.clone()], acme())
+        .unwrap();
+    let user = written
+        .entry
+        .event
+        .user
+        .as_ref()
+        .expect("it names somebody");
+    assert_eq!(
+        (user.id.as_str(), user.role.as_deref()),
+        ("acct_member", Some("member"))
+    );
+    let undone = phone.revert(&written.entry.id());
+    assert!(
+        matches!(
+            undone,
+            Err(RevertError::Mutate(MutateError::Refused { .. }))
+        ),
+        "{undone:?}"
+    );
+
+    let mut server = key_holder(true);
+    let own = server.mutate("notes.add", vec![theirs], acme()).unwrap();
+    assert_eq!(own.entry.event.user, None);
+    assert!(server.revert(&own.entry.id()).is_ok());
 }

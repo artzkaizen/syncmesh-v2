@@ -8,6 +8,7 @@ import {
   ACME,
   ADMIN,
   AUTHORITY,
+  DELTA,
   GAMMA,
   LEFT,
   LOWERED,
@@ -63,6 +64,11 @@ const named = ({ by, sign }: Authors): Step => {
   } satisfies EventUser;
   const admin = { id: "acct_admin", role: "admin", claims: {} } satisfies EventUser;
   const acme = (user: EventUser) => ({ partition: ACME, user });
+  const delta = (ago: number) => ({
+    partition: DELTA,
+    user: member,
+    atMs: NOW_MS - ago * MINUTE,
+  });
   const task = (id: string, projectId: string) =>
     insert("tasks", id, { title: "x", done: false, projectId });
   const profile = (user: EventUser) => ({ partition: part("user:acct_member"), user });
@@ -93,6 +99,17 @@ const named = ({ by, sign }: Authors): Step => {
         partition: GAMMA,
         user: member,
       }),
+      // and where that grant ended, a write it made for somebody stands only from before
+      sign(
+        AUTHORITY,
+        [insert("notes", "u8", { title: "then", ownerId: "acct_member" })],
+        delta(40),
+      ),
+      sign(
+        AUTHORITY,
+        [insert("notes", "u9", { title: "since", ownerId: "acct_member" })],
+        delta(20),
+      ),
       // what is a person's own is theirs, and nobody else's to be named in
       sign(AUTHORITY, [insert("profiles", "u6", { name: "x" })], profile(member)),
       sign(AUTHORITY, [insert("profiles", "u7", { name: "x" })], profile(viewer)),

@@ -57,6 +57,7 @@ export const procedure = (s: string) => name<Procedure>(s);
 export const ACME = part("org:acme");
 export const BETA = part("org:beta");
 export const GAMMA = part("org:gamma");
+export const DELTA = part("org:delta");
 export const STRICT = part("org:strict");
 export const TEAM = part("team:t1");
 export const LORO = parseAdapterId("loro@1").unwrap();

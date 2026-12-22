@@ -804,6 +804,27 @@ impl Validator {
             .then(|| self.manifest.reserved.get(table))
     }
 
+    /// Whoever a write of this device's own is made for, where it holds the authority's key and a
+    /// person is at it: whoever its access is signed for. An owner's phone writes as its person,
+    /// so that the tables' rules bind them on every device. `None` on any other device, which may
+    /// name nobody.
+    pub(crate) fn person(
+        &self,
+        device: &PeerId,
+        partition: Option<&PartitionKey>,
+    ) -> Option<EventUser> {
+        if self.authority.as_ref() != Some(device) {
+            return None;
+        }
+        let grant = self.grants.as_ref()?.latest(device)?;
+        let standing = grant.standing(partition);
+        Some(EventUser {
+            id: grant.account,
+            role: standing.role,
+            claims: standing.claims,
+        })
+    }
+
     /// Who is writing, and whether they may still write at all: a grant held, naming this
     /// device, not withdrawn since it was issued, and recent enough for the instance. A write the
     /// server made for a user is judged as that user, by the role and the vouched fields written

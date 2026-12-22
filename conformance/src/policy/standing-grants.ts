@@ -4,7 +4,19 @@ import type { PartitionKey } from "@syncmesh/kernel";
 import { Temporal } from "@syncmesh/temporal";
 import { bytesToHex, issueGrant, parseGrant, type Grant, type Identity } from "@syncmesh/wire";
 
-import { ACME, GAMMA, ISSUER, LEFT, LOWERED, MINUTE, NOW_MS, RAISED, SPLIT } from "./schema.js";
+import {
+  ACME,
+  AUTHORITY,
+  DELTA,
+  GAMMA,
+  ISSUER,
+  LEFT,
+  LOWERED,
+  MINUTE,
+  NOW_MS,
+  RAISED,
+  SPLIT,
+} from "./schema.js";
 
 /** Access that changed half an hour ago, issued over what it was: a role per partition, by key. */
 const changed = (
@@ -42,5 +54,7 @@ export const standingGrants: readonly string[] = [
   ),
   changed(LOWERED, "acct_lowered", { [ACME]: "admin" }, { [ACME]: "member" }),
   changed(RAISED, "acct_raised", { [ACME]: "member" }, { [ACME]: "admin" }),
+  // the server's own access ended in one partition, where it writes for nobody since
+  changed(AUTHORITY, "acct_authority", { [DELTA]: "admin" }, {}),
   changed(LEFT, "acct_left", { [ACME]: "member", [GAMMA]: "member" }, { [GAMMA]: "member" }),
 ];
