@@ -17,12 +17,16 @@ use std::time::Duration;
 
 use syncmesh_client::driver::{LinkCommand, LinkEvent, run_link};
 use syncmesh_client::relay::{RelayLink, RelayOptions};
-use syncmesh_client::{Answers, Engine, EngineOptions, MemoryEventStore, WriteStatus};
-use syncmesh_core::event::{Change, PartitionKey, PeerId, SeqNum};
+use syncmesh_client::{
+    Answers, Engine, EngineOptions, GrantRegistry, Manifest, MemoryEventStore, StoredEvent,
+    ValidatorOptions, WriteStatus,
+};
+use syncmesh_core::event::{Change, EventRef, PartitionKey, PeerId, SeqNum};
+use syncmesh_core::event_codec::content_hash;
 use syncmesh_core::identity::Identity;
 use syncmesh_core::record::CellValue;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -119,6 +123,15 @@ struct Device {
 impl Device {
     /// Opens a device that believes `server` as its key holder, seated by `grant`.
     async fn join(seed: [u8; 32], ready: &serde_json::Value, grant: &str) -> Device {
+        Device::join_with(seed, ready, grant, EngineOptions::default()).await
+    }
+
+    async fn join_with(
+        seed: [u8; 32],
+        ready: &serde_json::Value,
+        grant: &str,
+        options: EngineOptions,
+    ) -> Device {
         let server = PeerId::parse(ready["server"].as_str().unwrap()).unwrap();
         let relay_key = PeerId::parse(ready["peerId"].as_str().unwrap()).unwrap();
         let engine = Arc::new(Mutex::new(
@@ -128,7 +141,7 @@ impl Device {
                 None,
                 EngineOptions {
                     key_holder: Some(server),
-                    ..EngineOptions::default()
+                    ..options
                 },
             )
             .unwrap(),
@@ -232,22 +245,17 @@ async fn say(stdin: &mut ChildStdin, line: &str) {
         .unwrap();
 }
 
-#[tokio::test]
-async fn a_rust_device_reads_the_one_copy_servers_answers_blanks_and_rows_as_a_typescript_one_does()
-{
+/// Starts one of the TypeScript servers under Bun; `None`, with a note, where that cannot be done.
+fn start(script: &str) -> Option<(Child, Lines<BufReader<ChildStdout>>, ChildStdin)> {
     let Some(bun) = find_bun().filter(|_| repo_root().join("node_modules").is_dir()) else {
         eprintln!(
             "skipping: the TypeScript reference needs `bun` on PATH and an installed workspace \
              (`vp install`)"
         );
-        return;
+        return None;
     };
     let mut child = Command::new(bun)
-        .args([
-            "--conditions=@syncmesh/source",
-            "run",
-            "conformance/src/interop/one-copy-server.ts",
-        ])
+        .args(["--conditions=@syncmesh/source", "run", script])
         .current_dir(repo_root())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -255,8 +263,19 @@ async fn a_rust_device_reads_the_one_copy_servers_answers_blanks_and_rows_as_a_t
         .kill_on_drop(true)
         .spawn()
         .expect("spawning bun");
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut stdin = child.stdin.take().unwrap();
+    let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let stdin = child.stdin.take().unwrap();
+    Some((child, lines, stdin))
+}
+
+#[tokio::test]
+async fn a_rust_device_reads_the_one_copy_servers_answers_blanks_and_rows_as_a_typescript_one_does()
+{
+    let Some((mut child, mut lines, mut stdin)) =
+        start("conformance/src/interop/one-copy-server.ts")
+    else {
+        return;
+    };
     let ready = next_json(&mut lines, |v| v["ready"] == true).await;
     let ts_peer = PeerId::parse(ready["tsPeer"].as_str().unwrap()).unwrap();
     let server = PeerId::parse(ready["server"].as_str().unwrap()).unwrap();
@@ -394,4 +413,135 @@ async fn a_rust_device_reads_the_one_copy_servers_answers_blanks_and_rows_as_a_t
     );
     rust.stop().await;
     late.stop().await;
+}
+
+/// How a device of the hand-over test judges: the server's schema, and both people's grants.
+fn judging(ready: &serde_json::Value) -> EngineOptions {
+    let server = PeerId::parse(ready["server"].as_str().unwrap()).unwrap();
+    let mut grants = GrantRegistry::new(server.clone());
+    for who in ["ada", "bob"] {
+        let wire = syncmesh_core::hex::from_hex(ready[who].as_str().unwrap()).unwrap();
+        grants
+            .register(&wire, syncmesh_client::platform::now_ms())
+            .unwrap();
+    }
+    EngineOptions {
+        key_holder: Some(server),
+        validator: Some(ValidatorOptions {
+            grants: Some(Box::new(grants)),
+            ..ValidatorOptions::new(Manifest::from_json(&ready["manifest"]).unwrap())
+        }),
+        ..EngineOptions::default()
+    }
+}
+
+fn update(column: &str, value: &str) -> Vec<Change> {
+    vec![Change::Update {
+        table: "notes".into(),
+        key: "n1".into(),
+        patch: BTreeMap::from([(column.to_owned(), CellValue::text(value))]),
+    }]
+}
+
+/// Hands the server one event as another device carrying it would, and reads what it said.
+async fn submit(
+    stdin: &mut ChildStdin,
+    lines: &mut Lines<BufReader<ChildStdout>>,
+    entry: &StoredEvent,
+) -> String {
+    let hex = syncmesh_core::to_hex(&entry.envelope().unwrap());
+    say(stdin, &serde_json::json!({ "submit": hex }).to_string()).await;
+    let said = next_json(lines, |v| v["submitted"].is_string()).await;
+    said["submitted"].as_str().unwrap().to_owned()
+}
+
+/// Ada gives Bob her note over a radio, and Bob's edit reaches the server first (D53): the server
+/// waits for the transfer the edit names, and both devices and the server end with Bob's words.
+#[tokio::test]
+async fn a_rust_devices_edit_waits_for_the_transfer_it_names() {
+    let Some((mut child, mut lines, mut stdin)) =
+        start("conformance/src/interop/one-copy-hand-over-server.ts")
+    else {
+        return;
+    };
+    let ready = next_json(&mut lines, |v| v["ready"] == true).await;
+    let mut ada = Engine::open(
+        Identity::from_seed(&[41u8; 32]),
+        Box::new(MemoryEventStore::new()),
+        None,
+        judging(&ready),
+    )
+    .unwrap();
+    let mut note = cells("Ada's");
+    note.insert("id".to_owned(), CellValue::text("n1"));
+    note.insert("ownerId".to_owned(), CellValue::text("ada"));
+    let made = Change::Insert {
+        table: "notes".into(),
+        key: "n1".into(),
+        row: note,
+    };
+    let made = ada
+        .mutate("notes.create", vec![made], acme())
+        .unwrap()
+        .entry;
+    let given = ada
+        .mutate("notes.give", update("ownerId", "bob"), acme())
+        .unwrap()
+        .entry;
+    // a write of Ada's own before it is named by its number alone
+    let own = EventRef {
+        peer_id: ada.peer_id().clone(),
+        seq_num: seq(1),
+        hash: None,
+    };
+    assert_eq!(given.event.basis, vec![own]);
+
+    let mut bob = Device::join_with([42u8; 32], &ready, "bob", judging(&ready)).await;
+    assert_eq!(submit(&mut stdin, &mut lines, &made).await, "");
+    until(|| bob.body("n1").is_some()).await;
+    // the transfer reaches Bob from Ada's phone, and has not reached the server
+    let edited = {
+        let mut engine = bob.engine.lock().unwrap();
+        assert_eq!(engine.receive(given.clone()).unwrap().report.folded, 1);
+        engine
+            .mutate("notes.edit", update("body", "Bob's"), acme())
+            .unwrap()
+            .entry
+    };
+    let transfer = EventRef {
+        peer_id: ada.peer_id().clone(),
+        seq_num: seq(2),
+        hash: content_hash(given.core.as_ref().unwrap()),
+    };
+    assert_eq!(edited.event.basis, vec![transfer]);
+    let at = edited.event.seq_num;
+    bob.commands
+        .send(LinkCommand::Write(edited.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        bob.answered(at).await,
+        WriteStatus::Waiting {
+            tag: "row-not-arrived".to_owned()
+        }
+    );
+
+    assert_eq!(submit(&mut stdin, &mut lines, &given).await, "");
+    assert_eq!(bob.answered(at).await, WriteStatus::Accepted);
+    ada.receive(edited).unwrap();
+    say(&mut stdin, r#"{"read":"n1"}"#).await;
+    let row = next_json(&mut lines, |v| v["row"].is_object()).await;
+    assert_eq!(row["row"]["body"], "Bob's");
+    assert_eq!(row["row"]["ownerId"], "bob");
+    let theirs = ada.state().read_row("notes", "n1").unwrap();
+    assert_eq!(theirs.get("body"), Some(&CellValue::text("Bob's")));
+    assert_eq!(bob.body("n1"), Some(CellValue::text("Bob's")));
+
+    say(&mut stdin, r#"{"quit":true}"#).await;
+    let status = timeout(STEP, child.wait()).await.unwrap().unwrap();
+    assert!(
+        status.success(),
+        "the TypeScript server exited with {status}"
+    );
+    bob.stop().await;
 }

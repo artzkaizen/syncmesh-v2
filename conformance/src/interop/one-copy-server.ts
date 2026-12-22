@@ -26,28 +26,18 @@ import type {
   RowKey,
   TableName,
 } from "@syncmesh/kernel";
-import type { SocketData } from "@syncmesh/relay";
 import type { TransportContext } from "@syncmesh/transport";
 
-import { PolicyDenied, createEngine, createMemoryEventStore, openEngine } from "@syncmesh/engine";
+import { PolicyDenied, createEngine, createMemoryEventStore } from "@syncmesh/engine";
 import { createHlcClock } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
-import {
-  asksUpgrade,
-  bunWebSocket,
-  createRelayHost,
-  describeRoom,
-  hostDial,
-  relayTransport,
-  upgradeRoom,
-  webSocketDial,
-} from "@syncmesh/relay";
+import { relayTransport, webSocketDial } from "@syncmesh/relay";
 import { Result } from "@syncmesh/result";
-import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
-import { openServerRooms, openStores, readLogEpoch } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
 import { createAnswerCarrier } from "@syncmesh/transport";
 import { bytesToHex, createGrantRegistry, createIdentity, issueGrant } from "@syncmesh/wire";
+
+import { serveOneCopy } from "./one-copy-host.js";
 
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- an interop script's fixed names */
 const NOTES = "notes" as TableName;
@@ -98,7 +88,6 @@ const grant = (device: PeerId) =>
   });
 
 // --- the server: an engine that judges, over one-copy stores, and its rooms -----------------
-const stores = (await openStores(bunSqliteDriver(":memory:"), { oneCopy: true })).unwrap();
 const forbidden = new Set<string>();
 const denied = (key: string, op: string, message: string) =>
   Result.err<void, ValidationError>(new PolicyDenied({ table: "notes", key, op, message }));
@@ -117,55 +106,13 @@ const validate: Validator = {
     return Result.ok(undefined);
   },
 };
-const serverEngine = (
-  await openEngine({
-    peerId: HOLDER.peerId,
-    clock: createHlcClock({ now }),
-    store: stores.events,
-    stateStore: stores.state,
-    atomic: stores.atomic,
-    rows: "on-demand",
-    parks: "caller",
-    keyHolder: HOLDER.peerId,
-    validate,
-  })
-).unwrap();
-const rooms = (
-  await openServerRooms({
-    driver: stores.driver,
-    events: stores.events,
-    engine: serverEngine,
-    holder: HOLDER,
-    now,
-  })
-).unwrap();
-const epoch = (await readLogEpoch(stores.driver)).unwrap();
-const host = createRelayHost({
-  openRoomStore: () => {
-    const store = rooms.open(ACME);
-    return Promise.resolve({ store, epoch, durable: true, release: store.release });
-  },
-  posture: { trust: { issuers: [HOLDER.peerId] } },
-  keepaliveMs: 1000,
-  pageSize: 2,
+const served = await serveOneCopy({
+  identity: HOLDER,
+  partition: ACME,
+  room: "acme",
+  grants: [grant(HOLDER.peerId)],
+  validate: () => validate,
 });
-const server = Bun.serve<SocketData>({
-  port: 0,
-  fetch: (request, self) =>
-    asksUpgrade(request)
-      ? upgradeRoom(host, request, (r, o) => self.upgrade(r, o))
-      : describeRoom(host, request),
-  websocket: bunWebSocket(host),
-});
-const serverGrants = createGrantRegistry({ issuer: HOLDER.peerId, now });
-serverGrants.register(grant(HOLDER.peerId)).unwrap();
-const seat = relayTransport({
-  dial: hostDial(host, "acme"),
-  name: "custody:acme",
-  holds: { cursors: () => rooms.runs(ACME) },
-});
-await seat.start({ engine: serverEngine, identity: HOLDER, grants: serverGrants, now });
-await seat.whenReady();
 
 // --- the TypeScript device ------------------------------------------------------------------
 const engine = createEngine({
@@ -188,7 +135,7 @@ const answers = createAnswerCarrier({
       },
     }),
 });
-const url = `ws://localhost:${String(server.port)}`;
+const { host, url } = served;
 const transport = relayTransport({
   dial: webSocketDial(`${url}/acme`),
   relayKey: host.peerId,
@@ -263,10 +210,7 @@ for await (const line of console) {
     print({ row: [command.read, engine.row(NOTES, command.read as RowKey)?.get(BODY) ?? null] });
   if (command.quit === true) {
     await transport.stop();
-    await seat.stop();
-    await host.close();
-    await server.stop(true);
-    rooms.close();
+    await served.close();
     process.exit(0);
   }
 }
