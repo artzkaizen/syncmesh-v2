@@ -126,19 +126,17 @@ export const dropDatabase = async (database: string): Promise<void> => {
  * write of its driver is checked against it.
  */
 const ownRun = async (sql: SQL) => {
-  const session = await openOwnerSession(await holdBunSqlConnection(sql));
+  const held = await holdBunSqlConnection(sql);
+  const session = await openOwnerSession(held);
   const run = { run: crypto.randomUUID(), key: "00".repeat(32) };
   if (!(await session.take(run))) throw new Error("another process owns this bench's database");
-  // asked after as a server asks, or Postgres takes the lock for abandoned
-  const beat = setInterval(() => void session.holds(), 2000);
+  // the devices are in this process too, and hand it twenty thousand signatures to check in one
+  // go: that is ten seconds in which nothing is said on the lock's connection
+  await held.ask("SET idle_session_timeout = 0");
   const onEnded = (why: Error): void => {
     throw why;
   };
-  const release = async (): Promise<void> => {
-    clearInterval(beat);
-    await session.release();
-  };
-  return { owned: { id: run.run, onEnded }, release };
+  return { owned: { id: run.run, onEnded }, release: session.release };
 };
 
 /**
