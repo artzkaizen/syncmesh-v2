@@ -121,7 +121,7 @@ const OPENING: MeshStatus = { health: "opening", sources: new Map() };
  * The `$` surfaces that are the mesh's, reached through one getter each so that every one of
  * them answers the same way before `$ready`: with the reason there is no mesh, not `undefined`.
  */
-const MESH_SURFACES = [
+export const MESH_SURFACES = [
   "operations",
   "recovery",
   "transports",

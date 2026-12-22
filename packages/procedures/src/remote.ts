@@ -9,6 +9,9 @@ export const noteRemoteAddress = (request: Request, address: string | undefined)
   if (address !== undefined) remotes.set(request, address);
 };
 
+/** Where a mount said a request came from; nothing for one no mount recorded. Adapter surface. */
+export const remoteAddress = (request: Request): string | undefined => remotes.get(request);
+
 const LOOPBACK_ADDRESSES = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 

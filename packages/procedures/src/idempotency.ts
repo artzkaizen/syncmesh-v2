@@ -77,6 +77,8 @@ export function sqlIdempotency(
     .then(() =>
       driver.run(`CREATE INDEX IF NOT EXISTS ${TABLE}_created_at ON ${TABLE} (created_at)`),
     );
+  // a table that could not be made is said by the first call that needs it, and by nothing before
+  opened.catch(() => undefined);
   const expire = (before: number) =>
     driver.run(`DELETE FROM ${TABLE} WHERE created_at < ${mark(1)}`, [before]);
   return {

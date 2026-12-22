@@ -14,3 +14,16 @@ export type { ServerStatus, StuckEvent } from "./server-api.js";
 export { serverApi, serverApiAs, serverStatus } from "./server-api.js";
 export type { OneCopy, OneCopyDeps } from "./one-copy.js";
 export { openOneCopy, standingDocs } from "./one-copy.js";
+// what a server of several processes is built from (`syncmesh/server`, plan/decisions/D55.md)
+export type { RequestDoor } from "./origin.js";
+export type { ServerFace } from "./server-face.js";
+export type { StatusLedger } from "./device/write.js";
+export { announceAuth } from "./server-auth.js";
+export { authHooks } from "./auth.js";
+export { environment } from "./server-key.js";
+export { openRequestDoor } from "./origin.js";
+export { mounted } from "./mount.js";
+export { resolveFace } from "./server-face.js";
+export { createWrite as createDeviceWrite } from "./device/write.js";
+export { MESH_SURFACES } from "./client.js";
+export { remoteAddress } from "./remote.js";

@@ -26,15 +26,13 @@ import type { ServerAuth } from "./server-auth.js";
 import { noteRemoteAddress } from "./auth.js";
 import { createCaller, rememberAnswers } from "./call.js";
 import { createClient } from "./client.js";
-import { contractJson, openApi } from "./contract.js";
 import { openCustody } from "./custody.js";
 import { createHandler } from "./http.js";
 import { mounted } from "./mount.js";
 import { keptAnswers, oneCopyRooms, withRoomOptions, withoutOwnLinks } from "./one-copy.js";
 import { openRequestDoor } from "./origin.js";
-import { leaves, resolveRoutes } from "./routes.js";
-import { serveDocuments } from "./served-face.js";
 import { announceAuth, openServerAuth, signingTrust } from "./server-auth.js";
+import { resolveFace } from "./server-face.js";
 
 /**
  * A server is a node with extra duties, not a different world (book ch. 19): it folds events and
@@ -252,8 +250,8 @@ export async function createServer<
     watchdogs,
     authenticate,
     idempotency,
-    http,
-    path = "/sync",
+    http: _http,
+    path: _path,
     auth,
     access: lifetime,
     secret,
@@ -264,9 +262,7 @@ export async function createServer<
   // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
   const procedures = options.procedures ?? ({} as R);
   // refused before anything opens: a face that cannot be served is a mistake in the code
-  const resolved = resolveRoutes(procedures, http);
-  if (resolved.isErr()) throw resolved.error;
-  const { routes, unserved } = resolved.value;
+  const { path, routes, unserved, names, documents, openapi } = resolveFace(options);
   const log = createLogger(options.log);
 
   // SAFETY: the hooks read nothing of a user, whatever fields the schema gives one
@@ -316,10 +312,6 @@ export async function createServer<
     createCaller(callerOptions(options, procedures, client.$mesh)),
     idempotency ?? keptAnswers(clientOptions.storage),
   );
-  const names = leaves(procedures).flatMap(([name, def]) =>
-    def.kind === "authority" && def.legacy !== true ? [name] : [],
-  );
-  const documents = serveDocuments(routes, http);
   /** Who a request is from, where this server says: its own `authenticate`, or its `auth`. */
   const whoCalls = authenticate ?? signing.caller;
   const procedureHandler = createHandler(
@@ -327,7 +319,7 @@ export async function createServer<
       routes,
       call,
       authenticate: whoCalls,
-      server: { path, names: new Set(names) },
+      server: { path, names },
       documents: documents.served,
     }),
   );
@@ -356,16 +348,6 @@ export async function createServer<
     noteRemoteAddress(request, upgrading?.requestIP?.(request)?.address);
     return inline?.take(request, upgrading) ?? handler(request);
   }) as ServerFetch;
-
-  // SAFETY: the two signatures differ in their first argument, told apart by the title only the
-  // earlier one carries
-  const openapi = ((
-    asked: OpenApiInfo | { readonly version?: number } = {},
-    described: ContractJsonOptions = {},
-  ) =>
-    "title" in asked
-      ? openApi(contractJson(procedures, described), asked)
-      : documents.document(asked.version)) as ServerOpenApi;
 
   const close = async () => {
     signing.stop();
