@@ -1,3 +1,4 @@
+import * as ed from "@noble/ed25519";
 import { parsePartitionKey } from "@syncmesh/kernel";
 import { Temporal } from "@syncmesh/temporal";
 import { describe, expect, test } from "bun:test";
@@ -5,9 +6,9 @@ import { describe, expect, test } from "bun:test";
 import { joinGrant, splitGrant } from "../grant-bundle.js";
 import { issueGrant, type GrantRequest } from "../grant-issue.js";
 import { GRANT_VERSION, decodeGrantRecord, encodeGrantRecord } from "../grant-record.js";
-import { verifyGrant } from "../grant.js";
+import { parseGrant, verifyGrant } from "../grant.js";
 import { bytesEqual, bytesToHex, hexToBytes } from "../hex.js";
-import { decodeCbor, encodeCbor, type CborKey, type CborValue } from "../index.js";
+import { decodeCbor, encodeCbor, supplySigner, type CborKey, type CborValue } from "../index.js";
 import { IDENTITY_A, IDENTITY_B } from "./fixtures.js";
 
 const at = (ms: number) => Temporal.Instant.fromEpochMilliseconds(ms);
@@ -55,6 +56,30 @@ describe("issueGrant / verifyGrant", () => {
     expect(grant.claims).toEqual({});
     // the record that names no partition: v, account, device, issuedAt, expiresAt, claims
     expect(bytesToHex(splitGrant(wire).unwrap()[0]?.core ?? new Uint8Array())).toStartWith("a6");
+  });
+
+  test("the same record is checked once, and never for other bytes or another key", () => {
+    const wire = issueGrant(IDENTITY_A, request({ now: NOW.add({ hours: 5 }) }));
+    let checks = 0;
+    // the bundled implementation, counted
+    supplySigner({
+      sign: (message, seed) => ed.sign(message, seed),
+      verify: (message, signature, key) => {
+        checks += 1;
+        return ed.verify(signature, message, key);
+      },
+    });
+    const records = splitGrant(wire).unwrap();
+    parseGrant(wire, IDENTITY_A.peerId).unwrap();
+    expect(checks).toBe(records.length);
+    // another room of the process is handed its own copy of the bytes
+    parseGrant(wire.slice(), IDENTITY_A.peerId).unwrap();
+    expect(checks).toBe(records.length);
+    // a key it is not signed by, and a core its signature does not cover, are each asked again
+    expect(parseGrant(wire, IDENTITY_B.peerId).isErr()).toBe(true);
+    const forged = records.map(({ core, sig }) => ({ sig, core: Uint8Array.of(...core, 0) }));
+    expect(parseGrant(joinGrant(forged), IDENTITY_A.peerId).isErr()).toBe(true);
+    expect(checks).toBe(records.length * 3);
   });
 
   test("a wrong issuer or a flipped byte is BadGrantSignature; never a throw", () => {

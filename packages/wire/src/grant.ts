@@ -21,7 +21,7 @@ import {
   type PastStanding,
   type Standing,
 } from "./grant-record.js";
-import { hexToBytes } from "./hex.js";
+import { bytesEqual, bytesToHex, hexToBytes } from "./hex.js";
 import { verify } from "./identity.js";
 
 /** What a grant says about its device in one partition. */
@@ -83,18 +83,44 @@ export class GrantExpired extends TaggedError("GrantExpired")<{
 
 export type GrantError = MalformedCbor | MalformedGrant | BadGrantSignature | GrantExpired;
 
-/** One record, if one of `issuers` signed exactly its bytes. */
+/** The most verified records remembered: a server's own access has one per organization it serves. */
+const MOST_PROVEN = 8192;
+
+/** Records found signed, by their signature, the longest unused first: what one was found to say, and by whose key. */
+const proven = new Map<
+  string,
+  { readonly core: Uint8Array; readonly issuer: PeerId; readonly record: GrantRecord }
+>();
+
+/**
+ * One record, if one of `issuers` signed exactly its bytes. The same bytes under the same key are
+ * checked once, however many rooms of a process they are handed to.
+ */
 export function verifyRecord(
   { core, sig }: SignedRecord,
   issuers: readonly PeerId[],
 ): Result<GrantRecord, GrantError> {
-  if (!issuers.some((issuer) => verify(core, sig, hexToBytes(issuer).unwrap())))
+  const signature = bytesToHex(sig);
+  const known = proven.get(signature);
+  if (known !== undefined && issuers.includes(known.issuer) && bytesEqual(known.core, core)) {
+    proven.delete(signature);
+    proven.set(signature, known);
+    return Result.ok(known.record);
+  }
+  const signer = issuers.find((issuer) => verify(core, sig, hexToBytes(issuer).unwrap()));
+  if (signer === undefined)
     return Result.err(
       new BadGrantSignature({
         message: "signature does not cover the received core, or is not the issuer's",
       }),
     );
-  return decodeCbor(core).andThen(decodeGrantRecord);
+  return decodeCbor(core)
+    .andThen(decodeGrantRecord)
+    .tap((record) => {
+      proven.set(signature, { core: core.slice(), issuer: signer, record });
+      const oldest = proven.size > MOST_PROVEN ? proven.keys().next().value : undefined;
+      if (oldest !== undefined) proven.delete(oldest);
+    });
 }
 
 const isPersonal = (partition: PartitionKey): boolean => partitionKind(partition) === "user";
