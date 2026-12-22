@@ -7,7 +7,7 @@ import { bytesToHex, type LocalProtection } from "@syncmesh/wire";
 import type { SqlDriver } from "./driver.js";
 
 import { driverDialect, logTable, namespaceDdl, logPlacement } from "./dialect.js";
-import { attempt } from "./sql.js";
+import { attempt, turnTakingDriver } from "./sql.js";
 
 /**
  * Bytes that do not belong in a log (D18): a photo in the event log blocks convergence for
@@ -214,6 +214,7 @@ export function sqlBlobStore(
     driver.dialect === "postgres"
       ? `INSERT INTO ${TABLE} (hash, bytes, origin) VALUES ($1, $2, $3) ON CONFLICT (hash) DO NOTHING`
       : `INSERT OR IGNORE INTO ${TABLE} (hash, bytes, origin) VALUES (?, ?, ?)`;
+  const own = turnTakingDriver(driver);
   /**
    * A blob this device made, arriving again from a peer, stays `mine`.
    *
@@ -229,7 +230,7 @@ export function sqlBlobStore(
     const verified = verifyBlob(hash, raw);
     if (verified.isErr()) return Result.err<void, BlobError>(verified.error);
     const done = await attempt("blob put failed", () =>
-      driver.run(insert, [
+      own.run(insert, [
         String(hash),
         protection ? protection.seal("blob/" + hash, raw) : raw,
         origin,
@@ -251,9 +252,7 @@ export function sqlBlobStore(
     },
     putAt: (hash, raw) => written(hash, raw, "cached"),
     get: async (hash) => {
-      const rows = await driver.all(`SELECT bytes FROM ${TABLE} WHERE hash = ${p(1)}`, [
-        String(hash),
-      ]);
+      const rows = await own.all(`SELECT bytes FROM ${TABLE} WHERE hash = ${p(1)}`, [String(hash)]);
       const cell = rows[0]?.[0];
       if (!(cell instanceof Uint8Array)) return missing(hash);
       return Result.try({
@@ -264,20 +263,19 @@ export function sqlBlobStore(
     has: async (hash) =>
       protection
         ? (await store.get(hash)).isOk()
-        : (await driver.all(`SELECT 1 FROM ${TABLE} WHERE hash = ${p(1)}`, [String(hash)])).length >
-          0,
+        : (await own.all(`SELECT 1 FROM ${TABLE} WHERE hash = ${p(1)}`, [String(hash)])).length > 0,
     delete: async (hash) => {
-      await driver.run(`DELETE FROM ${TABLE} WHERE hash = ${p(1)}`, [String(hash)]);
+      await own.run(`DELETE FROM ${TABLE} WHERE hash = ${p(1)}`, [String(hash)]);
     },
     origin: async (hash) => {
-      const rows = await driver.all(`SELECT origin FROM ${TABLE} WHERE hash = ${p(1)}`, [
+      const rows = await own.all(`SELECT origin FROM ${TABLE} WHERE hash = ${p(1)}`, [
         String(hash),
       ]);
       // SAFETY: the column is written only by `written` above, from `BlobOrigin`
       return rows[0]?.[0] === undefined ? undefined : (String(rows[0][0]) as BlobOrigin);
     },
     irreplaceable: async () => {
-      const rows = await driver.all(`SELECT hash FROM ${TABLE} WHERE origin = ${p(1)}`, ["mine"]);
+      const rows = await own.all(`SELECT hash FROM ${TABLE} WHERE origin = ${p(1)}`, ["mine"]);
       // SAFETY: the column is this store's own hash column, written from `BlobHash`
       return rows.map((row) => String(row[0]) as BlobHash);
     },

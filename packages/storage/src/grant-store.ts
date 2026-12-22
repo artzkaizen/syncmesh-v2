@@ -7,7 +7,7 @@ import { bytesEqual } from "@syncmesh/wire";
 import type { SqlDriver } from "./driver.js";
 
 import { driverDialect, logTable, namespaceDdl, logPlacement } from "./dialect.js";
-import { attempt } from "./sql.js";
+import { attempt, turnTakingDriver } from "./sql.js";
 
 /**
  * Where a device keeps the grants it has been told about, so a restart does not lose them.
@@ -59,29 +59,30 @@ export function sqlGrantStore(driver: SqlDriver): Promise<Result<GrantStore, Sto
          ON CONFLICT (device) DO UPDATE SET wire = EXCLUDED.wire`
       : `INSERT INTO ${TABLE} (device, wire) VALUES (?, ?)
          ON CONFLICT (device) DO UPDATE SET wire = excluded.wire`;
+  const own = turnTakingDriver(driver);
   const store: GrantStore = {
     all: async () => {
       const rows = await attempt("reading stored grants failed", () =>
-        driver.all(`SELECT wire FROM ${TABLE}`),
+        own.all(`SELECT wire FROM ${TABLE}`),
       );
       return rows.map((found) =>
         found.map((row) => row[0]).filter((cell) => cell instanceof Uint8Array),
       );
     },
     put: async (device, wire) =>
-      (
-        await attempt("storing a grant failed", () => driver.run(upsert, [String(device), wire]))
-      ).map(() => undefined),
+      (await attempt("storing a grant failed", () => own.run(upsert, [String(device), wire]))).map(
+        () => undefined,
+      ),
     delete: async (device) =>
       (
         await attempt("forgetting a grant failed", () =>
-          driver.run(`DELETE FROM ${TABLE} WHERE device = ${p(1)}`, [String(device)]),
+          own.run(`DELETE FROM ${TABLE} WHERE device = ${p(1)}`, [String(device)]),
         )
       ).map(() => undefined),
     drop: async (wire) =>
       (
         await attempt("dropping a grant failed", () =>
-          driver.run(`DELETE FROM ${TABLE} WHERE wire = ${p(1)}`, [wire]),
+          own.run(`DELETE FROM ${TABLE} WHERE wire = ${p(1)}`, [wire]),
         )
       ).map(() => undefined),
   };

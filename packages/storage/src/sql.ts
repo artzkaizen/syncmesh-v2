@@ -58,6 +58,22 @@ export const inTransaction = <T>(driver: SqlDriver, fn: () => Promise<T>): Promi
   return onConnection(driver, () => transaction(fn));
 };
 
+/** A driver whose every statement is a turn of its own; see {@link turnTakingDriver}. */
+export type TurnTakingDriver = Pick<SqlDriver, "run" | "all">;
+
+/**
+ * `driver` as a store reads and writes through it for itself: each statement takes the
+ * connection's turn ({@link onConnection}), so none joins a transaction somebody else has open,
+ * whose rollback would undo it after it answered `ok`.
+ *
+ * Never inside a turn or a transaction of the caller's own: the statement would wait for the end
+ * of the one it is called from.
+ */
+export const turnTakingDriver = (driver: SqlDriver): TurnTakingDriver => ({
+  run: (sql, params) => onConnection(driver, () => driver.run(sql, params)),
+  all: (sql, params) => onConnection(driver, () => driver.all(sql, params)),
+});
+
 /** A `MAX(seq)`-style cell: NULL is absent, anything else must be a sequence number. */
 export const parseSeqCell = (
   value: SqlValue | undefined,

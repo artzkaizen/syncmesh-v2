@@ -8,7 +8,7 @@ import type { SqlDriver, SqlRow } from "./driver.js";
 
 import { carriedAnswerStore } from "./carried-answers.js";
 import { logPlacement, logTable, namespaceDdl } from "./namespace.js";
-import { attempt } from "./sql.js";
+import { attempt, inTransaction, onConnection, turnTakingDriver } from "./sql.js";
 
 /** The key holder's answer to one write, as a device keeps it (plan/api-redesign.md, 15.1 part 4). */
 export interface AnswerRow {
@@ -81,6 +81,28 @@ const answerRow = ([verdict, tag, issued]: SqlRow): AnswerRow => ({
   issuedMs: Number(issued),
 });
 
+const answerTables = (answers: string, refused: string, postgres: boolean): readonly string[] => {
+  const [int, blob] = postgres ? ["BIGINT", "BYTEA"] : ["INTEGER", "BLOB"];
+  return [
+    `CREATE TABLE IF NOT EXISTS ${answers} (
+      peer TEXT NOT NULL,
+      seq ${int} NOT NULL,
+      through ${int} NOT NULL,
+      signer TEXT NOT NULL,
+      verdict TEXT NOT NULL,
+      tag TEXT,
+      issued_ms ${int} NOT NULL,
+      PRIMARY KEY (peer, seq, through)
+    )`,
+    `CREATE TABLE IF NOT EXISTS ${refused} (
+      peer TEXT NOT NULL,
+      seq ${int} NOT NULL,
+      core ${blob} NOT NULL,
+      PRIMARY KEY (peer, seq)
+    )`,
+  ];
+};
+
 /**
  * Opens (and creates, idempotently) a device's answer tables on this connection, beside its
  * write ledger in the log's file.
@@ -93,8 +115,8 @@ export function answerStore(
   const answers = logTable("write_answers", placement);
   const refused = logTable("refused_writes", placement);
   const postgres = driver.dialect === "postgres";
-  const [int, blob] = postgres ? ["BIGINT", "BYTEA"] : ["INTEGER", "BLOB"];
   const bind = (n: number) => (postgres ? `$${n}` : `?${n}`);
+  const own = turnTakingDriver(driver);
   const write = <T>(message: string, statements: () => Promise<T>) =>
     attempt(message, async () => {
       await options.beforeWrite?.();
@@ -102,25 +124,27 @@ export function answerStore(
     });
   const store: Omit<AnswerStore, "carried"> = {
     keep: (answer) =>
-      write("an answer could not be kept", async () => {
-        const { signer, author, seq, through, verdict, tag, issuedAt } = answer;
-        const [held] = await driver.all(
-          `SELECT issued_ms FROM ${answers} WHERE peer = ${bind(1)} AND seq = ${bind(2)} AND through = ${bind(3)}`,
-          [author, seq, through],
-        );
-        if (held !== undefined && Number(held[0]) >= issuedAt.epochMilliseconds) return false;
-        await driver.run(
-          `INSERT INTO ${answers} (peer, seq, through, signer, verdict, tag, issued_ms)
+      write("an answer could not be kept", () =>
+        onConnection(driver, async () => {
+          const { signer, author, seq, through, verdict, tag, issuedAt } = answer;
+          const [held] = await driver.all(
+            `SELECT issued_ms FROM ${answers} WHERE peer = ${bind(1)} AND seq = ${bind(2)} AND through = ${bind(3)}`,
+            [author, seq, through],
+          );
+          if (held !== undefined && Number(held[0]) >= issuedAt.epochMilliseconds) return false;
+          await driver.run(
+            `INSERT INTO ${answers} (peer, seq, through, signer, verdict, tag, issued_ms)
             VALUES (${bind(1)}, ${bind(2)}, ${bind(3)}, ${bind(4)}, ${bind(5)}, ${bind(6)}, ${bind(7)})
             ON CONFLICT (peer, seq, through) DO UPDATE SET signer = excluded.signer,
               verdict = excluded.verdict, tag = excluded.tag, issued_ms = excluded.issued_ms`,
-          [author, seq, through, signer, verdict, tag ?? null, issuedAt.epochMilliseconds],
-        );
-        return true;
-      }),
+            [author, seq, through, signer, verdict, tag ?? null, issuedAt.epochMilliseconds],
+          );
+          return true;
+        }),
+      ),
     get: (author, seq) =>
       attempt("an answer could not be read", () =>
-        driver.all(
+        own.all(
           `SELECT verdict, tag, issued_ms FROM ${answers}
             WHERE peer = ${bind(1)} AND seq <= ${bind(2)} AND through >= ${bind(2)}`,
           [author, seq],
@@ -135,7 +159,7 @@ export function answerStore(
       ),
     settledRuns: (author) =>
       attempt("the answers could not be read", () =>
-        driver.all(
+        own.all(
           `SELECT seq, through FROM ${answers}
             WHERE peer = ${bind(1)} AND verdict IN ('accepted', 'refused') ORDER BY seq`,
           [author],
@@ -149,14 +173,14 @@ export function answerStore(
       attempt("pending writes could not be read", async () => {
         // A device keeps its own original writes unsigned until transmission. A signed
         // blank replacing one is final, even after the app dismisses its refusal.
-        const events = await driver.all(
+        const events = await own.all(
           `SELECT seq FROM ${logTable("events", placement)}
             WHERE peer = ${bind(1)} AND local = 0 AND seq <= ${bind(2)} AND sig IS NULL ORDER BY seq`,
           [author, through],
         );
         const first = events[0]?.[0];
         if (first === undefined) return undefined;
-        const runs = await driver.all(
+        const runs = await own.all(
           `SELECT seq, through FROM ${answers}
             WHERE peer = ${bind(1)} AND signer = ${bind(2)} AND through >= ${bind(3)}
               AND seq <= ${bind(4)} AND verdict IN ('accepted', 'refused') ORDER BY seq`,
@@ -166,11 +190,11 @@ export function answerStore(
       }),
     answers: (signer) =>
       attempt("the answers could not be read", () =>
-        driver.all(`SELECT 1 FROM ${answers} WHERE signer = ${bind(1)} LIMIT 1`, [signer]),
+        own.all(`SELECT 1 FROM ${answers} WHERE signer = ${bind(1)} LIMIT 1`, [signer]),
       ).then((rows) => rows.map((found) => found.length > 0)),
     keepRefused: (author, seq, core) =>
       write("a refused write could not be kept", () =>
-        driver.run(
+        own.run(
           `INSERT INTO ${refused} (peer, seq, core) VALUES (${bind(1)}, ${bind(2)}, ${bind(3)})
             ON CONFLICT (peer, seq) DO NOTHING`,
           [author, seq, core],
@@ -178,7 +202,7 @@ export function answerStore(
       ),
     refused: (author, seq) =>
       attempt("a refused write could not be read", () =>
-        driver.all(`SELECT core FROM ${refused} WHERE peer = ${bind(1)} AND seq = ${bind(2)}`, [
+        own.all(`SELECT core FROM ${refused} WHERE peer = ${bind(1)} AND seq = ${bind(2)}`, [
           author,
           seq,
         ]),
@@ -190,7 +214,7 @@ export function answerStore(
       ),
     allRefused: () =>
       attempt("the refused writes could not be read", () =>
-        driver.all(
+        own.all(
           `SELECT peer, seq FROM ${answers} WHERE verdict = 'refused' AND seq = through
             ORDER BY issued_ms, seq`,
         ),
@@ -201,35 +225,22 @@ export function answerStore(
         ),
       ),
     dismiss: (author, seq) =>
-      write("a refused write could not be dismissed", async () => {
-        await driver.run(`DELETE FROM ${refused} WHERE peer = ${bind(1)} AND seq = ${bind(2)}`, [
-          author,
-          seq,
-        ]);
-        await driver.run(
-          `DELETE FROM ${answers} WHERE peer = ${bind(1)} AND seq = ${bind(2)} AND through = ${bind(2)}`,
-          [author, seq],
-        );
-      }),
+      write("a refused write could not be dismissed", () =>
+        inTransaction(driver, async () => {
+          await driver.run(`DELETE FROM ${refused} WHERE peer = ${bind(1)} AND seq = ${bind(2)}`, [
+            author,
+            seq,
+          ]);
+          await driver.run(
+            `DELETE FROM ${answers} WHERE peer = ${bind(1)} AND seq = ${bind(2)} AND through = ${bind(2)}`,
+            [author, seq],
+          );
+        }),
+      ),
   };
   return attempt("the answer tables failed to open", async () => {
     for (const statement of namespaceDdl(driver.dialect ?? "sqlite")) await driver.run(statement);
-    await driver.run(`CREATE TABLE IF NOT EXISTS ${answers} (
-      peer TEXT NOT NULL,
-      seq ${int} NOT NULL,
-      through ${int} NOT NULL,
-      signer TEXT NOT NULL,
-      verdict TEXT NOT NULL,
-      tag TEXT,
-      issued_ms ${int} NOT NULL,
-      PRIMARY KEY (peer, seq, through)
-    )`);
-    await driver.run(`CREATE TABLE IF NOT EXISTS ${refused} (
-      peer TEXT NOT NULL,
-      seq ${int} NOT NULL,
-      core ${blob} NOT NULL,
-      PRIMARY KEY (peer, seq)
-    )`);
+    for (const statement of answerTables(answers, refused, postgres)) await driver.run(statement);
     const carried = await carriedAnswerStore(driver, options);
     if (carried.isErr()) throw carried.error;
     return { ...store, carried: carried.value };

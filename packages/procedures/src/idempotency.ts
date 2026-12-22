@@ -1,5 +1,6 @@
 import type { SqlDriver } from "@syncmesh/storage";
 
+import { turnTakingDriver } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
 
 /**
@@ -70,21 +71,20 @@ export function sqlIdempotency(
 ): IdempotencyStore {
   const keepMs = (options.keepFor ?? DEFAULT_ANSWER_KEEP).total("milliseconds");
   const mark = (n: number): string => (driver.dialect === "postgres" ? `$${String(n)}` : "?");
-  const opened = driver
+  const own = turnTakingDriver(driver);
+  const opened = own
     .run(
       `CREATE TABLE IF NOT EXISTS ${TABLE} (id TEXT PRIMARY KEY, status INTEGER NOT NULL, content_type TEXT, body TEXT NOT NULL, created_at BIGINT NOT NULL)`,
     )
-    .then(() =>
-      driver.run(`CREATE INDEX IF NOT EXISTS ${TABLE}_created_at ON ${TABLE} (created_at)`),
-    );
+    .then(() => own.run(`CREATE INDEX IF NOT EXISTS ${TABLE}_created_at ON ${TABLE} (created_at)`));
   // a table that could not be made is said by the first call that needs it, and by nothing before
   opened.catch(() => undefined);
   const expire = (before: number) =>
-    driver.run(`DELETE FROM ${TABLE} WHERE created_at < ${mark(1)}`, [before]);
+    own.run(`DELETE FROM ${TABLE} WHERE created_at < ${mark(1)}`, [before]);
   return {
     get: async (id) => {
       await opened;
-      const [row] = await driver.all(
+      const [row] = await own.all(
         `SELECT status, content_type, body FROM ${TABLE} WHERE id = ${mark(1)}`,
         [id],
       );
@@ -100,7 +100,7 @@ export function sqlIdempotency(
       await opened;
       const now = Temporal.Now.instant().epochMilliseconds;
       await expire(now - keepMs);
-      await driver.run(
+      await own.run(
         `INSERT INTO ${TABLE} (id, status, content_type, body, created_at) VALUES (${mark(1)}, ${mark(2)}, ${mark(3)}, ${mark(4)}, ${mark(5)}) ON CONFLICT(id) DO NOTHING`,
         [id, answer.status, answer.contentType, answer.body, now],
       );

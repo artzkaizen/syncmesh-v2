@@ -81,7 +81,9 @@ export function sqlDocStore(
         const tail = held.filter((e) => e.lineage === lineage && inTail(e.state));
         const bytes = tail.reduce((n, e) => n + e.size, 0);
         const bind = [doc.table, doc.key, doc.column, adapter, hexOr(lineage), tail.length, bytes];
-        yield* Result.await(attempt("doc head failed", () => driver.run(SQL.upsertHead, bind)));
+        yield* Result.await(
+          attempt("doc head failed", () => transaction(() => driver.run(SQL.upsertHead, bind))),
+        );
         return Result.ok(undefined);
       }),
     readEntries,
@@ -112,7 +114,7 @@ export function sqlDocStore(
         const bytes = tail.reduce((n, e) => n + e.size, 0);
         yield* Result.await(
           attempt("doc cover failed", () =>
-            driver.run(SQL.countTail, [tail.length, bytes, ...where]),
+            transaction(() => driver.run(SQL.countTail, [tail.length, bytes, ...where])),
           ),
         );
         return Result.ok(undefined);

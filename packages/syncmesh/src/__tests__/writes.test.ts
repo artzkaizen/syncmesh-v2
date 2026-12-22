@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { createTestDevice, createTestServer } from "syncmesh/testing";
+import { z } from "zod";
 
-import { organization, procedures, schema, until } from "./fixtures.js";
+import { notes, organization, procedures, schema, until } from "./fixtures.js";
 
 const ada = { id: "ada", name: "Ada" };
 // taking back an insert deletes the row, and the schema lets an admin delete
@@ -49,6 +51,41 @@ describe("client.writes", () => {
     const undone = await phone.writes.undo(written);
     expect(undone.isErr() && undone.error._tag).toBe("NotAllowed");
     expect((await phone.api.notes.list(about)).unwrap().data).toMatchObject([{ id: "n1" }]);
+    await phone.close();
+    await server.close();
+  });
+
+  test("an answer that arrives while a rehearsal is open is kept when the rehearsal rolls back", async () => {
+    let entered = (): void => undefined;
+    let release = (): void => undefined;
+    const inside = new Promise<void>((resolve) => (entered = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const slow = {
+      notes: {
+        ...procedures.notes,
+        // what `useCan` rehearses as a new note is drawn, on a device slow to answer it
+        remove: schema.mutation
+          .partition(organization)
+          .input(z.object({ id: z.string() }))
+          .handler(async ({ db, input }) => {
+            await db.delete(notes).where(eq(notes.id, input.id));
+            entered();
+            await gate;
+          }),
+      },
+    };
+    const server = await createTestServer({ schema, procedures: slow });
+    const phone = await createTestDevice(server, { user: ada, membership: member });
+    const written = (await phone.api.notes.add({ ...about, id: "n1", body: "hers" })).unwrap();
+    const asked = Promise.resolve(phone.api.notes.remove.can({ ...about, id: "n1" }));
+    await inside;
+    const stored = async () => (await server.api.notes.list(about)).unwrap().data.length === 1;
+    expect(await until(stored)).toBe(true);
+    // the server's answer is on its way here, and lands while the rehearsal's transaction is open
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release();
+    expect((await asked).isOk()).toBe(true);
+    expect((await written.accepted({ within: { seconds: 2 } })).isOk()).toBe(true);
     await phone.close();
     await server.close();
   });

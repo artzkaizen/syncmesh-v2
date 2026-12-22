@@ -114,7 +114,7 @@ export {
   servedReadSettings,
   servedView,
 } from "./served-rls.js";
-export { inTransaction, onConnection } from "./sql.js";
+export { inTransaction, onConnection, turnTakingDriver } from "./sql.js";
 export { compileField, compileRead } from "./read-filter.js";
 export type {
   TxReceipt,

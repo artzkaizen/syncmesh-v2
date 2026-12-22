@@ -10,7 +10,7 @@ import type { OperationRefusal, RefusalRow } from "./operation-refusals.js";
 
 import { driverDialect, namespaceDdl } from "./dialect.js";
 import { createRefusalReads } from "./operation-refusals.js";
-import { attempt, inTransaction } from "./sql.js";
+import { attempt, inTransaction, turnTakingDriver } from "./sql.js";
 
 /* oxlint-disable anti-slop/no-runtime-typeof -- decoding SQL rows *is* this file's I/O boundary: the driver hands back positional SqlValues, and the checks here are the parse that restores the row's contract */
 
@@ -237,8 +237,10 @@ export function operationStore(
         for (const statement of sql.ddl) await driver.run(statement);
       }),
     );
+    // every statement but `record`'s, which is made inside the write's own transaction
+    const own = turnTakingDriver(driver);
     const rows = (query: string, params: readonly (string | number)[]) =>
-      attempt("operation store read failed", () => driver.all(query, params));
+      attempt("operation store read failed", () => own.all(query, params));
     const { beforeWrite } = options;
     /** One write, after `beforeWrite` has settled. */
     const write = (message: string, statements: () => Promise<void>) =>
@@ -283,7 +285,7 @@ export function operationStore(
         }),
       acknowledge: (holder, author, throughSeq, atMs) =>
         write("receipt insert failed", () =>
-          driver.run(sql.insertReceiptsThrough, [holder, atMs, author, throughSeq]),
+          own.run(sql.insertReceiptsThrough, [holder, atMs, author, throughSeq]),
         ),
       vouch: (holder, author, throughSeq, incarnation, atMs) =>
         // one transaction: a newer receipt landing between the check and the insert, or a failed
@@ -339,7 +341,7 @@ export function operationStore(
         }),
       refuse: (refuser, author, seq, { reason, verdict }, atMs) =>
         write("refusal insert failed", () =>
-          driver.run(sql.insertRefusal, [refuser, reason, verdict, atMs, author, seq, refuser]),
+          own.run(sql.insertRefusal, [refuser, reason, verdict, atMs, author, seq, refuser]),
         ),
       refusals: (peer, seq) => refusalsAt(peer, seq),
       receipts: (peer, seq) =>
@@ -355,9 +357,7 @@ export function operationStore(
           );
         }),
       correct: (peer, seq, by, reason) =>
-        write("correction mark failed", () =>
-          driver.run(sql.markCorrected, [by, reason, peer, seq]),
-        ),
+        write("correction mark failed", () => own.run(sql.markCorrected, [by, reason, peer, seq])),
     };
     return Result.ok(store);
   });

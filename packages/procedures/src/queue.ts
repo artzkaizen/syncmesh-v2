@@ -3,6 +3,7 @@ import type { Result as ResultType } from "@syncmesh/result";
 import type { SqlDriver } from "@syncmesh/storage";
 
 import { Result, TaggedError, isTaggedError } from "@syncmesh/result";
+import { turnTakingDriver } from "@syncmesh/storage";
 
 import type { AuthorityLink, CallError, CallRoute } from "./api.js";
 
@@ -100,14 +101,15 @@ export function queuedLink(
 ): QueuedLink {
   const retryable = options.retryable ?? notNow;
   const mark = (n: number): string => (driver.dialect === "postgres" ? `$${String(n)}` : "?");
-  const opened = driver
+  const own = turnTakingDriver(driver);
+  const opened = own
     .run(
       `CREATE TABLE IF NOT EXISTS ${TABLE} (id TEXT PRIMARY KEY, path TEXT NOT NULL, input TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, route TEXT)`,
     )
     // a table an earlier build made has no `route`; one this build made refuses the second column
     .then(() =>
       Result.tryPromise({
-        try: () => driver.run(`ALTER TABLE ${TABLE} ADD COLUMN route TEXT`),
+        try: () => own.run(`ALTER TABLE ${TABLE} ADD COLUMN route TEXT`),
         catch: () => undefined,
       }),
     );
@@ -122,7 +124,7 @@ export function queuedLink(
   ): Promise<void> => {
     /* oxlint-enable anti-slop/no-unknown-parameters */
     await opened;
-    await driver.run(
+    await own.run(
       `INSERT INTO ${TABLE} (id, path, input, attempts, created_at, route) VALUES (${mark(1)}, ${mark(2)}, ${mark(3)}, 1, ${mark(4)}, ${mark(5)}) ON CONFLICT(id) DO NOTHING`,
       [
         id,
@@ -133,10 +135,10 @@ export function queuedLink(
       ],
     );
   };
-  const forget = (id: string) => driver.run(`DELETE FROM ${TABLE} WHERE id = ${mark(1)}`, [id]);
+  const forget = (id: string) => own.run(`DELETE FROM ${TABLE} WHERE id = ${mark(1)}`, [id]);
   const pending = async (): Promise<readonly QueuedRequest[]> => {
     await opened;
-    const rows = await driver.all(
+    const rows = await own.all(
       `SELECT id, path, input, attempts, route FROM ${TABLE} ORDER BY created_at ASC, id ASC`,
     );
     return rows.map((row) => {
@@ -172,7 +174,7 @@ export function queuedLink(
       if (request.route !== undefined) Object.assign(sending, { route: request.route });
       const answered = await inner(request.path, request.input, sending);
       if (answered.isErr() && retryable(answered.error)) {
-        await driver.run(`UPDATE ${TABLE} SET attempts = attempts + 1 WHERE id = ${mark(1)}`, [
+        await own.run(`UPDATE ${TABLE} SET attempts = attempts + 1 WHERE id = ${mark(1)}`, [
           request.id,
         ]);
         return; // still not now: what is behind it waits too, in order

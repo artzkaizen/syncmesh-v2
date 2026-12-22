@@ -8,7 +8,7 @@ import type { AnswerStoreOptions } from "./answer-store.js";
 import type { SqlDriver } from "./driver.js";
 
 import { logPlacement, logTable, namespaceDdl } from "./namespace.js";
-import { attempt } from "./sql.js";
+import { attempt, onConnection, turnTakingDriver } from "./sql.js";
 
 /**
  * The key holder's signed answers to other devices' writes, as a device carries them
@@ -65,20 +65,23 @@ export function carriedAnswerStore(
   const dropPast = `DELETE FROM ${carried} WHERE (issued_ms, peer, seq, through) IN (
     SELECT issued_ms, peer, seq, through FROM ${carried}
       ORDER BY issued_ms DESC, peer, seq, through ${past})`;
+  const own = turnTakingDriver(driver);
   const store: CarriedAnswerStore = {
     keep: (answer, wire) =>
       attempt("a carried answer could not be kept", async () => {
         await options.beforeWrite?.();
         const { author, seq, through, issuedAt } = answer;
         const issued = issuedAt.epochMilliseconds;
-        await driver.run(upsert, [author, seq, through, wire, issued]);
-        // with the history it answers for, and then by count: the oldest goes first
-        await driver.run(dropOld, [issued - keepMs]);
-        await driver.run(dropPast, [most]);
+        await onConnection(driver, async () => {
+          await driver.run(upsert, [author, seq, through, wire, issued]);
+          // with the history it answers for, and then by count: the oldest goes first
+          await driver.run(dropOld, [issued - keepMs]);
+          await driver.run(dropPast, [most]);
+        });
       }),
     all: () =>
       attempt("the carried answers could not be read", () =>
-        driver.all(`SELECT wire FROM ${carried} ORDER BY issued_ms, peer, seq, through`),
+        own.all(`SELECT wire FROM ${carried} ORDER BY issued_ms, peer, seq, through`),
       ).then((rows) =>
         rows.map((found) => found.flatMap(([wire]) => (wire instanceof Uint8Array ? [wire] : []))),
       ),

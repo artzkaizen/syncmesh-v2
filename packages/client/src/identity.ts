@@ -5,7 +5,7 @@ import type { SeedVault } from "@syncmesh/wire";
 
 import { consoleWarning } from "@syncmesh/engine";
 import { Result, TaggedError } from "@syncmesh/result";
-import { overwritePlaintext } from "@syncmesh/storage";
+import { onConnection, overwritePlaintext, turnTakingDriver } from "@syncmesh/storage";
 import {
   PLAINTEXT_VAULT,
   VAULT_KIND,
@@ -95,8 +95,9 @@ const remembered = (driver: SqlDriver, key: string, message: string) =>
 export const readDeviceValue = (driver: SqlDriver, key: string) =>
   Result.tryPromise({
     try: async () => {
-      await driver.run(CREATE);
-      const value = (await driver.all(read(driver), [key]))[0]?.[0];
+      const own = turnTakingDriver(driver);
+      await own.run(CREATE);
+      const value = (await own.all(read(driver), [key]))[0]?.[0];
       return value === undefined || value === null ? undefined : String(value);
     },
     catch: unavailable(`this install could not read what it keeps under ${key}`),
@@ -105,12 +106,13 @@ export const readDeviceValue = (driver: SqlDriver, key: string) =>
 /** Keeps one value of this install under `key`, over whatever was there. */
 export const keepDeviceValue = (driver: SqlDriver, key: string, value: string) =>
   Result.tryPromise({
-    try: async () => {
-      await driver.run(CREATE);
-      const held = await driver.all(read(driver), [key]);
-      if (held.length === 0) await driver.run(write(driver), [key, value]);
-      else await driver.run(update(driver), [value, key]);
-    },
+    try: () =>
+      onConnection(driver, async () => {
+        await driver.run(CREATE);
+        const held = await driver.all(read(driver), [key]);
+        if (held.length === 0) await driver.run(write(driver), [key, value]);
+        else await driver.run(update(driver), [value, key]);
+      }),
     catch: unavailable(`this install could not keep ${key}`),
   });
 

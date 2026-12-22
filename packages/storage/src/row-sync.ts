@@ -5,6 +5,7 @@ import type { SqlDialect, SqlDriver, SqlValue } from "./driver.js";
 
 import { driverDialect, namespaceDdl, stateTable } from "./dialect.js";
 import { insertRows } from "./many-rows.js";
+import { onConnection } from "./sql.js";
 
 /**
  * Where each row's own write got to, as a table a query can join (book ch. 10).
@@ -102,7 +103,9 @@ export function rowSyncTable(driver: SqlDriver): RowSync {
       }
       await insertRows(driver, upsert, stamped);
     },
-    acknowledge: (hlcMs, hlcLogical) => driver.run(watermark, [hlcMs, hlcLogical]),
+    // told of by a peer while anybody's transaction may be open, and no part of it
+    acknowledge: (hlcMs, hlcLogical) =>
+      onConnection(driver, () => driver.run(watermark, [hlcMs, hlcLogical])),
     clear: async () => {
       await driver.run(`DELETE FROM ${ROW_SYNC}`);
       await driver.run(`DELETE FROM ${ACKED}`);
