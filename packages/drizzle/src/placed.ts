@@ -1,10 +1,11 @@
 import type { PartitionKey } from "@syncmesh/kernel";
 import type { SqlDialect } from "@syncmesh/storage";
+import type { SQL } from "drizzle-orm";
 
 import { WrongPartition } from "@syncmesh/engine";
 import { partitionId, partitionKind } from "@syncmesh/kernel";
 import { databaseName } from "@syncmesh/schema";
-import { Table, getColumns, is } from "drizzle-orm";
+import { Table, and, eq, getColumns, is } from "drizzle-orm";
 
 import type { ReadSchema } from "./read.js";
 
@@ -31,12 +32,23 @@ const ENDS = new Set<string | symbol>([
   "as",
 ]);
 
+/** The verbs that name the table a write is of. */
+const WRITES = new Set<string | symbol>(["insert", "update", "delete"]);
+
+/** The steps whose answer is an update or a delete that would reach every row as it stands. */
+const CHOOSES = new Set<string | symbol>(["delete", "set"]);
+
 /** Whether a callback was handed a builder of Drizzle's own: something a query is built on. */
 const isBuilder = (value: unknown): value is object =>
   typeof value === "object" &&
   value !== null &&
   "select" in value &&
   typeof value.select === "function";
+
+/** A filter held to the rows of one partition too, where the write it filters is. */
+const within = (pin: SQL | undefined, filter: unknown): unknown =>
+  // SAFETY: a filter is SQL: Drizzle takes nothing else at an update's or a delete's `where`
+  pin === undefined ? filter : and(pin, filter as SQL | undefined);
 
 /** What a handle is about, for the tables that are the app's own Drizzle tables. */
 export interface PlacedDeps {
@@ -46,11 +58,18 @@ export interface PlacedDeps {
   readonly partition: PartitionKey | undefined;
 }
 
-/** The column of a table an insert is filled in, and the id it is filled with. */
+/** The column of a table a write is held to one partition by, and the partition's id. */
 interface Filling {
   readonly table: string;
   readonly key: string;
   readonly id: string;
+  /** The rows of the partition, as a condition: what an update or a delete is limited to. */
+  readonly pin: SQL;
+}
+
+/** An update or a delete before it runs: the part of Drizzle's builder that says which rows. */
+interface Limiting {
+  where(rows: SQL | undefined): object;
 }
 
 /**
@@ -58,7 +77,8 @@ interface Filling {
  * schema with none, whose handle is Drizzle's as it is.
  *
  * - `db`: an insert is given the id of the handle's partition in the table's column for it, and
- *   one that names another partition's id is refused with `WrongPartition`. SQL written by hand
+ *   one that names another partition's id is refused with `WrongPartition`. An update or a delete
+ *   reaches the partition's own rows and no others, whatever its `where` says. SQL written by hand
  *   is taken only as an expression over columns and bound values ({@link refuseRawReads}).
  * - `whole`: the same filling, with raw SQL taken as written. It is what a body on the server is
  *   handed as `database`, which is limited to nothing.
@@ -79,9 +99,9 @@ export function placement(deps: PlacedDeps) {
     if (own === undefined || own === false || own.kind !== partitionKind(partition))
       return undefined;
     const held = Object.entries(getColumns(source)).find(([, column]) => column.name === own.name);
-    return held === undefined
-      ? undefined
-      : { table: name, key: held[0], id: partitionId(partition) };
+    if (held === undefined) return undefined;
+    const id = partitionId(partition);
+    return { table: name, key: held[0], id, pin: eq(held[1], id) };
   };
 
   /** One row of an insert with the partition's id filled in; a row naming another is refused. */
@@ -96,6 +116,12 @@ export function placement(deps: PlacedDeps) {
         message: `${fill.table}.${fill.key} holds the id of the partition a row is in, ${fill.id} for this write; an insert does not name another (${given})`,
       });
     return row;
+  };
+
+  /** Every row handed to `values`, one or a list, with the partition's id filled in. */
+  const everyRow = (fill: Filling | undefined, given: unknown) => {
+    if (fill === undefined) return given;
+    return Array.isArray(given) ? given.map((row) => filled(fill, row)) : filled(fill, given);
   };
 
   /**
@@ -141,15 +167,16 @@ export function placement(deps: PlacedDeps) {
               );
             }
             const [first, ...rest] = args.map(local);
-            // `insert(table)` is where a write names its table; `values` is where its rows arrive
-            const next = property === "insert" ? filling(first) : fill;
-            const rows =
-              property === "values" && fill !== undefined
-                ? Array.isArray(first)
-                  ? first.map((row) => filled(fill, row))
-                  : filled(fill, first)
-                : first;
+            // where a write names its table; its rows arrive at `values`, or are chosen at `where`
+            const next = WRITES.has(property) ? filling(first) : fill;
+            const pin = limited ? next?.pin : undefined;
+            const said = property === "values" ? everyRow(fill, first) : first;
+            const rows = property === "where" ? within(pin, said) : said;
             const result = args.length === 0 ? method() : method(rows, ...rest);
+            // held to the partition before anything else is said of it: it may never be given a `where`
+            if (pin !== undefined && CHOOSES.has(property))
+              // SAFETY: what `delete(table)` and `update(table).set(…)` answer is what takes a `where`
+              (result as Limiting).where(pin);
             if (result === target) return receiver;
             return typeof result === "object" && result !== null && !(result instanceof Promise)
               ? wrap(result, next)

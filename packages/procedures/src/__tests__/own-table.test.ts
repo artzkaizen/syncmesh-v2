@@ -10,7 +10,7 @@ import { Temporal } from "@syncmesh/temporal";
 import { linkTransport, loopbackPair } from "@syncmesh/transport";
 import { issueGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, eq, gt, or, sql } from "drizzle-orm";
 import { alias, boolean, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 import { sqliteTable, text as sqliteText } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
@@ -231,6 +231,23 @@ const procedures = {
       .handler(async ({ db, input }) => {
         await db.update(notes).set({ organizationId: input.into }).where(eq(notes.id, input.id));
       }),
+    // nothing says which rows: every one there is, as far as this call reaches
+    pinAll: mutation.partition(organization).handler(async ({ db }) => {
+      await db.update(notes).set({ pinned: true });
+    }),
+    // either row, by a filter that an `and` must not come apart in
+    pinEither: mutation
+      .partition(organization)
+      .input(z.object({ ids: z.array(z.string()) }))
+      .handler(async ({ db, input }) => {
+        await db
+          .update(notes)
+          .set({ pinned: true })
+          .where(or(...input.ids.map((id) => eq(notes.id, id))));
+      }),
+    clear: mutation.partition(organization).handler(async ({ db }) => {
+      await db.delete(notes);
+    }),
   },
 };
 
@@ -545,6 +562,28 @@ for (const dialect of ["sqlite", "postgres"] as const) {
       );
       expect(same.outcome).toBe("answered");
       expect(await stored(driver)).toEqual([["x3", ACME, "ada"]]);
+      await server.close();
+    });
+
+    test("an update or a delete reaches the call's own rows, whatever its filter says", async () => {
+      const { server, driver, as } = await start(dialect);
+      const [acme, globex] = [{ organizationId: ACME }, { organizationId: GLOBEX }];
+      await server.call("notes.add", { ...acme, ...note("n1") }, as("Ada"));
+      await server.call("notes.add", { ...acme, ...note("n2") }, as("Ada"));
+      await server.call("notes.add", { ...globex, ...note("g1") }, as("Ada"));
+      const pinned = async () =>
+        (await driver.all("SELECT id FROM notes WHERE pinned ORDER BY id")).map(([id]) => id);
+      const both = { ...acme, ids: ["n1", "g1"] };
+      expect((await server.call("notes.pinEither", both, as("Ada"))).outcome).toBe("answered");
+      expect(await pinned()).toEqual(["n1"]);
+      expect((await server.call("notes.pinAll", acme, as("Ada"))).outcome).toBe("answered");
+      expect(await pinned()).toEqual(["n1", "n2"]);
+      // another organization's row is not there to be named, so nothing is said of it
+      const theirs = await server.call("notes.pinEither", { ...acme, ids: ["g1"] }, as("Ada"));
+      expect(theirs).toMatchObject({ outcome: "refused", error: { _tag: "NothingWritten" } });
+      const admin = { caller: member("Root", "admin", ACME) };
+      expect((await server.call("notes.clear", acme, admin)).outcome).toBe("answered");
+      expect(await stored(driver)).toEqual([["g1", GLOBEX, "ada"]]);
       await server.close();
     });
 
