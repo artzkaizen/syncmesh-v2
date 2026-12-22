@@ -91,7 +91,12 @@ export function createSyncStates(engine: Engine, self: PeerId, rowSync?: RowSync
       }
     }
     if (ms < 0) return;
-    void rowSync.acknowledge(ms, logical);
+    // it is written again with the next acknowledgement, and a row reads as not yet delivered until then
+    rowSync.acknowledge(ms, logical).catch((cause: unknown) => {
+      engine.log.warn("mesh.custody.unrecorded", "how far writes were delivered was not recorded", {
+        cause,
+      });
+    });
   };
 
   const prune = (): void => {
