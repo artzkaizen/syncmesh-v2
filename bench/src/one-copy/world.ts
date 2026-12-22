@@ -16,7 +16,7 @@ import { createMesh } from "@syncmesh/client/internal";
 import { OPLOG_ID, append, oplog, type OpLog } from "@syncmesh/docs/testing";
 import { createEngine, createMemoryEventStore } from "@syncmesh/engine";
 import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
-import { bunSqlDriver } from "@syncmesh/postgres";
+import { bunSqlDriver, holdBunSqlConnection, openOwnerSession } from "@syncmesh/postgres";
 import { drizzleTable, partition, ranked, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, signEvent } from "@syncmesh/wire";
@@ -122,12 +122,35 @@ export const dropDatabase = async (database: string): Promise<void> => {
 };
 
 /**
+ * One run of the process that owns a database, as `createServer` takes the lock for one: every
+ * write of its driver is checked against it.
+ */
+const ownRun = async (sql: SQL) => {
+  const session = await openOwnerSession(await holdBunSqlConnection(sql));
+  const run = { run: crypto.randomUUID(), key: "00".repeat(32) };
+  if (!(await session.take(run))) throw new Error("another process owns this bench's database");
+  // asked after as a server asks, or Postgres takes the lock for abandoned
+  const beat = setInterval(() => void session.holds(), 2000);
+  const onEnded = (why: Error): void => {
+    throw why;
+  };
+  const release = async (): Promise<void> => {
+    clearInterval(beat);
+    await session.release();
+  };
+  return { owned: { id: run.run, onEnded }, release };
+};
+
+/**
  * A server over one database: the node that judges and stores, opened exactly as `createServer`
- * opens one whose database is its only store: the log by room, rows read as a batch needs them.
+ * opens one whose database is its only store: the log by room, rows read as a batch needs them,
+ * and every write checked against its run. `BENCH_UNCHECKED=1` leaves the check out, to measure
+ * what it costs.
  */
 export async function openServer(database: string) {
   const sql = new SQL(urlOf(database));
-  const driver = bunSqlDriver(sql);
+  const own = Bun.env["BENCH_UNCHECKED"] === "1" ? undefined : await ownRun(sql);
+  const driver = bunSqlDriver(sql, own?.owned);
   const mesh = (
     await createMesh({
       schema,
@@ -145,6 +168,7 @@ export async function openServer(database: string) {
     sql,
     close: async () => {
       await mesh.stop();
+      await own?.release();
       await sql.close();
     },
   };

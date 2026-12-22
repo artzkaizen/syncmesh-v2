@@ -232,6 +232,23 @@ for updates. This trial measures the time from submitting signed bytes to a comm
 write. It excludes socket delivery and fan-out. The earlier run used a different Bun
 version, so the two runs cannot isolate the cost of the trigger.
 
+### Throughput with every write checked against its run
+
+On 2026-12-22 the throughput phase ran six times on the same machine with Bun 1.5.0 and PostgreSQL
+17.11, three with the check of D55 in every write's transaction and three without it
+(`BENCH_UNCHECKED=1`), in turns. The check is one more statement a transaction. Means of the three:
+
+| Organizations | Check   | Inserts/s | Updates/s | Insert p50 | Update p50 |
+| ------------- | ------- | --------- | --------- | ---------- | ---------- |
+| 1             | without | 1,690     | 1,594     | 135.4 ms   | 144.9 ms   |
+| 1             | with    | 1,635     | 1,521     | 140.0 ms   | 152.2 ms   |
+| 100           | without | 1,491     | 1,408     | 6,622.9 ms | 6,947.0 ms |
+| 100           | with    | 1,429     | 1,385     | 6,945.6 ms | 7,058.2 ms |
+
+That is 2 to 5% fewer events a second. Runs of one kind differ by up to 10% from each other, so read
+it as small and not as a figure. Nothing was refused. The database was beside the process: with a
+network between them one more round trip costs what that network's does.
+
 ## storage (`src/storage.ts`)
 
 Apple M4 Pro, bun 1.4.0, `bun:sqlite` on disk with WAL and `synchronous = NORMAL` — 2026-08-25.
