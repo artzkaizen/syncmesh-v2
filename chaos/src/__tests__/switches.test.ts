@@ -7,9 +7,8 @@ import { runChaos } from "./run-chaos.js";
  * switch exists to exercise actually happened — a grant minted mid-run, a blob read back, a
  * retention refusal recorded — and not only that the run came back green.
  *
- * The seeds named after a bug are runs the switch once made fail on a real bug outside this
- * package; each bug has its own deterministic replay where it was fixed, and these say the seed
- * that found it passes on this build.
+ * The radio draws from its own stream. A historical seed can now exercise a different
+ * schedule, so the retention cases check which device slept and how it recovered.
  */
 
 const small = (seed: number, ...flags: string[]) => [
@@ -115,22 +114,53 @@ describe.if(process.env.SYNCMESH_CHAOS_TIMING === "1")("--retention", () => {
     expect(refusals.every((entry) => entry.kind === "refused" && entry.code === "retention")).toBe(
       true,
     );
-    // compaction ran and removed events, and the devices that removed them still count as holding them
+    // A refused relay-only sleeper can still hand over everything it wrote
+    // while away. In this schedule d wrote four times before the refusal.
+    const writes = entries.flatMap((e) => (e.kind === "authored" && e.device === "d" ? [e] : []));
+    expect(writes.length).toBeGreaterThan(0);
+    const others = entries.flatMap((e) => (e.kind === "snapshot" && e.device !== "d" ? [e] : []));
+    expect(others).toHaveLength(3);
+    for (const write of writes)
+      for (const reader of others)
+        expect(reader.cursors[write.author.slice(0, 8)] ?? 0).toBeGreaterThanOrEqual(write.seqNum);
+    // Compaction removed events that still count as held.
     expect(entries.some((entry) => entry.kind === "compacted" && entry.removed > 0)).toBe(true);
     expect(out).toMatch(/[1-9]\d* held by floor or adopted state/);
     expect(out).toContain("0 violation(s); digests agree");
     expect(code).toBe(0);
   }, 60_000);
 
-  /**
-   * `--seed 1 --devices 4 --ticks 8 --retention` once left a relay-only device's writes absent
-   * everywhere else: the refusal closed the socket, so nothing it wrote while away ever reached
-   * the room. The room now takes what a refused device hands over before it hangs up, and a write
-   * made while it waits for state dials once more to hand it over (`relay` `retention.test.ts`,
-   * `crates/syncmesh-client/tests/relay_link.rs`).
-   */
-  test("seed 1: a refused relay-only device's own writes reach everyone else", async () => {
-    const { code } = await runChaos(small(1, "--retention"));
+  // Seed 1 now puts c on Bluetooth alone, asleep until every neighbour has
+  // trimmed history. Provisional rows can agree while every missing position
+  // still needs consent. The ordinary durability check must flag each gap.
+  test("seed 1: a nearby snapshot alone never retires missing history", async () => {
+    const { code, out, entries } = await runChaos(small(1, "--retention"));
+    const pending = entries.filter(
+      (e) => e.kind === "below" && e.device === "c" && e.reason === "unvouched",
+    );
+    expect(pending.length).toBeGreaterThan(0);
+    expect(entries.some((e) => e.kind === "above" && e.device === "c")).toBe(false);
+    const missed = entries.flatMap((e) =>
+      e.kind === "authored" && e.device !== "c" ? [e.eventId] : [],
+    );
+    const violations = entries.filter((e) => e.kind === "violation");
+    expect(missed).toHaveLength(7);
+    expect(violations).toHaveLength(missed.length);
+    for (const id of missed)
+      expect(
+        violations.some((e) => e.check === "held" && e.device === "c" && e.detail.includes(id)),
+      ).toBe(true);
+    expect(out).toContain("digests agree");
+    expect(code).toBe(1);
+  }, 60_000);
+
+  test("seed 1: explicit approval of the offered positions closes the same gaps", async () => {
+    const { code, out, entries } = await runChaos(small(1, "--retention", "--accept-offer"));
+    expect(
+      entries.some((e) => e.kind === "below" && e.device === "c" && e.reason === "unvouched"),
+    ).toBe(true);
+    expect(entries.some((e) => e.kind === "above" && e.device === "c")).toBe(true);
+    expect(out).toContain("0 violation(s); digests agree");
     expect(code).toBe(0);
   }, 60_000);
 });
