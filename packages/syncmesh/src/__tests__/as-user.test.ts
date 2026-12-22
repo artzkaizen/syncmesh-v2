@@ -160,6 +160,9 @@ describe("server.as(user)", () => {
     const held = async () => (await his.api.notes.list(acme)).unwrap().data;
     expect(await until(async () => (await held()).length === 1)).toBe(true);
     expect((await held())[0]).toMatchObject({ id: "n1", authorId: "ada", authorName: "Ada" });
+    // each device is sent what is its own when its turn comes: hers has both organizations' writes
+    const hersToo = async () => (await hers.api.notes.list(globex)).unwrap().data;
+    expect(await until(async () => (await hersToo()).length === 1)).toBe(true);
     // the role is the one in the write's own organization
     const claims = { name: "Ada" };
     expect(await named(await hers["~mesh"].opened, self)).toEqual({

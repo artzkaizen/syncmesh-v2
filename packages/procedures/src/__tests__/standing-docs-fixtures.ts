@@ -204,6 +204,8 @@ export async function startServer<D>(kit: Kit<D>, runtime = true, path = ":memor
         link = undefined;
       },
       online,
+      /** Whether the note itself has arrived: a document opens, empty, over a row that has not. */
+      holds: (id: string) => device.engine.row(table, rowKey(id)) !== undefined,
       words: (id: string) => wordsOn(device, id),
       write: (id: string, word: string) => writeOn(device, id, word),
       create: (id: string) =>
@@ -228,6 +230,7 @@ export async function startServer<D>(kit: Kit<D>, runtime = true, path = ":memor
     own,
     join,
     address,
+    holds: (id: string) => mesh.engine.read(() => mesh.engine.row(table, rowKey(id)) !== undefined),
     words: (id: string) => wordsOn(mesh, id),
     write: (id: string, word: string) => writeOn(mesh, id, word),
     /** The events the server's log still holds. */

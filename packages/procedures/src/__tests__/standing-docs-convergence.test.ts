@@ -38,7 +38,8 @@ for (const kit of KITS)
         const joined: Device<unknown>[] = [];
         for (const id of DOCS) (await ada.create(id)).unwrap();
         for (const id of DOCS)
-          expect(await until(async () => (await demoted.words(id)) !== undefined)).toBe(true);
+          for (const each of [server, bob, away, demoted])
+            expect(await until(async () => each.holds(id))).toBe(true);
 
         const accepted = new Map<string, string[]>(DOCS.map((id) => [id, []]));
         let word = 0;
