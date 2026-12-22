@@ -12,6 +12,7 @@ import { docColumnCases } from "./doc-columns.js";
 import { docCases } from "./docs.js";
 import { eventCases } from "./events.js";
 import { forgedCases } from "./hand-over-forged.js";
+import { oracleCase } from "./hand-over-oracle.js";
 import { handOverCases } from "./hand-over.js";
 import { holeCases } from "./holes.js";
 import { journalCases } from "./journal.js";
@@ -67,6 +68,7 @@ export function storeTests(openDriver: OpenDriver): readonly SuiteCase[] {
     ...waitingCases(openDriver),
     ...handOverCases(openDriver),
     ...forgedCases(openDriver),
+    oracleCase(openDriver),
   ];
 }
 

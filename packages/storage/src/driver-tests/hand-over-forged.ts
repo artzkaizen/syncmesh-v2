@@ -1,5 +1,5 @@
 import type { StoredEvent, SuiteCase } from "@syncmesh/engine";
-import type { EventRef, PartitionKey } from "@syncmesh/kernel";
+import type { EventRef, PartitionKey, RowKey } from "@syncmesh/kernel";
 
 import { check, equal } from "@syncmesh/engine";
 import { parsePartitionKey } from "@syncmesh/kernel";
@@ -21,6 +21,8 @@ import {
 
 const GLOBEX = parsePartitionKey("org:globex").unwrap();
 const [ADA, BOB, CAROL, MALLORY] = [person(1), person(2), person(3), person(4)];
+// SAFETY: a fixture's key; naming rules are not under test
+const N9 = "n9" as RowKey;
 
 /** What a device that saw `entry` refers to it by. */
 const ref = ({ event, core }: StoredEvent): EventRef => ({
@@ -71,8 +73,10 @@ const at = (entry: StoredEvent): string => `; it refers to ${entry.event.id}, wh
 const toCarol = forged(ADA, 2, 12, give(N1, "carol"));
 const otherNote = forged(ADA, 2, 10, insert(N2, "ada"));
 const otherGift = forged(ADA, 3, 11, give(N2, "bob"));
-const elsewhere = forged(ADA, 2, 10, insert(N2, "ada"), { partition: GLOBEX });
-const giftElsewhere = forged(ADA, 3, 11, give(N2, "bob"), { partition: GLOBEX });
+const elsewhere = forged(ADA, 2, 10, insert(N9, "ada"), { partition: GLOBEX });
+const giftElsewhere = forged(ADA, 3, 11, give(N9, "bob"), { partition: GLOBEX });
+/** Ada's next write in the partition of the note: what she made before it has arrived. */
+const laterHere = forged(ADA, 4, 14, insert(N2, "ada"));
 const stolen = forged(MALLORY, 1, 10, give(N1, "bob"));
 const secondGift = forged(ADA, 3, 15, give(N1, "bob"));
 
@@ -110,13 +114,14 @@ const forgeries: readonly Forgery[] = [
   },
   {
     name: "other-partition",
-    what: "a reference to a write of another partition grants nothing",
+    what: "a reference to a write of another partition reads as one to a write that is not here",
     before: [
       [elsewhere, ""],
       [giftElsewhere, ""],
+      [laterHere, ""],
     ],
     basis: [ref(giftElsewhere)],
-    why: `${REFUSED}${at(giftElsewhere)} is in another partition`,
+    why: `${REFUSED}${at(giftElsewhere)} is no write this partition holds`,
     answer: "refused",
     row: kept,
   },
@@ -182,7 +187,9 @@ const madeUpCase = (openDriver: OpenDriver): SuiteCase => ({
       bytes: 1_000_000,
     });
     equal(await server.take(forged(ADA, 1, 1, insert(N1, "ada"))), "", "Ada's note is taken");
-    const nobody = { peerId: person(99).peerId, seqNum: seq(7), hash: new Uint8Array(32) };
+    // of a device that is in the organization: one that is not would be waited for by nobody
+    world.admit(CAROL, "carol");
+    const nobody = { peerId: CAROL.peerId, seqNum: seq(7), hash: new Uint8Array(32) };
     const honest = bobsEdit([ref(toBob)]);
     equal(await server.take(honest), WAITS, "Bob's edit waits for the transfer");
     const flood = Array.from({ length: 10 }, (_, i) =>

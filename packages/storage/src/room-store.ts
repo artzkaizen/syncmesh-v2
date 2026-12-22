@@ -62,11 +62,17 @@ export interface ServerRoomsOptions {
   /** What one organization may have waiting. Default 10,000 events or 64 MiB. */
   readonly budget?: WaitingBudget;
   /**
-   * The partitions a device's access names, as the server holds it; `undefined` for a device
+   * The partitions a device is in now, as the server holds its access; `undefined` for a device
    * with no access record. A write that has to wait is kept against its organization's budget
-   * only when its author's access, or its bringer's, names its partition.
+   * only when its author, or its bringer, is in its partition.
    */
   readonly access?: (device: PeerId) => readonly PartitionKey[] | undefined;
+  /**
+   * Every partition a device has had access to, ended or not. Given by a server that signs all
+   * the access there is: a write that refers to one of a device that never had any here does not
+   * wait for it (D53).
+   */
+  readonly stood?: (device: PeerId) => readonly PartitionKey[];
   /**
    * The tables whose visibility the server decides row by row: left out of the rows as they
    * stand a room signs for (plan/api-redesign.md, 15.1 part 7).
@@ -221,16 +227,13 @@ export async function openServerRooms(
   const carriers = await openCarrierLog(driver);
   if (carriers.isErr()) return Result.err(carriers.error);
   const { judge, answered, failed, owed, interrupted } = createJudge({
-    engine,
-    events,
+    ...options,
+    access: options.access ?? (() => undefined),
     waiting: kept,
     blanks,
     carriers: carriers.value,
-    holder: options.holder,
-    now: options.now,
     answers,
     waits,
-    access: options.access ?? (() => undefined),
     position: () => position,
     requeue,
   });

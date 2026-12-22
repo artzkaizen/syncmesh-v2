@@ -190,6 +190,7 @@ export const createWorld = () => {
         holder: HOLDER,
         now: () => at((ms += 1)),
         access: (device) => grants.get(device)?.partitions,
+        stood: (device) => [...(grants.latest(device)?.entries.keys() ?? [])],
         ...(budget !== undefined && { budget }),
       })
     ).unwrap();

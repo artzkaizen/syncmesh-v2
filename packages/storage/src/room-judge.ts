@@ -37,7 +37,7 @@ export interface JudgeDeps {
   readonly waiting: WaitingStore;
   readonly blanks: BlankLog;
   /** The log the engine writes: what it holds of the events a write refers to. */
-  readonly events: Pick<EventStore, "has" | "holding" | "compacted">;
+  readonly events: Pick<EventStore, "has" | "holding">;
   /** Which seat brought which write of another author: who is owed its answer. */
   readonly carriers: Pick<CarrierLog, "note" | "owed">;
   /** The key holder's own key: what its answers and its blanks are signed with. */
@@ -46,8 +46,10 @@ export interface JudgeDeps {
   readonly answers: Hub<LogAnswer>;
   /** Told when a write began to wait in a room: its author's run moved for readers elsewhere. */
   readonly waits: (author: SyncEvent["peerId"], room: string) => void;
-  /** The partitions a device's access names; `undefined` for a device with no access record. */
+  /** The partitions a device is in now; `undefined` for a device with no access record. */
   readonly access: (device: PeerId) => readonly PartitionKey[] | undefined;
+  /** Every partition a device has had access to, on a server that signs all the access there is. */
+  readonly stood?: ((device: PeerId) => readonly PartitionKey[]) | undefined;
   /** The log's position as it stands: at or past every entry it has stored. */
   readonly position: () => number;
   /** Hands writes that waited back to the turns, to be judged again in batches with the rest. */
@@ -231,7 +233,7 @@ export function createJudge(deps: JudgeDeps) {
       event.changes.map(({ table, key }): Row => [table, key]),
     );
     // an event counts as arrived whichever way it was settled: a blank stands where it would
-    const arrived = [...landed, ...blanked.map(([{ event }]) => event)].map(({ id }) => id);
+    const arrived = [...landed, ...blanked.map(([{ event }]) => event)];
     const due = [...(await waiting.landed(keysOf(rows), arrived)).unwrapOr([])];
     for (const [{ event }] of blanked) {
       const made = insertedRows(event);
@@ -253,6 +255,6 @@ export function createJudge(deps: JudgeDeps) {
     answered,
     failed,
     owed,
-    interrupted: () => references.interrupted(waiting),
+    interrupted: references.interrupted,
   };
 }

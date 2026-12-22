@@ -26,8 +26,19 @@ export interface WaitingSql {
    * Binds `(tag)`.
    */
   readonly selectLanded: string;
-  /** `key` of everything writes wait for under one table name. Binds `(tbl)`. */
+  /** `tbl, key` of every event writes wait for: the rows whose table name starts with a space. */
   readonly selectAwaited: string;
+  /** `key` of the events of one author that writes in one partition wait for. Binds `(tbl, peer)`. */
+  readonly selectAwaitedOf: string;
+  /** `core, sig` of one waiting write. Binds `(peer, seq)`. */
+  readonly selectOne: string;
+  /**
+   * Of the events sought, `peer, seq, partition, held, top, floor`: whether the log holds each in
+   * that partition, the highest sequence its author has there, and the one its room was trimmed
+   * to. Binds a JSON array of
+   * `[peer, seq, partition, room]`, a partition of `""` standing for none.
+   */
+  readonly selectPlaced: string;
   /** `core, sig` of one author's writes that wait for any of the rows named. Binds `(rows, peer)`. */
   readonly selectByAuthorRows: string;
   /** `core, sig` of one author's writes that wait under one tag. Binds `(peer, tag)`. */
@@ -126,7 +137,17 @@ const postgres = (): WaitingSql => ({
     WHERE w.tag = $1 AND NOT EXISTS
       (SELECT 1 FROM syncmesh.waiting_rows r WHERE r.peer = w.peer AND r.seq = w.seq)
     ORDER BY w.at`,
-  selectAwaited: `SELECT DISTINCT key FROM syncmesh.waiting_rows WHERE tbl = $1`,
+  selectAwaited: `SELECT DISTINCT tbl, key FROM syncmesh.waiting_rows WHERE substr(tbl, 1, 1) = ' '`,
+  selectAwaitedOf: `SELECT DISTINCT key FROM syncmesh.waiting_rows
+    WHERE tbl = $1 AND substr(key, 1, 64) = $2`,
+  selectOne: `SELECT core, sig FROM syncmesh.waiting WHERE peer = $1 AND seq = $2`,
+  selectPlaced: `SELECT k ->> 0, (k ->> 1)::bigint, k ->> 2,
+      EXISTS (SELECT 1 FROM syncmesh.events e WHERE e.local = 0 AND e.peer = k ->> 0
+        AND e.seq = (k ->> 1)::bigint AND COALESCE(e.partition, '') = k ->> 2),
+      (SELECT MAX(e.seq) FROM syncmesh.events e WHERE e.local = 0 AND e.room = k ->> 3
+        AND e.peer = k ->> 0 AND COALESCE(e.partition, '') = k ->> 2),
+      (SELECT f.seq FROM syncmesh.room_floors f WHERE f.room = k ->> 3 AND f.peer = k ->> 0)
+    FROM jsonb_array_elements($1::text::jsonb) AS k`,
   selectByAuthorRows: `SELECT DISTINCT w.core, w.sig, w.at
     FROM jsonb_array_elements($1::text::jsonb) AS k
     JOIN syncmesh.waiting_rows r ON r.tbl = k ->> 0 AND r.key = k ->> 1 AND r.peer = $2
@@ -164,8 +185,9 @@ const sqlite = (driver: SqlDriver): WaitingSql => {
   const rows = log("waiting_rows");
   const blanks = log("blanks");
   const named = log("blank_rows");
-  const pair = `json_extract(k.value, '$[0]')`;
-  const key = `json_extract(k.value, '$[1]')`;
+  const sought = (at: number) => `json_extract(k.value, '$[${String(at)}]')`;
+  const pair = sought(0);
+  const key = sought(1);
   return {
     layout: [
       `CREATE TABLE IF NOT EXISTS ${waiting} (
@@ -221,7 +243,17 @@ const sqlite = (driver: SqlDriver): WaitingSql => {
       WHERE w.tag = ? AND NOT EXISTS
         (SELECT 1 FROM ${rows} AS r WHERE r.peer = w.peer AND r.seq = w.seq)
       ORDER BY w.at`,
-    selectAwaited: `SELECT DISTINCT key FROM ${rows} WHERE tbl = ?`,
+    selectAwaited: `SELECT DISTINCT tbl, key FROM ${rows} WHERE substr(tbl, 1, 1) = ' '`,
+    selectAwaitedOf: `SELECT DISTINCT key FROM ${rows} WHERE tbl = ? AND substr(key, 1, 64) = ?`,
+    selectOne: `SELECT core, sig FROM ${waiting} WHERE peer = ? AND seq = ?`,
+    selectPlaced: `SELECT ${sought(0)}, ${sought(1)}, ${sought(2)},
+        EXISTS (SELECT 1 FROM ${log("events")} AS e WHERE e.local = 0 AND e.peer = ${sought(0)}
+          AND e.seq = ${sought(1)} AND COALESCE(e.partition, '') = ${sought(2)}),
+        (SELECT MAX(e.seq) FROM ${log("events")} AS e WHERE e.local = 0 AND e.room = ${sought(3)}
+          AND e.peer = ${sought(0)} AND COALESCE(e.partition, '') = ${sought(2)}),
+        (SELECT f.seq FROM ${log("room_floors")} AS f
+          WHERE f.room = ${sought(3)} AND f.peer = ${sought(0)})
+      FROM json_each(?) AS k`,
     selectByAuthorRows: `SELECT DISTINCT w.core, w.sig, w.at FROM json_each(?1) AS k
       JOIN ${rows} AS r ON r.tbl = ${pair} AND r.key = ${key} AND r.peer = ?2
       JOIN ${waiting} AS w ON w.peer = r.peer AND w.seq = r.seq

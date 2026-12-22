@@ -111,11 +111,11 @@ describe("a member on the phone that holds the key", () => {
   });
 
   test.each([
-    ["her session ran out", (mesh: Mesh) => expire(mesh)],
+    ["her session ran out", async (mesh: Mesh) => expire(mesh)],
     ["she signed out", (mesh: Mesh) => mesh.auth.signOut()],
     [
       "nobody is signed in",
-      (mesh: Mesh) =>
+      async (mesh: Mesh) =>
         mesh.auth.update({
           principal: { account: "", claims: {} },
           expiresAt: null,

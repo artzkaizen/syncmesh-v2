@@ -2,14 +2,16 @@ import type { Ruling, StoreFailure, StoredEvent, WriteKeys } from "@syncmesh/eng
 import type { EventId, PeerId, RowKey, SeqNum, TableName } from "@syncmesh/kernel";
 
 import { StoreFailure as Failure } from "@syncmesh/engine";
-import { eventId, parseEventId, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
+import { eventId, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { SqlDriver, SqlRow } from "./driver.js";
+import type { Placed, SoughtEvents } from "./waiting-events.js";
 
 import { decodeStoredEvent } from "./event-store.js";
 import { attempt, inTransaction, onConnection } from "./sql.js";
+import { awaitedTable, createAwaitedEvents } from "./waiting-events.js";
 import {
   type Kept,
   type WaitingBudget,
@@ -46,7 +48,7 @@ export interface KeptWaiting {
 }
 
 /** The writes a one-copy server has and has not judged yet, kept in its database. */
-export interface WaitingStore {
+export interface WaitingStore extends SoughtEvents {
   /**
    * Keeps one write under what it waits for, charged to the seat that brought it. A write no
    * access record stands behind goes in the one small pool of strays, which expires and never
@@ -59,15 +61,16 @@ export interface WaitingStore {
     charged: Charged,
   ) => Promise<Result<KeptWaiting, StoreFailure>>;
   /**
-   * Rows arrived, and events: no write waits for them any longer. Answers the writes that waited
-   * for a row or an event and now wait for none, oldest first: the ones to judge again.
+   * Rows arrived, and events: no write waits for them any longer, nor for an earlier event of the
+   * same author in the same partition, which would have come before it. Answers the writes that
+   * waited for a row or an event and now wait for none, oldest first: the ones to judge again.
    */
   readonly landed: (
     keys: WriteKeys,
-    events?: readonly EventId[],
+    events?: readonly Placed[],
   ) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
-  /** The events some write waits for ({@link Ruling}'s `events`). */
-  readonly awaited: () => Promise<Result<readonly EventId[], StoreFailure>>;
+  /** The waiting write itself. */
+  readonly read: (id: EventId) => Promise<Result<StoredEvent | undefined, StoreFailure>>;
   /** One author's writes that wait for any of these rows: a blank ruled the rows' insert out. */
   readonly ruledOut: (
     keys: WriteKeys,
@@ -104,14 +107,6 @@ const dueAt = (entry: StoredEvent, ruling: Ruling): number | null =>
 
 const entries = (rows: readonly SqlRow[]): Result<readonly StoredEvent[], StoreFailure> =>
   Result.all(rows.map(([core, sig]) => decodeStoredEvent([core ?? null, 0, sig ?? null])));
-
-/**
- * An event a write waits for, kept among the rows writes wait for: under the empty name, which no
- * table has.
- */
-const AWAITED = "";
-
-const awaitedRow = (id: EventId) => [AWAITED, id] as const;
 
 const pairs = (keys: WriteKeys): [TableName, RowKey][] => {
   const out: [TableName, RowKey][] = [];
@@ -200,7 +195,9 @@ export async function openWaitingStore(
     ).then((rows) => rows.andThen(entries));
   const none = Promise.resolve(Result.ok<readonly StoredEvent[], StoreFailure>([]));
 
+  const { awaitedUpTo, ...sought } = createAwaitedEvents(driver, sql);
   return Result.ok({
+    ...sought,
     keep: (entry, ruling, room, charged) =>
       attempt("a waiting write could not be kept", () =>
         inTransaction(driver, async () => {
@@ -225,7 +222,7 @@ export async function openWaitingStore(
           ]);
           for (const [table, key] of [
             ...(ruling.rows ?? []),
-            ...(ruling.events ?? []).map(awaitedRow),
+            ...(ruling.events ?? []).map((id) => [awaitedTable(event.partition), id] as const),
           ])
             await driver.run(sql.upsertRow, [table, key, kept.author, kept.seq]);
           pools.add(event.id, kept);
@@ -236,26 +233,24 @@ export async function openWaitingStore(
         }),
       ),
     landed: (keys, events = []) => {
-      const named = [...pairs(keys), ...events.map(awaitedRow)];
-      if (named.length === 0 || pools.size() === 0) return none;
+      if (pools.size() === 0 || keys.size + events.length === 0) return none;
       return attempt("the waiting writes could not be read", () =>
         inTransaction(driver, async () => {
+          const named: (readonly [string, string])[] = pairs(keys);
+          for (const event of events) named.push(...(await awaitedUpTo(event)));
+          if (named.length === 0) return [];
           await driver.run(sql.removeLanded, [JSON.stringify(named)]);
           return driver.all(sql.selectLanded, ["row-not-arrived"]);
         }),
       ).then((rows) => rows.andThen(entries));
     },
-    awaited: () =>
-      attempt("the waiting writes could not be read", () =>
-        onConnection(driver, () => driver.all(sql.selectAwaited, [AWAITED])),
-      ).then((rows) =>
-        rows.map((found) =>
-          found.flatMap(([id]) => {
-            const parsed = parseEventId(String(id));
-            return parsed.isErr() ? [] : [eventId(parsed.value.peerId, parsed.value.seqNum)];
-          }),
-        ),
-      ),
+    read: (id) => {
+      const held = pools.get(id);
+      if (held === undefined) return Promise.resolve(Result.ok(undefined));
+      return reading(sql.selectOne, [held.author, held.seq]).then((found) =>
+        found.map(([entry]) => entry),
+      );
+    },
     ruledOut: (keys, author) => {
       const named = pairs(keys);
       if (named.length === 0 || pools.size() === 0) return none;
