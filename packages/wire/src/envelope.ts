@@ -2,11 +2,12 @@ import type { SyncEvent } from "@syncmesh/kernel";
 
 import { Result, TaggedError } from "@syncmesh/result";
 
+import type { MalformedEvent } from "./malformed-event.js";
 import type { EventCrypto } from "./sealing.js";
 
 import { decodeCbor, type MalformedCbor } from "./cbor-decode.js";
 import { encodeCbor } from "./cbor.js";
-import { decodeEventCore, encodeEventCore, type MalformedEvent } from "./event-codec.js";
+import { decodeEventCore, encodeEventCore } from "./event-codec.js";
 import { hexToBytes } from "./hex.js";
 import { verify, type Identity } from "./identity.js";
 

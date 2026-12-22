@@ -21,6 +21,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use syncmesh_core::event::{PeerId, RowKey, SeqNum, TableName};
 use syncmesh_core::hlc::Hlc;
 use syncmesh_core::record_codec::{decode_record, encode_record};
+use syncmesh_core::stamp::Stamp;
 use syncmesh_core::state::State;
 use syncmesh_core::{decode_event_core, encode_event_core};
 
@@ -355,6 +356,22 @@ impl EventStore for SqliteEventStore {
         self.select(
             "SELECT core, sig, local FROM sm_events ORDER BY peer, local, seq",
             None,
+        )
+    }
+
+    fn stamped(&self, stamps: &[Stamp]) -> Result<Vec<StoredEvent>, StoreError> {
+        let named = serde_json::Value::Array(
+            stamps
+                .iter()
+                .map(|s| serde_json::json!([s.hlc.ms, s.hlc.logical, s.peer.as_str()]))
+                .collect(),
+        );
+        self.select(
+            "SELECT e.core, e.sig, e.local FROM json_each(?1) AS h
+             JOIN sm_events AS e ON e.hlc_ms = json_extract(h.value, '$[0]')
+               AND e.hlc_logical = json_extract(h.value, '$[1]')
+               AND e.peer = json_extract(h.value, '$[2]') AND e.local = 0",
+            Some(&named.to_string()),
         )
     }
 
@@ -1233,6 +1250,7 @@ mod tests {
                 undo_of: None,
                 schema_version: None,
                 blank: None,
+                basis: Vec::new(),
             },
             core: None,
             sig: None,

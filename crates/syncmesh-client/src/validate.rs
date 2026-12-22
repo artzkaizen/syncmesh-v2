@@ -23,7 +23,9 @@ use syncmesh_core::event::{AccountId, Change, PartitionKey, PeerId, SeqNum, Sync
 use syncmesh_core::grant::Grant;
 use syncmesh_core::hex::to_hex;
 use syncmesh_core::hlc::Hlc;
-use syncmesh_core::policy::{AllowBlock, PolicyContext, PolicyGrant, evaluate, parse_policy_doc};
+use syncmesh_core::policy::{
+    AllowBlock, PolicyContext, PolicyGrant, evaluate, evaluate_relied, parse_policy_doc,
+};
 use syncmesh_core::record::{CellValue, JsonValue, Row};
 use syncmesh_core::state::{State, TableState};
 
@@ -458,6 +460,47 @@ impl From<Grant> for Author {
     }
 }
 
+/// One cell a write's permission was read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReliedCell {
+    pub table: String,
+    pub key: String,
+    pub column: String,
+}
+
+/// The operation a change is judged as and the columns it sets; the tag of a change of a kind
+/// this build does not know otherwise. To the ladder a doc change is an update of its row, and a genesis is
+/// `replace`, which falls back to `update` when the block has no rule of its own (§16.2).
+fn change_op(change: &Change) -> Result<(&'static str, Option<Row>), u64> {
+    Ok(match change {
+        Change::Insert { row, .. } => ("insert", Some(row.clone())),
+        Change::Update { patch, .. } => ("update", Some(patch.clone())),
+        Change::Delete { .. } => ("delete", None),
+        Change::Doc(d) => (
+            if d.genesis { "replace" } else { "update" },
+            Some(Row::from([(d.column.clone(), CellValue::Null)])),
+        ),
+        Change::Unknown { tag, .. } => return Err(*tag),
+    })
+}
+
+/// The operations a change is judged as. An insert onto a row that already has its key is a
+/// second insert of a row somebody holds: it must pass as the update it is as well as the insert
+/// it says it is. A row with no key yet is what an edit left when it arrived before its insert.
+fn judged_ops(entry: &TableDef, op: &'static str, row: Option<&Row>) -> Vec<&'static str> {
+    let inserted = row.is_some_and(|held| {
+        entry
+            .columns
+            .iter()
+            .any(|(name, column)| column.primary_key && held.contains_key(name))
+    });
+    if op == "insert" && inserted {
+        vec!["insert", "update"]
+    } else {
+        vec![op]
+    }
+}
+
 /// The ladder, over one manifest.
 pub struct Validator {
     manifest: Manifest,
@@ -637,6 +680,37 @@ impl Validator {
             self.check_policy(table, entry, rules, change, author.as_ref(), before)?;
         }
         Ok(())
+    }
+
+    /// The stored cells the permission of an allowed event was read from, each as its table, key
+    /// and column: what its author names the writers of (`Validator.relied`).
+    pub fn relied(&self, event: &Probe<'_>, before: &dyn StateLookup) -> Vec<ReliedCell> {
+        let Ok(Some(author)) = self.check_author(event, before, None) else {
+            return Vec::new();
+        };
+        let mut cells = Vec::new();
+        for change in event.changes {
+            let table = change.table();
+            let Some(entry) = self.manifest.tables.get(table) else {
+                continue;
+            };
+            let synced = synced_rules(table, event.partition, before);
+            let rules = synced.as_ref().or(entry.allow.as_ref());
+            let row = before.row(table, change.key());
+            let (Some(rules), Some(row), Ok((op, patch))) = (rules, &row, change_op(change)) else {
+                continue;
+            };
+            let ctx = self.policy_context(entry, &author, Some(row), patch.as_ref());
+            for as_op in judged_ops(entry, op, Some(row)) {
+                let (_, columns) = evaluate_relied(rules.resolve(as_op), &ctx);
+                cells.extend(columns.into_iter().map(|column| ReliedCell {
+                    table: table.to_owned(),
+                    key: change.key().to_owned(),
+                    column: column.to_owned(),
+                }));
+            }
+        }
+        cells
     }
 
     /// The rows an event overwrites as the authority's correction: one for each `_corrections`
@@ -900,6 +974,25 @@ impl Validator {
         })
     }
 
+    fn policy_context<'a>(
+        &'a self,
+        entry: &TableDef,
+        author: &'a Author,
+        row: Option<&'a Row>,
+        patch: Option<&'a Row>,
+    ) -> PolicyContext<'a> {
+        PolicyContext {
+            grant: PolicyGrant {
+                account: &author.account,
+                role: author.role.as_deref(),
+                claims: &author.claims,
+            },
+            roles: self.manifest.roles(&entry.partition),
+            row,
+            patch,
+        }
+    }
+
     fn check_policy(
         &self,
         table: &str,
@@ -912,45 +1005,11 @@ impl Validator {
         let (Some(author), Some(rules)) = (author, rules) else {
             return Ok(());
         };
-        let (op, patch) = match change {
-            Change::Insert { row, .. } => ("insert", Some(row.clone())),
-            Change::Update { patch, .. } => ("update", Some(patch.clone())),
-            Change::Delete { .. } => ("delete", None),
-            // to the ladder a doc change is an update of its row — and a genesis is `replace`,
-            // which falls back to `update` when the block has no rule of its own (§16.2)
-            Change::Doc(d) => (
-                if d.genesis { "replace" } else { "update" },
-                Some(Row::from([(d.column.clone(), CellValue::Null)])),
-            ),
-            // check_columns refuses it first; said as a value all the same, never a panic
-            Change::Unknown { tag, .. } => return Err(unknown_kind(table, *tag)),
-        };
+        // check_columns refuses an unknown kind first; said as a value all the same, never a panic
+        let (op, patch) = change_op(change).map_err(|tag| unknown_kind(table, tag))?;
         let row = before.row(table, change.key());
-        let ctx = PolicyContext {
-            grant: PolicyGrant {
-                account: &author.account,
-                role: author.role.as_deref(),
-                claims: &author.claims,
-            },
-            roles: self.manifest.roles(&entry.partition),
-            row: row.as_ref(),
-            patch: patch.as_ref(),
-        };
-        // An insert onto a row that already has its key is a second insert of a row somebody
-        // holds: it must pass as the update it is as well as the insert it says it is. A row with
-        // no key yet is what an edit left when it arrived before its insert.
-        let inserted = row.as_ref().is_some_and(|held| {
-            entry
-                .columns
-                .iter()
-                .any(|(name, column)| column.primary_key && held.contains_key(name))
-        });
-        let judged: &[&str] = if op == "insert" && inserted {
-            &["insert", "update"]
-        } else {
-            &[op]
-        };
-        match judged
+        let ctx = self.policy_context(entry, author, row.as_ref(), patch.as_ref());
+        match judged_ops(entry, op, row.as_ref())
             .iter()
             .find(|as_op| !evaluate(rules.resolve(as_op), &ctx))
         {

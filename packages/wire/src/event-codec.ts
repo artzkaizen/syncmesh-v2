@@ -1,4 +1,4 @@
-import type { Blank, Change, Hlc, Logical, RowKey, SyncEvent, TableName } from "@syncmesh/kernel";
+import type { Change, Hlc, Logical, SyncEvent } from "@syncmesh/kernel";
 
 import {
   eventId,
@@ -8,19 +8,20 @@ import {
   type PartitionKey,
   type Procedure,
 } from "@syncmesh/kernel";
-import { Result, TaggedError, omitUndefined } from "@syncmesh/result";
+import { Result, omitUndefined } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { EventCrypto } from "./sealing.js";
 
+import { basisFromCbor, refToCbor } from "./basis-codec.js";
+import { blankFromCbor, blankToCbor } from "./blank-codec.js";
 import { decodeCbor, type MalformedCbor } from "./cbor-decode.js";
 import { isSafeNonNegative, isString } from "./cbor-guards.js";
 import { encodeCbor, type CborKey, type CborValue } from "./cbor.js";
 import { wireActionId, docDataToCbor, docFromCbor } from "./doc-codec.js";
 import { bytesToHex, hexToBytes } from "./hex.js";
-import { rowFromCbor, rowToCbor } from "./row-codec.js";
-
-export class MalformedEvent extends TaggedError("MalformedEvent")<{ message: string }> {}
+import { MalformedEvent, malformed } from "./malformed-event.js";
+import { asKey, asTable, rowFromCbor, rowToCbor } from "./row-codec.js";
 
 /**
  * Event core map keys, frozen by the vectors (RFC-0002). 4 was never used and stays retired.
@@ -58,6 +59,12 @@ const KEY = {
    * the key checks the signature against the author and drops the entry.
    */
   blank: 12,
+  /**
+   * The events the author's permission rested on, each its own sequence number, or
+   * `[peerId, seq, hash]` for one another device wrote. A reading: a list that is not one of
+   * these forms decodes as absent, and the event is then judged with no reference at all.
+   */
+  basis: 13,
 } as const;
 
 /**
@@ -98,6 +105,7 @@ export function encodeEventCore(event: SyncEvent, crypto?: EventCrypto): Uint8Ar
   if (event.action !== undefined) core.set(KEY.action, hexToBytes(event.action).unwrap());
   if (event.undoOf !== undefined) core.set(KEY.undoOf, hexToBytes(event.undoOf).unwrap());
   if (event.blank !== undefined) core.set(KEY.blank, blankToCbor(event.blank));
+  if (event.basis !== undefined) core.set(KEY.basis, event.basis.map(refToCbor));
   const changes = event.changes.map(encodeChange);
   const sealed =
     event.partition === undefined
@@ -129,62 +137,6 @@ const dataToCbor = (change: Change): CborValue => {
   // SAFETY: an `unknown` change is only ever built by `decodeChange` below, from a value CBOR read
   return change.data as CborValue;
 };
-
-const malformed = (message: string) => Result.err(new MalformedEvent({ message }));
-
-/** The reasons this build has a name for; any other is read as `unknown` and kept as written. */
-const BLANK_REASONS = new Set<string>(["refused", "erased"] satisfies Blank["reason"][]);
-
-const isBlankReason = (value: string): value is Exclude<Blank["reason"], "unknown"> =>
-  BLANK_REASONS.has(value);
-
-/** The bytes of a blank's content hash: SHA-256's. */
-const HASH_BYTES = 32;
-
-const blankToCbor = (blank: Blank): CborValue => [
-  hexToBytes(blank.signer).unwrap(),
-  blank.named ?? blank.reason,
-  blank.tag,
-  blank.touched.map(([table, key]): CborValue => [table, key]),
-  blank.hash,
-];
-
-/**
- * Key 12 as a {@link Blank}, or `undefined` when the core has none. A reason with no name here
- * reads as `unknown` and the entry is a blank all the same; elements past the hash are a later
- * build's and are set aside. Anything else is malformed.
- */
-function blankFromCbor(value: CborValue | undefined): Result<Blank | undefined, MalformedEvent> {
-  if (value === undefined) return Result.ok(undefined);
-  if (!Array.isArray(value) || value.length < 5) return malformed("blank is not five things");
-  const [signer, reason, tag, touched, hash] = value;
-  if (!(signer instanceof Uint8Array)) return malformed("blank signer is not bytes");
-  if (!isString(reason)) return malformed("blank reason is not text");
-  if (!isString(tag)) return malformed("blank tag is not text");
-  if (!Array.isArray(touched)) return malformed("blank rows are not an array");
-  if (!(hash instanceof Uint8Array) || hash.byteLength !== HASH_BYTES)
-    return malformed("blank content hash is not a hash");
-  const read = isBlankReason(reason) ? { reason } : { reason: "unknown" as const, named: reason };
-  return Result.gen(function* () {
-    const rows = yield* touchedFromCbor(touched);
-    const by = yield* parsePeerId(bytesToHex(signer)).mapError(
-      (e) => new MalformedEvent({ message: e.message }),
-    );
-    return Result.ok({ signer: by, ...read, tag, touched: rows, hash });
-  });
-}
-
-/** The rows a blank names, each `[table, key]`. */
-function touchedFromCbor(touched: readonly CborValue[]): Result<Blank["touched"], MalformedEvent> {
-  const rows: [TableName, RowKey][] = [];
-  for (const row of touched) {
-    if (!Array.isArray(row) || row.length !== 2) return malformed("a blank row is not a pair");
-    const [table, key] = row;
-    if (!isString(table) || !isString(key)) return malformed("a blank row is not text");
-    rows.push([asTable(table), asKey(key)]);
-  }
-  return Result.ok(rows);
-}
 
 /**
  * The bytes a blank's content hash is taken over (plan/api-redesign.md, 15.0 part 3): the core
@@ -255,6 +207,7 @@ function decodeEventValue(
     const blank = yield* blankFromCbor(m.get(KEY.blank));
     if (blank !== undefined && (changes.changes.length > 0 || changes.sealed === true))
       return malformed("a blank carries no changes");
+    const basis = basisFromCbor(m.get(KEY.basis), { peerId, seqNum });
     const base = {
       v: 1 as const,
       id: eventId(peerId, seqNum),
@@ -269,6 +222,7 @@ function decodeEventValue(
       ...(undoOf !== undefined && { undoOf }),
       ...(schemaVersion !== undefined && { schemaVersion }),
       ...(blank !== undefined && { blank }),
+      ...(basis !== undefined && { basis }),
     };
     return Result.ok(base);
   });
@@ -355,6 +309,4 @@ function decodeChange(value: CborValue): Result<Change, MalformedEvent> {
 const asLogical = (n: number) => n as Logical;
 const asProcedure = (s: string) => s as Procedure;
 const asPartition = (s: string) => s as PartitionKey;
-const asTable = (s: string) => s as TableName;
-const asKey = (s: string) => s as RowKey;
 /* oxlint-enable anti-slop/require-safety-comment-for-type-assertion */

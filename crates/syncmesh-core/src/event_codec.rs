@@ -1,13 +1,14 @@
 //! The event core: a CBOR map with the keys the vectors froze (RFC-0002).
 //! `v`0 `peerId`1 `seq`2 `hlc`3 `procedure`5 `partition`6 `changes`7 `sealed`8, and RFC-0023's
-//! `schemaVersion`9 (D31), `action`10 `undoOf`11.
+//! `schemaVersion`9 (D31), `action`10 `undoOf`11, then `blank`12 and `basis`13 (D53).
 
 use sha2::{Digest, Sha256};
 
 use crate::cbor::{Key, MalformedCbor, Value, decode, encode};
 use crate::doc::{doc_data_to_cbor, doc_from_cbor, id16};
 use crate::event::{
-    Blank, BlankReason, Change, PartitionKey, PeerId, SchemaVersion, SeqNum, SyncEvent,
+    Blank, BlankReason, Change, EventRef, MAX_BASIS, PartitionKey, PeerId, SchemaVersion, SeqNum,
+    SyncEvent,
 };
 use crate::hex::to_hex;
 use crate::hlc::Hlc;
@@ -30,6 +31,10 @@ const KEY_UNDO_OF: i64 = 11;
 /// author it names. Not a reading: a build with no name for the key checks the signature against
 /// the author and drops the entry.
 const KEY_BLANK: i64 = 12;
+/// The events the author's permission rested on, each its own sequence number, or
+/// `[peerId, seq, hash]` for one another device wrote. A reading: a list that is not one of these
+/// forms decodes as empty.
+const KEY_BASIS: i64 = 13;
 
 /// One change's map keys.
 const CHANGE_KIND: i64 = 0;
@@ -130,6 +135,10 @@ pub fn encode_event_core_with(event: &SyncEvent, sealed: Option<Vec<u8>>) -> Vec
     if let Some(blank) = &event.blank {
         core.push((Key::Int(KEY_BLANK), blank_to_cbor(blank)));
     }
+    if !event.basis.is_empty() {
+        let refs = event.basis.iter().map(ref_to_cbor).collect();
+        core.push((Key::Int(KEY_BASIS), Value::Array(refs)));
+    }
     // exactly one of the two: a sealed event has no plaintext to be inconsistent with
     match sealed {
         Some(bytes) => core.push((Key::Int(KEY_SEALED), Value::Bytes(bytes))),
@@ -206,6 +215,55 @@ fn blank_from_cbor(value: Option<&Value>) -> Result<Option<Blank>, EventDecodeEr
     }))
 }
 
+fn ref_to_cbor(to: &EventRef) -> Value {
+    let seq = Value::Int(to.seq_num.get() as i64);
+    match &to.hash {
+        None => seq,
+        Some(hash) => Value::Array(vec![
+            Value::Bytes(to.peer_id.key_bytes().to_vec()),
+            seq,
+            Value::Bytes(hash.to_vec()),
+        ]),
+    }
+}
+
+/// One reference of an event by `author` at `at`; `None` for anything that is not one.
+fn ref_from_cbor(value: &Value, author: &PeerId, at: SeqNum) -> Option<EventRef> {
+    let Value::Array(parts) = value else {
+        // an author's own reference is to a write it had already made
+        let seq_num = safe_non_negative(Some(value)).and_then(SeqNum::parse)?;
+        return (seq_num < at).then(|| EventRef {
+            peer_id: author.clone(),
+            seq_num,
+            hash: None,
+        });
+    };
+    let [Value::Bytes(peer), seq, Value::Bytes(hash)] = parts.as_slice() else {
+        return None;
+    };
+    let peer_id = PeerId::parse(&to_hex(peer)).ok()?;
+    let seq_num = safe_non_negative(Some(seq)).and_then(SeqNum::parse)?;
+    let hash = <[u8; 32]>::try_from(hash.as_slice()).ok()?;
+    (&peer_id != author).then_some(EventRef {
+        peer_id,
+        seq_num,
+        hash: Some(hash),
+    })
+}
+
+/// Key 13 as this build reads it: one to [`MAX_BASIS`] references, or none. Lenient for the
+/// reason `schema_version` is: a build without the key folds the event whatever it holds.
+fn basis_from_cbor(value: Option<&Value>, author: &PeerId, at: SeqNum) -> Vec<EventRef> {
+    match value {
+        Some(Value::Array(refs)) if refs.len() <= MAX_BASIS => refs
+            .iter()
+            .map(|value| ref_from_cbor(value, author, at))
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
 /// The two hashes a holder of an event checks a blank against (`contentBytes`): over `core` as
 /// it is, and over the core without its content, which is what a core whose content is sealed
 /// hashes to. A sealed payload is sealed again under a fresh nonce each time its author sends
@@ -232,10 +290,16 @@ pub fn content_hash(core: &[u8]) -> Option<[u8; 32]> {
     content_hashes(core).map(|(whole, _)| whole)
 }
 
-/// Whether `blank` stands for the write whose signed core is `core`: the same content, and not
-/// merely the same number (`blankRulesOut`).
+/// Whether `hash` is the content hash of the write whose signed core is `core`: the same
+/// content, and not merely the same number (`sameContent`).
+pub fn same_content(hash: &[u8; 32], core: &[u8]) -> bool {
+    content_hashes(core).is_some_and(|(whole, sealed)| *hash == whole || *hash == sealed)
+}
+
+/// Whether `blank` stands for the write whose signed core is `core`, by its content
+/// (`blankRulesOut`).
 pub fn blank_rules_out(blank: &Blank, core: &[u8]) -> bool {
-    content_hashes(core).is_some_and(|(whole, sealed)| blank.hash == whole || blank.hash == sealed)
+    same_content(&blank.hash, core)
 }
 
 fn safe_non_negative(v: Option<&Value>) -> Option<u64> {
@@ -364,6 +428,7 @@ pub fn decode_event_core_with(
     }
     Ok(SyncEvent {
         blank,
+        basis: basis_from_cbor(m.get(&Key::Int(KEY_BASIS)), &peer_id, seq_num),
         peer_id,
         seq_num,
         hlc: Hlc::new(

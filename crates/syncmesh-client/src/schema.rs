@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS sm_events (
     local       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS sm_events_peer_seq ON sm_events (peer, seq);
+CREATE INDEX IF NOT EXISTS sm_events_hlc ON sm_events (hlc_ms, hlc_logical);
 CREATE TABLE IF NOT EXISTS sm_log_meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -51,10 +52,11 @@ mod tests {
     #[test]
     fn the_ddl_splits_into_its_statements() {
         let events: Vec<&str> = statements(EVENTS_DDL).collect();
-        assert_eq!(events.len(), 3);
+        assert_eq!(events.len(), 4);
         assert!(events[0].starts_with("CREATE TABLE IF NOT EXISTS sm_events"));
         assert!(events[1].starts_with("CREATE INDEX IF NOT EXISTS sm_events_peer_seq"));
-        assert!(events[2].starts_with("CREATE TABLE IF NOT EXISTS sm_log_meta"));
+        assert!(events[2].starts_with("CREATE INDEX IF NOT EXISTS sm_events_hlc"));
+        assert!(events[3].starts_with("CREATE TABLE IF NOT EXISTS sm_log_meta"));
         assert_eq!(statements(STATE_DDL).count(), 2);
     }
 }

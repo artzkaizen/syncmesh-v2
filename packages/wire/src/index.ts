@@ -31,7 +31,8 @@ export {
 } from "./snapshot-codec.js";
 export type { Identity } from "./identity.js";
 export { InvalidSeed, SEED_LENGTH, createIdentity, verify } from "./identity.js";
-export { MalformedEvent, decodeEventCore, encodeEventCore } from "./event-codec.js";
+export { decodeEventCore, encodeEventCore } from "./event-codec.js";
+export { MalformedEvent } from "./malformed-event.js";
 export {
   DOC,
   ID16_LENGTH,
@@ -145,7 +146,7 @@ export {
 } from "./receipt.js";
 export type { Answer, AnswerRequest, AnswerVerdict } from "./answer.js";
 export { issueAnswer, verifyAnswer } from "./answer.js";
-export { blankRulesOut, contentHash, issueBlank, touchedRows } from "./blank.js";
+export { blankRulesOut, contentHash, issueBlank, sameContent, touchedRows } from "./blank.js";
 export type { ContentKey, EventCrypto, KeyEpoch } from "./sealing.js";
 export {
   CONTENT_KEY_BYTES,

@@ -111,6 +111,7 @@ fn write(author: u8, n: u64, ms: i64, changes: Vec<Change>) -> StoredEvent {
         undo_of: None,
         schema_version: None,
         blank: None,
+        basis: Vec::new(),
     };
     stored(event, author)
 }

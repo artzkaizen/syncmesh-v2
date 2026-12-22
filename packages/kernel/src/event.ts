@@ -51,6 +51,20 @@ export interface Blank {
   readonly hash: Uint8Array;
 }
 
+/**
+ * One event a write's permission rested on when its author made it (event key 13): by its id, and
+ * by its content where another device wrote it, since a restored device can reuse a number.
+ */
+export interface EventRef {
+  readonly peerId: PeerId;
+  readonly seqNum: SeqNum;
+  /** The content hash of that event, as a {@link Blank} carries one; absent for an author's own. */
+  readonly hash?: Uint8Array;
+}
+
+/** The most references one event carries; a list with more reads as none. */
+export const MAX_BASIS = 16;
+
 /** One local write as every peer will see it. Unsigned: the wire envelope carries the signature. See RFC-0002. */
 export interface SyncEvent {
   readonly v: ProtocolVersion;
@@ -87,6 +101,13 @@ export interface SyncEvent {
    * `changes` is empty because the key holder ruled that event out.
    */
   readonly blank?: Blank;
+  /**
+   * The events that wrote the cells its author's permission was read from (event key 13), without
+   * the ones the key holder was known to hold. A key holder that lacks one waits for it before it
+   * judges this event. Never a permission: once it is there, or was refused, the ordinary rules
+   * decide.
+   */
+  readonly basis?: readonly EventRef[];
   /** Never leaves this device; numbered in its own sequence namespace. */
   readonly local?: true;
 }

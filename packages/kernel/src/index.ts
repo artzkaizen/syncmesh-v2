@@ -62,6 +62,7 @@ export { createPackedMap, isPackedMap, withEntry, withoutEntries } from "./persi
 export type {
   Blank,
   EventId,
+  EventRef,
   ParsedEventId,
   Procedure,
   ProtocolVersion,
@@ -73,6 +74,7 @@ export {
   InvalidEventId,
   InvalidSchemaVersion,
   InvalidSeqNum,
+  MAX_BASIS,
   eventId,
   eventSchemaVersion,
   eventStamp,

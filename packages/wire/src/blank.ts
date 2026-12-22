@@ -27,20 +27,27 @@ export const contentHash = (core: Uint8Array): Uint8Array =>
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean =>
   a.byteLength === b.byteLength && a.every((byte, at) => byte === b[at]);
 
+/** A write as a log holds it: the event, and the bytes its author signed where it has them. */
+interface HeldWrite {
+  readonly event: SyncEvent;
+  readonly core?: Uint8Array | undefined;
+}
+
 /**
- * Whether `blank` stands for the write `held` is: the same content, and not merely the same
- * number. A holder of the clear event is also asked as the sealed core would hash, since the key
- * holder may have judged the write sealed. `false` for a core that does not decode.
+ * Whether `hash` is the content hash of the write `held`: the same content, and not merely the
+ * same number. A holder of the clear event is also asked as the sealed core would hash, since
+ * whoever took the hash may have held the write sealed. `false` for a core that does not decode.
  */
-export function blankRulesOut(
-  blank: Pick<Blank, "hash">,
-  held: { readonly event: SyncEvent; readonly core?: Uint8Array | undefined },
-): boolean {
+export function sameContent(hash: Uint8Array, held: HeldWrite): boolean {
   const bytes = contentBytes(held.core ?? encodeEventCore(held.event));
   if (bytes.isErr()) return false;
   const { whole, sealed } = bytes.value;
-  return sameBytes(blank.hash, sha256(whole)) || sameBytes(blank.hash, sha256(sealed));
+  return sameBytes(hash, sha256(whole)) || sameBytes(hash, sha256(sealed));
 }
+
+/** Whether `blank` stands for the write `held` is, by its {@link sameContent content}. */
+export const blankRulesOut = (blank: Pick<Blank, "hash">, held: HeldWrite): boolean =>
+  sameContent(blank.hash, held);
 
 /**
  * Signs the blank of one event (plan/api-redesign.md, 15.0 part 3): an entry at that event's id,

@@ -770,6 +770,7 @@ mod tests {
                 undo_of: None,
                 schema_version: None,
                 blank: None,
+                basis: Vec::new(),
             },
             core: None,
             sig,

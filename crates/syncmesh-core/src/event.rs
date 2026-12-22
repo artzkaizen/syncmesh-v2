@@ -262,6 +262,19 @@ pub struct Blank {
     pub hash: [u8; 32],
 }
 
+/// One event a write's permission rested on when its author made it (event key 13): by its id,
+/// and by its content where another device wrote it, since a restored device can reuse a number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventRef {
+    pub peer_id: PeerId,
+    pub seq_num: SeqNum,
+    /// The content hash of that event (`content_hash`); `None` for an author's own.
+    pub hash: Option<[u8; 32]>,
+}
+
+/// The most references one event carries; a list with more reads as none.
+pub const MAX_BASIS: usize = 16;
+
 /// One local write as every peer will see it. Unsigned: the envelope carries the signature.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SyncEvent {
@@ -284,6 +297,10 @@ pub struct SyncEvent {
     /// This entry is a blank (key 12): it stands where the event of this id would, and `changes`
     /// is empty because the key holder ruled that event out.
     pub blank: Option<Blank>,
+    /// The events that wrote the cells its author's permission was read from (key 13), without
+    /// the ones the key holder was known to hold; empty for none. A key holder that lacks one
+    /// waits for it before it judges this event. Never a permission.
+    pub basis: Vec<EventRef>,
 }
 
 impl SyncEvent {

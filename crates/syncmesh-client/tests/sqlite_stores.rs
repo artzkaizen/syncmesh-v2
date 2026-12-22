@@ -729,3 +729,25 @@ mod carried_answers {
         assert_eq!(store.all().unwrap(), vec![late]);
     }
 }
+
+/// The event behind a cell is found by its stamp, over the log's own index, in either store.
+#[test]
+fn an_event_is_found_by_its_stamp_and_a_stamp_nothing_was_written_at_is_left_out() {
+    let entries = signed_entries(&[1, 2], 3);
+    let mut memory = MemoryEventStore::new();
+    let (mut sqlite, _) = open_in_memory().unwrap();
+    memory.append_batch(&entries).unwrap();
+    sqlite.append_batch(&entries).unwrap();
+    let mut elsewhere = entries[0].event.stamp();
+    elsewhere.peer = peer(3);
+    let asked = [
+        entries[1].event.stamp(),
+        elsewhere,
+        entries[5].event.stamp(),
+    ];
+    let wanted = by_author_then_seq(&[entries[1].clone(), entries[5].clone()]);
+    for store in [&memory as &dyn EventStore, &sqlite] {
+        assert_eq!(by_author_then_seq(&store.stamped(&asked).unwrap()), wanted);
+        assert!(store.stamped(&[]).unwrap().is_empty());
+    }
+}

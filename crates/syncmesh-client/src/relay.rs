@@ -2256,6 +2256,7 @@ mod tests {
                 touched: vec![("notes".to_owned(), key.to_owned())],
                 hash: [0; 32],
             }),
+            basis: Vec::new(),
         };
         syncmesh_core::sign_event(event, &identity(signer)).wire
     }

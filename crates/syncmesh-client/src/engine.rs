@@ -36,6 +36,7 @@ use syncmesh_core::stamp::Stamp;
 use syncmesh_core::state::State;
 use syncmesh_core::strategy::{ChangePosition, MergeSpec};
 
+use crate::basis::{cell_stamps, references};
 use crate::blank_rows::{
     blank_stamp, check_counter_rows, marked, rows_named, unblanked, without_write,
 };
@@ -626,6 +627,7 @@ impl Engine {
                 procedure: procedure.to_owned(),
             });
         }
+        let mut rests = Vec::new();
         if let Some(validator) = &self.validator {
             // a probe: not numbered and not stamped yet, which reads as "now"
             let probe = Probe {
@@ -642,6 +644,9 @@ impl Engine {
                     procedure: procedure.to_owned(),
                     verdict,
                 })?;
+            if !local {
+                rests = cell_stamps(&self.state, &validator.relied(&probe, &self.state));
+            }
         }
         let hlc = self.clock.tick(self.now_ms());
         let own = self.identity.peer_id();
@@ -679,6 +684,15 @@ impl Engine {
                 other => other,
             })
             .collect();
+        // nothing on the key holder itself, or on a device that knows of none: nobody could refuse
+        // the write for good for want of a reference
+        let basis = match &self.key_holder {
+            Some(holder) if holder != &peer_id => {
+                let held = self.acks.get(holder).map(|ack| &ack.cursors);
+                references(self.store.as_ref(), &rests, &peer_id, holder, held)
+            }
+            _ => Vec::new(),
+        };
         let event = SyncEvent {
             peer_id,
             seq_num,
@@ -691,6 +705,7 @@ impl Engine {
             undo_of,
             schema_version: self.schema_version,
             blank: None,
+            basis,
         };
         if let Some(reason) = doc_refusal(&event, &self.docs, local)
             .or_else(|| derived_refusal(&event, &self.derived))

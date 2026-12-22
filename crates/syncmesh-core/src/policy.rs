@@ -188,6 +188,47 @@ pub fn evaluate(node: &PolicyNode, ctx: &PolicyContext<'_>) -> bool {
     }
 }
 
+/// [`evaluate`], with the columns of the stored row its verdict was read from: the ones of the
+/// leaves that decided it, in the short-circuit order `evaluate` reads them in, and none of a leaf
+/// that was not needed (`explain` with `storedColumns`).
+pub fn evaluate_relied<'a>(node: &'a PolicyNode, ctx: &PolicyContext<'_>) -> (bool, Vec<&'a str>) {
+    // a leaf that reads the incoming write first reads the row only where the write sets nothing
+    let unwritten = |column: &'a str| {
+        let written = ctx.patch.is_some_and(|patch| patch.contains_key(column));
+        if written { Vec::new() } else { vec![column] }
+    };
+    let columns = match node {
+        PolicyNode::Not(of) => {
+            let (held, columns) = evaluate_relied(of, ctx);
+            return (!held, columns);
+        }
+        PolicyNode::Any(of) | PolicyNode::All(of) => {
+            // `all` stops at its first no, `any` at its first yes; until then every one counts
+            let stops_at = matches!(node, PolicyNode::Any(_));
+            let mut read = Vec::new();
+            for child in of {
+                let (held, columns) = evaluate_relied(child, ctx);
+                if held == stops_at {
+                    return (held, columns);
+                }
+                read.extend(columns);
+            }
+            return (!stops_at, read);
+        }
+        PolicyNode::Owner(column)
+        | PolicyNode::ClaimHas { column, .. }
+        | PolicyNode::ClaimEquals { column, .. } => vec![column.as_str()],
+        PolicyNode::RowIs(want) => want.keys().map(String::as_str).collect(),
+        PolicyNode::Compare { column, .. } | PolicyNode::IsIn { column, .. } => unwritten(column),
+        PolicyNode::Allow
+        | PolicyNode::Deny
+        | PolicyNode::Role(_)
+        | PolicyNode::ClaimIncludes { .. }
+        | PolicyNode::PatchOnly(_) => Vec::new(),
+    };
+    (evaluate(node, ctx), columns)
+}
+
 /// The value a rule sees for a column that says whose a row is or what state it is in: the
 /// stored row, and the incoming write only where no stored row has the column. A writer who puts
 /// their own account in the column an `owner` rule reads is still judged against the account

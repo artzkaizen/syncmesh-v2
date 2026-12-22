@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use syncmesh_core::event::{Change, PeerId, RowKey, SeqNum, SyncEvent, TableName};
 use syncmesh_core::hlc::Hlc;
 use syncmesh_core::record::RowRecord;
+use syncmesh_core::stamp::Stamp;
 use syncmesh_core::state::State;
 
 use crate::coverage::higher_floor;
@@ -132,11 +133,22 @@ pub trait EventStore {
     fn installed_below(&self) -> Result<Cursors, StoreError>;
     /// Raises [`EventStore::installed_below`] to `floor`, per author; never lowers it.
     fn record_installed(&mut self, floor: &Cursors) -> Result<(), StoreError>;
-    /// One event by author and sequence. The default scans; stores with an index override it.
     /// Stores `entry` at its id whatever the log holds there: what a blank does to the event it
     /// rules out (plan/api-redesign.md, 15.0 part 3).
     fn replace(&mut self, entry: &StoredEvent) -> Result<(), StoreError>;
 
+    /// The synced entries written at these stamps, in no order; a stamp the log holds nothing at
+    /// is left out. What finds the event that wrote a cell. The default scans; stores with an
+    /// index override it.
+    fn stamped(&self, stamps: &[Stamp]) -> Result<Vec<StoredEvent>, StoreError> {
+        Ok(self
+            .all()?
+            .into_iter()
+            .filter(|e| !e.local && stamps.contains(&e.event.stamp()))
+            .collect())
+    }
+
+    /// One event by author and sequence. The default scans; stores with an index override it.
     fn get(&self, peer: &PeerId, seq: SeqNum) -> Result<Option<StoredEvent>, StoreError> {
         Ok(self
             .all()?

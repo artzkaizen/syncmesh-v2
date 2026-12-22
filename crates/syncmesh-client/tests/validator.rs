@@ -785,3 +785,69 @@ fn postgres_relations_preserve_portable_table_ids() {
     }
     assert_eq!(qualified, Manifest::from_json(&doc).unwrap());
 }
+
+/// What a write says it rests on (D53): the write behind the cell its permission was read from,
+/// nothing where a role alone let it through, and nothing the key holder counted.
+#[test]
+fn an_edit_names_the_write_its_permission_was_read_from() {
+    let holder = identity(33).peer_id().clone();
+    let believing = |who: u8| {
+        let doc = vectors();
+        let now = doc["nowMs"].as_i64().expect("now");
+        Engine::open(
+            identity(who),
+            Box::new(MemoryEventStore::new()),
+            None,
+            EngineOptions {
+                now_ms: Some(Box::new(move || now)),
+                key_holder: Some(holder.clone()),
+                validator: Some(ValidatorOptions {
+                    grants: Some(Box::new(registry())),
+                    ..ValidatorOptions::new(Manifest::from_json(&doc["schema"]).expect("manifest"))
+                }),
+                ..EngineOptions::default()
+            },
+        )
+        .expect("open")
+    };
+    let retitle = |title: &str| {
+        vec![Change::Update {
+            table: "notes".into(),
+            key: "n1".into(),
+            patch: row(&[("title", CellValue::text(title))]),
+        }]
+    };
+    let mut member = believing(MEMBER);
+    let made = member
+        .mutate("notes.create", vec![note("n1", "acct_member")], acme())
+        .expect("a member inserts")
+        .entry;
+    assert!(made.event.basis.is_empty(), "an insert rests on no row");
+    let edited = member
+        .mutate("notes.edit", retitle("again"), acme())
+        .expect("its owner edits")
+        .entry;
+    let named: Vec<(u64, bool)> = edited
+        .event
+        .basis
+        .iter()
+        .map(|to| (to.seq_num.get(), to.hash.is_some()))
+        .collect();
+    assert_eq!(named, vec![(1, false)]);
+
+    let me = member.peer_id().clone();
+    member.acknowledge(holder.clone(), [(me, made.event.seq_num)].into(), 0);
+    let counted = member
+        .mutate("notes.edit", retitle("counted"), acme())
+        .expect("its owner edits")
+        .entry;
+    assert!(counted.event.basis.is_empty(), "the key holder has it");
+
+    let mut admin = believing(ADMIN);
+    admin.receive(made).expect("received");
+    let ruled = admin
+        .mutate("notes.edit", retitle("as admin"), acme())
+        .expect("an admin edits")
+        .entry;
+    assert!(ruled.event.basis.is_empty(), "a role is read off no cell");
+}
