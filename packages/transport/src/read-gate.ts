@@ -36,8 +36,21 @@ export interface ReadGate {
    * in, which name no other; `undefined` when it shares none of them. The authority's own says at
    * least which device it is, since a write of its that is in no partition goes to everybody.
    * Whole to the issuer, to the device itself, and on a link with no handshake.
+   *
+   * @param beside Sealed partitions `peer` is not in and carries this device's events of
+   *   ({@link ReadGate.carries}): each record names its own partition, as those events do.
    */
-  readonly discloses: (peer: PeerId | undefined, wire: Uint8Array) => Uint8Array | undefined;
+  readonly discloses: (
+    peer: PeerId | undefined,
+    wire: Uint8Array,
+    beside?: ReadonlySet<PartitionKey>,
+  ) => Uint8Array | undefined;
+  /**
+   * The sealed partition of an event that `peer` is not in, and so carries without reading it;
+   * `undefined` for any other. Its author's record for that partition goes with it, or no device
+   * past this one could tell the author had access.
+   */
+  readonly carries: (peer: PeerId | undefined, event: SyncEvent) => PartitionKey | undefined;
   /** The entitlement `peer` is judged by, as the scope text a withheld frame carries. */
   readonly scope: (peer: PeerId | undefined) => string;
   /** What a snapshot for `peer` is served under: what it asked for, cut to its grant. */
@@ -74,6 +87,8 @@ export interface ReadGateOptions {
   readonly sealed?: (partition: PartitionKey) => boolean;
 }
 
+const NO_PARTITIONS: ReadonlySet<PartitionKey> = new Set();
+
 export function createReadGate(options: ReadGateOptions): ReadGate {
   const { grants, self, issuer, sealed } = options;
   const granted = (peer: PeerId | undefined): readonly PartitionKey[] =>
@@ -96,9 +111,16 @@ export function createReadGate(options: ReadGateOptions): ReadGate {
         return false;
       return !granted(peer).includes(partition);
     },
-    discloses: (peer, wire) => {
+    carries: (peer, { partition }) => {
+      if (peer === undefined || peer === issuer || partition === undefined) return undefined;
+      return sealed?.(partition) === true && !granted(peer).includes(partition)
+        ? partition
+        : undefined;
+    },
+    discloses: (peer, wire, beside = NO_PARTITIONS) => {
       if (peer === undefined || peer === issuer) return wire;
-      const cut = sliceGrant(wire, { device: peer, partitions: granted(peer) });
+      const partitions = [...granted(peer), ...beside];
+      const cut = sliceGrant(wire, { device: peer, partitions });
       if (cut !== undefined || options.authority === undefined) return cut;
       const { device } = readGrantOrigin(wire).unwrapOr({ device: undefined });
       return device === options.authority ? deviceRecord(wire) : undefined;

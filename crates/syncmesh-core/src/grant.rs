@@ -599,6 +599,18 @@ pub fn slice_grant(wire: &[u8], reader: &PeerId, partitions: &[PartitionKey]) ->
     Some(join_grant(kept.into_iter().map(|(_, signed)| signed)))
 }
 
+/// The record of a grant that names no partition: what a reader in none of its partitions needs
+/// to check a write that is in no partition either. `None` when the grant came without one.
+pub fn device_record(wire: &[u8]) -> Option<Vec<u8>> {
+    let records = placed(wire).ok()?;
+    let own: Vec<_> = records
+        .iter()
+        .filter(|(origin, _)| origin.scope.is_none())
+        .map(|(_, signed)| signed)
+        .collect();
+    (!own.is_empty()).then(|| join_grant(own.into_iter()))
+}
+
 /// Two grants of one device as one, the newer record of each partition kept, unverified as
 /// [`read_grant_origin`] is. `None` when `wire` brings nothing `held` lacks.
 pub fn merge_grant_wires(held: &[u8], wire: &[u8]) -> Option<Vec<u8>> {

@@ -9,6 +9,7 @@ import type { Grant } from "@syncmesh/wire";
 import { DeviceOfAnother } from "@syncmesh/client";
 import { Result } from "@syncmesh/result";
 import { durationMs } from "@syncmesh/temporal";
+import { heldGrantWire } from "@syncmesh/wire";
 
 import type { AccessChoice, AccessSchema } from "./choice.js";
 import type { Ended } from "./endings.js";
@@ -17,7 +18,7 @@ import type { RevocationKeep, RevocationUnkept, RevocationsUnread } from "./revo
 import { asError } from "../errors.js";
 import { chooseAccess, membershipKey, personalKey } from "./choice.js";
 import { createEndings } from "./endings.js";
-import { SERVER_LIFETIME, createTurns, heldWire, issueWith, serverPrincipal } from "./issuing.js";
+import { SERVER_LIFETIME, createTurns, issueWith, serverPrincipal } from "./issuing.js";
 import { rememberRevoked } from "./revoked.js";
 
 export interface SignerDeps {
@@ -179,7 +180,7 @@ export function createSigner(deps: SignerDeps) {
       own === undefined ? chosen : { ...chosen, partitions: [...chosen.partitions, own] };
     await serve(choice.partitions);
     const left = await end(device, departed(held, who, choice.partitions), "membership ended");
-    const wire = heldWire(grants, device);
+    const wire = heldGrantWire(grants, device);
     if (stands(held, who, choice) && wire !== undefined) {
       const over = await ended(device);
       return Result.ok({

@@ -13,9 +13,13 @@ use syncmesh_client::{
     MemoryStateStore, PeerAction, PeerLink, PeerOptions, PeerSession, Rejoins, SessionOptions,
     ValidatorOptions,
 };
+use syncmesh_core::envelope::envelope;
 use syncmesh_core::event::{Change, PartitionKey, PeerId};
-use syncmesh_core::frames::{Frame, PROTOCOL_VERSION, decode_frame, event_frame, grant_frame};
-use syncmesh_core::grant::{GrantRequest, issue_grant};
+use syncmesh_core::event_codec::encode_event_core_with;
+use syncmesh_core::frames::{
+    Frame, PROTOCOL_VERSION, cursors_frame, decode_frame, event_frame, grant_frame,
+};
+use syncmesh_core::grant::{GrantRequest, issue_grant, parse_grant};
 use syncmesh_core::identity::Identity;
 use syncmesh_core::record::{CellValue, Row};
 
@@ -1034,4 +1038,130 @@ fn an_announced_length_past_the_cap_ends_the_link() {
         "{actions:?}"
     );
     assert!(a.link.is_closed());
+}
+
+fn access(issuer: &Identity, device: u8, partitions: &[&PartitionKey]) -> Vec<u8> {
+    issue_grant(
+        issuer,
+        &GrantRequest {
+            account: format!("acct_{device}"),
+            device: identity(device).peer_id().clone(),
+            role: Some("member".to_owned()),
+            partitions: partitions.iter().map(|p| (*p).clone()).collect(),
+            claims: std::collections::BTreeMap::new(),
+            keys: Vec::new(),
+            valid_for_ms: 86_400_000,
+            now_ms: NOW,
+        },
+    )
+}
+
+/// The partitions each grant frame among `actions` names, by the account it is of.
+fn disclosed(actions: &[PeerAction], issuer: &Identity) -> Vec<(String, Vec<String>)> {
+    sent(actions)
+        .iter()
+        .filter_map(|bytes| match decode_frame(bytes).expect("a frame") {
+            Frame::Grant { wire } => {
+                let grant = parse_grant(&wire, issuer.peer_id()).expect("a grant").value;
+                let named = grant
+                    .entries
+                    .iter()
+                    .map(|e| e.partition.as_str().to_owned());
+                Some((grant.account.clone(), named.collect()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A device outside a sealed partition carries its events unread (D40), and hands on with them
+/// the author's record for that partition and no other: `sealed-carriage.test.ts` in Rust.
+#[test]
+fn a_sealed_event_is_carried_with_its_authors_record_for_that_partition() {
+    let issuer = identity(100);
+    let [acme, globex] = ["org:acme", "org:globex"].map(|p| PartitionKey::parse(p).unwrap());
+    let author = identity(1);
+    // an event as its author sent it: the partition in the clear, the content opaque
+    let mut plain = engine(1);
+    let written = plain
+        .mutate("notes.create", vec![note("g1", "x")], Some(globex.clone()))
+        .unwrap()
+        .entry;
+    let core = encode_event_core_with(&written.event, Some(vec![7; 24]));
+    let sealed = envelope(&core, &author.sign(&core));
+
+    let registry = Arc::new(Mutex::new(GrantRegistry::new(issuer.peer_id().clone())));
+    for wire in [
+        access(&issuer, 1, &[&acme, &globex]),
+        access(&issuer, 2, &[&acme]),
+        access(&issuer, 3, &[]),
+        access(&issuer, 5, &[&globex]),
+    ] {
+        registry.lock().unwrap().register(&wire, NOW).unwrap();
+    }
+    let mut carrier = engine(2);
+    let options = || SessionOptions {
+        grants: Some(registry.clone()),
+        ..SessionOptions::default()
+    };
+    // another carrier, in no partition at all: it is told of nobody before anything is carried
+    let (mut onward, opened) = session(&carrier, 2, 3, options());
+    assert_eq!(disclosed(&opened, &issuer), vec![("acct_3".into(), vec![])]);
+
+    let (mut inward, _) = session(&carrier, 2, 1, options());
+    inward.on_frame(&mut carrier, &event_frame(&sealed), NOW);
+    assert_eq!(carrier.coverage().synced.len(), 1, "it is held, unread");
+    let theirs = cursors_frame(identity(3).peer_id(), &[], None, None, None);
+    let answered = onward.on_frame(&mut carrier, &theirs, NOW);
+    let wanted = vec![("acct_1".to_owned(), vec!["org:globex".to_owned()])];
+    assert_eq!(disclosed(&answered, &issuer), wanted);
+    let order = kinds(&answered);
+    let at = |kind| order.iter().position(|k| *k == kind).expect(kind);
+    assert!(at("grant") < at("event"), "{order:?}");
+
+    // a newer one follows it, and one of a member who wrote nothing does not
+    let [moved, silent] = [
+        access(&issuer, 1, &[&globex]),
+        access(&issuer, 5, &[&globex]),
+    ];
+    assert_eq!(
+        disclosed(&onward.send_grants(&[moved, silent]), &issuer),
+        wanted
+    );
+}
+
+/// The authority writes to everybody in no partition, so everybody is told which device it is.
+#[test]
+fn a_peer_that_shares_nothing_with_the_authority_is_sent_the_record_that_names_no_partition() {
+    let issuer = identity(100);
+    let acme = PartitionKey::parse("org:acme").unwrap();
+    let registry = Arc::new(Mutex::new(GrantRegistry::new(issuer.peer_id().clone())));
+    for wire in [
+        access(&issuer, 9, &[&acme]),
+        access(&issuer, 2, &[&acme]),
+        access(&issuer, 3, &[]),
+    ] {
+        registry.lock().unwrap().register(&wire, NOW).unwrap();
+    }
+    let device = Engine::open(
+        identity(2),
+        Box::new(MemoryEventStore::new()),
+        None,
+        EngineOptions {
+            key_holder: Some(identity(9).peer_id().clone()),
+            ..EngineOptions::default()
+        },
+    )
+    .unwrap();
+    let options = SessionOptions {
+        grants: Some(registry),
+        ..SessionOptions::default()
+    };
+    let (_, opened) = session(&device, 2, 3, options);
+    let mut told = disclosed(&opened, &issuer);
+    told.sort();
+    assert_eq!(
+        told,
+        vec![("acct_3".into(), vec![]), ("acct_9".into(), vec![])]
+    );
 }

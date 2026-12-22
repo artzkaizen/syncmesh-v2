@@ -6,13 +6,13 @@
 //! nothing, and only decides which bytes are worth passing on. Both keep the exact wire they
 //! received, because a re-encode of a decoded grant can be shorter than what was signed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
-use syncmesh_core::event::PeerId;
+use syncmesh_core::event::{PartitionKey, PeerId};
 use syncmesh_core::grant::{
-    Grant, GrantError, GrantRecord, HeldRecord, join_grant, merge_grant_wires, parse_grant,
-    read_grant_origin, slice_grant, standing_records,
+    Grant, GrantError, GrantRecord, HeldRecord, device_record, join_grant, merge_grant_wires,
+    parse_grant, read_grant_origin, slice_grant, standing_records,
 };
 
 /// One device's records by the partition each is about, and what they say together.
@@ -130,25 +130,52 @@ impl GrantRegistry {
         self.held.get(device).map(|held| held.wire.as_slice())
     }
 
+    /// The bytes held for a device, its grant ended or not: what its earlier writes are judged by.
+    pub fn held_wire(&self, device: &PeerId) -> Option<&[u8]> {
+        self.held.get(device).map(|held| held.wire.as_slice())
+    }
+
     /// Every wire held.
     pub fn all_wires(&self) -> Vec<Vec<u8>> {
         self.held.values().map(|held| held.wire.clone()).collect()
     }
 
-    /// What one peer may be sent of the grants held: of each, the records about partitions the
-    /// peer's own access names, which name no other. Everything to the issuer, and this device's
-    /// own whole to a peer whose access it has not heard, since only the grant itself says which
-    /// partitions the two share.
-    pub fn disclosed(&self, own: &PeerId, reader: &PeerId) -> Vec<Vec<u8>> {
-        let access = self.latest(reader);
+    /// What one peer may be sent of the grants held, each cut as [`GrantRegistry::cut`] says. This
+    /// device's own goes whole to a peer whose access it has not heard, since only the grant
+    /// itself says which partitions the two share.
+    pub fn disclosed(&self, own: &PeerId, reader: &GrantReader<'_>) -> Vec<Vec<u8>> {
+        let known = self.held.contains_key(reader.peer) || reader.peer == &self.issuer;
         self.held
             .iter()
-            .filter_map(|(device, held)| match access {
-                _ if reader == &self.issuer => Some(held.wire.clone()),
-                Some(theirs) => slice_grant(&held.wire, reader, &theirs.partitions),
-                None => (device == own).then(|| held.wire.clone()),
+            .filter_map(|(device, held)| match known {
+                true => self.cut(&held.wire, reader),
+                false => (device == own).then(|| held.wire.clone()),
             })
             .collect()
+    }
+
+    /// The part of one grant a peer may be sent: the records about partitions the peer's own
+    /// access names, which name no other, and about the ones it carries sealed events of the
+    /// grant's device in. The authority's says at least which device it is, since a write of its
+    /// in no partition goes to everybody. Everything to the issuer.
+    pub fn cut(&self, wire: &[u8], reader: &GrantReader<'_>) -> Option<Vec<u8>> {
+        if reader.peer == &self.issuer {
+            return Some(wire.to_vec());
+        }
+        let device = read_grant_origin(wire).ok()?.device;
+        let theirs = self.latest(reader.peer).map(|grant| &grant.partitions);
+        let beside = reader.carried.get(&device);
+        let partitions: Vec<PartitionKey> = theirs
+            .into_iter()
+            .flatten()
+            .chain(beside.into_iter().flatten())
+            .cloned()
+            .collect();
+        slice_grant(wire, reader.peer, &partitions).or_else(|| {
+            (reader.authority == Some(&device))
+                .then(|| device_record(wire))
+                .flatten()
+        })
     }
 
     /// Every grant held, expired ones included — the same population `all_wires` reports,
@@ -189,6 +216,20 @@ pub(crate) fn unread_records(registry: &Mutex<GrantRegistry>) -> impl Iterator<I
             "a signed record of a device's access cannot be read, so what was held before it still stands: {e}"
         )
     })
+}
+
+/// By author, the sealed partitions whose events a peer was sent and is not in.
+pub type Carried = BTreeMap<PeerId, BTreeSet<PartitionKey>>;
+
+/// Who a grant is about to be sent to.
+#[derive(Debug, Clone, Copy)]
+pub struct GrantReader<'a> {
+    pub peer: &'a PeerId,
+    /// The device whose events are the authority's.
+    pub authority: Option<&'a PeerId>,
+    /// What the peer carries and cannot read: the author's record for a sealed partition goes
+    /// with its events, or no device past the peer could tell the author had access.
+    pub carried: &'a Carried,
 }
 
 /// The grants circulating in one room, one per device — what a joiner is handed on its first
@@ -365,6 +406,15 @@ mod tests {
         }
     }
 
+    fn told(peer: &PeerId) -> GrantReader<'_> {
+        static NOTHING: Carried = Carried::new();
+        GrantReader {
+            peer,
+            authority: None,
+            carried: &NOTHING,
+        }
+    }
+
     #[test]
     fn a_peer_is_sent_the_records_about_partitions_it_is_in() {
         let (issuer, both, acme, stranger) = (seed(1), seed(101), seed(102), seed(103));
@@ -374,7 +424,7 @@ mod tests {
         for wire in [&theirs, &reader] {
             registry.register(wire, NOW).unwrap();
         }
-        let sent = registry.disclosed(both.peer_id(), acme.peer_id());
+        let sent = registry.disclosed(both.peer_id(), &told(acme.peer_id()));
         assert_eq!(sent.len(), 2);
         assert!(sent.contains(&reader), "its own, whole");
         for wire in &sent {
@@ -383,7 +433,7 @@ mod tests {
         }
         // one whose access is not known yet is sent this device's own, and nobody else's
         assert_eq!(
-            registry.disclosed(both.peer_id(), stranger.peer_id()),
+            registry.disclosed(both.peer_id(), &told(stranger.peer_id())),
             vec![theirs]
         );
     }

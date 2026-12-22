@@ -1,9 +1,7 @@
 import type { IssueRequest, Mesh } from "@syncmesh/client";
-import type { PeerId } from "@syncmesh/kernel";
 
 import { omitUndefined } from "@syncmesh/result";
 import { Temporal, durationMs } from "@syncmesh/temporal";
-import { readGrantOrigin } from "@syncmesh/wire";
 
 import type { AccessSchema } from "./choice.js";
 
@@ -48,11 +46,6 @@ export const issueWith = async (grants: Grants, request: IssueRequest) => {
   }
   return minted;
 };
-
-/** The signed bytes held for a device, lapsed or not: a grant that ended is still its record. */
-export const heldWire = (grants: Grants, device: PeerId): Uint8Array | undefined =>
-  grants.wire(device) ??
-  grants.allWires().find((wire) => readGrantOrigin(wire).unwrapOr(undefined)?.device === device);
 
 /**
  * One signing at a time. A device asking by itself reads what it may be signed and then signs;

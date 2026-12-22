@@ -126,7 +126,7 @@ export {
   verifyLink,
 } from "./account.js";
 export type { GrantRegistry, GrantRegistryOptions } from "./grant-registry.js";
-export { createGrantRegistry } from "./grant-registry.js";
+export { createGrantRegistry, heldGrantWire } from "./grant-registry.js";
 export type {
   CheckpointCertificate,
   CheckpointError,

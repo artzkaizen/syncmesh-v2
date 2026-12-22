@@ -261,7 +261,14 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
       // a peer parking one event it cannot read (D13) is sent the whole tail above the hole on
       // every exchange, and answers with the same cursor every time
       const owed = entries.value.filter((e) => !heldAhead(theirAhead, e));
-      const gates = { gate: options.readGate, peer: reader(), withheld, encodeEnvelope, send };
+      const gates = {
+        gate: options.readGate,
+        peer: reader(),
+        withheld,
+        encodeEnvelope,
+        send,
+        beside: access.beside,
+      };
       sendOwed(owed, gates, await blanksBelow(engine, from, theirs));
       sendDigest();
       // still parked, said again: a peer told we hold it above our cursor never re-offers it,
@@ -312,18 +319,13 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
   });
 
   /** A newly learned grant propagates live — including the answer to a grant-request. */
-  const access = createGrantExchange({
-    grants,
-    gate: options.readGate,
-    reader,
-    send: (wire) => send(KIND.grant, "grant", grantFrame(wire)),
-  });
+  const access = createGrantExchange({ grants, gate: options.readGate, reader, send });
   const offRegistered = grants.onRegistered((grant) => {
     // our own grant widened past what our cursors describe: ask this link again, from nothing
     if (grant.device === identity.peerId && repage.stale()) resync();
   });
   const offOutbound = engine.onOutbound((event: SyncEvent) =>
-    offerEvent(event, options, reader(), send),
+    offerEvent(event, options, reader(), send, access.beside),
   );
   const offProgress = announceProgress(engine, sendCursors);
 

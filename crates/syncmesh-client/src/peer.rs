@@ -34,6 +34,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use syncmesh_core::answer::Answer;
 use syncmesh_core::envelope::decode_and_verify;
 use syncmesh_core::event::{PeerId, SeqNum};
+use syncmesh_core::event_codec::seals_content;
 use syncmesh_core::fragment::{
     DEFAULT_MAX_ASSEMBLIES, DEFAULT_MAX_MESSAGE_BYTES, Reassembler, fragment,
 };
@@ -43,7 +44,6 @@ use syncmesh_core::frames::{
     refusal_frame, tag, version_frame,
 };
 use syncmesh_core::framing::{DEFAULT_MAX_FRAME_BYTES, FrameReader, frame_with_length};
-use syncmesh_core::grant::slice_grant;
 use syncmesh_core::handshake::{
     HELLO, Hello, KEY_BYTES, SessionKeys, read_hello, seal, session_keys, unseal, write_hello,
 };
@@ -54,7 +54,7 @@ use syncmesh_core::refusal::{RefusalReceipt, RefusalRequest, issue_refusal, veri
 use crate::answers::Answers;
 use crate::digest::{OurDigest, TheirDigest, digest_pairs, divergence_against, table_digests};
 use crate::engine::{Engine, FoldBatch};
-use crate::grants::{GrantRegistry, unread_records};
+use crate::grants::{Carried, GrantReader, GrantRegistry, unread_records};
 use crate::holdback::Holdback;
 use crate::interest::{Interest, interest_key};
 use crate::join::{JoinExchange, JoinOptions, Settled, Ticket, Withheld};
@@ -362,6 +362,10 @@ pub struct PeerSession {
     answers: Arc<Mutex<Answers>>,
     /// The blanks already handed over on this link.
     handed: BTreeSet<String>,
+    /// The device whose events are the authority's, as the engine names it.
+    authority: Option<PeerId>,
+    /// The sealed partitions the far side carries events in, and is not in, by their author.
+    carried: Carried,
 }
 
 impl std::fmt::Debug for PeerSession {
@@ -414,18 +418,65 @@ impl PeerSession {
             said: BTreeMap::new(),
             answers: options.answers.unwrap_or_default(),
             handed: BTreeSet::new(),
+            authority: engine.key_holder().cloned(),
+            carried: Carried::new(),
         };
         let mut out = Vec::new();
         let mut turn = Turn::default();
-        if let Some(registry) = &session.grants {
-            let own = session.identity.peer_id();
-            for wire in lock(registry).disclosed(own, &session.peer) {
-                turn.push(tag::GRANT, grant_frame(&wire));
-            }
+        for wire in session.disclosed() {
+            turn.push(tag::GRANT, grant_frame(&wire));
         }
         turn.flush(&mut out);
         session.send_cursors(engine, &mut out);
         (session, out)
+    }
+
+    fn reader(&self) -> GrantReader<'_> {
+        GrantReader {
+            peer: &self.peer,
+            authority: self.authority.as_ref(),
+            carried: &self.carried,
+        }
+    }
+
+    /// Every record held that the far side may read.
+    fn disclosed(&self) -> Vec<Vec<u8>> {
+        self.grants.as_ref().map_or_else(Vec::new, |registry| {
+            lock(registry).disclosed(self.identity.peer_id(), &self.reader())
+        })
+    }
+
+    /// The records that go with events about to leave: a sealed event goes to a far side that is
+    /// not in its partition too, to be carried on, and its author's record for that partition
+    /// goes with it. `again` sends one that went before, for events the far side says it lacks.
+    fn beside(&mut self, entries: &[&StoredEvent], again: bool) -> Vec<Vec<u8>> {
+        let Some(registry) = self.grants.clone() else {
+            return Vec::new();
+        };
+        let registry = lock(&registry);
+        if &self.peer == registry.issuer() {
+            return Vec::new();
+        }
+        let theirs = registry.latest(&self.peer).map(|grant| &grant.partitions);
+        let mut authors = BTreeSet::new();
+        for StoredEvent { event, core, .. } in entries {
+            // by its bytes: a device that holds the key keeps the event as it opened it
+            let sealed = event.sealed || core.as_deref().is_some_and(seals_content);
+            let Some(partition) = event.partition.as_ref().filter(|_| sealed) else {
+                continue;
+            };
+            if theirs.is_some_and(|held| held.contains(partition)) {
+                continue;
+            }
+            let known = self.carried.entry(event.peer_id.clone()).or_default();
+            if known.insert(partition.clone()) || again {
+                authors.insert(event.peer_id.clone());
+            }
+        }
+        authors
+            .iter()
+            .filter_map(|author| registry.cut(registry.held_wire(author)?, &self.reader()))
+            .collect()
     }
 
     /// The peer the handshake proved.
@@ -532,15 +583,19 @@ impl PeerSession {
             Err(e) => out.push(PeerAction::Dropped(format!(
                 "the log could not say what the peer lacks: {e}"
             ))),
-            Ok(entries) => {
-                for entry in entries {
+            Ok(mut entries) => {
+                entries.retain(|entry| {
                     // an event they hold above their cursor is not sent again (D13)
                     let held = their_ahead
                         .get(&entry.event.peer_id)
                         .is_some_and(|seqs| seqs.contains(&entry.event.seq_num));
-                    if held || self.withholds(&entry) {
-                        continue;
-                    }
+                    !held && !self.withholds(entry)
+                });
+                let owed: Vec<&StoredEvent> = entries.iter().collect();
+                for wire in self.beside(&owed, true) {
+                    turn.push(tag::GRANT, grant_frame(&wire));
+                }
+                for entry in entries {
                     match entry.envelope() {
                         Some(wire) => turn.push(tag::EVENT, event_frame(&wire)),
                         None => out.push(PeerAction::Dropped(format!(
@@ -574,6 +629,9 @@ impl PeerSession {
                 && self.handed.insert(blank.id())
                 && let Some(wire) = blank.envelope()
             {
+                for record in self.beside(&[&blank], false) {
+                    turn.push(tag::GRANT, grant_frame(&record));
+                }
                 turn.push(tag::EVENT, event_frame(&wire));
             }
         }
@@ -797,7 +855,15 @@ impl PeerSession {
             return out;
         }
         match entry.envelope() {
-            Some(wire) => out.push(PeerAction::Send(event_frame(&wire))),
+            Some(wire) => {
+                let beside = self.beside(&[entry], false);
+                out.extend(
+                    beside
+                        .iter()
+                        .map(|record| PeerAction::Send(grant_frame(record))),
+                );
+                out.push(PeerAction::Send(event_frame(&wire)));
+            }
             None => out.push(PeerAction::Dropped(format!(
                 "{} carries no signature to send",
                 entry.id()
@@ -886,12 +952,14 @@ impl PeerSession {
     /// none of them is not sent.
     pub fn send_grants(&self, wires: &[Vec<u8>]) -> Vec<PeerAction> {
         let registry = self.grants.as_ref().map(|held| lock(held));
-        let access = registry.as_ref().and_then(|held| held.latest(&self.peer));
+        let known = registry
+            .as_ref()
+            .is_some_and(|held| held.latest(&self.peer).is_some() || held.issuer() == &self.peer);
         wires
             .iter()
-            .filter_map(|wire| match access {
-                None => Some(wire.clone()),
-                Some(theirs) => slice_grant(wire, &self.peer, &theirs.partitions),
+            .filter_map(|wire| match &registry {
+                Some(held) if known => held.cut(wire, &self.reader()),
+                _ => Some(wire.clone()),
             })
             .map(|wire| PeerAction::Send(grant_frame(&wire)))
             .collect()
@@ -899,11 +967,8 @@ impl PeerSession {
 
     /// What this device holds that the far side may read, sent when its own access is learned.
     fn disclose(&self, out: &mut Vec<PeerAction>) {
-        if let Some(registry) = &self.grants {
-            let own = self.identity.peer_id();
-            for wire in lock(registry).disclosed(own, &self.peer) {
-                out.push(PeerAction::Send(grant_frame(&wire)));
-            }
+        for wire in self.disclosed() {
+            out.push(PeerAction::Send(grant_frame(&wire)));
         }
     }
 

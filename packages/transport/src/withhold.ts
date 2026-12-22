@@ -69,6 +69,9 @@ export interface OfferDeps {
   readonly withheld?: Withheld;
 }
 
+/** Sends what goes with events about to leave: the records of authors the peer cannot judge without. */
+export type Beside = (events: readonly SyncEvent[], options: { readonly again: boolean }) => void;
+
 /**
  * Signs the event and offers it to this link, unless routing put it on another one (E28) or it
  * writes a table only the authority's gate may hand out (D24).
@@ -82,6 +85,7 @@ export const offerEvent = (
   options: OfferDeps,
   peer: PeerId | undefined,
   emit: Emit,
+  beside: Beside,
 ): void => {
   const { identity, carries, crypto, readGate } = options;
   if (withholds(options.withheld, event)) return;
@@ -95,8 +99,9 @@ export const offerEvent = (
   const wire = outgoingEvent(event, identity, crypto);
   if (!wire) return;
   const frame = eventFrame(wire);
-  if (carries?.({ cls: KIND.event, bytes: frame.length }) !== false)
-    emit(KIND.event, "event", frame);
+  if (carries?.({ cls: KIND.event, bytes: frame.length }) === false) return;
+  beside([event], { again: false });
+  emit(KIND.event, "event", frame);
 };
 
 /**
@@ -112,6 +117,7 @@ export function sendOwed(
     readonly withheld: Withheld | undefined;
     readonly encodeEnvelope: (entry: StoredEvent) => Uint8Array | undefined;
     readonly send: Emit;
+    readonly beside: Beside;
   },
   /** The blanks at or below the peer's positions it was not offered yet ({@link sendBlanks}). */
   blanks: readonly StoredEvent[] = [],
@@ -120,6 +126,10 @@ export function sendOwed(
   const owed = diff.filter((entry) => !withholds(deps.withheld, entry.event));
   const split =
     gate === undefined ? { send: owed, withheld: new Map() } : splitDiff(owed, gate, peer);
+  deps.beside(
+    split.send.map(({ event }) => event),
+    { again: true },
+  );
   for (const entry of split.send) {
     const wire = encodeEnvelope(entry);
     if (wire !== undefined) send(KIND.event, "event", eventFrame(wire));
@@ -139,7 +149,12 @@ export function sendBlanks(
 ): void {
   const { gate, peer, encodeEnvelope, send } = deps;
   const open = blanks.filter((entry) => !withholds(deps.withheld, entry.event));
-  for (const entry of gate === undefined ? open : splitDiff(open, gate, peer).send) {
+  const sent = gate === undefined ? open : splitDiff(open, gate, peer).send;
+  deps.beside(
+    sent.map(({ event }) => event),
+    { again: true },
+  );
+  for (const entry of sent) {
     const wire = encodeEnvelope(entry);
     if (wire !== undefined) send(KIND.event, "event", eventFrame(wire));
   }

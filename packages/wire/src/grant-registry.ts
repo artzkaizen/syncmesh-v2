@@ -9,6 +9,7 @@ import type { GrantRecord } from "./grant-record.js";
 import { decodeCbor } from "./cbor-decode.js";
 import {
   joinGrant,
+  readGrantOrigin,
   recordSlot,
   sameRecord,
   splitGrant,
@@ -178,3 +179,14 @@ export function createGrantRegistry(options: GrantRegistryOptions): GrantRegistr
     },
   };
 }
+
+/**
+ * The signed bytes a registry holds for a device, lapsed or not: a grant that ended is still what
+ * its earlier writes are judged by.
+ */
+export const heldGrantWire = (
+  grants: Pick<GrantRegistry, "wire" | "allWires">,
+  device: PeerId,
+): Uint8Array | undefined =>
+  grants.wire(device) ??
+  grants.allWires().find((wire) => readGrantOrigin(wire).unwrapOr(undefined)?.device === device);

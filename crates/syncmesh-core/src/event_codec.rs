@@ -391,6 +391,11 @@ pub fn decode_change_list(v: &Value) -> Result<Vec<Change>, EventDecodeError> {
     items.iter().map(decode_change).collect()
 }
 
+/// Whether a core carries its content sealed, whoever can open it.
+pub fn seals_content(core: &[u8]) -> bool {
+    matches!(decode(core), Ok(Value::Map(m)) if m.contains_key(&Key::Int(KEY_SEALED)))
+}
+
 /// Decodes a core; refuses `v ≠ 1`; ignores unknown keys. A sealed payload this device holds no key
 /// for decodes to an event with no readable changes and `sealed` set. Never panics.
 pub fn decode_event_core(core: &[u8]) -> Result<SyncEvent, EventDecodeError> {
