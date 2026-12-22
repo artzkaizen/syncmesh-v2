@@ -8,7 +8,6 @@ import { createLogger, graceMillis, revokedAt, ruleClaims } from "@syncmesh/engi
 import { Result, TaggedError, omitUndefined, panic } from "@syncmesh/result";
 import { sqlGrantStore } from "@syncmesh/storage";
 import { Temporal, addToInstant } from "@syncmesh/temporal";
-import { readGrantOrigin } from "@syncmesh/wire";
 
 import { createGrantRetry } from "./grant-retry.js";
 import {
@@ -168,10 +167,8 @@ export async function rememberGrants(
       continue;
     }
     dropped += 1;
-    // the device this wire named is unreadable now, so the only handle on it is the wire itself;
-    // `readGrantOrigin` reads the core without verifying, which is all a delete needs
-    const origin = readGrantOrigin(wire);
-    if (origin.isOk()) await store.delete(origin.value.device);
+    // by its bytes: one written by a build before this record form does not say whose it is
+    said(await store.drop(wire));
   }
   // one queue, so a later grant is never overwritten by an earlier one still waiting; each waits
   // for `settled` — the purge a narrowing grant starts (D45) — so a narrower grant is kept only

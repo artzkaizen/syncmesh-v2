@@ -1,13 +1,16 @@
 import { parsePartitionKey } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
+import { memoryGrantStore, sqlGrantStore } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
-import { createIdentity, issueGrant } from "@syncmesh/wire";
+import { createGrantRegistry, createIdentity, encodeCbor, issueGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { rememberGrants } from "../grants.js";
 import { createMesh } from "../mesh.js";
 import { sqlite } from "../options.js";
 
@@ -126,5 +129,23 @@ describe("grants survive a restart", () => {
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
     }
+  });
+
+  test("a stored grant this build cannot read is dropped once, not read again at every start", async () => {
+    const driver = bunSqliteDriver(":memory:");
+    const memory = memoryGrantStore();
+    const sql = (await sqlGrantStore(driver)).unwrap();
+    // what a build before a record per partition kept: `[core, sig]`, whose core names no version 2
+    const old = encodeCbor([encodeCbor(new Map([[0, 1]])), new Uint8Array(64)]);
+    for (const store of [memory, sql]) {
+      (await store.put(DEVICE.peerId, old)).unwrap();
+      (await store.put(PEER.peerId, mint(PEER, HOUR))).unwrap();
+      const registry = createGrantRegistry({ issuer: ISSUER.peerId, now: () => T0 });
+      const first = (await rememberGrants(registry, store)).unwrap();
+      expect([first.restored, first.dropped]).toEqual([1, 1]);
+      const again = (await rememberGrants(registry, store)).unwrap();
+      expect([again.restored, again.dropped]).toEqual([1, 0]);
+    }
+    await driver.close?.();
   });
 });

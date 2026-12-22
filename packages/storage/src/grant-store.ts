@@ -2,6 +2,7 @@ import type { StoreFailure } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 
 import { Result } from "@syncmesh/result";
+import { bytesEqual } from "@syncmesh/wire";
 
 import type { SqlDriver } from "./driver.js";
 
@@ -27,6 +28,8 @@ export interface GrantStore {
   /** Keyed by device, so a re-issued grant replaces the one it supersedes rather than joining it. */
   readonly put: (device: PeerId, wire: Uint8Array) => Promise<Result<void, StoreFailure>>;
   readonly delete: (device: PeerId) => Promise<Result<void, StoreFailure>>;
+  /** Drops one wire exactly as {@link GrantStore.all} gave it, whether or not it says whose it is. */
+  readonly drop: (wire: Uint8Array) => Promise<Result<void, StoreFailure>>;
 }
 
 /** A store that lives as long as the process — what tests run against, and a mesh with no database. */
@@ -37,6 +40,10 @@ export function memoryGrantStore(): GrantStore {
     all: () => ok([...held.values()]),
     put: (device, wire) => ok(void held.set(String(device), Uint8Array.from(wire))),
     delete: (device) => ok(void held.delete(String(device))),
+    drop: (wire) => {
+      for (const [device, kept] of held) if (bytesEqual(kept, wire)) held.delete(device);
+      return ok(undefined);
+    },
   };
 }
 
@@ -69,6 +76,12 @@ export function sqlGrantStore(driver: SqlDriver): Promise<Result<GrantStore, Sto
       (
         await attempt("forgetting a grant failed", () =>
           driver.run(`DELETE FROM ${TABLE} WHERE device = ${p(1)}`, [String(device)]),
+        )
+      ).map(() => undefined),
+    drop: async (wire) =>
+      (
+        await attempt("dropping a grant failed", () =>
+          driver.run(`DELETE FROM ${TABLE} WHERE wire = ${p(1)}`, [wire]),
         )
       ).map(() => undefined),
   };
