@@ -47,7 +47,7 @@ export function createRuns<B extends Opened>({ auth, open, log }: RunsDeps<B>) {
     shut: async (built: B, how: "clean" | "lost"): Promise<void> => {
       const stop = async (): Promise<void> => {
         // its devices first: the sooner they are hung up on, the sooner they join the next owner
-        if (how === "lost") await built.custody?.close();
+        await built.custody?.close();
         await built.close();
       };
       const stopping = Result.tryPromise(stop);

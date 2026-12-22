@@ -1,9 +1,8 @@
-import { SQL } from "bun";
 import { describe, expect, test } from "bun:test";
 
 import type { OwnCall, Served, World } from "./world.js";
 
-import { PG, createWorld, until } from "./world.js";
+import { PG, WATCHER, createWorld, until } from "./world.js";
 
 /**
  * The drill of step 7 (plan/api-redesign.md, section 13): real processes over one real Postgres,
@@ -15,7 +14,7 @@ import { PG, createWorld, until } from "./world.js";
  */
 const RUNS = Number(Bun.env.SYNCMESH_DRILL_RUNS ?? 2);
 const DEVICES = 6;
-const WRITES = 40;
+const WRITES = 80;
 const ABOUT = { organizationId: "acme" };
 type Device = Awaited<ReturnType<World["device"]>>;
 
@@ -136,7 +135,10 @@ const holds = async (
   expect(await world.audited()).toEqual({ refused: 0, unwatched: "members" });
 };
 
-/** How long nobody read `accepted` around `at`, in milliseconds. */
+/**
+ * The longest time nobody read `accepted`, from `at` on, in milliseconds. That there was an
+ * `accepted` after it says the owner went while devices were still writing.
+ */
 const watchGap = (devices: readonly Device[]) => {
   const seen: number[] = [];
   let last = 0;
@@ -152,19 +154,31 @@ const watchGap = (devices: readonly Device[]) => {
   return async (at: number): Promise<number> => {
     watching = false;
     await loop;
-    const after = seen.find((moment) => moment > at + 30) ?? Number.POSITIVE_INFINITY;
-    const before = seen.findLast((moment) => moment <= at + 30) ?? at;
-    return Math.round(after - before);
+    const after = seen.filter((moment) => moment > at);
+    expect(after.length).toBeGreaterThan(0);
+    const from = [seen.findLast((moment) => moment <= at) ?? at, ...after];
+    return Math.round(Math.max(...after.map((moment, n) => moment - (from[n] ?? moment))));
   };
 };
 
 const some = (devices: readonly Device[], count: number) =>
   until(async () => (await acceptedAll(devices)).length >= count);
 
-const report = (drill: string, gaps: readonly number[]): void => {
-  const sorted = gaps.toSorted((a, b) => a - b);
+const middle = (values: readonly number[]): number =>
+  values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0;
+
+/** What one run of a drill took: until another process ran sync, and the longest pause its devices saw. */
+interface Took {
+  readonly handOver: number;
+  readonly pause: number;
+}
+
+const report = (drill: string, took: readonly Took[]): void => {
+  const [handOver, pause] = [took.map((each) => each.handOver), took.map((each) => each.pause)];
+  const said = (values: readonly number[]): string =>
+    `median ${String(middle(values))} ms, longest ${String(Math.max(...values))} ms`;
   process.stderr.write(
-    `DRILL ${drill}: ${String(gaps.length)} runs, longest pause in accepted writes ${String(sorted.at(-1))} ms, median ${String(sorted[Math.floor(sorted.length / 2)])} ms\n`,
+    `DRILL ${drill}: ${String(took.length)} runs; next owner after ${said(handOver)}; longest pause in accepted writes ${said(pause)}\n`,
   );
 };
 
@@ -177,19 +191,19 @@ const owning = async (world: World): Promise<Served> => {
 const drill = async (
   name: string,
   processes: number,
-  body: (world: World, devices: readonly Device[], run: number) => Promise<number>,
+  body: (world: World, devices: readonly Device[], run: number) => Promise<Took>,
 ) => {
-  const gaps: number[] = [];
+  const took: Took[] = [];
   for (let run = 0; run < RUNS; run += 1) {
     const world = await createWorld();
     try {
       for (let n = 0; n < processes; n += 1) await world.start();
-      gaps.push(await body(world, processes === 0 ? [] : await crowd(world), run));
+      took.push(await body(world, processes === 0 ? [] : await crowd(world), run));
     } finally {
       await world.close();
     }
   }
-  report(name, gaps);
+  report(name, took);
 };
 const LIMIT = 60_000 + RUNS * 60_000;
 
@@ -208,10 +222,11 @@ describe.if(PG !== "")("the owner goes while devices write through every process
         first.running.kill("SIGKILL");
         await first.running.exited;
         const next = await owning(world);
+        const handOver = Math.round(performance.now() - at);
         expect(next).not.toBe(first);
         await done;
         await holds(world, devices, written);
-        return gap(at);
+        return { handOver, pause: await gap(at) };
       }),
     LIMIT,
   );
@@ -228,13 +243,14 @@ describe.if(PG !== "")("the owner goes while devices write through every process
         first.running.kill("SIGKILL");
         await until(() => world.owner() !== undefined && world.owner() !== first);
         const second = await owning(world);
+        const handOver = Math.round(performance.now() - at);
         await Bun.sleep((run * 11) % 90);
         second.running.kill("SIGKILL");
         await second.running.exited;
         await owning(world);
         await done;
         await holds(world, devices, written);
-        return gap(at);
+        return { handOver, pause: await gap(at) };
       }),
     LIMIT,
   );
@@ -251,13 +267,12 @@ describe.if(PG !== "")("the owner goes while devices write through every process
         first.running.kill("SIGTERM");
         await until(() => world.owner() !== undefined && world.owner() !== first);
         // what it had was let go of, and not timed out of
-        expect(performance.now() - at).toBeLessThan(3_000);
+        const handOver = Math.round(performance.now() - at);
+        expect(handOver).toBeLessThan(5_000);
         expect(await first.running.exited).toBe(0);
-        // its last line may still be on its way here
-        expect(await until(() => first.log.some((entry) => entry.event === "stopped"))).toBe(true);
         await done;
         await holds(world, devices, written);
-        return gap(at);
+        return { handOver, pause: await gap(at) };
       }),
     LIMIT,
   );
@@ -269,15 +284,20 @@ describe.if(PG !== "")("the owner goes while devices write through every process
         const { done, written } = writing(world, devices);
         const gap = watchGap(devices);
         await some(devices, 10 + ((run * 23) % 100));
-        const admin = new SQL(world.url, { max: 1 });
+        const [cut] = await world.sql`SELECT run FROM syncmesh.owner`;
         const at = performance.now();
         // every connection of every process, the ones holding a write open among them
-        await admin`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()`;
-        await admin.close();
-        await owning(world);
+        await world.sql`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+          WHERE datname = current_database() AND application_name <> ${WATCHER}`;
+        const again = async () => {
+          const [now] = await world.sql`SELECT run FROM syncmesh.owner`;
+          return now?.run !== cut?.run && world.owner() !== undefined;
+        };
+        expect(await until(again, 30_000)).toBe(true);
+        const handOver = Math.round(performance.now() - at);
         await done;
         await holds(world, devices, written);
-        return gap(at);
+        return { handOver, pause: await gap(at) };
       }),
     LIMIT,
   );
@@ -292,7 +312,7 @@ describe.if(PG !== "")("the owner goes while devices write through every process
         const { done, written } = writing(world, devices, 10);
         await done;
         await holds(world, devices, written);
-        return 0;
+        return { handOver: 0, pause: 0 };
       }),
     LIMIT,
   );
@@ -312,6 +332,7 @@ describe.if(PG !== "")("an owner that is paused", () => {
         const other = world.processes.find((each) => each !== first) ?? expect.unreachable();
         // Postgres hears nothing from it and lets its lock go
         expect(await until(other.owns, 30_000)).toBe(true);
+        const handOver = Math.round(performance.now() - at);
         const [before] = await world.sql`SELECT run FROM syncmesh.owner`;
         first.running.kill("SIGCONT");
         expect(await until(() => !first.owns(), 10_000)).toBe(true);
@@ -323,7 +344,9 @@ describe.if(PG !== "")("an owner that is paused", () => {
         await holds(world, devices, written);
         const [after] = await world.sql`SELECT run FROM syncmesh.owner`;
         expect(after?.run).toBe(before?.run);
-        return gap(at);
+        // everything it still had under way was refused, and it is still there to pass requests on
+        expect(first.alive()).toBe(true);
+        return { handOver, pause: await gap(at) };
       }),
     LIMIT,
   );

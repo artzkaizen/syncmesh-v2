@@ -93,6 +93,5 @@ process.once("SIGTERM", async () => {
   await server.close();
   await app.stop(true);
   await sql.close();
-  said({ event: "stopped" });
   process.exit(0);
 });

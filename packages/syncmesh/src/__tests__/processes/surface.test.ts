@@ -172,12 +172,54 @@ describe.if(PG !== "")("two processes of one server", () => {
     );
   });
 
+  test("a call asked again under its request id is answered once, whichever process is asked again", async () => {
+    const again = (served: Served) =>
+      asked(served, "/api/organizations/acme/notes", {
+        method: "POST",
+        body: JSON.stringify({ id: "once", body: "asked twice" }),
+        headers: { "x-syncmesh-request-id": "the-same-call" },
+      });
+    const first = await again(other);
+    const second = await again(owner);
+    expect([first.status, await first.json()]).toEqual([200, { id: "once" }]);
+    // run twice, the second would have been refused: the key is taken
+    expect([second.status, await second.json()]).toEqual([200, { id: "once" }]);
+  });
+
+  test("a file put through one process is read through the other", async () => {
+    await world.member("cid");
+    const [near, far] = await Promise.all([
+      world.device("ada", () => other.port),
+      world.device("cid", () => owner.port),
+    ]);
+    const bytes = new Uint8Array(300_000).map((_, at) => at % 251);
+    const put = (await near.client.files.put(bytes)).unwrap();
+    let got: Uint8Array | undefined;
+    expect(
+      await until(async () => {
+        got = (await far.client.files.get(put)).unwrapOr(undefined);
+        return got !== undefined;
+      }),
+    ).toBe(true);
+    expect(got).toEqual(bytes);
+  });
+
   test("server.status is the running server's in both", async () => {
     expect(await until(async () => (await other.own("status")).state === "running")).toBe(true);
     expect(await other.own("status")).toEqual(await owner.own("status"));
   });
 
   test("no write skipped the check of its run", async () => {
+    const written = await world.written();
+    for (const table of [
+      "syncmesh.events",
+      "syncmesh.grants",
+      "syncmesh.blobs",
+      "syncmesh_answers",
+      "_device",
+      "notes",
+    ])
+      expect(written).toContain(table);
     expect(await world.audited()).toEqual({ refused: 0, unwatched: "members" });
   });
 });

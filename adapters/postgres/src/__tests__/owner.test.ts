@@ -50,7 +50,7 @@ describe.if(PG !== "")("one owner per database", () => {
         await one.driver.run(WRITE, ["server", 2, "c: late"]);
       });
       expect(await inside?.catch((cause: Error) => cause.name)).toBe("RunEnded");
-      expect(one.ended).toEqual(["RunEnded", "RunEnded"]);
+      expect(one.ended).toEqual(["RunEnded"]);
       // it may still read
       expect(await one.driver.all(LOG)).toEqual([
         ["server", 1, "a: the first run's"],

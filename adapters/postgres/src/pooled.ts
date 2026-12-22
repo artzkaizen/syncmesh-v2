@@ -1,6 +1,6 @@
 import type { PostgresDriver, SqlRow, SqlValue } from "@syncmesh/storage";
 
-import type { OwnedRun } from "./owner.js";
+import type { OwnedRun, RunEnded } from "./owner.js";
 
 import { CHECK_RUN, createRunEnded, unsureCommit } from "./owner.js";
 
@@ -41,11 +41,15 @@ export function pooledDriver<Q>(
   run: OwnedRun | undefined,
 ): PostgresDriver {
   let current: Open<Q> | undefined;
+  let ended: RunEnded | undefined;
   const check = async (tx: Q, owned: OwnedRun): Promise<void> => {
-    const [mine] = await client.query(tx, CHECK_RUN, [owned.id]);
-    if (mine !== undefined) return;
-    const ended = createRunEnded();
-    owned.onEnded(ended);
+    // a run that ended never begins again, so what is still queued behind it asks nothing more
+    if (ended === undefined) {
+      const [mine] = await client.query(tx, CHECK_RUN, [owned.id]);
+      if (mine !== undefined) return;
+      ended = createRunEnded();
+      owned.onEnded(ended);
+    }
     throw ended;
   };
   /** Whether a statement has to be made by a run that still owns the database. */
@@ -69,13 +73,14 @@ export function pooledDriver<Q>(
     }
   };
   /** One statement on a connection of its own, so `current` is never moved under another's transaction. */
-  const alone = (sql: string, params: readonly SqlValue[]): Promise<readonly SqlRow[]> =>
-    run === undefined || !checks(sql)
-      ? client.query(pool, sql, params)
-      : transact(async (open) => {
-          await (open.checked ??= check(open.tx, run));
-          return client.query(open.tx, sql, params);
-        });
+  const alone = (sql: string, params: readonly SqlValue[]): Promise<readonly SqlRow[]> => {
+    if (run === undefined || !checks(sql)) return client.query(pool, sql, params);
+    if (ended !== undefined) return Promise.reject(ended);
+    return transact(async (open) => {
+      await (open.checked ??= check(open.tx, run));
+      return client.query(open.tx, sql, params);
+    });
+  };
   const ask = async (sql: string, params: readonly SqlValue[] = []): Promise<readonly SqlRow[]> => {
     const open = current;
     if (open === undefined) return alone(sql, params);

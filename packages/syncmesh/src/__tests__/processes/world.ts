@@ -17,6 +17,8 @@ import { LAYOUT, procedures, schema } from "./app.js";
  * made by a transaction that did not check its run first, and counts it.
  */
 export const PG = Bun.env.SYNCMESH_PG_URL ?? "";
+/** What the tests' own connections call themselves, so that a drill can cut every other. */
+export const WATCHER = "drill";
 const SERVE = join(import.meta.dir, "serve.ts");
 
 export const until = async (holds: () => boolean | Promise<boolean>, ms = 20_000) => {
@@ -86,7 +88,7 @@ export async function createWorld() {
   const admin = new SQL(PG, { max: 1 });
   await admin.unsafe(`CREATE DATABASE "${name}"`);
   const url = databaseUrl(name);
-  const sql = new SQL(url, { max: 3 });
+  const sql = new SQL(url, { max: 3, connection: { application_name: WATCHER } });
   for (const statement of [...LAYOUT, ...auditRuns(["notes"])]) await sql.unsafe(statement);
   const processes: Served[] = [];
   const devices: Awaited<ReturnType<typeof openDevice>>[] = [];
@@ -127,7 +129,9 @@ export async function createWorld() {
         return last?.message === OWNS && served.alive();
       },
       own: async (path, body) => {
-        const init = body === undefined ? {} : { method: "POST", body: JSON.stringify(body) };
+        const init = { keepalive: false };
+        // a kept connection to a process that was paused is closed as it wakes, with the call on it
+        if (body !== undefined) Object.assign(init, { method: "POST", body: JSON.stringify(body) });
         const answered = await fetch(`${base}/own/${path}`, init);
         const text = await answered.text();
         if (!answered.ok) throw new Error(`${path} answered ${String(answered.status)}: ${text}`);
@@ -161,6 +165,18 @@ export async function createWorld() {
       const rows: { peer: string; seq: string }[] =
         await sql`SELECT peer, seq FROM syncmesh.events WHERE local = 0`;
       return rows.map((row) => `${row.peer}:${String(row.seq)}`);
+    },
+    /** Every table of syncmesh's and the app's that holds a row. */
+    written: async (): Promise<string[]> => {
+      const tables: { name: string }[] = await sql`
+        SELECT c.oid::regclass::text AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind = 'r' AND n.nspname IN ('syncmesh', 'public')`;
+      const held: string[] = [];
+      for (const { name: table } of tables) {
+        const rows = await sql.unsafe(`SELECT 1 FROM ${table} LIMIT 1`);
+        if (rows.length > 0) held.push(table);
+      }
+      return held;
     },
     /** Writes the audit refused, and the tables it does not watch: `members` is the app's own. */
     audited: async () => {
