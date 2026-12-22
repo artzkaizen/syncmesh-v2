@@ -30,6 +30,9 @@ export type LogEventName =
   // a server's procedures
   | "procedure.call"
   | "procedure.unserved"
+  // which process of a server runs sync, and what the others pass to it
+  | "server.owner"
+  | "server.passed"
   | "watch.failed"
   // a server's sign-in, its key, and the access it signs for devices
   | "auth.dev"

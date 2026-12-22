@@ -78,6 +78,7 @@
     "@syncmesh/drizzle": "workspace:*",
     "@syncmesh/elysia": "workspace:*",
     "@syncmesh/engine": "workspace:*",
+    "@syncmesh/kernel": "workspace:*",
     "@syncmesh/loro": "workspace:*",
     "@syncmesh/otel": "workspace:*",
     "@syncmesh/postgres": "workspace:*",

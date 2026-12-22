@@ -1,3 +1,4 @@
+import type { OwnedRun } from "@syncmesh/postgres";
 /**
  * What a server imports.
  *
@@ -16,13 +17,25 @@ import type { RelayLimits, RelayRetention } from "@syncmesh/relay";
 import type { ColumnsMap, PresenceMap, StandardSchemaV1, UserFields } from "@syncmesh/schema";
 import type { PostgresDriver } from "@syncmesh/storage";
 
+import { createLogger } from "@syncmesh/engine";
+import { SILENT_AFTER } from "@syncmesh/postgres";
 import { createServer as buildServer, postgres, sqlite } from "@syncmesh/procedures";
-import { serverApi, serverApiAs, serverStatus } from "@syncmesh/procedures/internal";
+import {
+  announceAuth,
+  resolveFace,
+  serverApi,
+  serverApiAs,
+  serverStatus,
+} from "@syncmesh/procedures/internal";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { Database } from "./database.js";
+import type { TurnTiming } from "./processes/tenure.js";
 
-import { resolveDatabase } from "./database.js";
+import { locateDatabase, resolveDatabase } from "./database.js";
+import { createLock, parseAddress } from "./processes/locks.js";
+import { assertLongLived } from "./processes/long-lived.js";
+import { openSeveral } from "./processes/several.js";
 
 export type { Database } from "./database.js";
 
@@ -65,6 +78,16 @@ export interface ServerRetention extends Omit<RelayRetention, "keepEventsFor"> {
   readonly history?: Temporal.Duration;
 }
 
+/** How a server's processes keep track of which of them runs sync. */
+const TIMING = {
+  beat: Temporal.Duration.from({ seconds: 2 }),
+  look: Temporal.Duration.from({ milliseconds: 200 }),
+  // Postgres ends a session it has heard nothing on for this long, and with it the lock
+  trusted: SILENT_AFTER,
+  // long enough for a hand-over from a process that is gone without a word
+  patience: Temporal.Duration.from({ seconds: 20 }),
+} satisfies TurnTiming;
+
 /** 30 days: how long a server keeps events when it is told nothing. */
 const DEFAULT_HISTORY = Temporal.Duration.from({ days: 30 });
 
@@ -82,7 +105,7 @@ const roomRetention = ({ history, ...rest }: ServerRetention = {}): RelayRetenti
  * are under the names of section 5.12: `clock`, `limits`, `retention`. When given a database,
  * the server accepts device connections through its rooms and rejects direct `transports`.
  *
- * `address` and `fileStore` are in that table and are not options yet.
+ * `fileStore` is in that table and is not an option yet.
  */
 export type ServerOptions<
   R extends Router,
@@ -103,6 +126,21 @@ export type ServerOptions<
   readonly clock?: ServerClock;
   readonly limits?: ServerLimits;
   readonly retention?: ServerRetention;
+  /**
+   * Where the other processes of this server can reach this one, as a URL. Needed with more than
+   * one process on one Postgres database: every one is started with the same code and its own
+   * address. One runs sync, and the others pass it their requests and connections. When it stops,
+   * another takes over.
+   *
+   * @example
+   * address: process.env.INTERNAL_URL // "http://10.0.0.4:3000"
+   */
+  readonly address?: string | undefined;
+  /**
+   * A direct URL to the same Postgres database, for the lock that says which process runs sync.
+   * Needed where `database` goes through a transaction pooler, on which no lock can hold.
+   */
+  readonly connection?: string | undefined;
 };
 
 /** What `createServer` returns (plan/api-redesign.md, 5.4). */
@@ -147,24 +185,60 @@ export async function createServer<
 >(
   options: ServerOptions<R, C, PC, UserFields<S>> & { readonly schema: { readonly user?: S } },
 ): Promise<Server<R, PC, UserFields<S>>> {
-  const { clock, database, retention, ...rest } = options;
-  const driver = await resolveDatabase(database);
-  // the one store: the log by room and in arrival order, rows read as a batch needs them
-  const storage =
-    driver.dialect === "postgres"
-      ? // SAFETY: the dialect was just read off the driver
-        postgres({ driver: driver as PostgresDriver, oneCopy: true })
-      : sqlite({ driver, oneCopy: true });
-  const given = { ...rest, storage, retention: roomRetention(retention) };
-  if (clock?.now !== undefined) Object.assign(given, { now: clock.now });
-  if (clock?.drift !== undefined) Object.assign(given, { clockDrift: clock.drift });
-  const built = await buildServer<R, C, PC, S>(given);
+  const { address, auth, clock, connection, database, retention, ...rest } = options;
+  assertLongLived();
   // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
   const procedures = options.procedures ?? ({} as R);
-  // assigned onto the server it built: its members are the same objects a mount already holds
-  return Object.assign(built, {
-    api: serverApi(built.$mesh, procedures, built),
-    as: (user: AuthUser) => serverApiAs(built.$mesh, procedures, built, user),
-    status: serverStatus(built.$mesh),
+  // refused before anything opens, in every process: a face that cannot be served, a sign-in
+  // that may not run here, an address nobody could reach
+  const face = resolveFace(options);
+  const reached = parseAddress(address);
+  const log = createLogger(options.log);
+  // SAFETY: the hooks read nothing of a user, whatever fields the schema gives one
+  const signIn = auth as Auth;
+  announceAuth(signIn, log, options.schema.user);
+  const given = { ...rest, retention: roomRetention(retention) };
+  if (clock?.now !== undefined) Object.assign(given, { now: clock.now });
+  if (clock?.drift !== undefined) Object.assign(given, { clockDrift: clock.drift });
+
+  /** The server itself, opened from the database as one run of its owner. */
+  const open = async (run: OwnedRun, runAuth: Auth) => {
+    const driver = await resolveDatabase(database, run);
+    // the one store: the log by room and in arrival order, rows read as a batch needs them
+    const storage =
+      driver.dialect === "postgres"
+        ? // SAFETY: the dialect was just read off the driver
+          postgres({ driver: driver as PostgresDriver, oneCopy: true })
+        : sqlite({ driver, oneCopy: true });
+    const built = await buildServer<R, C, PC, S>({
+      ...given,
+      // SAFETY: the app's own sign-in, which answers with the schema's user, as one run is given it
+      auth: runAuth as Auth<UserFields<S>>,
+      storage,
+    });
+    // assigned onto the server it built: its members are the same objects a mount already holds
+    return Object.assign(built, {
+      api: serverApi(built.$mesh, procedures, built),
+      as: (user: AuthUser) => serverApiAs(built.$mesh, procedures, built, user),
+      status: serverStatus(built.$mesh),
+    });
+  };
+  const where = await locateDatabase(database, connection);
+  const data = await resolveDatabase(database);
+  const server = await openSeveral({
+    face,
+    procedures,
+    auth: signIn,
+    address: reached,
+    lock: createLock(where, { connection: connection !== undefined, data, log }),
+    release: "postgres" in where ? where.postgres.close : () => Promise.resolve(),
+    open,
+    maxBacklogBytes: options.limits?.maxBacklogBytes,
+    timing: TIMING,
+    log,
   });
+  // SAFETY: every member `Server` names is put on it here: the ones every process answers, and
+  // the running server's own, read off it by name
+  const held = {} as Server<R, PC, UserFields<S>>;
+  return Object.defineProperties(held, Object.getOwnPropertyDescriptors(server));
 }

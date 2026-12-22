@@ -134,9 +134,11 @@ export async function openOwnerSession(held: HeldConnection): Promise<OwnerSessi
   const [version] = await ask(HAS_QUIET);
   const endsSilent = version?.[0] === true;
   if (endsSilent) await ask(`SELECT set_config('${QUIET}', '${String(SILENT_MS)}', false)`);
+  let made = false;
   const read = async (): Promise<OwnerRow | undefined> => {
-    const [there] = await ask(`SELECT to_regclass('${TABLE}') IS NOT NULL`);
-    if (there?.[0] !== true) return undefined;
+    // a database no server has owned yet has no such table; once there, it stays
+    made ||= (await ask(`SELECT to_regclass('${TABLE}') IS NOT NULL`))[0]?.[0] === true;
+    if (!made) return undefined;
     const [row] = await ask(READ);
     return row === undefined ? undefined : ownerRow(row);
   };

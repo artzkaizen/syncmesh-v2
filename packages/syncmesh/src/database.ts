@@ -1,4 +1,10 @@
-import type { BunSqlClient, PostgresClient } from "@syncmesh/postgres";
+import type {
+  AskOne,
+  BunSqlClient,
+  HeldConnection,
+  OwnedRun,
+  PostgresClient,
+} from "@syncmesh/postgres";
 import type { SqlDriver, SqlRow } from "@syncmesh/storage";
 
 import { panic } from "@syncmesh/result";
@@ -50,13 +56,16 @@ const borrowed = <D extends SqlDriver>(driver: D): D => ({
  * On SQLite the server's log lives in the same file as the app's tables, under a `syncmesh_`
  * prefix: one database, one file, the app's.
  *
+ * @param run The run of the owner process these writes belong to: on Postgres, every write is
+ *   checked against it. On SQLite the lock on the file is enough (see `sqliteLock`).
  * @throws {Panic} When the database is over a client this build has no driver for.
  */
-export async function resolveDatabase(database: Database): Promise<SqlDriver> {
+export async function resolveDatabase(database: Database, run?: OwnedRun): Promise<SqlDriver> {
   const client = database.$client;
   if (isPostgresJs(client))
-    return borrowed((await import("@syncmesh/postgres")).postgresDriver(client));
-  if (isBunSql(client)) return borrowed((await import("@syncmesh/postgres")).bunSqlDriver(client));
+    return borrowed((await import("@syncmesh/postgres")).postgresDriver(client, run));
+  if (isBunSql(client))
+    return borrowed((await import("@syncmesh/postgres")).bunSqlDriver(client, run));
   if (isBunSqlite(client)) {
     const { sqliteDriver } = await import("@syncmesh/storage");
     const driver = sqliteDriver({
@@ -69,4 +78,79 @@ export async function resolveDatabase(database: Database): Promise<SqlDriver> {
     return { ...driver, log: "inline" };
   }
   return panic(UNKNOWN_DATABASE);
+}
+
+/** What the lock needs of a Postgres client: one connection held, and a transaction on another. */
+export interface PostgresSessions {
+  readonly hold: () => Promise<HeldConnection>;
+  readonly within: <T>(fn: (tx: AskOne) => Promise<T>) => Promise<T>;
+  /** How many connections the pool may open, where the client says. */
+  readonly max: number | undefined;
+  /** Closes what was opened for this; a client the app handed over stays open. */
+  readonly close: () => Promise<void>;
+}
+
+/** Where a server's database is: a Postgres pool, or one SQLite file. */
+export type Whereabouts = { readonly postgres: PostgresSessions } | { readonly file: string };
+
+/* oxlint-disable anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- the boundary with a client's own options, whose shape is its library's */
+const poolSize = (client: PostgresClient | BunSqlClient): number | undefined => {
+  const { options } = client as { readonly options?: { readonly max?: unknown } };
+  return typeof options?.max === "number" ? options.max : undefined;
+};
+/* oxlint-enable anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion */
+
+const sessions = async (
+  client: PostgresClient | BunSqlClient,
+  close: () => Promise<void>,
+): Promise<PostgresSessions> => {
+  const { bunSqlDriver, holdBunSqlConnection, holdPostgresConnection, postgresDriver } =
+    await import("@syncmesh/postgres");
+  const js = isPostgresJs(client);
+  const driver = js ? postgresDriver(client) : bunSqlDriver(client);
+  const { transaction } = driver;
+  return {
+    hold: () => (js ? holdPostgresConnection(client) : holdBunSqlConnection(client)),
+    within: (fn) =>
+      transaction === undefined
+        ? panic("a Postgres client runs transactions")
+        : transaction(() => fn((sql, params) => driver.all(sql, params))),
+    max: poolSize(client),
+    close,
+  };
+};
+
+/** A client over `connection`, for the lock alone. */
+const openConnection = async (url: string): Promise<PostgresSessions> => {
+  const { openDirect } = await import("@syncmesh/postgres");
+  const client = await openDirect(url);
+  return sessions(client, async () => {
+    await ("end" in client ? client.end?.() : undefined);
+  });
+};
+
+/**
+ * Where the server's database is, as the lock on it needs to know.
+ *
+ * @param connection A direct URL to the same Postgres database, where `database` goes through a
+ *   transaction pooler.
+ * @throws {Panic} For a client this build has no driver for, or a `connection` that names nothing.
+ */
+export async function locateDatabase(
+  database: Database,
+  connection?: string,
+): Promise<Whereabouts> {
+  const client = database.$client;
+  if (isBunSqlite(client)) {
+    if (connection !== undefined)
+      panic("`connection` is a URL to a Postgres database, and this server's `database` is SQLite");
+    return { file: client.filename };
+  }
+  if (!isPostgresJs(client) && !isBunSql(client)) return panic(UNKNOWN_DATABASE);
+  return {
+    postgres:
+      connection === undefined
+        ? await sessions(client, () => Promise.resolve())
+        : await openConnection(connection),
+  };
 }
