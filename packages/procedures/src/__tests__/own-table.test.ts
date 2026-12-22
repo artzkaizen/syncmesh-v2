@@ -570,7 +570,8 @@ for (const dialect of ["sqlite", "postgres"] as const) {
       const [acme, globex] = [{ organizationId: ACME }, { organizationId: GLOBEX }];
       await server.call("notes.add", { ...acme, ...note("n1") }, as("Ada"));
       await server.call("notes.add", { ...acme, ...note("n2") }, as("Ada"));
-      await server.call("notes.add", { ...globex, ...note("g1") }, as("Ada"));
+      await server.call("notes.add", { ...globex, ...note("g1") }, as("Ada", GLOBEX));
+      expect(await stored(driver)).toHaveLength(3);
       const pinned = async () =>
         (await driver.all("SELECT id FROM notes WHERE pinned ORDER BY id")).map(([id]) => id);
       const both = { ...acme, ids: ["n1", "g1"] };
