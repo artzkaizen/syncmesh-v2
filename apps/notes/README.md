@@ -77,11 +77,9 @@ starts the server as its own process and drives it twice: with scripted members 
 - The server signs with a key it makes at its first start and keeps in its database, which is for
   development: a production server reads `SYNCMESH_SECRET` (32 bytes as hex) and refuses to start
   without it.
-- A device's access lasts seven days and is renewed when half of that has passed. It carries one
-  role for every organization it names: somebody who is an admin in one organization and a member
-  of another syncs, on one device, the organizations that share the role of the one they are
-  working in, until access carries a role per partition.
+- A device's access lasts seven days and is renewed when half of that has passed. It carries the
+  role held in each organization its person is in, so one device holds all of them.
 - A removed member's device drops what others wrote and keeps what it wrote itself, which it may
   still owe somebody; none of it is readable there.
-- The server writes for a member who calls a route, and that event is the server's own. The
-  schema's insert rule names the server's role for it (`src/sync.ts`).
+- The server signs what a member writes through a route, and the event names that member: every
+  device judges it by the rules as theirs (`src/sync.ts` says nothing about a server).

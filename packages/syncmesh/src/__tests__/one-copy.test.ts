@@ -37,7 +37,7 @@ const plainNotes = sqliteTable("notes", {
   body: text().notNull(),
   authorId: text().notNull(),
 });
-const plainOrganization = partition("organization", { roles: ranked("server", "member") });
+const plainOrganization = partition("organization", { roles: ranked("member") });
 /** Nothing is said to be known about a user beside an id and a role, so the server itself is one. */
 const plain = syncSchema({
   tables: {
@@ -75,7 +75,7 @@ describe("createServer({ database }) on SQLite", () => {
       log: quiet,
     });
     const about = { organizationId: "acme" };
-    // the server works as itself: an insert the schema lets its own role make
+    // the server works as itself: its own write names no user, and no rule of the members' binds it
     const written = await server.api.notes.add({ ...about, id: "n1", body: "from the server" });
     expect(written.isErr() ? written.error.message : "written").toBe("written");
     const events = client
@@ -171,7 +171,7 @@ describe.if(url !== "")("createServer({ database }) on Postgres", () => {
       body: pgText().notNull(),
       authorId: pgText().notNull(),
     });
-    const org = partition("organization", { roles: ranked("server", "member") });
+    const org = partition("organization", { roles: ranked("member") });
     const pgSchema = syncSchema({
       tables: {
         notes: {

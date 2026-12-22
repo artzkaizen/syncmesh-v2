@@ -12,7 +12,7 @@ const notes = sqliteTable("notes", {
   body: text().notNull(),
 });
 const drafts = sqliteTable("drafts", { id: text().primaryKey(), body: text().notNull() });
-const organization = partition("organization", { roles: ranked("server", "member") });
+const organization = partition("organization", { roles: ranked("member") });
 const schema = syncSchema({
   user: z.object({ name: z.string() }),
   tables: {

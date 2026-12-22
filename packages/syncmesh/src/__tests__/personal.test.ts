@@ -19,7 +19,7 @@ const bookmarks = sqliteTable("bookmarks", {
 });
 const drafts = sqliteTable("drafts", { id: text().primaryKey(), body: text().notNull() });
 
-const organization = partition("organization", { roles: ranked("server", "member") });
+const organization = partition("organization", { roles: ranked("member") });
 
 const schema = syncSchema({
   user: z.object({ name: z.string() }),

@@ -5,13 +5,8 @@ import { z } from "zod";
 
 import { notes } from "./db/schema.js";
 
-/**
- * The roles are better-auth's own, most senior first. Above them is the server's own node, which
- * no person holds: an event the server writes for a signed-in member is still the server's, until
- * an event can name the user it was written for.
- */
 export const organization = partition("organization", {
-  roles: ranked("server", "owner", "admin", "member"),
+  roles: ranked("owner", "admin", "member"),
 });
 
 export const schema = syncSchema({
@@ -21,13 +16,10 @@ export const schema = syncSchema({
     notes: {
       table: notes,
       partition: organization,
-      allow: ({ user, row, and, or, eq, changesOnly }) => ({
+      allow: ({ user, row, and, eq, changesOnly }) => ({
         read: user.role("member"),
         // nobody writes in another member's name
-        insert: or(
-          user.role("server"),
-          and(user.role("member"), eq(row.authorId, user.id), eq(row.authorName, user.name)),
-        ),
+        insert: and(user.role("member"), eq(row.authorId, user.id), eq(row.authorName, user.name)),
         // the author may change the body, and nothing else: not the author
         update: and(eq(row.authorId, user.id), changesOnly(row.body)),
         delete: user.role("admin"),

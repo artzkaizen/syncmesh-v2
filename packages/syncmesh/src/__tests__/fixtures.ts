@@ -13,10 +13,7 @@ export const notes = sqliteTable("notes", {
   authorId: text().notNull(),
 });
 
-/** Above the roles a person holds is the server's own node, until an event can name its user. */
-export const organization = partition("organization", {
-  roles: ranked("server", "admin", "member"),
-});
+export const organization = partition("organization", { roles: ranked("admin", "member") });
 
 export const schema = syncSchema({
   user: z.object({ name: z.string() }),
@@ -24,9 +21,9 @@ export const schema = syncSchema({
     notes: {
       table: notes,
       partition: organization,
-      allow: ({ user, row, and, or, eq: same }) => ({
+      allow: ({ user, row, and, eq: same }) => ({
         read: user.role("member"),
-        insert: or(user.role("server"), and(user.role("member"), same(row.authorId, user.id))),
+        insert: and(user.role("member"), same(row.authorId, user.id)),
         update: same(row.authorId, user.id),
         delete: user.role("admin"),
       }),

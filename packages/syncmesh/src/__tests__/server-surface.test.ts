@@ -16,7 +16,7 @@ const notes = sqliteTable("notes", {
   body: text().notNull(),
   authorId: text().notNull(),
 });
-const organization = partition("organization", { roles: ranked("server", "admin", "member") });
+const organization = partition("organization", { roles: ranked("admin", "member") });
 /** Nothing is said to be known about a user beside an id and a role, so the server itself is one. */
 const schema = syncSchema({
   tables: {

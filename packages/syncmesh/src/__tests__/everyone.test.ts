@@ -18,7 +18,7 @@ const bookmarks = sqliteTable("bookmarks", {
   userId: text().notNull(),
   url: text().notNull(),
 });
-const organization = partition("organization", { roles: ranked("server", "member") });
+const organization = partition("organization", { roles: ranked("member") });
 
 const entry = z.object({ id: z.string(), label: z.string() });
 const ada = { id: "ada", name: "Ada" };

@@ -11,7 +11,7 @@ const rooms = sqliteTable("rooms", {
   organizationId: text().notNull(),
   name: text().notNull(),
 });
-const organization = partition("organization", { roles: ranked("server", "member") });
+const organization = partition("organization", { roles: ranked("member") });
 const schema = syncSchema({
   user: z.object({ name: z.string() }),
   tables: {
