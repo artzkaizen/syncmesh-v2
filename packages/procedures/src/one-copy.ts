@@ -1,9 +1,11 @@
-import type { Mesh, Storage } from "@syncmesh/client";
+import type { Mesh, Storage, Trust } from "@syncmesh/client";
 import type { Cursors, Engine, Logger } from "@syncmesh/engine";
+import type { PeerId } from "@syncmesh/kernel";
 import type { RelayHostOptions } from "@syncmesh/relay";
 import type { ServerRooms, SqlDriver, StandingDocs } from "@syncmesh/storage";
 import type { GrantRegistry, Identity } from "@syncmesh/wire";
 
+import { isWithdrawn } from "@syncmesh/engine";
 import { parsePartitionKey, partitionKind } from "@syncmesh/kernel";
 import { Result, omitUndefined, panic } from "@syncmesh/result";
 import { authorityTables } from "@syncmesh/schema";
@@ -45,7 +47,9 @@ export interface OneCopyDeps {
   /** The server's own key: what it signs its answers and its blanks with. */
   readonly identity: Identity;
   /** The access records the server holds: one arriving has its author's waiting writes judged again. */
-  readonly grants: Pick<GrantRegistry, "onRegistered" | "get">;
+  readonly grants: Pick<GrantRegistry, "onRegistered" | "latest">;
+  /** The server signs every access record there is: nobody writes where it signed them none. */
+  readonly issues?: boolean;
   readonly now: () => Temporal.Instant;
   /**
    * The tables whose visibility the server decides row by row (`authorityTables`): left out of
@@ -119,8 +123,14 @@ export async function openOneCopy(deps: OneCopyDeps): Promise<OneCopy> {
       withheld: deps.withheld,
       docs: deps.docs,
       sealed: (room) => roomSealed(room, deps.sealedKinds),
-      // the ones its access ended in too: a write made before the end is still its author's
-      access: (device) => [...(deps.grants.get(device)?.entries.keys() ?? [])],
+      access: (device) => {
+        const held = deps.grants.latest(device);
+        return held?.partitions.filter((each) => !isWithdrawn(engine, held, each, device));
+      },
+      // the ones its access ended in too, and one that lapsed: what it wrote before may still come
+      ...(deps.issues === true && {
+        stood: (device: PeerId) => [...(deps.grants.latest(device)?.entries.keys() ?? [])],
+      }),
     });
     if (rooms.isErr()) return rooms;
     const epoch = await storage.readLogEpoch(driver);
@@ -179,6 +189,7 @@ export const oneCopyRooms = async (
   options: {
     readonly storage?: Storage | undefined;
     readonly identity?: Identity | undefined;
+    readonly trust?: Trust | undefined;
     /** What says which tables the server decides the visibility of, and which hold a document. */
     readonly schema: Parameters<typeof authorityTables>[0] & {
       readonly docs?: ReadonlyMap<string, unknown> | undefined;
@@ -205,7 +216,8 @@ export const oneCopyRooms = async (
   const docs = standingDocs(new Set(options.schema.docs?.keys()), mesh.docs, identity, log);
   const read = { withheld, docs, sealedKinds: options.schema.sealedKinds };
   const { engine, grants } = mesh;
-  return openOneCopy({ engine, grants, ...read, identity, now, log, driver, files });
+  const issues = options.trust?.issuer === identity.peerId;
+  return openOneCopy({ engine, grants, issues, ...read, identity, now, log, driver, files });
 };
 
 /**
