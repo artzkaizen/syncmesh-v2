@@ -1,5 +1,8 @@
 import type { PeerId } from "@syncmesh/kernel";
 import type { OperationRefusal, OperationRow, VouchRow } from "@syncmesh/storage";
+import type { Table as DrizzleTable } from "drizzle-orm";
+
+import { rowStatus } from "@syncmesh/drizzle";
 
 /** A phone, a laptop, a browser: the id a device signs its writes with. */
 export type DeviceId = PeerId;
@@ -21,6 +24,26 @@ export interface WriteStatus {
     readonly message: string;
   }[];
 }
+
+/** What the server has said of the last write to a row, as a query selects it. */
+export type RowWriteStatus = Pick<WriteStatus, "server" | "reason">;
+
+/**
+ * The status of the last write to each row, as a column to select beside the row's own: whether
+ * the server has accepted it, still judges it, or turned it away, and why. A live query that
+ * selects it runs again when the server answers. A row somebody else wrote reads `accepted`: it
+ * came from the server.
+ *
+ * @example
+ * list: query
+ *   .partition(organization)
+ *   .handler(({ db }) => db.select({ ...columns(notes), sync: writeStatus(notes) }).from(notes)),
+ */
+export const writeStatus = (table: DrizzleTable) =>
+  rowStatus(table, ({ server, tag }): RowWriteStatus => {
+    if (tag === null || server === "accepted" || server === "not-reached") return { server };
+    return { server, reason: server === "corrected" ? overwritten(tag) : because(tag) };
+  });
 
 /** One write as its ledger holds it: the record, and who signed for holding the event. */
 export interface WriteRecord {
@@ -76,6 +99,11 @@ const because = (tag: string): NonNullable<WriteStatus["reason"]> => ({
   message: `the server has this write, and ${sentence(tag)}`,
 });
 
+const overwritten = (tag: string): NonNullable<WriteStatus["reason"]> => ({
+  tag,
+  message: `the server wrote over this write: ${tag}`,
+});
+
 /**
  * The server's signed answer as a status (plan/api-redesign.md, 15.1 part 4): `accepted` says its
  * engine judged the write and its database committed it. `later` says it dropped a waiting write
@@ -111,10 +139,7 @@ const serverAnswer = (record: WriteRecord, server: DeviceId): Said => {
   if (row.correction !== undefined)
     return {
       server: "corrected",
-      reason: {
-        tag: row.correction.reason,
-        message: `the server wrote over this write: ${row.correction.reason}`,
-      },
+      reason: overwritten(row.correction.reason),
     };
   // what the server wrote itself it stored as it wrote it
   if (row.peer === server) return { server: "accepted" };
@@ -127,7 +152,7 @@ const serverAnswer = (record: WriteRecord, server: DeviceId): Said => {
  * @param server - The server's own device. Absent, nothing can be said for the server and
  *   `server` reads `not-reached`.
  */
-export const writeStatus = (
+export const readStatus = (
   record: WriteRecord | undefined,
   server: DeviceId | undefined,
 ): WriteStatus => {

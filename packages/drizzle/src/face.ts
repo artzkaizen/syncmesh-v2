@@ -3,8 +3,12 @@ import type { PartitionKey } from "@syncmesh/kernel";
 import type { SqlDriver, TxReceipt, Write } from "@syncmesh/storage";
 import type { PgDialect } from "drizzle-orm/pg-core";
 
+import { logPlacement } from "@syncmesh/storage";
+
+import type { LiveSource } from "./live.js";
 import type { ProxySink } from "./proxy.js";
 import type { ReadSchema } from "./read.js";
+import type { StatusPlace } from "./row-status.js";
 
 /** What both faces build on: the mesh's writer over the capturing connection, and the read scope. */
 export interface FaceDeps {
@@ -18,7 +22,29 @@ export interface FaceDeps {
   readonly actor?: Principal;
   /** Drizzle's Postgres dialect, constructed by the caller so the SQLite face never loads pg-core. */
   readonly pgDialect: () => PgDialect;
+  /** Told when anything is heard of a write of this device: an answer touches no row. */
+  readonly onWritesHeard?: ((listener: () => void) => () => void) | undefined;
 }
+
+/** Where a row's status is read from on this connection. */
+export const statusPlace = ({ engine, driver }: FaceDeps): StatusPlace => ({
+  // an engine that loads rows on demand is the server's own
+  server: engine["~rows"] !== undefined || driver.dialect === "postgres",
+  log: logPlacement(driver),
+});
+
+/** What moves a live query: folds, and what is heard of this device's own writes. */
+export const liveSource = ({ engine, onWritesHeard }: FaceDeps): LiveSource => ({
+  onFoldBatch: engine.onFoldBatch,
+  onAcknowledge: (listener) => {
+    const offAcks = engine.onAcknowledge(listener);
+    const offHeard = onWritesHeard?.(() => listener(engine.peerId));
+    return () => {
+      offAcks();
+      offHeard?.();
+    };
+  },
+});
 
 /**
  * The surface one write scope runs on: a statement sink of its own, and the Drizzle over it.

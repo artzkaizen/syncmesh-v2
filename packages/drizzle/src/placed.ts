@@ -10,6 +10,7 @@ import { Table, and, eq, getColumns, is } from "drizzle-orm";
 import type { ReadSchema } from "./read.js";
 
 import { refuseRawReads } from "./raw-sql.js";
+import { createStatusWriter, type StatusPlace } from "./row-status.js";
 import { tableIdentity } from "./tree.js";
 import { twins } from "./twin.js";
 
@@ -56,7 +57,12 @@ export interface PlacedDeps {
   readonly dialect: SqlDialect;
   /** The partition the handle writes under and reads from; absent for a handle about none. */
   readonly partition: PartitionKey | undefined;
+  /** Where the ledger a row's status is read from is; a device's, beside its rows, when absent. */
+  readonly status?: StatusPlace;
 }
+
+/** The verbs a selection of columns is handed to. */
+const SELECTS = new Set<string | symbol>(["select", "selectDistinct"]);
 
 /** The column of a table a write is held to one partition by, and the partition's id. */
 interface Filling {
@@ -89,6 +95,7 @@ export function placement(deps: PlacedDeps) {
   const { schema, dialect, partition } = deps;
   const tables = schema.entries.map((entry) => entry.table);
   if (!tables.some((table) => table.partitionColumn !== undefined)) return undefined;
+  const statuses = createStatusWriter(schema, deps.status ?? { server: false, log: "attached" });
   const local = dialect === "sqlite" ? twins(tables) : (value: unknown) => value;
 
   /** The column an insert into `source` is filled in under this handle's partition, if it has one. */
@@ -117,6 +124,10 @@ export function placement(deps: PlacedDeps) {
       });
     return row;
   };
+
+  /** What a builder method is handed, in this database's own terms: its tables, its statuses. */
+  const held = (property: string | symbol, args: readonly unknown[]): readonly unknown[] =>
+    (SELECTS.has(property) ? args.map(statuses) : args).map(local);
 
   /** Every row handed to `values`, one or a list, with the partition's id filled in. */
   const everyRow = (fill: Filling | undefined, given: unknown) => {
@@ -166,7 +177,7 @@ export function placement(deps: PlacedDeps) {
                 ...rest,
               );
             }
-            const [first, ...rest] = args.map(local);
+            const [first, ...rest] = held(property, args);
             // where a write names its table; its rows arrive at `values`, or are chosen at `where`
             const next = WRITES.has(property) ? filling(first) : fill;
             const pin = limited ? next?.pin : undefined;

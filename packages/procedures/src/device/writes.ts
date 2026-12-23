@@ -12,7 +12,7 @@ import type { Change } from "./write.js";
 
 import { NothingWritten, StoreFailed, asError } from "../errors.js";
 import { named } from "./errors.js";
-import { writeStatus } from "./status.js";
+import { readStatus } from "./status.js";
 import { refusedChanges, watchStatus } from "./write.js";
 
 /**
@@ -124,7 +124,7 @@ export function createWrites(deps: WritesDeps): Writes {
     return (await unsettled()).map((rows) => rows.filter((row) => answered(row) === "refused"));
   };
   const UNDO = "writes.undo";
-  const answered = (row: OperationRow) => writeStatus({ row, vouches: [] }, deps.server()).server;
+  const answered = (row: OperationRow) => readStatus({ row, vouches: [] }, deps.server()).server;
   return {
     unsent: async () => {
       const open = await deps.usable();

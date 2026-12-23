@@ -128,7 +128,15 @@ export type {
 } from "./writer.js";
 export { createWriter } from "./writer.js";
 
-export { ATTACHED_LOG, LOG_TABLES, STATE_TABLES, logTable, stateTable } from "./dialect.js";
+export {
+  ATTACHED_LOG,
+  LOG_TABLES,
+  STATE_TABLES,
+  logPlacement,
+  logTable,
+  stateTable,
+} from "./dialect.js";
+export type { LogPlacement } from "./driver.js";
 export { sqlEpochStore } from "./epoch-store.js";
 
 export { sqlNoticeArchive } from "./notice-store.js";

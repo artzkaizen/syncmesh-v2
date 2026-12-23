@@ -31,6 +31,8 @@ export type { ReadOnlyDb } from "./scoped.js";
 export type { DriverClient } from "./scoped.js";
 export { readOnly, revocable, scopeReads } from "./scoped.js";
 export type { SyncState } from "./sync-of.js";
+export type { RowAnswer } from "./row-status.js";
+export { rowStatus } from "./row-status.js";
 export { ROW_SYNC_TABLE, columns, rowOperationId, rowSyncState } from "./sync-of.js";
 export { replaceEqualDeep } from "./equal.js";
 export type { CommitHub, Span } from "./face.js";
@@ -78,6 +80,8 @@ export interface MeshDrizzleOptions<D extends SqlDialect = "sqlite"> {
    */
   readonly operations?: OperationStore;
   readonly now?: () => Temporal.Instant;
+  /** Told when anything is heard of a write of this device: what re-runs a query of `rowStatus`. */
+  readonly onWritesHeard?: (listener: () => void) => () => void;
 }
 
 /** The handle a dialect hands out: `db`, `read` and `live` over that dialect's Drizzle. */
@@ -106,6 +110,7 @@ export function meshDrizzle<D extends SqlDialect = "sqlite">(
   const deps: FaceDeps = {
     selective: options.selective,
     check: options.check,
+    onWritesHeard: options.onWritesHeard,
     engine,
     schema,
     driver,

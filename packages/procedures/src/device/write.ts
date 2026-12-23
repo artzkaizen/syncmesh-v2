@@ -10,7 +10,7 @@ import { decodeEventCore } from "@syncmesh/wire";
 import type { DeviceId, WriteRecord, WriteStatus } from "./status.js";
 
 import { NotYet, Refused } from "./errors.js";
-import { NOT_REACHED, sameStatus, writeStatus } from "./status.js";
+import { NOT_REACHED, sameStatus, readStatus } from "./status.js";
 
 /** One row a write inserted, updated or deleted, as this device wrote it. */
 export interface Change {
@@ -87,7 +87,7 @@ export function watchStatus(source: StatusSource, id: string) {
     const record = await readRecord(ledger, id);
     // a read that failed says nothing of the write: what was read last stands
     if (record.isErr()) return;
-    const read = writeStatus(record.value, source.server());
+    const read = readStatus(record.value, source.server());
     if (sameStatus(held, read)) return;
     held = read;
     for (const listener of listeners) listener(held);

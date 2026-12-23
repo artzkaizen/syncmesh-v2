@@ -22,7 +22,7 @@ import { createDelivered, createReceived } from "./delivered.js";
 import { createSnapshotDocs, openDocuments } from "./documents.js";
 import { createFlush } from "./flush.js";
 import { createUnreadReport, openGrants, restoreGrants, type MeshGrants } from "./grants.js";
-import { openHandles, readableWith } from "./handles.js";
+import { openHandles, readableWith, sessionExtras } from "./handles.js";
 import { historyView } from "./history-view.js";
 import { createHandleTally, createInspect, meterHandles } from "./inspect.js";
 import { openInternal } from "./internal.js";
@@ -150,8 +150,7 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
   const wiredDeps = { engine, self: identity.peerId, now };
   Object.assign(wiredDeps, omitUndefined({ store: booted.operations, answers: booted.answers }));
   const wired = wireOperations(wiredDeps);
-  Object.assign(wired.extras, { sessionPrincipal: auth.principal, isServer: auth.isServer });
-  Object.assign(wired.extras, { canRead: readableWith(schema, keys) });
+  Object.assign(wired.extras, sessionExtras(auth, wired.view, readableWith(schema, keys)));
   const on = meterHandles<D>(tally, openHandles<C, D, PC>(schema, booted, wired.extras));
   const flush = createFlush({ transports: () => links.list() });
   const snapshots = createHub<SnapshotInstalled>();

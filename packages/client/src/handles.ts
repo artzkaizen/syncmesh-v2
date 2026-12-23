@@ -9,8 +9,9 @@ import type { KeyRing } from "@syncmesh/wire";
 import { meshDrizzle, type MeshHandle } from "@syncmesh/drizzle";
 import { principalWithin } from "@syncmesh/engine";
 import { partitionKind, parsePartitionKey } from "@syncmesh/kernel";
-import { Result, panic } from "@syncmesh/result";
+import { Result, omitUndefined, panic } from "@syncmesh/result";
 
+import type { Auth } from "./auth.js";
 import type { Booted } from "./boot.js";
 import type { Person } from "./person.js";
 
@@ -49,6 +50,8 @@ export interface HandleExtras {
   /** Threads into every handle's writer: the durable operation record per synced commit. */
   readonly operations?: OperationStore;
   readonly now?: () => Temporal.Instant;
+  /** Told when anything is heard of a write of this device: an answer touches no row. */
+  readonly onWritesHeard?: (listener: () => void) => () => void;
   /**
    * Who this device's handles act as when the caller names nobody (book ch. 14). A server names
    * one per request; a device has one, and it comes from the session rather than a call site.
@@ -64,6 +67,19 @@ export interface HandleExtras {
    */
   readonly canRead?: (partition: PartitionKey) => boolean;
 }
+
+/** What every handle of a mesh is given of its session and its ledger. */
+export const sessionExtras = (
+  auth: Pick<Auth, "principal" | "isServer">,
+  ledger: { readonly onChange: NonNullable<HandleExtras["onWritesHeard"]> } | undefined,
+  canRead: NonNullable<HandleExtras["canRead"]>,
+) =>
+  omitUndefined({
+    sessionPrincipal: auth.principal,
+    isServer: auth.isServer,
+    canRead,
+    onWritesHeard: ledger?.onChange,
+  });
 
 /**
  * Whether this device can work in a partition at all (book ch. 14): every unsealed one, and the
@@ -138,6 +154,8 @@ export function openHandles<C extends ColumnsMap, D extends SqlDialect, PC exten
       if (extras.operations !== undefined)
         Object.assign(drizzleOptions, { operations: extras.operations });
       if (extras.now !== undefined) Object.assign(drizzleOptions, { now: extras.now });
+      if (extras.onWritesHeard !== undefined)
+        Object.assign(drizzleOptions, { onWritesHeard: extras.onWritesHeard });
       if (extras.check) Object.assign(drizzleOptions, { check: extras.check });
       const handle = meshDrizzle<D>(drizzleOptions);
       handles.set(key, handle);

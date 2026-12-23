@@ -1,6 +1,7 @@
 /* oxlint-disable anti-slop/no-unknown-parameters -- the far side of a `postMessage`: what a feed emits is posted as it is, exactly as in host.ts */
 
 import type { Unsubscribe } from "@syncmesh/engine";
+import type { PeerId } from "@syncmesh/kernel";
 
 import type { HostMesh, ServeOptions } from "./host.js";
 import type { MeshInspector } from "./inspect.js";
@@ -18,6 +19,22 @@ export interface FeedSource extends Pick<ServeOptions, "access" | "members"> {
   readonly inspector: MeshInspector | undefined;
 }
 
+/**
+ * What moves a query that says where its rows' writes got to: a device acknowledged one, or
+ * something was heard of one of this device's own, which touches no row.
+ */
+const ackFeed = (
+  { engine, operations }: FeedSource["mesh"],
+  emit: (peer: PeerId) => void,
+): Unsubscribe => {
+  const offAcks = engine.onAcknowledge(emit);
+  const offHeard = operations?.onChange(() => emit(engine.peerId));
+  return () => {
+    offAcks();
+    offHeard?.();
+  };
+};
+
 /** A feed of the mesh itself, by its topic. */
 const meshFeed = (
   { mesh, inspector }: FeedSource,
@@ -25,7 +42,7 @@ const meshFeed = (
   emit: (payload: unknown) => void,
 ): Unsubscribe => {
   if (topic === "fold") return mesh.engine.onFoldBatch(emit);
-  if (topic === "ack") return mesh.engine.onAcknowledge(emit);
+  if (topic === "ack") return ackFeed(mesh, emit);
   if (topic === "grant") return mesh.grants.onRegistered(() => emit(null));
   if (topic === "writes") return mesh.operations?.onChange(() => emit(null)) ?? nothing;
   if (topic === "inspect") return inspector?.watch(emit) ?? nothing;

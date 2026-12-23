@@ -3,7 +3,7 @@ import type { OperationRow } from "@syncmesh/storage";
 
 import { describe, expect, test } from "bun:test";
 
-import { writeStatus } from "../device/status.js";
+import { readStatus } from "../device/status.js";
 import { issuer, serverKey } from "./fixtures.js";
 
 const server = serverKey.peerId;
@@ -21,13 +21,13 @@ const signed = (holder: PeerId) => ({ holder, incarnation: "i", atMs: 2 });
 
 describe("a write's status, from its ledger record", () => {
   test("nothing is said for a server this device was not told of", () => {
-    expect(writeStatus(undefined, server)).toEqual({
+    expect(readStatus(undefined, server)).toEqual({
       server: "not-reached",
       heldBy: [],
       refusedBy: [],
     });
     // the server's receipt is then one more device holding the write, and no more
-    expect(writeStatus({ row, vouches: [signed(server)] }, undefined)).toEqual({
+    expect(readStatus({ row, vouches: [signed(server)] }, undefined)).toEqual({
       server: "not-reached",
       heldBy: [{ device: server }],
       refusedBy: [],
@@ -35,12 +35,12 @@ describe("a write's status, from its ledger record", () => {
   });
 
   test("accepted is the server's own receipt; another device's is heldBy", () => {
-    expect(writeStatus({ row, vouches: [signed(tablet)] }, server)).toEqual({
+    expect(readStatus({ row, vouches: [signed(tablet)] }, server)).toEqual({
       server: "not-reached",
       heldBy: [{ device: tablet }],
       refusedBy: [],
     });
-    expect(writeStatus({ row, vouches: [signed(tablet), signed(server)] }, server)).toEqual({
+    expect(readStatus({ row, vouches: [signed(tablet), signed(server)] }, server)).toEqual({
       server: "accepted",
       heldBy: [{ device: tablet }],
       refusedBy: [],
@@ -52,7 +52,7 @@ describe("a write's status, from its ledger record", () => {
       ...row,
       refusals: [{ by: server, reason: "refused", verdict: "PolicyDenied" }],
     } satisfies OperationRow;
-    expect(writeStatus({ row: refused, vouches: [] }, server)).toEqual({
+    expect(readStatus({ row: refused, vouches: [] }, server)).toEqual({
       server: "refused",
       reason: {
         tag: "NotAllowed",
@@ -65,7 +65,7 @@ describe("a write's status, from its ledger record", () => {
 
   test("a write the server has and cannot judge yet reads waiting, never refused", () => {
     const waits = (reason: "refused" | "unknown-table", verdict: string) =>
-      writeStatus(
+      readStatus(
         { row: { ...row, refusals: [{ by: server, reason, verdict }] }, vouches: [] },
         server,
       );
@@ -88,7 +88,7 @@ describe("a write's status, from its ledger record", () => {
       ...row,
       refusals: [{ by: tablet, reason: "refused", verdict: "PolicyDenied" }],
     } satisfies OperationRow;
-    expect(writeStatus({ row: parked, vouches: [signed(server)] }, server)).toEqual({
+    expect(readStatus({ row: parked, vouches: [signed(server)] }, server)).toEqual({
       server: "accepted",
       heldBy: [],
       refusedBy: [
@@ -107,7 +107,7 @@ describe("a write's status, from its ledger record", () => {
       status: "superseded",
       correction: { by: "c1", reason: "conflict" },
     } satisfies OperationRow;
-    expect(writeStatus({ row: corrected, vouches: [signed(server)] }, server)).toMatchObject({
+    expect(readStatus({ row: corrected, vouches: [signed(server)] }, server)).toMatchObject({
       server: "corrected",
       reason: { tag: "conflict", message: "the server wrote over this write: conflict" },
     });

@@ -10,7 +10,7 @@ import { PgRemoteDatabase, PgRemoteSession } from "drizzle-orm/pg-proxy";
 
 import type { FaceDeps, Span } from "./face.js";
 
-import { commitHub } from "./face.js";
+import { commitHub, liveSource, statusPlace } from "./face.js";
 import { createLive } from "./live.js";
 import { placement } from "./placed.js";
 import { createProxy } from "./proxy.js";
@@ -65,7 +65,7 @@ class CapturingSession extends PgRemoteSession<EmptyRelations> {
 
 /** The Postgres face: Drizzle's `pg-proxy` over the mesh's driver, so the app's statements run on the capturing connection. */
 export function postgresFace(deps: FaceDeps) {
-  const { engine, partition, actor, driver, writer, pgDialect } = deps;
+  const { partition, actor, driver, writer, pgDialect } = deps;
   const hub = commitHub();
   const proxyDeps = { check: deps.check, driver, writer, onCommit: hub.emit };
   if (partition !== undefined) Object.assign(proxyDeps, { partition });
@@ -87,7 +87,12 @@ export function postgresFace(deps: FaceDeps) {
     new PgRemoteDatabase(dialect, new CapturingSession(sink, dialect), {});
   const plain = over(remote);
   // for a schema of the app's own Drizzle tables: an insert is given its partition's id
-  const placed = placement({ schema: deps.schema, dialect: "postgres", partition });
+  const placed = placement({
+    schema: deps.schema,
+    dialect: "postgres",
+    partition,
+    status: statusPlace(deps),
+  });
   const db = placed?.db(plain) ?? plain;
 
   const plainSpan = (): Span<PostgresMeshDb> => {
@@ -144,7 +149,7 @@ export function postgresFace(deps: FaceDeps) {
     span: newSpan,
     read,
     live: createLive(
-      engine,
+      liveSource(deps),
       deps.selective ? selectiveFolds(deps) : undefined,
       new Map(deps.schema.entries.map(({ table }) => [table.name, databaseName(table)])),
     ),

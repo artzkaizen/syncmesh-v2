@@ -7,7 +7,7 @@ import { drizzle } from "drizzle-orm/sqlite-proxy";
 
 import type { FaceDeps, Span } from "./face.js";
 
-import { commitHub } from "./face.js";
+import { commitHub, liveSource, statusPlace } from "./face.js";
 import { createLive } from "./live.js";
 import { placement } from "./placed.js";
 import { createProxy } from "./proxy.js";
@@ -19,7 +19,7 @@ export type SqliteMeshDb = SqliteRemoteDatabase<EmptyRelations>;
 
 /** The SQLite face: Drizzle's `sqlite-proxy` over the device's own connection. */
 export function sqliteFace(deps: FaceDeps) {
-  const { engine, partition, driver, writer } = deps;
+  const { partition, driver, writer } = deps;
   const hub = commitHub();
   const proxyDeps = { check: deps.check, driver, writer, onCommit: hub.emit };
   if (partition !== undefined) Object.assign(proxyDeps, { partition });
@@ -28,7 +28,12 @@ export function sqliteFace(deps: FaceDeps) {
     callback(statement, params, method),
   );
   // for a schema of the app's own Drizzle tables: inserts filled, and a `pgTable` read as SQLite holds it
-  const placed = placement({ schema: deps.schema, dialect: "sqlite", partition });
+  const placed = placement({
+    schema: deps.schema,
+    dialect: "sqlite",
+    partition,
+    status: statusPlace(deps),
+  });
   const db = placed?.db(plain) ?? plain;
 
   const plainSpan = (): Span<SqliteMeshDb> => {
@@ -94,7 +99,7 @@ export function sqliteFace(deps: FaceDeps) {
      */
     span: newSpan,
     read,
-    live: createLive(engine, deps.selective ? selectiveFolds(deps) : undefined),
+    live: createLive(liveSource(deps), deps.selective ? selectiveFolds(deps) : undefined),
     onCommit: hub.onCommit,
     /** Runs a write under what the caller knows about it: its id, and the procedure it is. */
     under,
