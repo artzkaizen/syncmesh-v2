@@ -31,8 +31,6 @@ export interface Nearby {
 export interface Radios {
   readonly status: Watched<NearbyStatus>;
   readonly request: () => Promise<void>;
-  /** What this device reaches others of the same mesh over. */
-  readonly transports: readonly Transport[];
   readonly close: () => void;
 }
 
@@ -41,8 +39,14 @@ export interface Radios {
  *
  * @param mesh What every device of the mesh has in common and nobody else is told: the key that
  *   signs its access. What a radio advertises is derived from it.
+ * @param use Hands the mesh one more way to reach a device: at once for a radio that may be used
+ *   already, and later for one its owner has yet to allow.
  */
-export type OpenRadios = (choice: NearbyChoice, mesh: string) => Promise<Radios>;
+export type OpenRadios = (
+  choice: NearbyChoice,
+  mesh: string,
+  use: (transport: Transport) => void,
+) => Promise<Radios>;
 
 const OFF: NearbyStatus = {
   state: "off",
@@ -82,15 +86,17 @@ export function openNearby(asked: boolean | NearbyChoice, open: OpenRadios | und
       issuer: string | undefined,
     ): Promise<void> => {
       if (choice === undefined || open === undefined || issuer === undefined || closed) return;
-      const opened = await open(choice, issuer);
+      const use = (transport: Transport): void =>
+        void mesh.transports.add(transport).then((added) => {
+          if (added.isErr())
+            mesh.engine.log.warn("mesh.notice", "a radio could not be used", {
+              cause: added.error,
+            });
+        });
+      const opened = await open(choice, issuer, use);
       if (closed) return opened.close();
       radios = opened;
       opened.status.subscribe(listeners.tell);
-      for (const transport of opened.transports) {
-        const added = await mesh.transports.add(transport);
-        if (added.isErr())
-          mesh.engine.log.warn("mesh.notice", "a radio could not be used", { cause: added.error });
-      }
       listeners.tell();
     },
     close: (): void => {

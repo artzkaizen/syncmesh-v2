@@ -7,7 +7,8 @@
     "syncmesh": "./dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "expo.plugin.cjs"
   ],
   "type": "module",
   "sideEffects": false,
@@ -51,6 +52,22 @@
       "@syncmesh/source": "./src/node.ts",
       "types": "./dist/node.d.ts",
       "default": "./dist/node.js"
+    },
+    "./cloudflare": {
+      "@syncmesh/source": "./src/cloudflare.ts",
+      "types": "./dist/cloudflare.d.ts",
+      "default": "./dist/cloudflare.js"
+    },
+    "./relay": {
+      "@syncmesh/source": "./src/relay.ts",
+      "types": "./dist/relay.d.ts",
+      "default": "./dist/relay.js"
+    },
+    "./expo": {
+      "types": "./dist/expo.d.ts",
+      "react-native": "./dist/expo.js",
+      "node": "./expo.plugin.cjs",
+      "default": "./dist/expo.js"
     },
     "./better-auth": {
       "@syncmesh/source": "./src/better-auth.ts",
@@ -99,10 +116,12 @@
     "@syncmesh/browser": "workspace:*",
     "@syncmesh/cli": "workspace:*",
     "@syncmesh/client": "workspace:*",
+    "@syncmesh/cloudflare-do": "workspace:*",
     "@syncmesh/devtools": "workspace:*",
     "@syncmesh/drizzle": "workspace:*",
     "@syncmesh/elysia": "workspace:*",
     "@syncmesh/engine": "workspace:*",
+    "@syncmesh/expo": "workspace:*",
     "@syncmesh/kernel": "workspace:*",
     "@syncmesh/loro": "workspace:*",
     "@syncmesh/otel": "workspace:*",
@@ -129,6 +148,7 @@
     "@types/react-dom": "^19.1.0",
     "elysia": "2.0.0-rc.10",
     "hono": "^4.10.0",
+    "miniflare": "^4.20260730.0",
     "playwright": "^1.62.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

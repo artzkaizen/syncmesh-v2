@@ -200,9 +200,12 @@ export function deviceApi<
   };
 
   const statement = async (path: string, def: MutationDef<never, unknown>, input: unknown) => {
-    const chosen = active();
+    const before = active();
     const who = await opening(path, def, input);
     if (who.isErr()) return failed<WriteError>(path, def, who.error);
+    // a write is about where its person was working as they made it; one made while this device was
+    // still learning where that is waits for it, as it waits for its copy
+    const chosen = Object.keys(before).length === 0 ? active() : before;
     const committed = await Result.tryPromise({
       try: () => write(path, def, input, crypto.randomUUID(), who.value, chosen),
       catch: asError,

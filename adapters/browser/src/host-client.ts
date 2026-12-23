@@ -7,7 +7,7 @@ import type { SqliteDriver } from "@syncmesh/storage";
 import { sqlite } from "@syncmesh/procedures";
 import { openClient } from "@syncmesh/procedures/device";
 import { syncedTables } from "@syncmesh/schema";
-import { schemaName } from "@syncmesh/storage";
+import { laterDriver, schemaName } from "@syncmesh/storage";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 
 import type { MeshHost } from "./host.js";
@@ -22,30 +22,6 @@ import { createTabPhases } from "./phases.js";
 
 /** How often a tab waiting for the copy to open is told its host is still there. */
 const PULSE = Temporal.Duration.from({ seconds: 2 });
-
-/**
- * A driver that exists now for a database that opens later, so the client over it is made at
- * once. Every statement waits for the database; one that never opens fails each with why.
- */
-const laterDriver = (opening: Promise<ResultType<SqliteDriver, Error>>): SqliteDriver => {
-  const opened = async (): Promise<SqliteDriver> => {
-    const driver = await opening;
-    if (driver.isErr()) throw driver.error;
-    return driver.value;
-  };
-  return {
-    run: async (sql, params) => (await opened()).run(sql, params),
-    all: async (sql, params) => (await opened()).all(sql, params),
-    transaction: async (fn) => {
-      const driver = await opened();
-      return driver.transaction === undefined ? fn() : driver.transaction(fn);
-    },
-    close: async () => {
-      const driver = await opening;
-      if (driver.isOk()) await driver.value.close?.();
-    },
-  };
-};
 
 const push = (port: WirePort, member: "opening" | "blocked", payload: string | null): void =>
   port.postMessage({ kind: "member", member, key: "", payload } satisfies MemberPush);

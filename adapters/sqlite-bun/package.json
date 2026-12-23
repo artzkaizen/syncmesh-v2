@@ -4,7 +4,8 @@
   "description": "bun:sqlite driver for @syncmesh/storage",
   "license": "MIT",
   "files": [
-    "dist"
+    "dist",
+    "workerd.js"
   ],
   "type": "module",
   "sideEffects": false,
@@ -12,6 +13,7 @@
     ".": {
       "@syncmesh/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
+      "workerd": "./workerd.js",
       "default": "./dist/index.js"
     }
   },

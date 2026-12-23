@@ -41,6 +41,8 @@ const ENTRIES = {
   "syncmesh/hono": ["syncmesh"],
   "syncmesh/next": ["syncmesh"],
   "syncmesh/node": ["syncmesh"],
+  "syncmesh/cloudflare": ["syncmesh"],
+  "syncmesh/relay": ["createRelay"],
   "syncmesh/better-auth": ["betterAuthAdapter", "syncmeshClient"],
   "syncmesh/vite": ["syncmesh"],
   "syncmesh/worker": ["provideWorker", "serveClient"],
@@ -55,7 +57,9 @@ describe("the one package", () => {
     const declared = Object.keys(manifest.exports).map((subpath) =>
       subpath === "." ? "syncmesh" : `syncmesh${subpath.slice(1)}`,
     );
-    expect(new Set(declared)).toEqual(new Set([...Object.keys(ENTRIES), "syncmesh/devtools"]));
+    expect(new Set(declared)).toEqual(
+      new Set([...Object.keys(ENTRIES), "syncmesh/devtools", "syncmesh/expo"]),
+    );
     for (const entry of declared) expect(await import(entry)).toBeObject();
   });
 

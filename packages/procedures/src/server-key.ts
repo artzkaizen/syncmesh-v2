@@ -33,6 +33,25 @@ export interface ServerKeyOptions {
 }
 
 /**
+ * The signing key an operator gave, from `secret` or from `SYNCMESH_SECRET`; `undefined` where
+ * neither says one.
+ *
+ * @throws Where what was given is not 32 bytes as hex.
+ */
+export const configuredKey = (given: string | undefined): Identity | undefined => {
+  // as an operator pastes it: either case, and whatever white space a file or a shell left around it
+  const secret = (given ?? environment()[SECRET_VARIABLE])?.trim().toLowerCase();
+  if (secret === undefined || secret === "") return undefined;
+  const key = hexToBytes(secret).andThen(createIdentity);
+  // the sentence carries the length alone, and no cause: a cause is printed, and this one is about a key
+  if (key.isErr())
+    panic(
+      `${SECRET_VARIABLE} must be 32 bytes as 64 hexadecimal characters, and what was given is ${secret.length} characters that are not that`,
+    );
+  return key.value;
+};
+
+/**
  * The key a server signs access and its own writes with.
  *
  * From `secret`, or from `SYNCMESH_SECRET`. With neither, a development server makes one at its
@@ -40,17 +59,8 @@ export interface ServerKeyOptions {
  * copy of that database would carry the key.
  */
 export async function resolveServerKey(options: ServerKeyOptions): Promise<Identity> {
-  // as an operator pastes it: either case, and whatever white space a file or a shell left around it
-  const secret = (options.secret ?? environment()[SECRET_VARIABLE])?.trim().toLowerCase();
-  if (secret !== undefined && secret !== "") {
-    const key = hexToBytes(secret).andThen(createIdentity);
-    // the sentence carries the length alone, and no cause: a cause is printed, and this one is about a key
-    if (key.isErr())
-      panic(
-        `${SECRET_VARIABLE} must be 32 bytes as 64 hexadecimal characters, and what was given is ${secret.length} characters that are not that`,
-      );
-    return key.value;
-  }
+  const given = configuredKey(options.secret);
+  if (given !== undefined) return given;
   if (inProduction())
     panic(
       `this server has no signing key: set ${SECRET_VARIABLE} (32 bytes as hex). In production the key comes from outside the database, so a copy of the database is not a copy of the key`,

@@ -29,7 +29,7 @@ export interface GroupDeps extends Pick<GroupSeat, "schema" | "shared" | "clock"
   readonly memory: DeviceMemory;
   readonly vault: SeedVault | undefined;
   /** What this device reaches the others over, once it knows which group it is in. */
-  readonly reach: (partition: string) => Promise<readonly Transport[]>;
+  readonly reach: (partition: string, issuer: string) => Promise<readonly Transport[]>;
 }
 
 /** Signs again whatever is due: an owner everybody's, and a device of a shared key its own. */
@@ -192,7 +192,7 @@ export function grouping(deps: GroupDeps) {
       createLiveAccess(opened, issuer).onEnded(follow);
       follow();
       const { partition, id } = place(self);
-      void deps.reach(`${partition}:${id}`).then(async (transports) => {
+      void deps.reach(`${partition}:${id}`, issuer).then(async (transports) => {
         for (const transport of transports)
           if (!stopped) (await opened.transports.add(transport)).unwrap();
       });

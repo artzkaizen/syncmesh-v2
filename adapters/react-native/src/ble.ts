@@ -39,6 +39,20 @@ let absent: NoRadio | undefined;
  */
 let adapter: string | undefined;
 
+const listeners = new Set<() => void>();
+
+const report = (state: string): void => {
+  if (state === adapter) return;
+  adapter = state;
+  for (const listener of listeners) listener();
+};
+
+/** Called each time {@link radioState} reads differently. */
+export const onRadioState = (listener: () => void): (() => void) => {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+};
+
 /** What the radio last said about itself, or `undefined` if it has never been asked. */
 export const radioState = (): string | undefined => adapter;
 
@@ -75,7 +89,7 @@ const watched = (module: RnBleManager): RnBleManager => ({
   connect: (peripheral) => module.connect(peripheral),
   getState: async () => {
     const state = await module.getState();
-    adapter = state;
+    report(state);
     return state;
   },
   disconnect: (connection) => module.disconnect(connection),
@@ -163,7 +177,7 @@ export const nativeRadio = (options: RadioOptions = {}): BleRadio | undefined =>
   // the state moves without anybody asking — a toggle in Control Centre, a permission answered —
   // and a reading that only updated on demand would be stale exactly when it is being read
   native.addListener("onStateChanged", (event: { readonly state?: string }) => {
-    if (event.state !== undefined) adapter = event.state;
+    if (event.state !== undefined) report(event.state);
   });
   return bleRadioFrom(watched(native));
 };

@@ -148,6 +148,8 @@ export function createTabClient<
 >(options: TabClientOptions<R, C, PC, M>): Client<R, PC, M> {
   const start = options.worker ?? providedWorker();
   const last = lastUser(clientScope(options.name).directory);
+  // with no server nobody signs in: a group names each device by itself, and has one copy here
+  const signsIn = options.url !== undefined;
   // one copy per person (H24): each is held, elected and reached apart, as two names are
   return perUserClient<R, PC, M, Client<R, PC, M>>({
     // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
@@ -166,7 +168,7 @@ export function createTabClient<
       // the copy nobody is signed in on is held by a worker that may have last heard somebody
       // was: it is told nobody is, before anything it says about who is signed in is read
       const ready = known.signedOut ? access?.signOut().catch(() => undefined) : undefined;
-      return { client, access, ready };
+      return { client, access: signsIn ? access : undefined, ready };
     },
   });
 }

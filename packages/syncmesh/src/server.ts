@@ -18,7 +18,6 @@ import type { ColumnsMap, PresenceMap, StandardSchemaV1, UserFields } from "@syn
 import type { PostgresDriver } from "@syncmesh/storage";
 
 import { createLogger } from "@syncmesh/engine";
-import { SILENT_AFTER } from "@syncmesh/postgres";
 import { createServer as buildServer, postgres, sqlite } from "@syncmesh/procedures";
 import {
   adoptRows,
@@ -92,8 +91,8 @@ export interface ServerRetention extends Omit<RelayRetention, "keepEventsFor"> {
 const TIMING = {
   beat: Temporal.Duration.from({ seconds: 2 }),
   look: Temporal.Duration.from({ milliseconds: 200 }),
-  // Postgres ends a session it has heard nothing on for this long, and with it the lock
-  trusted: SILENT_AFTER,
+  // on Postgres it is how long the database waits before it ends a silent session, and the lock with it
+  trusted: Temporal.Duration.from({ seconds: 10 }),
   // long enough for a hand-over from a process that is gone without a word
   patience: Temporal.Duration.from({ seconds: 20 }),
 } satisfies TurnTiming;
@@ -276,6 +275,10 @@ export async function createServer<
   };
   const where = await locateDatabase(database, connection);
   const data = await resolveDatabase(database);
+  const timing =
+    "postgres" in where
+      ? { ...TIMING, trusted: (await import("@syncmesh/postgres")).SILENT_AFTER }
+      : TIMING;
   const server = await openSeveral({
     face,
     procedures,
@@ -285,7 +288,7 @@ export async function createServer<
     release: "postgres" in where ? where.postgres.close : () => Promise.resolve(),
     open,
     maxBacklogBytes: options.limits?.maxBacklogBytes,
-    timing: TIMING,
+    timing,
     log,
   });
   // SAFETY: every member `Server` names is put on it here: the ones every process answers, and

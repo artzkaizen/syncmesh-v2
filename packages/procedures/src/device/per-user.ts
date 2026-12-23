@@ -193,6 +193,15 @@ export function perUserClient<
         await copies.moving();
       },
     },
+    nearby: {
+      status: {
+        get: () => now().nearby.status.get(),
+        subscribe: followingSubscription(seat, (client, listener) =>
+          client.nearby.status.subscribe(listener),
+        ),
+      },
+      request: () => now().nearby.request(),
+    },
     writes: followingCalls(seat, (client) => client.writes),
     presence: followingPresence(seat, (client) => client.presence),
     files: followingCalls(seat, (client) => client.files),

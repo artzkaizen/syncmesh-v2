@@ -1,3 +1,4 @@
+import type { DurableSqlStorage } from "@syncmesh/cloudflare-do";
 import type {
   AskOne,
   BunSqlClient,
@@ -29,6 +30,12 @@ interface BunSqliteClient {
   query(sql: string): { values(...params: unknown[]): unknown };
 }
 
+/** What this module reads of a Durable Object's storage, which `drizzle(ctx.storage)` is over. */
+interface DurableStorage {
+  readonly sql: DurableSqlStorage;
+  transaction<T>(fn: () => Promise<T>): Promise<T>;
+}
+
 const has = (client: object, ...names: readonly string[]): boolean =>
   names.every((name) => name in client);
 
@@ -40,10 +47,13 @@ const isBunSql = (client: object): client is BunSqlClient =>
 
 const isBunSqlite = (client: object): client is BunSqliteClient =>
   typeof client !== "function" && has(client, "filename", "query", "run", "prepare");
+
+const isDurable = (client: object): client is DurableStorage =>
+  typeof client !== "function" && has(client, "sql", "transactionSync", "transaction");
 /* oxlint-enable anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion, anti-slop/no-object-parameters, anti-slop/no-unknown-returns, anti-slop/no-unknown-parameters */
 
 const UNKNOWN_DATABASE =
-  "createServer's `database` is a Drizzle database over a client this build knows: Bun's SQL or postgres.js for Postgres (drizzle-orm/bun-sql, drizzle-orm/postgres-js), or bun:sqlite for SQLite (drizzle-orm/bun-sqlite). Pass the value `drizzle(…)` returned";
+  "createServer's `database` is a Drizzle database over a client this build knows: Bun's SQL or postgres.js for Postgres (drizzle-orm/bun-sql, drizzle-orm/postgres-js), bun:sqlite for SQLite (drizzle-orm/bun-sqlite), or the storage of a Durable Object (drizzle-orm/durable-sqlite). Pass the value `drizzle(…)` returned";
 
 /** The app's connection stays the app's to close: the server closes nothing it was handed. */
 const borrowed = <D extends SqlDriver>(driver: D): D => ({
@@ -76,6 +86,14 @@ export async function resolveDatabase(database: Database, run?: OwnedRun): Promi
       close: () => undefined,
     });
     return { ...driver, log: "inline" };
+  }
+  if (isDurable(client)) {
+    const { doSqliteDriver } = await import("@syncmesh/cloudflare-do");
+    // the object refuses `BEGIN` and offers this in its place
+    return {
+      ...doSqliteDriver(client.sql),
+      transaction: (fn) => client.transaction(fn),
+    };
   }
   return panic(UNKNOWN_DATABASE);
 }
@@ -146,6 +164,8 @@ export async function locateDatabase(
       panic("`connection` is a URL to a Postgres database, and this server's `database` is SQLite");
     return { file: client.filename };
   }
+  // the platform runs one of an object at a time, so there is nobody to keep out: no file to lock
+  if (isDurable(client)) return { file: "" };
   if (!isPostgresJs(client) && !isBunSql(client)) return panic(UNKNOWN_DATABASE);
   return {
     postgres:

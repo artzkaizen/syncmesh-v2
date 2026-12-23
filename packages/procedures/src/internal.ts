@@ -20,7 +20,7 @@ export type { ServerFace } from "./server-face.js";
 export type { StatusLedger } from "./device/write.js";
 export { announceAuth } from "./server-auth.js";
 export { authHooks } from "./auth.js";
-export { environment } from "./server-key.js";
+export { configuredKey, environment } from "./server-key.js";
 export { openRequestDoor } from "./origin.js";
 export { mounted } from "./mount.js";
 export { answersCan } from "./procedures.js";

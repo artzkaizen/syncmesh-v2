@@ -162,3 +162,4 @@ export { openUnadopted } from "./unadopted.js";
 export type { StandingRow } from "./standing-rows.js";
 export { readStanding } from "./standing-rows.js";
 export { attempt } from "./sql.js";
+export { laterDriver } from "./later-driver.js";

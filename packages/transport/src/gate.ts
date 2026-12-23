@@ -123,7 +123,9 @@ export function createAdmissionGate(options: GateOptions) {
      * A presented grant is registered like any other, so it brings back one an operator removed
      * with `GrantRegistry.revoke` here: this door has no revocation check of its own.
      */
-    if (held === undefined) return "deny";
+    // Before the dial nothing has been presented yet, and a refusal there is one the peer can never
+    // answer: two devices let in by the same key would hear each other for ever and never connect.
+    if (held === undefined) return ask.stage === "dial" ? "allow" : "deny";
     const ours = new Set(partitions());
     return held.partitions.some((partition) => ours.has(partition)) ? "allow" : "deny";
   };

@@ -156,10 +156,10 @@ export async function upgradeRoom(
   host: RelayHost,
   request: Request,
   upgrade: (request: Request, options: { readonly data: SocketData }) => boolean,
-): Promise<Response | undefined> {
   // the posture judges the name the path carries; a single-log host folds it to its one room
   // only when the socket is bound, so an unlisted name is refused even where every path is one log
-  const room = requestRoom(request);
+  room = requestRoom(request),
+): Promise<Response | undefined> {
   // refused before a socket exists: a client the posture turns away costs the room nothing
   const refused = await host.gate(request, room);
   if (refused !== undefined) return refused;

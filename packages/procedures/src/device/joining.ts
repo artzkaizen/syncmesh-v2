@@ -1,6 +1,7 @@
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
 
 import { Temporal } from "@syncmesh/temporal";
+import { bytesToHex, sha256 } from "@syncmesh/wire";
 
 import type { Router } from "../procedures.js";
 import type { HttpCarrierOptions } from "./carrier.js";
@@ -15,7 +16,13 @@ import { grouping } from "./groups.js";
 export const bearer = (token: (() => string) | undefined): HttpCarrierOptions =>
   token === undefined ? {} : { headers: () => ({ authorization: `Bearer ${token()}` }) };
 
-/** The enrolment of a device that keeps its own access: one given a server and handed no session. */
+/**
+ * The room a group meets in at a relay, which seats whoever knows its name: made from the key that
+ * signs the group's access, so a partition's id alone, which may be a word, does not lead there.
+ */
+const meetingRoom = (partition: string, issuer: string): string =>
+  bytesToHex(sha256(new TextEncoder().encode(`syncmesh room ${issuer} ${partition}`)));
+
 /** A device with no server that is to meet others: in a group that shares a key, or that somebody owns. */
 export const createGroup = <R extends Router, C extends ColumnsMap, PC extends PresenceMap>(
   options: ClientOptions<R, C, PC>,
@@ -31,15 +38,16 @@ export const createGroup = <R extends Router, C extends ColumnsMap, PC extends P
     vault: interim.vault,
     shared: access,
     clock: options.clock ?? (() => Temporal.Now.instant()),
-    reach: async (partition) => {
+    reach: async (partition, issuer) => {
       if (relay === undefined) return [];
       const { relayTransport, webSocketDial } = await import("@syncmesh/relay");
-      const address = `${relay.replace(/^http/, "ws").replace(/\/+$/, "")}/${partition}`;
+      const address = `${relay.replace(/^http/, "ws").replace(/\/+$/, "")}/${meetingRoom(partition, issuer)}`;
       return [relayTransport({ dial: webSocketDial(address), name: `relay:${partition}` })];
     },
   });
 };
 
+/** The enrolment of a device that keeps its own access: one given a server and handed no session. */
 export const createEnrolment = <R extends Router, C extends ColumnsMap, PC extends PresenceMap>(
   options: ClientOptions<R, C, PC>,
   interim: InterimWiring<R, C, PC>,

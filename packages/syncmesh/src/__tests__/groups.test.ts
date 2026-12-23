@@ -8,7 +8,12 @@ import { createFrameTransport, loopbackPair } from "@syncmesh/transport";
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { partition, ranked, sharedKey, syncSchema } from "syncmesh";
+import { syncmesh as mountOnBun } from "syncmesh/bun";
+import { createRelay } from "syncmesh/relay";
 import { z } from "zod";
 
 import { until } from "./fixtures.js";
@@ -187,5 +192,41 @@ describe("a group an owner's phone signs for", () => {
     expect(await sees(found, "n1")).toBe(true);
     expect((await found.access.restore(site, "not the words", { name: "x" })).isErr()).toBe(true);
     await Promise.all([found.close(), member.close()]);
+  });
+});
+
+describe("a group that meets at a relay", () => {
+  test("reaches the devices no radio does, and leaves out whoever has another key", async () => {
+    const relay = createRelay({
+      dataDir: mkdtempSync(join(tmpdir(), "relay-")),
+      secret: "5e".repeat(32),
+      log: () => undefined,
+    });
+    const host = Bun.serve({ port: 0, ...mountOnBun(relay) });
+    const crew = { partition: site.membership("crew-7", "member") };
+    const opened = (secret: string) =>
+      openClient(
+        {
+          ...quiet,
+          storage: storage(),
+          access: sharedKey(secret, crew),
+          relay: `http://localhost:${String(host.port)}/sync`,
+        },
+        vault,
+      );
+    const [one, stranger] = [opened("a long shared secret"), opened("quite another secret")];
+    (await one.api.add({ id: "n1" })).unwrap();
+    // what the relay keeps is there for a device that comes after the writer has gone
+    expect(await until(async () => (await one.writes.unsent()).unwrap().length === 0)).toBe(true);
+    await one.close();
+    const later = opened("a long shared secret");
+    expect(await sees(later, "n1")).toBe(true);
+    expect(await ids(stranger)).toEqual([]);
+    // a relay's room is also a file's name: nothing but a group's own shape of one is opened
+    const odd = await fetch(`http://localhost:${String(host.port)}/sync/..%2Fescape`);
+    expect(odd.status).toBe(404);
+    await Promise.all([later.close(), stranger.close()]);
+    await relay.close();
+    await host.stop(true);
   });
 });
