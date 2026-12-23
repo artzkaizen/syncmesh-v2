@@ -22,6 +22,12 @@ const invoices = sqliteTable("invoices", {
   organizationId: text().notNull(),
   net: integer().notNull(),
 });
+const visits = sqliteTable("visits", {
+  id: text().primaryKey(),
+  organizationId: text().notNull(),
+  at: integer({ mode: "timestamp_ms" }).notNull(),
+  seen: integer().notNull(),
+});
 const drafts = sqliteTable("drafts", {
   id: text().primaryKey(),
   userId: text().notNull(),
@@ -39,6 +45,12 @@ const schema = syncSchema({
       userData: ({ row, subject, eq }) => ({ where: eq(row.authorId, subject.id) }),
     },
     // the app's own code goes on writing this one with SQL; devices read it
+    visits: {
+      table: visits,
+      partition: organization,
+      merge: { seen: "counter" },
+      allow: ({ user }) => ({ read: user.role("member"), write: user.role("member") }),
+    },
     invoices: {
       table: invoices,
       partition: organization,
@@ -59,6 +71,7 @@ const procedures = {
         await db.insert(notes).values({ id: input.id, body: input.body, authorId: user.id });
       }),
   },
+  visits: query.partition(organization).handler(({ db }) => db.select().from(visits)),
   invoices: {
     list: query.partition(organization).handler(({ db }) => db.select().from(invoices)),
     raise: mutation
@@ -183,6 +196,26 @@ describe("server.import", () => {
     expect(stopped.isErr() && stopped.error).toMatchObject({ _tag: "ImportError", key: "empty" });
     const skipping = (await server.import(notes, odd, { onError: "skip" })).unwrap();
     expect(skipping).toMatchObject({ rows: 1, skipped: [{ key: "empty" }] });
+    await server.close();
+  });
+});
+
+describe("an import of rows whose columns are not stored as they are read", () => {
+  test("a date goes in as a time, and a counter as the total the file says", async () => {
+    const server = await createTestServer({ schema, procedures, log: () => undefined });
+    const row = {
+      id: "v1",
+      organizationId: "acme",
+      at: new Date("2026-12-01T09:00:00Z"),
+      seen: 12,
+    };
+    expect((await server.import(visits, [row])).unwrap().events).toBe(1);
+    const read = async () => (await server.api.visits(acme)).unwrap().data;
+    expect(await read()).toEqual([row]);
+    expect((await server.import(visits, [row])).unwrap().events).toBe(0);
+    // the file wins, down as well as up
+    expect((await server.import(visits, [{ ...row, seen: 9 }])).unwrap().events).toBe(1);
+    expect(await read()).toEqual([{ ...row, seen: 9 }]);
     await server.close();
   });
 });

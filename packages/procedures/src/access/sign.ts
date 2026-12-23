@@ -12,6 +12,7 @@ import { Result } from "@syncmesh/result";
 import { durationMs } from "@syncmesh/temporal";
 import { heldGrantWire } from "@syncmesh/wire";
 
+import type { SealedKeys } from "../keys/sealed-keys.js";
 import type { AccessChoice, AccessSchema } from "./choice.js";
 import type { Ended } from "./endings.js";
 import type { RevocationKeep, RevocationUnkept, RevocationsUnread } from "./revoked.js";
@@ -35,6 +36,8 @@ export interface SignerDeps {
   readonly noted?: ((wire: Uint8Array) => Promise<void>) | undefined;
   /** Whether the server only listens, for now, to the organization of any of these partitions. */
   readonly waits?: ((partitions: readonly string[]) => boolean) | undefined;
+  /** The content keys of the sealed partitions, which access carries. */
+  readonly sealedKeys?: SealedKeys | undefined;
   /** Told who the server's own node acts as, each time it takes up another partition. */
   readonly acts?: (principal: Principal) => void;
 }
@@ -177,6 +180,7 @@ export function createSigner(deps: SignerDeps) {
       sameRoles(held.roles, roles, partitions) &&
       sameAbilities(held, choice) &&
       sameClaims(held, who) &&
+      deps.sealedKeys?.current(held, partitions) !== false &&
       stillFresh(held)
     );
   };

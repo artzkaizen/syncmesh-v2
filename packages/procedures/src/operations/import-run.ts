@@ -53,6 +53,18 @@ const tableName = (schema: RuledSchema, table: DrizzleTable): string => {
     : String(entry.table.name);
 };
 
+/**
+ * A row as it is sent to wherever the server runs, which may be over HTTP: a date as the epoch
+ * milliseconds a synced time column holds, whatever Drizzle reads that column back as.
+ */
+const portable = (row: ImportedRow): ImportedRow =>
+  Object.fromEntries(
+    Object.entries(row).map(([name, value]) => [
+      name,
+      value instanceof Date ? value.getTime() : value,
+    ]),
+  );
+
 /** Reads rows as they come and sends them a batch at a time, wherever the server runs. */
 export async function runImport<T extends DrizzleTable>(
   schema: RuledSchema,
@@ -93,7 +105,7 @@ export async function runImport<T extends DrizzleTable>(
     const given = row as ImportedRow;
     const odd = Object.keys(given).find((column) => !known.has(column));
     if (odd !== undefined) return Result.err(new Error(`${name} has no column "${odd}"`));
-    batch.push(given);
+    batch.push(portable(given));
     if (batch.length < BATCH) continue;
     const failed = await send();
     if (failed !== undefined) return Result.err(failed);

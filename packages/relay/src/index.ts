@@ -29,6 +29,7 @@ export {
   rowsFrame,
   seatedFrame,
 } from "./frames.js";
+export { sealedRoomName, versionsByName } from "./sealed-version.js";
 export { NONCE_BYTES, newChallenge, proveJoin, verifyJoinProof } from "./proof.js";
 export type { LinkOffer, LinkSession, SecureLink, SecureLinkOptions } from "./secure.js";
 export { LinkRefused, isHello, secureLink } from "./secure.js";

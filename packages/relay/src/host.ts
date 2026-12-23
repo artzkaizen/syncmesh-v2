@@ -95,6 +95,11 @@ export interface RelayHostOptions extends RoomTuning {
     /** Whether that store outlives this process (D42); absent, it is treated as one that does not. */
     readonly durable?: boolean;
   };
+  /**
+   * The versions one room speaks where they are not the host's: a host whose rooms are partitions
+   * serves the sealed ones on the version that carries sealed events, and the others beside them.
+   */
+  readonly roomVersions?: (room: string) => readonly number[] | undefined;
   /** Who may open a socket, and onto which rooms: announce apart from access. */
   readonly posture?: RelayPosture;
   /**
@@ -251,6 +256,7 @@ export function createRelayHost(options: RelayHostOptions): RelayHost {
     const room = await openRelayRoom({
       ...roomOptions,
       ...omitUndefined({
+        versions: options.roomVersions?.(name) ?? options.versions,
         blobs: held.blobs,
         blobHomes: held.blobHomes,
         blobLedger: held.blobLedger,

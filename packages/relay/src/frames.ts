@@ -4,7 +4,6 @@ import type { Frame } from "@syncmesh/transport";
 import type { CborValue } from "@syncmesh/wire";
 
 import { interestText } from "@syncmesh/engine";
-import { Result } from "@syncmesh/result";
 import { cursorPairs } from "@syncmesh/transport";
 import { encodeCbor, hexToBytes } from "@syncmesh/wire";
 
@@ -84,17 +83,6 @@ export const RELAY_PROTOCOL_VERSIONS: readonly number[] = [5];
 export const HANDSHAKE_VERSION = 5;
 /** Rooms carrying end-to-end sealed events require this version on both sides. */
 export const SEALED_EVENT_VERSION = 6;
-
-/** A sealed client never advertises compatibility with clear-event rooms. */
-export function clientVersions(requested: readonly number[] | undefined, sealed = false) {
-  if (!sealed && !requested?.includes(SEALED_EVENT_VERSION))
-    return Result.ok(requested ?? RELAY_PROTOCOL_VERSIONS);
-  if (requested && (requested.length !== 1 || requested[0] !== SEALED_EVENT_VERSION))
-    return Result.err(
-      new RangeError(`Sealed partitions require relay version ${SEALED_EVENT_VERSION}`),
-    );
-  return Result.ok([SEALED_EVENT_VERSION]);
-}
 
 /** Whether a room or a client offering these versions opens every socket with the link handshake. */
 export const speaksHandshake = (versions: readonly number[]): boolean =>

@@ -10,7 +10,8 @@ import assert from "node:assert/strict";
 import type { RelayDial } from "../transport.js";
 
 import { decodeRelayFrame } from "../frame-decode.js";
-import { blobGetFrame, joinFrame, clientVersions } from "../frames.js";
+import { blobGetFrame, joinFrame } from "../frames.js";
+import { clientVersions } from "../sealed-version.js";
 import { isHello, secureLink } from "../secure.js";
 import { relayTransport } from "../transport.js";
 import {

@@ -122,6 +122,7 @@ export function httpCarrier(url: string, options: HttpCarrierOptions = {}): Carr
       return relay.relayTransport({
         dial: () => dial(partition),
         name: `${SERVER_LINK}${partition}`,
+        partition,
         ...tuning,
       });
     },

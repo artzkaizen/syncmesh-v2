@@ -14,7 +14,7 @@ import type { RelayDial, RelayTransportOptions } from "./transport.js";
 
 import { createBlobChannel } from "./blob-channel.js";
 import { createDurability } from "./durability.js";
-import { clientVersions, RELAY_PROTOCOL_VERSIONS, joinCore, joinFrame } from "./frames.js";
+import { RELAY_PROTOCOL_VERSIONS, joinCore, joinFrame } from "./frames.js";
 import { createHeard } from "./heard.js";
 import { createLinkReady } from "./link-ready.js";
 import * as said from "./link-reasons.js";
@@ -28,6 +28,7 @@ import { relayRedial, sendRaw } from "./redial.js";
 import { refusalsOver } from "./refused.js";
 import { createRetained } from "./retained.js";
 import { entitledScope, joinPosition } from "./scoped.js";
+import { linkVersions } from "./sealed-version.js";
 import { wireSession } from "./session.js";
 import { createVisibility } from "./visibility.js";
 
@@ -313,7 +314,7 @@ export class RelayLink {
   }
 
   start(context: TransportContext): Promise<void> {
-    const selected = clientVersions(this.options.versions, context.requiresSealedEvents);
+    const selected = linkVersions(this.options, context);
     if (selected.isErr()) return Promise.reject(selected.error);
     this.versions = selected.value;
     this.ctx = context;
@@ -351,8 +352,7 @@ export class RelayLink {
     this.retained.stop();
     this.redial.cancel();
     this.liveness.clear();
-    for (const off of this.unsubscribe) off();
-    this.unsubscribe = [];
+    for (const off of this.unsubscribe.splice(0)) off();
     this.live?.close();
     this.live = undefined;
     this.blobChannel.unseated();

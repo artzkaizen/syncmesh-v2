@@ -8,6 +8,7 @@ import type { HttpCarrierOptions } from "./carrier.js";
 import type { ClientOptions, InterimWiring } from "./options.js";
 
 import { openMemory } from "../install-memory.js";
+import { roomSealed } from "../sealed-room.js";
 import { httpCarrier } from "./carrier.js";
 import { enrolling } from "./enrol.js";
 import { grouping } from "./groups.js";
@@ -40,9 +41,14 @@ export const createGroup = <R extends Router, C extends ColumnsMap, PC extends P
     clock: options.clock ?? (() => Temporal.Now.instant()),
     reach: async (partition, issuer) => {
       if (relay === undefined) return [];
-      const { relayTransport, webSocketDial } = await import("@syncmesh/relay");
-      const address = `${relay.replace(/^http/, "ws").replace(/\/+$/, "")}/${meetingRoom(partition, issuer)}`;
-      return [relayTransport({ dial: webSocketDial(address), name: `relay:${partition}` })];
+      const { relayTransport, sealedRoomName, webSocketDial } = await import("@syncmesh/relay");
+      const met = meetingRoom(partition, issuer);
+      // a relay that reads nothing it carries is told by the name which protocol the room speaks
+      const room = roomSealed(partition, options.schema.sealedKinds) ? sealedRoomName(met) : met;
+      const address = `${relay.replace(/^http/, "ws").replace(/\/+$/, "")}/${room}`;
+      return [
+        relayTransport({ dial: webSocketDial(address), name: `relay:${partition}`, partition }),
+      ];
     },
   });
 };

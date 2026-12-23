@@ -175,12 +175,22 @@ export function perUserClient<
   const copies = openCopies(deps);
   const seat: Following<K> = copies;
   const now = (): K => copies.current();
+  /**
+   * Asks something of the open copy, and waits for what the answer changed. An answer that closed
+   * the copy it was asked of may never reach the asker: the copy that opened instead is the answer.
+   */
+  const settled = async (ask: (client: K) => Promise<void>): Promise<void> => {
+    const asked = now();
+    await ask(asked).catch((cause: unknown) => {
+      if (asked === now()) throw cause;
+    });
+    await copies.moving();
+  };
   /** Asks again who is signed in, and waits for that person's copy to be the open one and asked. */
   const refresh = async (): Promise<void> => {
     for (let turn = 0; turn < 3; turn += 1) {
       const asked = now();
-      await asked.auth.refresh();
-      await copies.moving();
+      await settled((client) => client.auth.refresh());
       if (asked === now()) return;
     }
   };
@@ -210,14 +220,8 @@ export function perUserClient<
         return now().auth.user;
       },
       refresh,
-      signOut: async (): Promise<void> => {
-        await now().auth.signOut();
-        await copies.moving();
-      },
-      acceptKeys: async (): Promise<void> => {
-        await now().auth.acceptKeys();
-        await copies.moving();
-      },
+      signOut: () => settled((client) => client.auth.signOut()),
+      acceptKeys: () => settled((client) => client.auth.acceptKeys()),
     },
     nearby: {
       status: {

@@ -18,8 +18,10 @@ import type { SqlDriver } from "@syncmesh/storage";
 import { createLogger } from "@syncmesh/engine";
 import { createServer, sqlite } from "@syncmesh/procedures";
 import {
+  createWatches,
   operatedServer,
   operator,
+  serverApi,
   serverApiAs,
   serverOperations,
   sqlWriteGuard,
@@ -78,14 +80,17 @@ export async function createTestServer<
   const memory = () => bunSqliteDriver(":memory:");
   // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
   const procedures = options.procedures ?? ({} as R);
+  const watches = createWatches();
   const heard = { recheck: (_userId: string): Promise<void> => Promise.resolve() };
   /** One start of the server over a database: a restart is another over the same one. */
-  const start = async (driver: SqlDriver, secret: string) => {
+  const start = async (database: SqlDriver, secret: string) => {
+    // one object for everything over it, since turns on a connection are taken per driver
+    const driver = { ...database, close: () => Promise.resolve() };
     const server = await createServer({
       ...options,
       // as a server an app runs: its database is its only store, here one in memory
       storage: sqlite({
-        driver: { ...driver, close: () => Promise.resolve() },
+        driver,
         oneCopy: true,
         strict: sqlWriteGuard(options.schema),
       }),
@@ -103,21 +108,32 @@ export async function createTestServer<
         },
       },
     });
+    const log = createLogger(options.log);
     const operated = operatedServer(server, {
       schema: options.schema,
       driver,
-      log: createLogger(options.log),
+      log,
       now: options.now ?? (() => Temporal.Now.instant()),
     });
     await operated.open();
+    const { recovery } = server["~lent"];
+    const letGo = await watches.attach({
+      mesh: server.$mesh,
+      driver,
+      log,
+      files: server.files,
+      recovery,
+    });
     const stop = server.close;
     return Object.assign(
       server,
       {
         close: async (): Promise<void> => {
+          letGo();
           operated.close();
           await stop();
         },
+        api: serverApi(server.$mesh, procedures, server),
       },
       serverOperations<C, UserFields<S>>(options.schema, operator(operated.server)),
     );
@@ -148,6 +164,7 @@ export async function createTestServer<
   };
   const recheck = (userId: string): Promise<void> => heard.recheck(userId);
   const own = {
+    watch: watches.watch,
     as: (user: AuthUser) => serverApiAs(server.$mesh, procedures, server, user),
     settled,
     "~testing": {

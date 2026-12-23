@@ -251,8 +251,8 @@ export async function createServer<
   const { custody: _custody, ...meshOptions } = given;
   // a server given `auth` signs with one key it finds itself; any other is built as it was
   const now = clock(options.now);
-  const signs = { secret, log, now, signs: auth !== undefined };
-  const { options: clientOptions, keys } = await keyed(withoutOwnLinks(meshOptions), signs);
+  const signs = { secret, log, now, auth, schema: options.schema };
+  const { options: clientOptions, ...signed } = await keyed(withoutOwnLinks(meshOptions), signs);
   // the same construction a device makes: a server is a node with extra duties (ch. 19)
   const client = createClient({ ...clientOptions, server: true });
   await client.$ready;
@@ -267,7 +267,7 @@ export async function createServer<
     mesh: client.$mesh,
     now,
     log,
-    restored: keys?.restored,
+    restored: signed.keys?.restored,
   });
   const signing = openServerAuth({
     // SAFETY: the user handed back to `memberships` and `active` is the one `user` answered with, fields and all
@@ -276,7 +276,7 @@ export async function createServer<
     schema: options.schema,
     mesh: client.$mesh,
     identity: clientOptions.identity,
-    keys,
+    ...signed,
     recovery,
     storage: clientOptions.storage,
     now,
@@ -285,9 +285,8 @@ export async function createServer<
     join: (room) => rooms.join(room),
     hangUp: (device, named) => rooms.hangUp(device, named),
   });
-  const custody = signing.custody(
-    withRoomOptions(given.custody, omitUndefined({ limits, retention })),
-  );
+  const tuned = withRoomOptions(given.custody, omitUndefined({ limits, retention }));
+  const custody = signing.custody(tuned);
 
   // a server whose database is its only store: its rooms keep no log, and what it remembers of
   // answered calls is in that database too (plan/api-redesign.md, 15.1)
@@ -319,11 +318,10 @@ export async function createServer<
     files: filesPath(path),
     log,
   });
-  const handler = async (request: Request): Promise<Response> =>
-    door(request) ??
-    signing.take(request) ??
-    (await files.answer(request)) ??
-    procedureHandler(request);
+  const handler = async (request: Request): Promise<Response> => {
+    const taken = door(request) ?? signing.take(request) ?? (await files.answer(request));
+    return taken ?? procedureHandler(request);
+  };
 
   const stops = (watchdogs ?? []).map((start) => start(client));
   // a device reads a receipt signed by this server's key as "the server judged and stored this
@@ -378,7 +376,7 @@ export async function createServer<
     files: files.files,
     "~serve": signing.serve,
     "~signer": clientOptions.identity,
-    "~lent": lends(files, oneCopy, recovery, keys?.stolen?.since),
+    "~lent": lends(files, oneCopy, recovery, signed.keys?.stolen?.since),
     "~callerNamed": signing.callerNamed,
     openapi,
     close,

@@ -238,7 +238,7 @@ describe("a server whose database went back to a backup", () => {
     time.advance(Temporal.Duration.from({ minutes: 5 }));
     const lost = (await ada.api.add({ ...acme, id: "a2" })).unwrap();
     (await lost.accepted({ within: { seconds: 5 } })).unwrap();
-    (await server.api.add({ ...acme, id: "s1" }).committed).unwrap();
+    (await server.api.add({ ...acme, id: "s1" })).unwrap();
     expect(await holds(bob, "a1,a2,s1")).toBe(true);
     online = false;
     for (const transport of (await bob["~mesh"].opened).transports.list()) transport.wake?.();
@@ -256,7 +256,7 @@ describe("a server whose database went back to a backup", () => {
     const again = await server.call("list", acme, { caller: person("ada") });
     expect(again.outcome).toBe("answered");
     // what it writes from now on is under another key, and reaches the device that was away
-    (await server.api.add({ ...acme, id: "s2" }).committed).unwrap();
+    (await server.api.add({ ...acme, id: "s2" })).unwrap();
     online = true;
     expect(await holds(bob, "a1,a2,s1,s2")).toBe(true);
     expect(await holds(ada, "a1,a2,s1,s2")).toBe(true);

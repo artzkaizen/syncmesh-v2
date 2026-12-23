@@ -1,4 +1,4 @@
-import type { JsonValue, PeerId } from "@syncmesh/kernel";
+import type { JsonValue, PartitionKey, PeerId } from "@syncmesh/kernel";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { Membership } from "@syncmesh/schema";
 import type { Grant } from "@syncmesh/wire";
@@ -117,8 +117,34 @@ export function openAccess(deps: AccessDeps) {
   /** Signs, then hangs up where this signing ended the device's access: its next join is judged again. */
   const sign: typeof signer.sign = async (who, device, memberships, plan) => {
     const signed = await signer.sign(who, device, memberships, plan);
-    if (signed.isOk() && signed.value.left.length > 0) await deps.hangUp(device, signed.value.left);
+    if (signed.isOk() && signed.value.left.length > 0) {
+      await deps.hangUp(device, signed.value.left);
+      await renewKeys(signed.value.left);
+    }
     return signed;
+  };
+
+  /**
+   * Starts another content key for each sealed partition among these and signs it to whoever still
+   * belongs there: a device that left goes on reading what it had, and nothing written after.
+   */
+  const renewKeys = async (partitions: readonly PartitionKey[]): Promise<void> => {
+    const { sealedKeys } = deps;
+    for (const partition of partitions) {
+      if (sealedKeys?.sealed(partition) !== true) continue;
+      sealedKeys.rotate(partition);
+      for (const held of grants.all()) {
+        if (held.device === self || !held.partitions.includes(partition)) continue;
+        if (signer.withdrawn(held.device, partition)) continue;
+        const who = { id: held.account, claims: held.claims };
+        const memberships = await belongs({ ...held.claims, id: held.account }, held.partitions);
+        const signed = await sign(who, held.device, memberships, { deliberate: false });
+        if (signed.isErr())
+          log.error("access.failed", "a sealed partition's new key could not be handed over", {
+            cause: signed.error,
+          });
+      }
+    }
   };
 
   const access: ServerAccess = {
@@ -147,6 +173,7 @@ export function openAccess(deps: AccessDeps) {
         );
       const { recorded, left } = await signer.revoke(userId, only.device, held);
       for (const each of left) await deps.hangUp(each.device, each.partitions);
+      await renewKeys([...new Set(left.flatMap((each) => each.partitions))]);
       if (recorded.isErr())
         log.error("access.failed", "a revocation was not kept", { cause: recorded.error });
       return recorded;
@@ -174,6 +201,7 @@ export function openAccess(deps: AccessDeps) {
     recheck,
     shut,
     serve: signer.serve,
+    renewKeys,
     belongs,
     vouch,
     sign,

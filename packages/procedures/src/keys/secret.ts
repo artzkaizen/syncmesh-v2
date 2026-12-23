@@ -14,6 +14,7 @@ import {
   encodeCbor,
   hexToBytes,
   randomBytes,
+  sha256,
   signSigningKey,
 } from "@syncmesh/wire";
 
@@ -32,9 +33,19 @@ export interface ServerSecret {
   readonly n: number;
   /** The recovery key's word for each replacement, the newest last. */
   readonly records: readonly SignedRecord[];
+  /**
+   * What the content keys of sealed partitions are made from, oldest first. It outlives the
+   * signing key, and gains one when that key was stolen.
+   */
+  readonly sealing: readonly Uint8Array[];
   /** The last replacement was because the key before it was stolen, and since when. */
   readonly stolen?: { readonly since: Temporal.Instant | undefined } | undefined;
 }
+
+/** What a secret that says nothing of sealing makes content keys from: its own signing key. */
+export const ownSealing = (signing: Identity): readonly Uint8Array[] => [
+  sha256(signing.sign(new TextEncoder().encode("syncmesh/sealing"))),
+];
 
 const PREFIX = "syncmesh-1-";
 const HEX = /^[\da-f]{64}$/;
@@ -46,7 +57,7 @@ const unpack = (text: string): ServerSecret | undefined => {
   );
   const read = packed.andThen(decodeCbor).unwrapOr(undefined);
   if (!Array.isArray(read)) return undefined;
-  const [seed, recovery, n, records, since] = read;
+  const [seed, recovery, n, records, since, sealing] = read;
   const signing = seed instanceof Uint8Array ? createIdentity(seed).unwrapOr(undefined) : undefined;
   if (signing === undefined || !(seed instanceof Uint8Array)) return undefined;
   const replaced =
@@ -65,12 +76,22 @@ const unpack = (text: string): ServerSecret | undefined => {
       const [core, sig] = Array.isArray(each) ? each : [];
       return core instanceof Uint8Array && sig instanceof Uint8Array ? [{ core, sig }] : [];
     }),
+    sealing: Array.isArray(sealing)
+      ? sealing.filter((each) => each instanceof Uint8Array)
+      : ownSealing(signing),
     stolen: replaced,
   };
 };
 /* oxlint-enable anti-slop/no-runtime-typeof */
 
-const pack = ({ seed, recovery, n, records, stolen }: Omit<ServerSecret, "signing">): string =>
+const pack = ({
+  seed,
+  recovery,
+  n,
+  records,
+  sealing,
+  stolen,
+}: Omit<ServerSecret, "signing">): string =>
   PREFIX +
   toBase64(
     encodeCbor([
@@ -79,6 +100,7 @@ const pack = ({ seed, recovery, n, records, stolen }: Omit<ServerSecret, "signin
       n,
       records.map(({ core, sig }) => [core, sig]),
       stolen === undefined ? null : (stolen.since?.epochMilliseconds ?? 0),
+      [...sealing],
     ]),
   )
     .replaceAll("+", "-")
@@ -92,7 +114,8 @@ export const readSecret = (given: string): ServerSecret | undefined => {
   const bare = text.toLowerCase();
   if (!HEX.test(bare)) return undefined;
   const seed = hexToBytes(bare).unwrap();
-  return { signing: createIdentity(seed).unwrap(), seed, n: 0, records: [] };
+  const signing = createIdentity(seed).unwrap();
+  return { signing, seed, n: 0, records: [], sealing: ownSealing(signing) };
 };
 
 /** A new secret, and the words that alone can replace its signing key. */
@@ -104,6 +127,7 @@ export const makeSecret = () => {
       recovery: createIdentity(kept).unwrap().peerId,
       n: 0,
       records: [],
+      sealing: [randomBytes(32)],
     }),
     words: entropyToMnemonic(kept, wordlist),
   };
@@ -150,6 +174,8 @@ export function replaceSecret(
       recovery: held.recovery,
       n,
       records: [...held.records, record],
+      // a thief holds what the old ones were made from, so what is written from now on has another
+      sealing: stolen ? [...held.sealing, randomBytes(32)] : held.sealing,
       ...(stolen && { stolen: { since } }),
     }),
   );

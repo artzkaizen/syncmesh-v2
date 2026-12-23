@@ -34,6 +34,12 @@ export interface RelayTransportOptions {
   readonly name?: string;
   readonly dial: () => Promise<RelayDial> | RelayDial;
   readonly versions?: readonly number[];
+  /**
+   * The one partition this connection carries, where it carries one: whether it speaks the version
+   * for sealed events is then read off that partition's kind. Absent, a schema with any sealed
+   * kind speaks it on every connection.
+   */
+  readonly partition?: string;
   /** First reconnect delay; doubles per failure up to `maxReconnectMs`. Default 500. */
   readonly reconnectMs?: number;
   readonly maxReconnectMs?: number;

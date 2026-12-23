@@ -6,7 +6,6 @@ import type { ServerRooms, SqlDriver, StandingDocs } from "@syncmesh/storage";
 import type { GrantRegistry, Identity } from "@syncmesh/wire";
 
 import { isWithdrawn } from "@syncmesh/engine";
-import { parsePartitionKey, partitionKind } from "@syncmesh/kernel";
 import { Result, omitUndefined, panic } from "@syncmesh/result";
 import { authorityTables } from "@syncmesh/schema";
 import { Temporal, durationMs } from "@syncmesh/temporal";
@@ -15,6 +14,7 @@ import type { Custody } from "./custody.js";
 import type { IdempotencyStore } from "./idempotency.js";
 
 import { memoryIdempotency, sqlIdempotency } from "./idempotency.js";
+import { roomSealed } from "./sealed-room.js";
 
 /**
  * A server whose database is its only store (plan/api-redesign.md, 15.1): what its rooms are
@@ -29,6 +29,8 @@ export interface OneCopy {
   readonly openRoomStore: RelayHostOptions["openRoomStore"];
   /** Per author who writes in one room, how far the server holds that author's whole run. */
   readonly runs: (room: string) => Cursors;
+  /** Whether one room is a partition of a kind declared `sealed`. */
+  readonly sealed: (room: string) => boolean;
   /** Calls `listener` with each write the server refused for good. Returns the way to stop. */
   readonly onRefused: ServerRooms["onRefused"];
   /** How many arriving events are waiting for their organization's turn. */
@@ -70,14 +72,6 @@ export interface OneCopyDeps {
    */
   readonly sealedKinds?: ReadonlySet<string> | undefined;
 }
-
-/** Whether a room's name is a partition of a kind declared `sealed`. */
-const roomSealed = (room: string, kinds: ReadonlySet<string> | undefined): boolean =>
-  kinds !== undefined &&
-  kinds.size > 0 &&
-  parsePartitionKey(room)
-    .map((partition) => kinds.has(partitionKind(partition)))
-    .unwrapOr(false);
 
 /** How often a server looks for waiting writes whose time has come. */
 const DUE_EVERY = Temporal.Duration.from({ seconds: 5 });
@@ -155,6 +149,7 @@ export async function openOneCopy(deps: OneCopyDeps): Promise<OneCopy> {
       return Promise.resolve({ store, epoch, durable: true, ...files, release: store.release });
     },
     runs: rooms.runs,
+    sealed: (room) => roomSealed(room, deps.sealedKinds),
     onRefused: rooms.onRefused,
     waiting: rooms.waiting,
     kept: rooms.kept,

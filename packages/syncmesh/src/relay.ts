@@ -12,6 +12,7 @@ import {
   describeRoom,
   hostTuning,
   upgradeRoom,
+  versionsByName,
 } from "@syncmesh/relay";
 import { panic } from "@syncmesh/result";
 
@@ -44,7 +45,7 @@ export interface Relay extends MountedServer {
 }
 
 /** A group's room, as a client names it: a name is also a file's, so nothing else is let near one. */
-const ROOM = /^[\da-f]{64}$/;
+const ROOM = /^(?:sealed-)?[\da-f]{64}$/;
 
 /** One file per group, over whichever SQLite the runtime has. */
 const kept =
@@ -80,7 +81,10 @@ export function createRelay(options: RelayOptions = {}): Relay {
     ...(identity !== undefined && { identity, custody: {} }),
     ...(log !== undefined && { log }),
   };
-  const host = createRelayHost(hostTuning(tuning, kept(dataDir)));
+  const host = createRelayHost({
+    ...hostTuning(tuning, kept(dataDir)),
+    roomVersions: versionsByName,
+  });
   const base = `${path.replace(/\/+$/, "")}/`;
   /** The room a request names under the relay's path; none where it names something else. */
   const named = (request: Request): string | undefined => {

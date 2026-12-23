@@ -2,7 +2,7 @@ import type { ColumnName, PartitionKey, Procedure, Row, RowKey } from "@syncmesh
 import type { Result as ResultType } from "@syncmesh/result";
 import type { SchemaEntry, Table } from "@syncmesh/schema";
 
-import { canonicalJson, nestedPartition } from "@syncmesh/kernel";
+import { canonicalJson, counterDelta, counterValue, nestedPartition } from "@syncmesh/kernel";
 import { Result, TaggedError } from "@syncmesh/result";
 import { checkValue, toWireRow } from "@syncmesh/schema";
 
@@ -73,12 +73,24 @@ const placeRow = (
   return nestedPartition(kind, ids.map(String)).mapError((error) => error.message);
 };
 
+/** A row whose counters are said as a table holds them, a total, in the form a counter is written in. */
+const counted = (table: Table, row: ImportedRow): ImportedRow =>
+  Object.fromEntries(
+    Object.entries(row).map(([name, value]) => [
+      name,
+      typeof value === "number" && table.columns[name]?.def.merge === "counter"
+        ? { "+": value }
+        : value,
+    ]),
+  );
+
 const readRow = (
   path: readonly string[],
   entry: SchemaEntry,
-  row: ImportedRow,
+  given: ImportedRow,
 ): ResultType<ReadRow, string> => {
   const table: Table = entry.table;
+  const row = counted(table, given);
   const key = row[table.primaryKey];
   if (typeof key !== "string" || key === "") return Result.err("it has no key");
   for (const [name, column] of Object.entries(table.columns)) {
@@ -98,10 +110,22 @@ const readRow = (
 /* oxlint-enable anti-slop/no-unknown-type-aliases, anti-slop/no-unsafe-dictionary-type, anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion */
 
 /** The columns of an imported row that differ from the row as it stands. */
-const changedCells = (held: Row, next: Row): Row => {
+const changedCells = (table: Table, held: Row, next: Row): Row => {
   const changed = new Map<ColumnName, NonNullable<ReturnType<Row["get"]>> | null>();
+  const counters = new Set(
+    Object.entries(table.columns)
+      .filter(([, column]) => column.def.merge === "counter")
+      .map(([name]) => table.columnNames[name]),
+  );
   for (const [column, value] of next) {
     const was = held.get(column) ?? null;
+    const total = counters.has(column) ? counterDelta(value) : undefined;
+    if (total !== undefined) {
+      // what takes the counter from where it stands to the total in the file
+      const step = total - counterValue(was);
+      if (step !== 0) changed.set(column, { "+": step });
+      continue;
+    }
     const same =
       value instanceof Uint8Array || was instanceof Uint8Array
         ? String(value) === String(was)
@@ -123,7 +147,7 @@ async function writeRows(
   const plans = await engine.read(() =>
     rows.map(({ key, cells }) => {
       const held = engine.row(table.name, key);
-      return { key, cells: held === undefined ? cells : changedCells(held, cells), held };
+      return { key, cells: held === undefined ? cells : changedCells(table, held, cells), held };
     }),
   );
   const moved = plans.filter(({ held, cells }) => held === undefined || cells.size > 0);

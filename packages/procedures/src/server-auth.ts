@@ -13,12 +13,14 @@ import type { AccessOptions, Auth, AuthUser, ServerAccess } from "./auth.js";
 import type { ProcedureCall } from "./call.js";
 import type { Caller } from "./caller.js";
 import type { Custody } from "./custody.js";
+import type { SealedKeys } from "./keys/sealed-keys.js";
 
 import { accessPath, serveAccess } from "./access/http.js";
 import { serverPrincipal } from "./access/issuing.js";
 import { openRevocationKeep } from "./access/revoked.js";
 import { openAccess } from "./access/server.js";
 import { authHooks } from "./auth.js";
+import { ownSealing } from "./keys/secret.js";
 import { settleServerKeys, type ServerKeys } from "./keys/server-keys.js";
 import { anyListening, type Recovery } from "./recovery/recovery.js";
 import { configuredSecret, inProduction, resolveServerKey } from "./server-key.js";
@@ -53,20 +55,23 @@ export async function signingTrust(given: {
   readonly trust: Trust;
   /** Absent on a server handed its key, or with no database to keep which ones it has had. */
   readonly keys?: ServerKeys | undefined;
+  /** What the content keys of its sealed partitions are made from. */
+  readonly sealing: readonly Uint8Array[];
 }> {
   const { identity, driver, trust, now, log } = given;
   const secret = identity === undefined ? configuredSecret(given.secret) : undefined;
   const key = identity ?? secret?.signing ?? (await resolveServerKey(given));
+  const sealing = secret?.sealing ?? ownSealing(key);
   const single = { issuer: key.peerId, issuerKey: key, authority: key.peerId };
   if (identity !== undefined || driver === undefined)
-    return { identity: key, trust: { ...single, ...trust } };
+    return { identity: key, trust: { ...single, ...trust }, sealing };
   const keys = await settleServerKeys({
-    secret: secret ?? { signing: key, n: 0, records: [] },
+    secret: secret ?? { signing: key, n: 0, records: [], sealing },
     driver,
     now,
     log,
   });
-  return { identity: keys.identity, trust: { ...keys.trust, ...trust }, keys };
+  return { identity: keys.identity, trust: { ...keys.trust, ...trust }, keys, sealing };
 }
 
 /**
@@ -100,6 +105,8 @@ export interface ServerAuthDeps {
   readonly log: Logger;
   /** Which keys the server has had, on one that finds its own. */
   readonly keys?: ServerKeys | undefined;
+  /** The content keys of the sealed partitions, on a server whose schema has any. */
+  readonly sealedKeys?: SealedKeys | undefined;
   /** Which organizations the server only listens to, after a restore. */
   readonly recovery?: Pick<Recovery, "listening"> | undefined;
   /** The sync path: where devices connect and ask for their access. */
@@ -229,6 +236,8 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
     start: async () => {
       const served = deps.keys?.served ?? [];
       if (served.length > 0) await opened.serve(served);
+      // the secret these were made from was stolen: what is written from now on has another key
+      await opened.renewKeys(deps.sealedKeys?.stale() ?? []);
       const facts = { log, recheck: opened.recheck };
       stopListening = (await authHooks(auth).listen?.(opened.access, facts)) ?? stopListening;
     },

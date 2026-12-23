@@ -116,7 +116,12 @@ const createRoomJoiner = (
     const holds = oneCopy === undefined ? undefined : { cursors: () => oneCopy.runs(room) };
     const joined = await transports.add(
       relay.relayTransport(
-        omitUndefined({ dial: relay.hostDial(host, room), name: `custody:${room}`, holds }),
+        omitUndefined({
+          dial: relay.hostDial(host, room),
+          name: `custody:${room}`,
+          partition: oneCopy === undefined ? undefined : room,
+          holds,
+        }),
       ),
     );
     if (joined.isErr())
@@ -155,7 +160,14 @@ export const inlineCustody = async (
     openRoomStore ??
     oneCopy?.openRoomStore ??
     relay.bunRoomStore(options.dataDir ?? ".syncmesh/relay", options.blobs !== false);
-  const host = relay.createRelayHost(relay.hostTuning(options, open));
+  const host = relay.createRelayHost({
+    ...relay.hostTuning(options, open),
+    // a one-copy server's rooms are its partitions, sealed and not side by side
+    ...(oneCopy !== undefined && {
+      roomVersions: (room: string) =>
+        oneCopy.sealed(room) ? [relay.SEALED_EVENT_VERSION] : undefined,
+    }),
+  });
   return {
     host,
     take: (request, upgrading) => {

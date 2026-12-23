@@ -1,6 +1,6 @@
 import type { AuthUser, Router, Server, ServerOptions } from "@syncmesh/procedures";
 import type { Carrier, DeviceApi, DeviceClient, InterimWiring } from "@syncmesh/procedures/device";
-import type { ServerOperations } from "@syncmesh/procedures/internal";
+import type { ServerOperations, Watch } from "@syncmesh/procedures/internal";
 import type { ColumnsMap, Membership, PresenceMap } from "@syncmesh/schema";
 import type { SqlDriver } from "@syncmesh/storage";
 
@@ -40,8 +40,12 @@ export type TestServer<
   C extends ColumnsMap = ColumnsMap,
   PC extends PresenceMap = Record<string, never>,
   F = unknown,
-> = Server<R, PC> &
+> = Omit<Server<R, PC>, "api"> &
   ServerOperations<C, F> & {
+    /** The procedures, run as the server itself. */
+    readonly api: DeviceApi<R, "explicit">;
+    /** Runs a function for each row change the server takes in. */
+    readonly watch: Watch;
     /** The procedures, run as that user, whose memberships are the ones a test device gave. */
     readonly as: (user: AuthUser<F>) => DeviceApi<R, "explicit">;
     /** Resolves once no device holds a write the others have not taken, and nothing is in flight. */
@@ -145,6 +149,7 @@ export function openTestDevice<R extends Router, C extends ColumnsMap, PC extend
             return relay.hostDial(rooms(), partition)();
           },
           name: `server:${partition}`,
+          partition,
           reconnectMs: 20,
         });
       },

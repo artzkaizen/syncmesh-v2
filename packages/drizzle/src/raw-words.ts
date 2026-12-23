@@ -38,6 +38,17 @@ export const KEYWORDS: ReadonlySet<string> = new Set([
   "current_date",
   "current_time",
   "current_timestamp",
+  // a window: `row_number() over (partition by … order by …)`
+  "over",
+  "partition",
+  "by",
+  "order",
+  "rows",
+  "unbounded",
+  "preceding",
+  "following",
+  "current",
+  "row",
 ]);
 
 /** What a value is cast to: after `::` or `as`, or before a quoted text (`interval '7 days'`). */
@@ -87,6 +98,16 @@ export const FUNCTIONS: ReadonlySet<string> = new Set([
   "json_group_object",
   "bool_and",
   "bool_or",
+  // over a window
+  "row_number",
+  "rank",
+  "dense_rank",
+  "percent_rank",
+  "ntile",
+  "lag",
+  "lead",
+  "first_value",
+  "last_value",
   // choosing between values
   "coalesce",
   "nullif",
