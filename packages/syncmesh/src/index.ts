@@ -16,7 +16,7 @@ export {
   unranked,
 } from "@syncmesh/procedures";
 export { createClient } from "./client.js";
-export { columns, writeStatus } from "@syncmesh/procedures/device";
+export { columns, sharedKey, writeStatus } from "@syncmesh/procedures/device";
 export type {
   AccessReading,
   Active,
@@ -35,6 +35,9 @@ export type {
   FileRef,
   FileSource,
   Files,
+  Group,
+  GroupAccess,
+  GroupMember,
   OpenDocument,
   ReachedDevice,
   Read,

@@ -16,6 +16,7 @@ import type { Challenge, DeviceProof } from "./proof.js";
 import type { OpenedAccess } from "./server.js";
 
 import { authHooks } from "../auth.js";
+import { toBase64 } from "../bytes.js";
 import { SignedOut } from "../errors.js";
 import {
   SERVER_ACCOUNT,
@@ -90,8 +91,6 @@ export interface ServedAccessDeps {
   readonly join: (room: string) => Promise<void>;
   readonly log: Logger;
 }
-
-const toBase64 = (bytes: Uint8Array): string => btoa(String.fromCodePoint(...bytes));
 
 const refused = (status: number, code: string, message: string): Response =>
   Response.json({ code, message }, { status });

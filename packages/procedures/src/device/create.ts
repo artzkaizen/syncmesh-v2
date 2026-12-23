@@ -1,28 +1,27 @@
-import type { Mesh, SessionProvider, Storage } from "@syncmesh/client";
-import type { Log } from "@syncmesh/engine";
+import type { Mesh, SessionProvider } from "@syncmesh/client";
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
-import type { Temporal } from "@syncmesh/temporal";
 
 import type { ClientOptions as MeshClientOptions } from "../options.js";
 import type { Router } from "../procedures.js";
 import type { AccessDesk } from "./access.js";
 import type { ActiveKeep } from "./active.js";
 import type { ActiveMode } from "./api.js";
-import type { Carrier, HttpCarrierOptions } from "./carrier.js";
+import type { HttpCarrierOptions } from "./carrier.js";
 import type { ClientCore, SeatFacts } from "./client.js";
-import type { Schedule } from "./enrol.js";
+import type { GroupAccess } from "./group-types.js";
+import type { Joining } from "./joining.js";
 import type { Members } from "./members.js";
-import type { CopyOpening } from "./per-user.js";
-import type { DeviceId } from "./status.js";
+import type { Nearby } from "./nearby.js";
+import type { ClientOptions, InterimWiring } from "./options.js";
 
 import { createClient as openMesh } from "../client.js";
 import { asError } from "../errors.js";
 import { serverLink } from "../link.js";
 import { named } from "../options.js";
 import { tabKeep } from "./active.js";
-import { httpCarrier } from "./carrier.js";
 import { assembleClient } from "./client.js";
-import { enrolling } from "./enrol.js";
+import { NO_GROUP } from "./group-types.js";
+import { bearer, createEnrolment, createGroup } from "./joining.js";
 import {
   createPresence,
   deviceDocuments,
@@ -30,73 +29,11 @@ import {
   deviceRecovery,
   rememberFiles,
 } from "./members.js";
+import { openNearby } from "./nearby.js";
 import { laterCaughtUp, watchCaughtUp } from "./settling.js";
 
-/**
- * What a client is made from (plan/api-redesign.md, 5.5).
- *
- * `nearby`, `access`, `files` and `limits` are in that table and are not options yet.
- */
-export interface ClientOptions<R extends Router, C extends ColumnsMap, PC extends PresenceMap> {
-  readonly schema: MeshClientOptions<R, C, PC>["schema"];
-  readonly procedures?: R;
-  /**
-   * The server's sync path. With it the client asks the server who it is, enrols, connects and
-   * renews by itself. Absent, it is a client with no server.
-   */
-  readonly url?: string;
-  /** For an app that holds a token instead of the browser's cookies: sent with everything asked of the server. */
-  readonly auth?: { readonly token: () => string };
-  /**
-   * `"explicit"`: no call takes its partition from `client.active`, and the id is required in
-   * every call's type.
-   */
-  readonly active?: "explicit";
-  /**
-   * Where this device's copy is kept. Absent in a browser tab, it is SQLite in the origin's
-   * private files, held by one worker every tab of the origin shares.
-   */
-  readonly storage?: Storage;
-  /**
-   * Which copy of this origin, in a browser: two clients with different names keep two
-   * independent copies there. A device handed its `storage` is told where its copy is by that.
-   */
-  readonly name?: string;
-  readonly documents?: MeshClientOptions<R, C, PC>["documents"];
-  readonly log?: Log;
-  readonly clock?: () => Temporal.Instant;
-}
-
-/**
- * What a device still has to be handed until the library derives it. Not app-facing: each field
- * goes when its step of plan/api-redesign.md section 13 lands.
- */
-export interface InterimWiring<
-  R extends Router,
-  C extends ColumnsMap,
-  PC extends PresenceMap,
-> extends Pick<
-  MeshClientOptions<R, C, PC>,
-  "identity" | "vault" | "trust" | "transports" | "knocks" | "windows" | "link" | "start"
-> {
-  /** Who is signed in, on a device that is handed its session and so does not enrol by itself. */
-  readonly session?: SessionProvider;
-  /** The server's own device, on a device that does not enrol by itself. */
-  readonly server?: DeviceId;
-  /** How the device reaches its server, in place of `fetch` and a WebSocket: a test's own. */
-  readonly carrier?: Carrier;
-  /** Runs something later, in place of a timer: what lets a test drive renewal by its clock. */
-  readonly schedule?: Schedule;
-  /** Where the active partitions are kept, in place of the tab's own storage. */
-  readonly keep?: ActiveKeep;
-  /**
-   * Why no copy can be kept where this runs. With it nothing is opened and nothing is asked: the
-   * client's status says it, and every call answers with it.
-   */
-  readonly refusal?: Error;
-  /** Which person's copy this storage is, on a device that keeps one copy per person. */
-  readonly copy?: CopyOpening;
-}
+export { bearer } from "./joining.js";
+export type { ClientOptions, InterimWiring } from "./options.js";
 
 /** The client `createClient` returns: the procedures, and the members of section 5.5. */
 export interface Client<
@@ -104,7 +41,12 @@ export interface Client<
   PC extends PresenceMap = Record<string, never>,
   M extends ActiveMode = "ambient",
 >
-  extends ClientCore<R, M>, Members<PC> {}
+  extends ClientCore<R, M>, Members<PC> {
+  /** With no server: starting a group, letting devices in, and who is in it. */
+  readonly access: GroupAccess;
+  /** The radios this device reaches others over, and asking its owner to allow them. */
+  readonly nearby: Nearby;
+}
 
 /** The client of a device that holds its own copy on this thread. */
 export interface DeviceClient<
@@ -150,42 +92,16 @@ const meshOptions = <R extends Router, C extends ColumnsMap, PC extends Presence
   return given as MeshClientOptions<Record<never, never>, C, PC>;
 };
 
-/** The headers that carry a token an app holds in place of the browser's cookies. */
-export const bearer = (token: (() => string) | undefined): HttpCarrierOptions =>
-  token === undefined ? {} : { headers: () => ({ authorization: `Bearer ${token()}` }) };
-
-/** The enrolment of a device that keeps its own access: one given a server and handed no session. */
-const createEnrolment = <R extends Router, C extends ColumnsMap, PC extends PresenceMap>(
-  options: ClientOptions<R, C, PC>,
-  interim: InterimWiring<R, C, PC>,
-  headers: HttpCarrierOptions,
-) => {
-  const { url } = options;
-  // a device that is handed its trust or its session was enrolled by whoever handed them, and
-  // one that can keep no copy has nothing to enrol
-  const handed = interim.session !== undefined || interim.trust !== undefined;
-  if (url === undefined || handed || interim.refusal !== undefined) return undefined;
-  return enrolling({
-    carrier: interim.carrier ?? httpCarrier(url, headers),
-    driver: options.storage?.driver,
-    kinds: options.schema,
-    clock: options.clock,
-    schedule: interim.schedule,
-    owner: interim.copy?.owner,
-    server: interim.copy?.server,
-    signedOut: interim.copy?.signedOut,
-  });
-};
-
 /** A device's copy as it opens: after it has learned which key its server signs with. */
 function openCopy<C extends ColumnsMap, PC extends PresenceMap>(
   given: MeshClientOptions<Record<never, never>, C, PC>,
-  enrolment: ReturnType<typeof enrolling> | undefined,
+  enrolment: Joining | undefined,
   refusal?: Error,
 ) {
   let device: { readonly $close: () => Promise<void> } | undefined;
   let mesh: Mesh<"sqlite", PC> | undefined;
   let refused: Error | undefined;
+  let issuer: string | undefined;
   let closed = false;
   const opening = async (): Promise<Mesh<"sqlite", PC>> => {
     if (refusal !== undefined) throw refusal;
@@ -193,6 +109,7 @@ function openCopy<C extends ColumnsMap, PC extends PresenceMap>(
     const trust = await enrolment?.believed();
     if (closed) throw new Error("the client was closed before its copy opened");
     // the device's key is settled here, so the keeper of its access can prove it is this device
+    issuer = trust?.trust.issuer ?? given.trust?.issuer;
     const keyed = await named({ ...given, ...trust });
     const made = openMesh(keyed);
     device = made;
@@ -211,6 +128,8 @@ function openCopy<C extends ColumnsMap, PC extends PresenceMap>(
   return {
     opened,
     current: () => mesh,
+    /** The key that signs access here: what every device of this mesh has in common. */
+    issuer: () => issuer,
     refused: () => refused,
     close: async (): Promise<void> => {
       closed = true;
@@ -229,7 +148,7 @@ const reaching = (url: string | undefined, headers: HttpCarrierOptions) =>
 const keeping = (
   keep: ActiveKeep | undefined,
   url: string | undefined,
-  enrolment: ReturnType<typeof enrolling> | undefined,
+  enrolment: Joining | undefined,
 ) => ({
   keep: keep ?? tabKeep(url ?? "") ?? enrolment?.kept,
   restored: keep === undefined ? enrolment?.restored : undefined,
@@ -249,12 +168,16 @@ export function openClient<
   interim: InterimWiring<R, C, PC> = {},
 ): DeviceClient<R, PC, M> {
   const { session, server, link, windows, keep, refusal, ...rest } = interim;
-  const { carrier: _carrier, schedule: _schedule, copy: _copy, ...handed } = rest;
+  const { carrier: _carrier, schedule: _schedule, copy: _copy, radios: _radios, ...handed } = rest;
   const { url } = options;
   const headers = bearer(options.auth?.token);
-  const enrolment = createEnrolment(options, interim, headers);
+  const group = createGroup(options, interim);
+  const enrolment = group ?? createEnrolment(options, interim, headers);
   const copy = openCopy<C, PC>(meshOptions(options, handed, session), enrolment, refusal);
+  const nearby = openNearby(options.nearby ?? false, interim.radios);
   const { opened } = copy;
+  // whoever a radio reaches is of the same mesh: the key that signs access is what they share
+  void opened.then((mesh) => nearby.join(mesh, copy.issuer())).catch(() => undefined);
   const mesh = copy.current;
   const facts = (): SeatFacts | undefined => mesh();
   const self = () => {
@@ -295,8 +218,11 @@ export function openClient<
     ...core,
     close: () => {
       forget();
+      nearby.close();
       return core.close();
     },
+    access: group?.access ?? NO_GROUP,
+    nearby: { status: nearby.status, request: nearby.request },
     presence: createPresence<PC>({
       topics: options.schema.presence,
       active: core.active,

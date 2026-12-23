@@ -63,3 +63,15 @@ export { columns } from "@syncmesh/drizzle";
 export type { Change, Wait, Write } from "./write.js";
 export type { ActivePartitions, ActingUser } from "../acting.js";
 export type { Router } from "../procedures.js";
+export type {
+  Group,
+  GroupAccess,
+  GroupMember,
+  InviteOptions,
+  StartedGroup,
+} from "./group-types.js";
+export { GroupRefused, NO_GROUP } from "./group-types.js";
+export type { SharedAccess } from "./shared-key.js";
+export { sharedKey } from "./shared-key.js";
+export type { Nearby, NearbyChoice, NearbyStatus, OpenRadios, Radios } from "./nearby.js";
+export { openNearby } from "./nearby.js";

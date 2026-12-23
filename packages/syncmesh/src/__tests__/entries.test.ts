@@ -18,6 +18,7 @@ const ENTRIES = {
     "partition",
     "personal",
     "ranked",
+    "sharedKey",
     "syncSchema",
     "unranked",
     "writeStatus",
@@ -67,6 +68,7 @@ describe("the one package", () => {
     const client = createClient({ schema: syncSchema({ tables: {} }) });
     expect(new Set(Object.keys(client))).toEqual(
       new Set([
+        "access",
         "active",
         "api",
         "auth",
@@ -75,6 +77,7 @@ describe("the one package", () => {
         "documents",
         "files",
         "keep",
+        "nearby",
         "presence",
         "recovery",
         "release",

@@ -216,3 +216,4 @@ export {
   type EpochStore,
   type LocalProtection,
 } from "./local-protection.js";
+export { sha256 } from "@noble/hashes/sha2.js";

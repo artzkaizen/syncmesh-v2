@@ -26,6 +26,7 @@
     }
   },
   "dependencies": {
+    "@scure/bip39": "^2.0.0",
     "@syncmesh/cdc": "workspace:*",
     "@syncmesh/client": "workspace:*",
     "@syncmesh/drizzle": "workspace:*",

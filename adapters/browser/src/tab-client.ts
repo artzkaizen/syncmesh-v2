@@ -19,6 +19,8 @@ import {
   perUserClient,
   rememberFiles,
   tabKeep,
+  NO_GROUP,
+  openNearby,
 } from "@syncmesh/procedures/device";
 import { Result } from "@syncmesh/result";
 
@@ -233,7 +235,10 @@ function tabCopyOver<
   });
   // a tab that awaits nothing still must not turn an origin with no copy into an unhandled rejection
   ready.catch(() => undefined);
-  const access: AccessDesk | undefined = url === undefined ? undefined : mesh.access();
+  // a group that shares a key has a keeper of access in the host too: the host is made from the
+  // same options, and what it acts as is this tab's to read
+  const grouped = options.access !== undefined || options.relay !== undefined;
+  const access: AccessDesk | undefined = url === undefined && !grouped ? undefined : mesh.access();
   const core = assembleClient<R, Record<string, never>, M>({
     seat: {
       lazy: {
@@ -267,6 +272,7 @@ function tabCopyOver<
     caught: url === undefined ? undefined : mesh.caught,
     log: options.log,
   });
+  const nearby = openNearby(options.nearby ?? false, undefined);
   const files = remoteFiles(wire);
   const forget = rememberFiles(files);
   const client = {
@@ -275,6 +281,8 @@ function tabCopyOver<
       forget();
       return core.close();
     },
+    access: NO_GROUP,
+    nearby: { status: nearby.status, request: nearby.request },
     presence: createPresence<PC>({
       topics: schema.presence,
       active: core.active,
