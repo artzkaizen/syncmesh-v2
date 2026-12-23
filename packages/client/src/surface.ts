@@ -48,6 +48,8 @@ export interface MeshSchema {
   readonly entries: readonly MeshSchemaEntry[];
   /** The declared kinds, in the order the manifest first references them; never a reserved one. */
   readonly kinds: readonly string[];
+  /** A kind and the kinds around it, outermost first; absent, no kind is within another. */
+  readonly kindPath?: (kind: string) => readonly string[];
   /**
    * The kinds whose content is end-to-end encrypted (book ch. 14) — what tells a reader that an
    * empty table is *sealed* rather than empty, which is the difference between a diagnosis and a

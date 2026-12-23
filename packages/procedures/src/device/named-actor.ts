@@ -9,8 +9,8 @@ import type { ActivePartitions } from "../acting.js";
 import type { Acting } from "../binding.js";
 import type { ProcedureDef } from "../procedures.js";
 
-import { partitionField } from "../acting.js";
 import { outsiderRefusal } from "../caller.js";
+import { keyFrom, partitionField, partitionKinds } from "../partition-path.js";
 import { procedureScope } from "../scope.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters -- `input` is a call's own argument, read here only for the id of the partition it is about, which grants nothing */
@@ -62,7 +62,7 @@ export const askedBy = (
   if (partition === undefined)
     return [null, asking === undefined ? null : [asking.account, asking.role ?? null]];
   const chosen = active[partitionField(partition)];
-  const fallback = chosen === undefined ? undefined : `${partition}:${chosen}`;
+  const fallback = keyFrom(partitionKinds(def), active);
   const about = procedureScope([partition], def, input) ?? fallback;
   const within = asking && principalWithin(asking, about);
   const who = within && [

@@ -1,8 +1,7 @@
 import type { Principal } from "@syncmesh/engine";
 import type { JsonValue } from "@syncmesh/kernel";
 
-import { belongsTo } from "@syncmesh/engine";
-import { withAbilities } from "@syncmesh/kernel";
+import { belongsTo, principalWithin } from "@syncmesh/engine";
 import { omitUndefined } from "@syncmesh/result";
 
 import type { ActivePartitions } from "./acting.js";
@@ -34,6 +33,10 @@ export interface Caller {
   readonly roles?: Readonly<Record<string, string>>;
   /** The abilities held in each partition, by its key: `{ "organization:acme": ["notes.delete"] }`. */
   readonly abilities?: Readonly<Record<string, readonly string[]>>;
+  /** The role held in what each partition is within, by its key and then by kind. */
+  readonly outer?: Principal["outer"];
+  /** What is held in every partition of a kind within another. */
+  readonly within?: Principal["within"];
   /**
    * Which partition of each kind the session is working in: `{ organizationId: "acme" }`. A call
    * that passes no id for its partition is about the one named here.
@@ -58,16 +61,13 @@ export const callerPrincipal = (
   if (caller === undefined) return NOBODY;
   const { account, role, roles, partitions = [], claims = {} } = caller;
   const known = { account, claims };
-  if (scope === undefined) return known;
-  const belongs = belongsTo({ ...known, partitions, ...omitUndefined({ roles }) }, scope);
-  if (!belongs) return { ...known, partitions: [] };
-  const held = roles?.[scope] ?? (partitions.includes(scope) ? role : undefined);
-  return omitUndefined({
-    account,
-    claims: withAbilities(claims, caller.abilities?.[scope]),
-    role: held,
-    partitions: [scope],
-  });
+  if (scope === undefined) return { ...known, partitions };
+  const { abilities, outer, within } = caller;
+  const whole = { ...known, partitions, ...omitUndefined({ roles, abilities, outer, within }) };
+  if (!belongsTo(whole, scope)) return { ...known, partitions: [] };
+  const held = principalWithin({ ...whole, roles: roles ?? {} }, scope);
+  const everywhere = partitions.includes(scope) ? role : undefined;
+  return omitUndefined({ ...held, role: held.role ?? everywhere, partitions: [scope] });
 };
 
 /**

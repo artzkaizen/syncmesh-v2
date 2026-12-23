@@ -33,6 +33,8 @@ export interface RuleSqlSource {
   readonly userMissing: (name: string) => Compiled;
   readonly role: (name: string) => Compiled;
   readonly granted: (ability: string) => Compiled;
+  /** The role held in the partition of a kind around the row's is one of these. */
+  readonly outerRole: (partition: string, admits: readonly string[]) => Compiled;
   /** Whether a list the user carries has this in it; NULL where they carry no such list. */
   readonly userHas: (name: string, value: string) => Compiled;
   readonly always: Compiled;
@@ -200,6 +202,8 @@ const compileLeaf = (node: PolicyNode, source: RuleSqlSource): Compiled => {
       return source.always;
     case "role":
       return source.role(node.role);
+    case "outerRole":
+      return source.outerRole(node.partition, node.admits);
     case "granted":
       return source.granted(node.ability);
     case "claimIncludes":

@@ -2,6 +2,7 @@ import type { Operand, PolicyNode } from "@syncmesh/policy";
 import type { Temporal } from "@syncmesh/temporal";
 
 import type { Value } from "./column.js";
+import type { Partition, RolesOf } from "./partition.js";
 import type { Columns } from "./table.js";
 
 declare const HOLDS: unique symbol;
@@ -52,13 +53,26 @@ export type NextHandle<C extends Columns> = {
 };
 
 /** `user.id`, `user.role(…)` and `user.<field>` for each field `schema.user` declares. */
-export type UserHandle<U, R extends string> = {
+export type UserHandle<U, R extends string, O extends string = never> = {
   readonly [K in Exclude<keyof U, "id" | "role"> & string]: UserRef<U[K]>;
 } & {
   readonly id: UserRef<string>;
   /** The user's role in the row's partition is this one, or a more senior one where roles are ranked. */
-  readonly role: (name: R) => Rule<never>;
+  readonly role: RoleQuestion<R> &
+    ([O] extends [never]
+      ? unknown
+      : {
+          /**
+           * The user's role in the partition around the row's: `user.role(organization, "admin")`.
+           */
+          <P extends Partition>(
+            partition: P["name"] extends O ? P : never,
+            name: RolesOf<P>,
+          ): Rule<never>;
+        });
 };
+
+type RoleQuestion<R extends string> = (name: R) => Rule<never>;
 
 type Compare = <T, N extends Need = never, M extends Need = never>(
   value: RuleValue<T, N>,
@@ -161,9 +175,15 @@ export type CanHandle<A extends string> = { readonly [K in A]: Rule<never> };
  * What a table's `allow` and `fields` callbacks are handed: the typed row and user, and the
  * operators. They are passed in, so the file keeps Drizzle's own `eq` for its handlers.
  */
-export interface RuleHandles<C extends Columns, R extends string, U, A extends string = never>
+export interface RuleHandles<
+  C extends Columns,
+  R extends string,
+  U,
+  A extends string = never,
+  O extends string = never,
+>
   extends RuleOperators, WriteOperators<C> {
-  readonly user: UserHandle<U, R>;
+  readonly user: UserHandle<U, R, O>;
   readonly row: RowHandle<C>;
   /** The user's role was given this operation on this table. */
   readonly granted: Rule<never>;
@@ -197,14 +217,22 @@ export type Rules =
     };
 
 /** A table's `allow`: `({ user, row, and, eq, … }) => ({ read, insert, update, delete })`. */
-export type AllowRules<C extends Columns, R extends string, U, A extends string = never> = (
-  handles: RuleHandles<C, R, U, A>,
-) => Rules;
+export type AllowRules<
+  C extends Columns,
+  R extends string,
+  U,
+  A extends string = never,
+  O extends string = never,
+> = (handles: RuleHandles<C, R, U, A, O>) => Rules;
 
 /** A table's `fields`: per column, who may read its value. */
-export type FieldRules<C extends Columns, R extends string, U, A extends string = never> = (
-  handles: RuleHandles<C, R, U, A>,
-) => { readonly [K in keyof C & string]?: Rule<never> };
+export type FieldRules<
+  C extends Columns,
+  R extends string,
+  U,
+  A extends string = never,
+  O extends string = never,
+> = (handles: RuleHandles<C, R, U, A, O>) => { readonly [K in keyof C & string]?: Rule<never> };
 
 /** A table's `check`: what is true of every row, whoever writes it. */
 export type CheckRule<C extends Columns> = (handles: CheckHandles<C>) => Rule<"write" | "value">;

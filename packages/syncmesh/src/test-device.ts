@@ -123,7 +123,8 @@ export function openTestDevice<R extends Router, C extends ColumnsMap, PC extend
           dial: async () => {
             if (!reachable()) throw new Error("the test took this device offline");
             if (!connects()) throw new Error("the test opens no connection to this server");
-            await server.hold?.(partition);
+            // what the real door does for a socket it lets in: the node takes the partition up first
+            await server["~serve"](partition);
             return dial();
           },
           name: `server:${partition}`,

@@ -1,7 +1,8 @@
-import type { PeerId } from "@syncmesh/kernel";
+import type { PartitionKey, PeerId } from "@syncmesh/kernel";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { Temporal } from "@syncmesh/temporal";
 
+import { isWithin } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
 import type { GrantRecord } from "./grant-record.js";
@@ -51,6 +52,13 @@ export interface GrantRegistry {
    * Treat them as credentials, and cut them to their reader with `sliceGrant` before they leave.
    */
   readonly wire: (device: PeerId) => Uint8Array | undefined;
+  /**
+   * This device works in these partitions from now on, and says so once: a grant that covers one
+   * without naming it, as an organization's admin's does every workspace, names it from here.
+   */
+  readonly open: (partitions: Iterable<PartitionKey>) => void;
+  /** Stops working in them: a grant names them only where a record of its own does. */
+  readonly close: (partitions: Iterable<PartitionKey>) => void;
   /** Every wire held, each for `sliceGrant` to cut to whoever it is sent to. */
   readonly allWires: () => readonly Uint8Array[];
   /**
@@ -93,18 +101,26 @@ interface HeldGrant {
 }
 
 /** `next` over what is held, as {@link standingRecords} reads the two together. */
-function mergeRecords(current: HeldGrant | undefined, next: readonly HeldRecord[]): HeldGrant {
+function mergeRecords(
+  current: HeldGrant | undefined,
+  next: readonly HeldRecord[],
+  opened: ReadonlySet<PartitionKey>,
+): HeldGrant {
   const held = standingRecords([...(current?.records.values() ?? []), ...next]);
   const records = new Map(held.map((each) => [recordSlot(each.record), each]));
   if (current !== undefined && sameRecords(current.records, records)) return current;
   return {
     records,
-    grant: keepVerified(held.map(({ record }) => Result.ok(record)))
-      .map(createGrant)
-      .unwrap(),
+    grant: readRecords(held, opened),
     wire: joinGrant(held),
   };
 }
+
+/** Records already found signed, as the one grant they are, with what this device has opened. */
+const readRecords = (records: readonly HeldRecord[], opened: ReadonlySet<PartitionKey>): Grant =>
+  keepVerified(records.map(({ record }) => Result.ok(record)))
+    .map((verified) => createGrant(verified, opened))
+    .unwrap();
 
 const sameRecords = (a: HeldGrant["records"], b: HeldGrant["records"]): boolean =>
   a.size === b.size && [...a].every(([slot, held]) => b.get(slot) === held);
@@ -146,12 +162,27 @@ export function createGrantRegistry(options: GrantRegistryOptions): GrantRegistr
       const next = mergeRecords(
         current,
         arrived.filter(({ record }) => record.device === device),
+        opened,
       );
       if (next === current) return Result.ok(next.grant);
       held.set(device, next);
       for (const listener of listeners) listener(next.grant, next.wire);
       return Result.ok(next.grant);
     });
+
+  const opened = new Set<PartitionKey>();
+  /** Reads again each grant that covers, without naming it, something that was opened or closed. */
+  const reread = (moved: readonly PartitionKey[]): void => {
+    for (const [device, current] of held) {
+      const covers = current.grant.within.some((each) =>
+        moved.some((partition) => isWithin(partition, each.partition, each.of)),
+      );
+      if (!covers) continue;
+      const next = { ...current, grant: readRecords([...current.records.values()], opened) };
+      held.set(device, next);
+      for (const listener of listeners) listener(next.grant, next.wire);
+    }
+  };
 
   const live = (device: PeerId): Grant | undefined => {
     const entry = held.get(device);
@@ -165,6 +196,15 @@ export function createGrantRegistry(options: GrantRegistryOptions): GrantRegistr
     wire: (device) => (live(device) === undefined ? undefined : held.get(device)?.wire),
     allWires: () => [...held.values()].map((e) => e.wire),
     all: () => [...held.values()].map((e) => e.grant),
+    open: (partitions) => {
+      const fresh = [...partitions].filter((partition) => !opened.has(partition));
+      for (const partition of fresh) opened.add(partition);
+      if (fresh.length > 0) reread(fresh);
+    },
+    close: (partitions) => {
+      const gone = [...partitions].filter((partition) => opened.delete(partition));
+      if (gone.length > 0) reread(gone);
+    },
     onRegistered: (listener) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);

@@ -299,8 +299,16 @@ describe("a role per partition", () => {
       partitions: ["organization:a", "organization:b", "organization:c"],
       roles: { "organization:a": "member", "organization:b": "admin", "organization:c": "member" },
       abilities: {},
+      outer: {},
+      within: [],
     });
-    expect(chooseAccess(schema, [])).toEqual({ partitions: [], roles: {}, abilities: {} });
+    expect(chooseAccess(schema, [])).toEqual({
+      partitions: [],
+      roles: {},
+      abilities: {},
+      outer: {},
+      within: [],
+    });
   });
 
   test("of two memberships of one partition the more senior stands", () => {

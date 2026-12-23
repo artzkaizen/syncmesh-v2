@@ -31,12 +31,39 @@ export const partitionKind = (partition: PartitionKey): string =>
   partition.slice(0, partition.indexOf(":"));
 
 /**
- * The partition at the top of the one this is within: the unit a server serves on one
- * connection and files its log under. Itself today, because a partition's id does not yet carry
- * what it is within.
+ * The unit a server serves on one connection and files its log under. A partition within
+ * another is a unit of its own: that is the wall between two workspaces of one organization, and
+ * a device connects to each one it holds.
  */
 export const topPartition = (partition: PartitionKey): PartitionKey => partition;
 
 /** The id half of a partition key: `ward-3` out of `clinic:ward-3`. */
 export const partitionId = (partition: PartitionKey): string =>
   partition.slice(partition.indexOf(":") + 1);
+
+/**
+ * The ids of a partition and of each one it is within, outermost first: `["acme", "design"]` out
+ * of `workspace:acme/design`. A partition within none has the one id.
+ */
+export const partitionIds = (partition: PartitionKey): readonly string[] =>
+  partitionId(partition).split("/");
+
+/** The key a partition of a kind has, from the ids {@link partitionIds} reads back. */
+export const nestedPartition = (
+  kind: string,
+  ids: readonly string[],
+): Result<PartitionKey, InvalidPartitionKey> => {
+  const odd = ids.find((id) => id === "" || id.includes("/"));
+  return odd === undefined
+    ? parsePartitionKey(`${kind}:${ids.join("/")}`)
+    : Result.err(
+        new InvalidPartitionKey({
+          input: odd,
+          message: "the id of a partition that holds others, or is held in one, has no slash in it",
+        }),
+      );
+};
+
+/** Whether `partition` is one of the `kind` partitions inside `outer`, at any depth. */
+export const isWithin = (partition: PartitionKey, outer: PartitionKey, kind: string): boolean =>
+  partitionKind(partition) === kind && partitionId(partition).startsWith(`${partitionId(outer)}/`);

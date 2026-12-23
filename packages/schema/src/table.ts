@@ -38,6 +38,8 @@ export interface Table<
 export interface PartitionColumn {
   readonly kind: string;
   readonly name: string;
+  /** The columns that hold the ids of the partitions around it, outermost first; absent for one within none. */
+  readonly outer?: readonly { readonly kind: string; readonly name: string }[];
 }
 
 /** Where a table's rows are stored, beside what its columns are: the two facts of {@link Table} only storage reads. */

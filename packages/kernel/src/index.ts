@@ -1,6 +1,13 @@
 export type { Brand, Ordering } from "./primitives.js";
 export { codePointOrder } from "./primitives.js";
-export { ABILITIES, heldAbilities, withAbilities, withoutAbilities } from "./abilities.js";
+export {
+  ABILITIES,
+  OUTER_ROLES,
+  heldAbilities,
+  outerRoles,
+  withAbilities,
+  withoutAbilities,
+} from "./abilities.js";
 export type { Hlc, Logical, HlcClock, HlcClockOptions } from "./hlc.js";
 export { DEFAULT_MAX_DRIFT, LOGICAL_MAX, createHlcClock, compareHlc, createHlc } from "./hlc.js";
 export type { PeerId } from "./peer-id.js";
@@ -91,6 +98,9 @@ export {
   partitionId,
   partitionKind,
   parsePartitionKey,
+  isWithin,
+  nestedPartition,
+  partitionIds,
   topPartition,
 } from "./partition.js";
 export { readRows, readRowsIn } from "./state.js";

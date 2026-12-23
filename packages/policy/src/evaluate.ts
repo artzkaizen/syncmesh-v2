@@ -1,6 +1,6 @@
 import type { CellValue, JsonValue, Row } from "@syncmesh/kernel";
 
-import { canonicalJson, heldAbilities } from "@syncmesh/kernel";
+import { canonicalJson, heldAbilities, outerRoles } from "@syncmesh/kernel";
 
 import type { PolicyNode } from "./ast.js";
 import type { Truth } from "./compare.js";
@@ -120,6 +120,8 @@ const handlers: Handlers = {
   some: (node, ctx, items) => overList(node.list, node.of, ctx, items, someTruth),
   every: (node, ctx, items) => overList(node.list, node.of, ctx, items, everyTruth),
   changed: (node, ctx) => node.columns.some((column) => changes(ctx, column)),
+  outerRole: ({ partition, admits }, { grant }) =>
+    admits.includes(outerRoles(grant.claims)[partition] ?? ""),
   granted: (node, ctx) => heldAbilities(ctx.grant.claims).includes(node.ability),
   any: (node, ctx, items) => someTruth(node.of.map((n) => truth(n, ctx, items))),
   all: (node, ctx, items) => everyTruth(node.of.map((n) => truth(n, ctx, items))),

@@ -4,7 +4,7 @@ import type { Grant, GrantEntry, GrantRegistry } from "@syncmesh/wire";
 import { DEFAULT_MAX_DRIFT } from "@syncmesh/kernel";
 import { RESERVED } from "@syncmesh/schema";
 import { MAX_TIMER_MS, durationMs, Temporal } from "@syncmesh/temporal";
-import { verifyGrant, equalClaims } from "@syncmesh/wire";
+import { grantIn, verifyGrant, equalClaims } from "@syncmesh/wire";
 
 import type { Engine } from "./engine.js";
 
@@ -44,8 +44,10 @@ export interface AccessLease {
 }
 
 /** What a grant gives in one partition now; `undefined` once it has ended there. */
-export const liveEntry = (grant: Grant, partition: PartitionKey): GrantEntry | undefined =>
-  grant.partitions.includes(partition) ? grant.entries.get(partition) : undefined;
+export const liveEntry = (grant: Grant, partition: PartitionKey): GrantEntry | undefined => {
+  const { partitions, entries } = grantIn(grant, partition);
+  return partitions.includes(partition) ? entries.get(partition) : undefined;
+};
 
 const sameRights = (fresh: GrantEntry, held: GrantEntry): boolean =>
   fresh.account === held.account &&

@@ -14,15 +14,18 @@ import type { AuthorityLink, Router } from "../procedures.js";
 import type { AccessDesk } from "./access.js";
 import type { Active, ActiveKeep, KeptActive } from "./active.js";
 import type { ActiveMode, DeviceApi } from "./api.js";
+import type { Holding } from "./holding.js";
 import type { CaughtUp } from "./settling.js";
 import type { ClientStatus } from "./status-reading.js";
 import type { DeviceId } from "./status.js";
 import type { StatusLedger } from "./write.js";
 import type { Writes } from "./writes.js";
 
-import { scopeKinds } from "../scope.js";
+import { workedIn } from "../scope.js";
 import { createActive, memoryKeep, workingUser } from "./active.js";
 import { deviceApi } from "./api.js";
+import { createHolding } from "./holding.js";
+import { createListeners } from "./listeners.js";
 import { createSettling } from "./settling.js";
 import { clientStatus } from "./status-reading.js";
 import { createUsable } from "./usable.js";
@@ -41,7 +44,7 @@ export interface ReachedDevice {
 }
 
 /** The members every client has, whichever thread holds this device's copy. */
-export interface ClientCore<R extends Router, M extends ActiveMode = "ambient"> {
+export interface ClientCore<R extends Router, M extends ActiveMode = "ambient"> extends Holding {
   /** The app's procedures. */
   readonly api: DeviceApi<R, M>;
   /**
@@ -145,20 +148,6 @@ const noActive = () => ({
 
 const NOBODY: readonly ReachedDevice[] = [];
 
-/** A set of listeners, and the call that tells them all. */
-const createListeners = () => {
-  const held = new Set<() => void>();
-  return {
-    add: (listener: () => void): (() => void) => {
-      held.add(listener);
-      return () => void held.delete(listener);
-    },
-    tell: (): void => {
-      for (const listener of held) listener();
-    },
-  };
-};
-
 /** The client's members over one seat (plan/api-redesign.md, 5.5). */
 export function assembleClient<
   R extends Router,
@@ -242,7 +231,7 @@ export function assembleClient<
     await seat.lazy.ready;
     await seat.lazy.current()?.settled();
   };
-  const usable = createUsable({
+  const opens = createUsable({
     ready: seat.lazy.ready,
     why: () => seat.refused()?.message ?? seat.stalled?.(),
     watch: (listener) => {
@@ -254,6 +243,7 @@ export function assembleClient<
       };
     },
   });
+  const { usable, ...holding } = createHolding(access, opens);
   const api = deviceApi<R, PC, M>(seat.lazy, deps.procedures, {
     ...source,
     link: deps.link,
@@ -309,12 +299,13 @@ export function assembleClient<
     auth: {
       get user() {
         const principal = acting();
-        return principal && workingUser(principal, active.get(), scopeKinds(seat.lazy.schema));
+        return principal && workingUser(principal, active.get(), workedIn(seat.lazy.schema));
       },
       refresh: () => access?.refresh() ?? Promise.resolve(),
       signOut: () => access?.signOut() ?? deps.signOut?.() ?? Promise.resolve(),
     },
     writes,
+    ...holding,
     devices,
     close: seat.close,
   };

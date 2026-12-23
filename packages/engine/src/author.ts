@@ -3,7 +3,7 @@ import type { Grant, Standing } from "@syncmesh/wire";
 
 import { Result } from "@syncmesh/result";
 import { RESERVED } from "@syncmesh/schema";
-import { partitionPrincipal, standingsAt } from "@syncmesh/wire";
+import { grantIn, partitionPrincipal, standingsAt } from "@syncmesh/wire";
 
 import type { ValidationError } from "./errors.js";
 import type { Author } from "./principal.js";
@@ -60,7 +60,8 @@ export function checkAuthor(
   const server = byServer && user === undefined;
   if (getGrant === null)
     return Result.ok({ standings: [ungranted(event, state, options.accounts)], server });
-  const grant = getGrant(peerId);
+  const held = getGrant(peerId);
+  const grant = held && grantIn(held, partition);
   if (grant === undefined)
     return Result.err(new NoGrant({ peer: peerId, message: "no grant held for this author" }));
   if (grant.device !== peerId) {
@@ -73,8 +74,8 @@ export function checkAuthor(
     );
   }
   const entry = partition === undefined ? undefined : grant.entries.get(partition);
-  const held = entry ?? grant;
-  const revoked = checkRevoked(event, held, state.row);
+  const standing = entry ?? grant;
+  const revoked = checkRevoked(event, standing, state.row);
   if (revoked.isErr()) return revoked;
   // the authority is exempt from the window it publishes. It is the peer that writes
   // `_revocations` and `_policy`, so a grace wider than its own remaining validity would lock it
@@ -84,7 +85,7 @@ export function checkAuthor(
   // an ended grant still binds it, as it binds everyone
   const stale =
     entry?.endedAt === undefined
-      ? checkStale(event, held, state.row, now, byServer)
+      ? checkStale(event, standing, state.row, now, byServer)
       : Result.ok(undefined);
   if (stale.isErr()) return stale;
   return resolveStandings(event, grant).map((standings) => ({ standings, server }));

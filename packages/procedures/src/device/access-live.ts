@@ -4,6 +4,7 @@ import type { PartitionKey, PeerId } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
 import { applyNotice, isWithdrawn } from "@syncmesh/engine";
+import { ABILITIES, heldAbilities, outerRoles } from "@syncmesh/kernel";
 import { RESERVED } from "@syncmesh/schema";
 
 import type { EndedAccess } from "./access-answer.js";
@@ -20,7 +21,7 @@ export function createLiveAccess(mesh: Pick<Mesh, "engine">, server: PeerId) {
   const self = engine.peerId;
 
   /** The partitions a grant names that the server has not ended for this device since it was issued. */
-  const partitions = (grant: Pick<Grant, "partitions" | "entries">): readonly PartitionKey[] =>
+  const partitions = (grant: Grant): readonly PartitionKey[] =>
     grant.partitions.filter((partition) => !isWithdrawn(engine, grant, partition, self));
 
   return {
@@ -29,15 +30,31 @@ export function createLiveAccess(mesh: Pick<Mesh, "engine">, server: PeerId) {
      * Whoever an access names, as who a device acts as under it: the role held in each partition
      * it still gives them, and none where it has ended.
      */
-    principal: ({ account, claims, role, ...grant }: Grant): Principal => {
+    principal: (grant: Grant): Principal => {
+      const { account, claims, role } = grant;
       const live = new Set<string>(partitions(grant));
       const still = <T>(held: Readonly<Record<string, T>>) =>
         Object.fromEntries(Object.entries(held).filter(([partition]) => live.has(partition)));
-      const [roles, abilities] = [still(grant.roles), still(grant.abilities)];
+      const [roles, abilities, outer] = [
+        still(grant.roles),
+        still(grant.abilities),
+        still(grant.outer),
+      ];
+      const within = grant.within
+        .filter((each) => each.endedAt === undefined)
+        .map(({ partition, of, role: inside, claims: vouched }) => ({
+          partition,
+          of,
+          role: inside,
+          ...(Object.hasOwn(vouched, ABILITIES) && {
+            abilities: heldAbilities(vouched).map(String),
+          }),
+          outer: outerRoles(vouched),
+        }));
       const ended = grant.partitions.length > 0 && live.size === 0;
       return role === undefined || ended
-        ? { account, claims, roles, abilities }
-        : { account, claims, role, roles, abilities };
+        ? { account, claims, roles, abilities, outer, within }
+        : { account, claims, role, roles, abilities, outer, within };
     },
     /**
      * Folds the server's signed word that this device's access ended somewhere. From then on the

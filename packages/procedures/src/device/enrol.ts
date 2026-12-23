@@ -5,6 +5,7 @@ import type { SqlDriver } from "@syncmesh/storage";
 import { parsePeerId } from "@syncmesh/kernel";
 import { Temporal, backoff, durationMs } from "@syncmesh/temporal";
 
+import type { KeeperDeps } from "./access.js";
 import type { AccessDesk, AccessKeeper, AccessReading } from "./access.js";
 import type { ActiveKeep, KeptActive } from "./active.js";
 import type { Carrier } from "./carrier.js";
@@ -22,7 +23,7 @@ export interface EnrollingDeps {
   readonly carrier: Carrier;
   /** This device's own database: where it records which key its server signs with. */
   readonly driver?: SqlDriver | undefined;
-  readonly kinds: readonly string[];
+  readonly kinds: KeeperDeps["kinds"];
   readonly clock?: (() => Temporal.Instant) | undefined;
   readonly schedule?: Schedule | undefined;
   /** Whose copy this is, on a device that keeps one per person: their id, or `null` for nobody's. */
@@ -124,6 +125,7 @@ export function enrolling(deps: EnrollingDeps) {
       await keeper.refresh();
     },
     work: async (active) => (await kept).work(active),
+    hold: async (partition, held) => keeper?.hold(partition, held),
     signOut: async () => keeper?.signOut(),
   };
 

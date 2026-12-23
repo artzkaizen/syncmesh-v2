@@ -3,7 +3,7 @@ import type { CellValue, JsonValue } from "@syncmesh/kernel";
 import type { AllowBlock, PolicyNode, RoleSet, ScalarKind } from "@syncmesh/policy";
 import type { AnyColumn, Table } from "@syncmesh/schema";
 
-import { heldAbilities } from "@syncmesh/kernel";
+import { heldAbilities, outerRoles } from "@syncmesh/kernel";
 import { claimAt, resolveAllow, roleAtLeast, scalarKind } from "@syncmesh/policy";
 
 import type { SqlDialect } from "./driver.js";
@@ -81,6 +81,8 @@ const knownSource = (
       return Array.isArray(held) ? listed(held, kind) : undefined;
     },
     role: (name) => (roleAtLeast(roles, principal.role, name) ? yes : no),
+    outerRole: (partition, admits) =>
+      admits.includes(outerRoles(principal.claims)[partition] ?? "") ? yes : no,
     granted: (ability) => (heldAbilities(principal.claims).includes(ability) ? yes : no),
     userHas: (name, value) => {
       const held = vouched(name);

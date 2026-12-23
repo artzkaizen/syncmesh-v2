@@ -17,7 +17,14 @@ import type { OpenedAccess } from "./server.js";
 
 import { authHooks } from "../auth.js";
 import { SignedOut } from "../errors.js";
-import { SERVER_ACCOUNT, chooseAccess, membershipKey, personalKey, workingKeys } from "./choice.js";
+import {
+  SERVER_ACCOUNT,
+  choiceCovers,
+  chooseAccess,
+  membershipKey,
+  personalKey,
+  workingKeys,
+} from "./choice.js";
 import { createChallenge, provesDevice } from "./proof.js";
 import { RevocationsUnread } from "./revoked.js";
 import { RESERVED_ID } from "./server.js";
@@ -170,8 +177,8 @@ export function serveAccess(deps: ServedAccessDeps) {
       );
     // only `devAuth()` reads these: everybody belongs wherever they say they work
     const working = [
-      ...workingKeys(readWorking(sent["working"]), schema.kinds),
-      ...workingKeys(active, schema.kinds),
+      ...workingKeys(readWorking(sent["working"]), schema),
+      ...workingKeys(active, schema),
     ];
     const memberships = await opened.belongs(user, working);
     const signed = await opened.sign(
@@ -220,20 +227,22 @@ export function serveAccess(deps: ServedAccessDeps) {
     // in its input, where a route's path has already been put over its query and its body
     const asked =
       hooks.everyPartition === true
-        ? [...workingKeys(active, schema.kinds), ...workingKeys(readWorking(input), schema.kinds)]
+        ? [...workingKeys(active, schema), ...workingKeys(readWorking(input), schema)]
         : [];
     const memberships = await opened.belongs(user, asked);
     const own = personalKey(schema, user.id);
     const keys = [...memberships.map(membershipKey), ...(own === undefined ? [] : [own])];
     // the server's own node writes for a caller, so its access has to name the partition too
     await opened.serve(keys);
-    const { roles, abilities } = chooseAccess(schema, memberships);
+    const { roles, abilities, outer, within } = chooseAccess(schema, memberships);
     return Result.ok({
       account: user.id,
       claims: claims.value,
       partitions: keys,
       roles,
       abilities,
+      outer,
+      within,
       active,
     });
   };
@@ -263,7 +272,7 @@ export function serveAccess(deps: ServedAccessDeps) {
     // what is one person's own is open to that person and to nobody else
     const own = room === personalKey(schema, user.id);
     const memberships = own ? [] : await opened.belongs(user, [room]);
-    if (!own && !memberships.some((held) => membershipKey(held) === room)) return false;
+    if (!own && !choiceCovers(chooseAccess(schema, memberships), room)) return false;
     await opened.serve([room]);
     await deps.join(room);
     return true;

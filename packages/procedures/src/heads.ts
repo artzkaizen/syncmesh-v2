@@ -40,9 +40,15 @@ interface Running {
 const declared = (draft: Draft) => {
   const said = {};
   const schema =
-    draft.partition === undefined ? draft.input : partitionInput(draft.partition.name, draft.input);
+    draft.partition === undefined
+      ? draft.input
+      : partitionInput([...draft.partition.outer, draft.partition.name], draft.input);
   if (schema !== undefined) Object.assign(said, { schema });
-  if (draft.partition !== undefined) Object.assign(said, { partition: draft.partition.name });
+  if (draft.partition !== undefined) {
+    const { name, outer } = draft.partition;
+    Object.assign(said, { partition: name });
+    if (outer.length > 0) Object.assign(said, { partitionPath: [...outer, name] });
+  }
   if (draft.output !== undefined) Object.assign(said, { output: draft.output });
   if (draft.errors !== undefined) Object.assign(said, { errors: draft.errors });
   if (draft.http !== undefined) Object.assign(said, { http: draft.http });

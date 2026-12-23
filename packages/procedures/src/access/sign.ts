@@ -7,6 +7,7 @@ import type { Temporal } from "@syncmesh/temporal";
 import type { Grant } from "@syncmesh/wire";
 
 import { DeviceOfAnother } from "@syncmesh/client";
+import { parsePartitionKey } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import { durationMs } from "@syncmesh/temporal";
 import { heldGrantWire } from "@syncmesh/wire";
@@ -16,7 +17,7 @@ import type { Ended } from "./endings.js";
 import type { RevocationKeep, RevocationUnkept, RevocationsUnread } from "./revoked.js";
 
 import { asError } from "../errors.js";
-import { chooseAccess, membershipKey, personalKey } from "./choice.js";
+import { choiceCovers, chooseAccess, membershipKey, personalKey } from "./choice.js";
 import { createEndings } from "./endings.js";
 import { SERVER_LIFETIME, createTurns, issueWith, serverPrincipal } from "./issuing.js";
 import { rememberRevoked } from "./revoked.js";
@@ -89,13 +90,22 @@ const sameAbilities = (held: Grant, choice: AccessChoice): boolean =>
     (partition) => held.abilities[partition]?.join() === choice.abilities[partition]?.join(),
   );
 
+/** Whether the same is held in every partition of the same kinds, under the same roles. */
+const sameCovers = (held: Grant, { within }: AccessChoice): boolean =>
+  sameSet(
+    held.within
+      .filter((each) => each.endedAt === undefined)
+      .map(({ partition, of, role }) => `${of} ${partition} ${role ?? ""}`),
+    within.map(({ partition, of, role }) => `${of} ${partition} ${role}`),
+  );
+
 /** The partitions a device held that its user has since left. */
 const departed = (
   held: Grant | undefined,
   who: Vouched,
-  kept: readonly string[],
+  keeps: (partition: string) => boolean,
 ): readonly PartitionKey[] =>
-  held?.account === who.id ? held.partitions.filter((each) => !kept.includes(each)) : [];
+  held?.account === who.id ? held.partitions.filter((each) => !keeps(each)) : [];
 
 /** Signing itself: the server's own access, a device's, and the record of a withdrawal. */
 export function createSigner(deps: SignerDeps) {
@@ -105,6 +115,7 @@ export function createSigner(deps: SignerDeps) {
   const revoked = rememberRevoked(deps.keep);
   /** The partitions the server's own node writes in, as its own access names them. */
   const served = new Set<string>(grants.latest(self)?.partitions ?? []);
+  grants.open(grants.latest(self)?.partitions ?? []);
   const issue = (request: IssueRequest) => issueWith(grants, request);
   const exclusive = createTurns();
 
@@ -115,6 +126,7 @@ export function createSigner(deps: SignerDeps) {
     // server's to write from the start, and every device judges that by its access too
     if (fresh.length === 0 && grants.latest(self) !== undefined) return;
     const partitions = [...served, ...fresh];
+    grants.open(fresh.flatMap((key) => parsePartitionKey(key).unwrapOr([])));
     const request = {
       ...serverPrincipal(schema, partitions),
       device: self,
@@ -126,7 +138,7 @@ export function createSigner(deps: SignerDeps) {
     deps.acts?.(serverPrincipal(schema, partitions));
   };
 
-  const { withdrawn, live, ended, end } = createEndings(deps);
+  const { withdrawn, ended, end } = createEndings(deps);
 
   const stillFresh = (held: Grant): boolean =>
     now().epochMilliseconds - held.issuedAt.epochMilliseconds <
@@ -148,7 +160,8 @@ export function createSigner(deps: SignerDeps) {
    */
   const stands = (held: Grant | undefined, who: Vouched, choice: AccessChoice): held is Grant => {
     if (held === undefined || held.account !== who.id) return false;
-    if (!sameSet(live(held), choice.partitions)) return false;
+    const given = held.named.filter((partition) => !withdrawn(held.device, partition));
+    if (!sameSet(given, choice.partitions) || !sameCovers(held, choice)) return false;
     // nothing is left to sign for: a fresh grant would only erase what the ended one records
     if (choice.partitions.length === 0 && held.partitions.length > 0) return true;
     const { roles, partitions } = choice;
@@ -190,7 +203,11 @@ export function createSigner(deps: SignerDeps) {
     const choice =
       own === undefined ? chosen : { ...chosen, partitions: [...chosen.partitions, own] };
     await serve(choice.partitions);
-    const left = await end(device, departed(held, who, choice.partitions), "membership ended");
+    const left = await end(
+      device,
+      departed(held, who, (each) => choiceCovers(choice, each)),
+      "membership ended",
+    );
     const wire = heldGrantWire(grants, device);
     if (stands(held, who, choice) && wire !== undefined) {
       const over = await ended(device);

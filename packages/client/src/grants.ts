@@ -2,6 +2,7 @@ import type { Engine, Log, Logger, RowLookup, StoreFailure } from "@syncmesh/eng
 import type { JsonValue, PartitionKey, PeerId } from "@syncmesh/kernel";
 import type { InvalidPartitionKey } from "@syncmesh/kernel";
 import type { GrantStore, SqlDriver } from "@syncmesh/storage";
+import type { GrantRequest } from "@syncmesh/wire";
 import type { Grant, GrantError, GrantRegistry, Identity, PartitionKeys } from "@syncmesh/wire";
 
 import { createLogger, graceMillis, revokedAt, ruleClaims } from "@syncmesh/engine";
@@ -16,6 +17,7 @@ import {
   type GrantClockConflict,
   GrantPreparationFailed,
 } from "./issue.js";
+import { renewal } from "./renewal-request.js";
 
 /** What flow B's approval screen fills in; `now` and the signature come from the mesh. */
 export interface IssueRequest {
@@ -33,6 +35,10 @@ export interface IssueRequest {
    * grant goes on saying what its holder was there, so what they wrote before stays valid.
    */
   readonly partitions: readonly string[];
+  /** Every partition of a kind within another, the ones made later included. */
+  readonly within?: GrantRequest["within"];
+  /** The role held in what each partition is within, by its key and then by kind. */
+  readonly outer?: GrantRequest["outer"];
   readonly claims?: Readonly<Record<string, JsonValue>>;
   readonly validFor: Temporal.Duration;
 }
@@ -252,13 +258,6 @@ export function openGrants(
   };
   return { grants, bind };
 }
-
-/** What re-issues a grant as it stands: the same account, vouched fields and role per partition. */
-const renewal = (held: Grant, validFor: Temporal.Duration): IssueRequest => {
-  const { account, device, partitions, roles, abilities, claims, role } = held;
-  const request = { account, device, partitions, roles, abilities, claims, validFor };
-  return role === undefined ? request : { ...request, role };
-};
 
 export function createMeshGrants(registry: GrantRegistry, options: MeshGrantsOptions): MeshGrants {
   const { now } = options;

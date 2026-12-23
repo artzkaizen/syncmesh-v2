@@ -86,8 +86,11 @@ export function createAuth(deps: AuthDeps): Auth {
 
   const update = ({ principal, expiresAt, server }: Session): void => {
     // a grant is handed here whole by some callers: what a session keeps is who it names
-    const { account, claims, role, roles, abilities } = principal;
-    held = { principal: omitUndefined({ account, claims, role, roles, abilities }), expiresAt };
+    const { account, claims, role, roles, abilities, outer, within } = principal;
+    held = {
+      principal: omitUndefined({ account, claims, role, roles, abilities, outer, within }),
+      expiresAt,
+    };
     serves = server === true;
     changed();
   };

@@ -24,12 +24,12 @@ export function remoteAccess(
     reading = said ?? ABSENT;
     for (const listener of listeners) listener();
   };
-  const ask = async (verb: string, active?: ActivePartitions): Promise<void> =>
+  const ask = async (verb: string, given?: ActivePartitions | string): Promise<void> =>
     heard(
       await wire.ask<AccessReading | null>({
         kind: "call",
         path: "access",
-        args: [verb, active ?? null],
+        args: [verb, given ?? null],
       }),
     );
   // SAFETY: the host sends what its own keeper's `get()` returned
@@ -45,6 +45,7 @@ export function remoteAccess(
     },
     refresh: () => ask("refresh"),
     work: (active) => ask("work", active),
+    hold: (partition, held) => ask(held ? "hold" : "release", partition),
     signOut: () => ask("signOut"),
   };
 }

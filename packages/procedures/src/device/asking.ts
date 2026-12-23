@@ -51,6 +51,7 @@ export const createAsking =
 interface PermissionDeps {
   readonly asking: ReturnType<typeof createAsking>;
   readonly active: () => ActivePartitions;
+  readonly known: () => readonly string[];
   /** Who one call is made as, once it may be made here at all. */
   readonly opening: (
     path: string,
@@ -68,10 +69,10 @@ interface PermissionDeps {
  * whoever acts here through, from the access this device holds and with no round trip.
  */
 export const createPermission =
-  ({ asking, active, opening, failed, scope, acting }: PermissionDeps) =>
+  ({ asking, active, known, opening, failed, scope, acting }: PermissionDeps) =>
   (path: string, def: ProcedureDef, action: Action, input: unknown): Rehearsal =>
     asking(path, def, input, async () => {
-      const call = parseCall<never>(path, def, input, active());
+      const call = parseCall<never>(path, def, input, active(), known());
       if (call.isErr()) return failed(path, def, call.error);
       const who = await opening(path, def, input);
       if (who.isErr()) return failed(path, def, who.error);

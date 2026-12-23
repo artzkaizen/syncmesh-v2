@@ -41,7 +41,7 @@ export function operandWords(operand: Operand): string {
 /** The rule kinds that ask about any two values, or about the write as a whole. */
 export type ValueRule = Extract<
   PolicyNode,
-  { readonly kind: "is" | "some" | "every" | "changed" | "granted" }
+  { readonly kind: "is" | "some" | "every" | "changed" | "outerRole" | "granted" }
 >;
 
 const depthOf = (list: Operand): number => (list.of === "item" ? list.depth + 1 : 0);
@@ -63,6 +63,8 @@ export function valueRuleWords(rule: ValueRule, words: (rule: PolicyNode) => str
       return `${rule.kind}(${operandWords(rule.list)}, (${itemName(depthOf(rule.list))}) => ${words(rule.of)})`;
     case "changed":
       return `changed(${rule.columns.map((column) => `row.${column}`).join(", ")})`;
+    case "outerRole":
+      return `user.role(${rule.partition}, ${JSON.stringify(rule.admits.at(-1) ?? "")})`;
     case "granted":
       return `the ability ${rule.ability}`;
   }

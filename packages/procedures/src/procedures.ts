@@ -82,6 +82,8 @@ interface Declared<E extends DeclaredErrors> {
   readonly errors?: E;
   /** The declared partition a call is about, by name; absent for a procedure about none. */
   readonly partition?: string;
+  /** The kinds around that partition and itself, outermost first; absent for one within none. */
+  readonly partitionPath?: readonly string[];
   /** What a `.server()` body's `user` is settled from; a `.handler` body settles its own. */
   readonly acting?: ActingFacts;
   /** The declared action a `.server()` procedure carries out: its rule is judged before the body. */

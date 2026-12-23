@@ -382,10 +382,18 @@ describe("the partition's column is the app's", () => {
       },
     });
     expect(declared.presence).toEqual([
-      { name: "cursor", partition: "organization", columns: {}, check: cursor, ttlMs: 3000 },
+      {
+        name: "cursor",
+        partition: "organization",
+        partitionPath: ["organization"],
+        columns: {},
+        check: cursor,
+        ttlMs: 3000,
+      },
       {
         name: "typing",
         partition: "organization",
+        partitionPath: ["organization"],
         columns: {},
         check: expect.anything(),
         ttlMs: 10_000,

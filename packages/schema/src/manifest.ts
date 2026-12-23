@@ -181,6 +181,10 @@ export interface Schema<C extends ColumnsMap, PC extends PresenceMap = Record<st
   readonly sealedKinds: ReadonlySet<string>;
   /** The roles that apply in a kind and whether they are ordered; {@link NO_ROLES} for a reserved or unknown one. */
   readonly kindRoles: (kind: string) => RoleSet;
+  /** A kind and the kinds around it, outermost first: `["organization", "workspace"]`. Itself alone for one within none. */
+  readonly kindPath: (kind: string) => readonly string[];
+  /** Which role in the partition around a kind is which role in it, without anybody being added. */
+  readonly kindInherit: (kind: string) => Readonly<Record<string, string>>;
   /** What {@link Manifest.schemaVersion} declared; absent when it declared none. */
   readonly schemaVersion?: SchemaVersion;
   /** {@link Manifest.dropped}; empty for a manifest that dropped nothing. */
@@ -303,6 +307,8 @@ export function syncSchema<C extends ColumnsMap, PC extends PresenceMap>(
     // them among the app's own kinds would put `global` in the set a devtool enumerates
     if (RESERVED.has(value.name)) return value.name;
     const held = declared.get(value.name);
+    // one that holds others is a kind of the app's whether or not a table is in it
+    if (value.within !== undefined) declare(value.within);
     if (held === undefined) declared.set(value.name, value);
     else if (held !== value) panic(`partition kind "${value.name}" is declared twice`);
     return value.name;
@@ -350,5 +356,7 @@ export function syncSchema<C extends ColumnsMap, PC extends PresenceMap>(
     kinds: [...declared.keys()],
     sealedKinds: new Set([...declared.values()].filter((p) => p.sealed).map((p) => p.name)),
     kindRoles: (kind) => declared.get(kind)?.roles ?? NO_ROLES,
+    kindPath: (kind) => [...(declared.get(kind)?.outer ?? []), kind],
+    kindInherit: (kind) => declared.get(kind)?.inherit ?? {},
   };
 }

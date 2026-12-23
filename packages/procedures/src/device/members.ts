@@ -10,8 +10,8 @@ import type { Files } from "./files.js";
 export type { FileRef, FileSource, Files } from "./files.js";
 export { deviceFiles, readSource } from "./files.js";
 
-import { partitionField } from "../acting.js";
 import { asError } from "../errors.js";
+import { keyFrom } from "../partition-path.js";
 
 /** Which document: a row's key, and the column that holds it. */
 export interface DocumentAddress {
@@ -156,19 +156,17 @@ export function createPresence<PC extends PresenceMap>(deps: PresenceDeps<PC>): 
   deps.whenReached(settleAll);
   deps.active.subscribe(settleAll);
   const entries = deps.topics.map((declared) => {
-    const field = partitionField(declared.partition);
+    const path = declared.partitionPath;
     const open = (input?: Readonly<Record<string, string>>) => {
-      const named = input?.[field];
+      const named = input === undefined ? undefined : keyFrom(path, input);
       const slot = `${declared.name} ${named ?? ""}`;
       const kept = held.get(slot);
       if (kept !== undefined) return kept.topic;
       const resolve = (): Topic<unknown> | undefined => {
-        const id = named ?? deps.active.get()[field];
-        if (id === undefined) return undefined;
+        const about = named ?? keyFrom(path, deps.active.get());
+        if (about === undefined) return undefined;
         // SAFETY: the schema declared this topic under this name, which is a key of its presence map
-        return deps.at(`${declared.partition}:${id}`)?.[declared.name as keyof PC] as
-          | Topic<unknown>
-          | undefined;
+        return deps.at(about)?.[declared.name as keyof PC] as Topic<unknown> | undefined;
       };
       const following = followingTopic(resolve, deps);
       held.set(slot, following);

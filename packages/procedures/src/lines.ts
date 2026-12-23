@@ -23,8 +23,8 @@ type Simplify<T> = { readonly [K in keyof T]: T[K] } & {};
 /** What a schema accepts, which is what a caller passes; its output is what the body reads. */
 type Accepted<S> = S extends StandardSchemaV1<infer I, unknown> ? I : never;
 
-/** `organizationId` for the partition `organization`. */
-type IdField<P> = P extends Partition<infer N, string> ? `${N}Id` : never;
+/** `organizationId` for the partition `organization`, and for one within it `workspaceId` too. */
+type IdField<P> = P extends Partition<infer N, string, infer O> ? `${N | O}Id` : never;
 
 /**
  * Carries, in a procedure's type only, which field of its input names its partition: what lets a
@@ -35,7 +35,10 @@ export interface NamesPartition<F extends string> {
   readonly "~partitionField"?: F;
 }
 
-/** What a caller passes: the input, and the partition's id only to reach one that is not active. */
+/**
+ * What a caller passes: the input, and the partition's id only to reach one that is not active.
+ * The ids around it are never needed: a workspace is in one organization, and the device knows which.
+ */
 export type CallInput<P, A> = [P] extends [undefined]
   ? [A] extends [Unset]
     ? void

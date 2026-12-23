@@ -23,6 +23,7 @@ export {
   nodeOperands,
   not,
   operatorCount,
+  outerRole,
   owner,
   patchOnly,
   resolveAllow,

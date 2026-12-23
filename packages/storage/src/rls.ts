@@ -5,7 +5,7 @@ import type { AllowBlock, PolicyNode, RoleSet, ScalarKind } from "@syncmesh/poli
 import type { Result } from "@syncmesh/result";
 import type { Table } from "@syncmesh/schema";
 
-import { ABILITIES } from "@syncmesh/kernel";
+import { ABILITIES, OUTER_ROLES } from "@syncmesh/kernel";
 import { resolveAllow, scalarKind } from "@syncmesh/policy";
 
 import type { SqlDriver, SqlValue } from "./driver.js";
@@ -142,6 +142,12 @@ const sessionSource = (table: Table, roles: RoleSet, from: PrincipalSource): Rul
       if (!roles.ordered) return raw(leaf(`${from.role} = ${str(name)}`));
       const array = `ARRAY[${roles.names.map(str).join(", ")}]::text[]`;
       return raw(leaf(`array_position(${array}, ${from.role}) <= ${needed + 1}`));
+    },
+    outerRole: (partition, admits) => {
+      const role = `(${from.claims}) -> ${str(OUTER_ROLES)} ->> ${str(partition)}`;
+      return raw(
+        admits.length === 0 ? "FALSE" : leaf(`(${role}) IN (${admits.map(str).join(", ")})`),
+      );
     },
     granted: (ability) =>
       raw(leaf(`(${from.claims}) -> ${str(ABILITIES)} @> ${str(JSON.stringify(ability))}::jsonb`)),

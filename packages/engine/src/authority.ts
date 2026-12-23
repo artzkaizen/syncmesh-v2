@@ -17,6 +17,7 @@ import type { Grant } from "@syncmesh/wire";
 import { omitUndefined } from "@syncmesh/result";
 import { RESERVED } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
+import { grantIn } from "@syncmesh/wire";
 
 import type { Engine, MutateOptions } from "./engine.js";
 import type { MutateError } from "./errors.js";
@@ -313,12 +314,12 @@ export function revokedAt(
  */
 export function isWithdrawn(
   engine: Engine,
-  grant: Pick<Grant, "entries"> | undefined,
+  grant: Grant | undefined,
   partition: PartitionKey,
   device: PeerId,
 ): boolean {
   const at = revokedAt(engine, partition, device);
-  const issued = grant?.entries.get(partition)?.issuedAt;
+  const issued = grant && grantIn(grant, partition).entries.get(partition)?.issuedAt;
   return at !== undefined && (issued === undefined || Temporal.Instant.compare(issued, at) <= 0);
 }
 

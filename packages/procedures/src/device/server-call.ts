@@ -25,9 +25,9 @@ export async function callServer(
   path: string,
   def: ServerDef<never, unknown, DeclaredErrors>,
   input: unknown,
-  active: ActivePartitions,
+  { active, known }: { readonly active: ActivePartitions; readonly known: readonly string[] },
 ): Promise<ResultType<unknown, CallError>> {
-  const call = parseCall<never>(path, def, input, active);
+  const call = parseCall<never>(path, def, input, active, known);
   if (call.isErr()) return named<CallError>(def, call.error, serverFailed(path));
   if (link === undefined)
     return Result.err(

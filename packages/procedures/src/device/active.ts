@@ -97,9 +97,9 @@ export interface Active {
 export const workingUser = (
   principal: Principal,
   active: ActivePartitions,
-  kinds: readonly string[],
+  schema: Parameters<typeof workingKeys>[1],
 ): ActingUser => {
-  const [working] = workingKeys(active, kinds);
+  const working = workingKeys(active, schema).at(-1);
   const { account, claims } = principal;
   return {
     ...withoutAbilities(claims),

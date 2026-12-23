@@ -32,6 +32,19 @@ const sameNames = (a: readonly string[] | undefined, b: readonly string[] | unde
   (a === undefined) === (b === undefined) &&
   [...(a ?? [])].sort().join() === [...(b ?? [])].sort().join();
 
+/** Whether what is held whole is what is asked for, each with the role it is held under. */
+const sameWithin = (held: Grant["within"], asked: IssueRequest["within"] = []): boolean => {
+  const live = held.filter((each) => each.endedAt === undefined);
+  return (
+    live.length === asked.length &&
+    asked.every((each) =>
+      live.some(
+        (one) => one.partition === each.partition && one.of === each.of && one.role === each.role,
+      ),
+    )
+  );
+};
+
 function matches(
   previous: Grant,
   request: IssueRequest,
@@ -48,11 +61,12 @@ function matches(
     equalClaims(previous.claims, request.claims ?? {}) &&
     addToInstant(issued, request.validFor).epochMilliseconds ===
       previous.expiresAt.epochMilliseconds &&
-    partitions.length === previous.partitions.length &&
+    sameWithin(previous.within, request.within) &&
+    partitions.length === previous.named.length &&
     partitions.every((scope, i) => {
       const epoch = options.partitionKeys?.epoch(scope);
       return (
-        scope === previous.partitions[i] &&
+        scope === previous.named[i] &&
         (epoch === undefined ||
           previous.keys?.some((k) => k.partition === scope && k.epoch === epoch))
       );
@@ -112,9 +126,9 @@ export function grantIssuer(registry: GrantRegistry, options: MeshGrantsOptions)
           }),
         );
       }
-      const { account, device, role, roles, abilities, claims, validFor } = request;
+      const { account, device, role, roles, abilities, within, outer, claims, validFor } = request;
       const full = {
-        ...omitUndefined({ role, roles, abilities, claims }),
+        ...omitUndefined({ role, roles, abilities, within, outer, claims }),
         account,
         device,
         partitions,

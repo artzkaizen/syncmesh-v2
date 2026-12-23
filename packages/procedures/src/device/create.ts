@@ -168,7 +168,7 @@ const createEnrolment = <R extends Router, C extends ColumnsMap, PC extends Pres
   return enrolling({
     carrier: interim.carrier ?? httpCarrier(url, headers),
     driver: options.storage?.driver,
-    kinds: options.schema.kinds,
+    kinds: options.schema,
     clock: options.clock,
     schedule: interim.schedule,
     owner: interim.copy?.owner,

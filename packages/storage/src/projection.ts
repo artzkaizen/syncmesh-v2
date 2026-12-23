@@ -82,7 +82,7 @@ export function tablesProjection(
       const names = columns.map(([, , , sql]) => sql);
       // the partition column is never a schema column: the hidden one, or the app's own for the id
       const place = partitionPlace(table, hidden);
-      if (place !== undefined) names.push(place.column);
+      if (place !== undefined) names.push(...place.columns);
       const pk = table.columnNames[table.primaryKey];
       const key = pk === undefined ? '"id"' : columnSql(table, pk);
       const updates = names.map((n) => `${n} = excluded.${n}`).join(", ");
@@ -144,7 +144,7 @@ export function tablesProjection(
           const value = column.def.merge === "counter" && held !== null ? counterValue(held) : held;
           return dialect.cell(column.def.kind, value);
         });
-        if (plan.place !== undefined) values.push(plan.place.held(record.partition));
+        if (plan.place !== undefined) values.push(...plan.place.held(record.partition));
         const held = upserts.get(plan.upsert);
         if (held === undefined) upserts.set(plan.upsert, [values]);
         else held.push(values);

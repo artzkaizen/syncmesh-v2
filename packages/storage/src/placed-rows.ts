@@ -23,7 +23,8 @@ function isMoved({ table, before, after, inserted }: Net, partition: PartitionKe
   const [was, is] = [before?.[PLACED] ?? null, after[PLACED] ?? null];
   // a row the write made, for the first time or again, may leave the id out
   if (before !== undefined && !inserted) return is !== was;
-  const held = partition === undefined ? null : (partitionPlace(table)?.held(partition) ?? null);
+  const ids = partition === undefined ? [] : (partitionPlace(table)?.held(partition) ?? []);
+  const held = ids.length === 0 || ids.includes(null) ? null : ids.join("/");
   return is !== null && held !== null && is !== held;
 }
 
@@ -82,13 +83,13 @@ async function fillOwn(driver: SqlDriver, nets: readonly Net[], partition: Parti
     const pk = table.columnNames[table.primaryKey];
     const place = table.partitionColumn === undefined ? undefined : partitionPlace(table);
     // a write about another kind of partition is the validator's to refuse
-    const held = place?.held(partition) ?? null;
+    const held = place?.held(partition) ?? [];
     if (!inserted || after === undefined || pk === undefined) continue;
-    if (place === undefined || held === null) continue;
+    if (place === undefined || held.length === 0 || held.includes(null)) continue;
     const relation = dialect.name === "postgres" ? pgRelation(table) : quote(table.name);
     await driver.run(
-      `UPDATE ${relation} SET ${place.column} = ${dialect.placeholder(1)} WHERE ${columnSql(table, pk)} = ${dialect.placeholder(2)} AND ${place.column} IS NULL`,
-      [held, String(key)],
+      `UPDATE ${relation} SET ${place.columns.map((column, at) => `${column} = ${dialect.placeholder(at + 1)}`).join(", ")} WHERE ${columnSql(table, pk)} = ${dialect.placeholder(held.length + 1)} AND (${place.columns.map((column) => `${column} IS NULL`).join(" OR ")})`,
+      [...held, String(key)],
     );
   }
 }

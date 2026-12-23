@@ -57,6 +57,8 @@ export type PresenceBlock<PC extends PresenceMap> = {
 export interface PresenceTopic {
   readonly name: string;
   readonly partition: string;
+  /** The kinds around it and itself, outermost first. */
+  readonly partitionPath: readonly string[];
   /** Empty for a topic declared by `value`. */
   readonly columns: Columns;
   /** The Standard Schema of a topic declared by `value`: what a value set here is checked against. */
@@ -82,18 +84,19 @@ export function presenceTopics<PC extends PresenceMap>(
     if (!isPartition(entry.partition))
       panic(`presence ${name}: unknown partition kind "${String(entry.partition)}"`);
     const kind = declare(entry.partition);
+    const placed = { name, partition: kind, partitionPath: [...entry.partition.outer, kind] };
     if ("value" in entry) {
       const ttlMs =
         entry.ttl === undefined
           ? DEFAULT_TTL_MS
           : Temporal.Duration.from(entry.ttl).total("milliseconds");
-      return { name, partition: kind, columns: {}, check: entry.value, ttlMs };
+      return { ...placed, columns: {}, check: entry.value, ttlMs };
     }
     const columns = Object.keys(entry.of);
     if (columns.length === 0) panic(`presence ${name}: a topic needs at least one column`);
     for (const column of columns)
       if (parseColumnName(column).isErr())
         panic(`presence ${name}: "${column}" is not a column name`);
-    return { name, partition: kind, columns: entry.of, ttlMs: entry.ttlMs ?? DEFAULT_TTL_MS };
+    return { ...placed, columns: entry.of, ttlMs: entry.ttlMs ?? DEFAULT_TTL_MS };
   });
 }

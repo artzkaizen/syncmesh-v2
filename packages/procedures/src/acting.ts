@@ -8,7 +8,10 @@ import { Result } from "@syncmesh/result";
 import type { ProcedureDef } from "./procedures.js";
 
 import { NoActivePartition, NotAllowed, SignedOut } from "./errors.js";
+import { idsKnown, keyFrom, partitionField, partitionKinds } from "./partition-path.js";
 import { validate } from "./validate.js";
+
+export { partitionField } from "./partition-path.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-runtime-typeof, anti-slop/no-unsafe-dictionary-type, anti-slop/require-safety-comment-for-type-assertion -- a call's input arrives unparsed and the partition it is about has to be settled before the schema that owns its shape can run; nothing is trusted from it, since naming a partition grants nothing */
 
@@ -17,9 +20,6 @@ import { validate } from "./validate.js";
  * with: `{ organizationId: "acme" }`. A call that passes no id is about the one named here.
  */
 export type ActivePartitions = Readonly<Record<string, string | undefined>>;
-
-/** `organization` → `organizationId`: the field of an input that says which one a call is about. */
-export const partitionField = (partition: string): string => `${partition}Id`;
 
 /** Whoever is acting, as a handler is handed them: `{ id, role, …schema.user }`. */
 export interface ActingUser {
@@ -72,23 +72,36 @@ export function resolveUser(
   return Result.ok({ ...vouched, id: principal.account, role: principal.role });
 }
 
+/** The ids some fields hold of a partition and of the ones around it. */
+const pick = (fields: Record<string, unknown>, path: readonly string[]) =>
+  Object.fromEntries(path.map((kind) => [partitionField(kind), fields[partitionField(kind)]]));
+
 /**
  * The input of a call with the partition it is about filled in: the id the caller passed, or
- * else the active one. With neither, the call is refused with `NoActivePartition`.
+ * else the active one. A partition within others is named by its own id: the ids around it are
+ * found among the partitions its caller is in (`known`), or are the active ones. With none, the call is refused with `NoActivePartition`.
  */
 export function resolvePartition(
   path: string,
   def: ProcedureDef,
   input: unknown,
-  active: ActivePartitions | undefined,
+  active: ActivePartitions = {},
+  known: readonly string[] = [],
 ): ResultType<unknown, NoActivePartition> {
   if (def.partition === undefined) return Result.ok(input);
+  const kinds = partitionKinds(def);
   const field = partitionField(def.partition);
   const given =
     typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
-  if (typeof given[field] === "string") return Result.ok(input);
-  const chosen = active?.[field];
-  if (chosen !== undefined) return Result.ok({ ...given, [field]: chosen });
+  if (keyFrom(kinds, given) !== undefined) return Result.ok(input);
+  const own = given[field];
+  const settled =
+    typeof own === "string"
+      ? // the workspace was named and its organization was not: a workspace is in one, for good
+        { ...active, ...idsKnown(kinds, own, known), ...given }
+      : { ...given, ...pick(active, kinds) };
+  if (keyFrom(kinds, settled) !== undefined)
+    return Result.ok({ ...given, ...pick(settled, kinds) });
   return Result.err(
     new NoActivePartition({
       partition: def.partition,
@@ -111,8 +124,9 @@ export const parseCall = <I>(
   def: ProcedureDef,
   input: unknown,
   active?: ActivePartitions,
+  known?: readonly string[],
 ): ResultType<ParsedCall<I>, Error> =>
-  resolvePartition(path, def, input, active).andThen((sent) =>
+  resolvePartition(path, def, input, active, known).andThen((sent) =>
     validate<I>(def.schema, sent).map((parsed) => ({ sent, parsed })),
   );
 

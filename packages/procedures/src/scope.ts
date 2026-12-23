@@ -4,7 +4,7 @@ import type { MeshSchema } from "@syncmesh/client";
 
 import type { ProcedureDef } from "./procedures.js";
 
-import { partitionField } from "./acting.js";
+import { keyFrom, partitionField, partitionKinds } from "./partition-path.js";
 
 /**
  * Which replica a call is about, read out of the call's own input.
@@ -36,6 +36,12 @@ export const scopeKinds = (schema: MeshSchema): readonly string[] => [
   ...new Set(schema.entries.map((entry) => entry.partition)),
 ];
 
+/** The kinds somebody can be working in, with the kinds around each, as `workingKeys` reads them. */
+export const workedIn = (schema: MeshSchema) => ({
+  kinds: scopeKinds(schema),
+  kindPath: (kind: string): readonly string[] => schema.kindPath?.(kind) ?? [kind],
+});
+
 /**
  * The partition key this input names, or `undefined` for a call about global tables.
  *
@@ -66,14 +72,13 @@ export const callScope = (kinds: readonly string[], input: unknown): string | un
  */
 export const procedureScope = (
   kinds: readonly string[],
-  def: Pick<ProcedureDef, "partition" | "legacy">,
+  def: Pick<ProcedureDef, "partition" | "partitionPath" | "legacy">,
   input: unknown,
 ): string | undefined => {
   if (def.legacy === true) return callScope(kinds, input);
   if (def.partition === undefined || typeof input !== "object" || input === null) return undefined;
-  // SAFETY: narrowed to a non-null object above, and the read below is guarded by a string check
-  const id = (input as Record<string, unknown>)[partitionField(def.partition)];
-  return typeof id === "string" ? `${def.partition}:${id}` : undefined;
+  // SAFETY: narrowed to a non-null object above, and each id read from it is checked to be a text
+  return keyFrom(partitionKinds(def), input as Record<string, unknown>);
 };
 
 /**

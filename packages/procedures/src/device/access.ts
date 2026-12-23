@@ -15,6 +15,7 @@ import { workingKeys } from "../access/choice.js";
 import { readAnswer } from "./access-answer.js";
 import { rememberAccess } from "./access-kept.js";
 import { createLiveAccess } from "./access-live.js";
+import { createOpened } from "./access-opened.js";
 import { RETRY, SPACING, createReading, watchRefusals } from "./access-watch.js";
 import { createProver } from "./proving.js";
 import { createServerLinks } from "./server-links.js";
@@ -60,6 +61,12 @@ export interface AccessDesk {
   /** Says where somebody on this device is working, so its access covers it when it can. */
   readonly work: (active: ActivePartitions) => Promise<void>;
   /**
+   * Holds one partition on this device from now on, across restarts, or no longer. For a
+   * partition its person is in by a role held around it, which is held once it is opened; one
+   * they are named in is held as long as they are.
+   */
+  readonly hold: (partition: string, held: boolean) => Promise<void>;
+  /**
    * Stops acting as anybody on this device, and keeps it so across restarts, until the server
    * signs access for whoever is signed in then. It is asked at the next `refresh`, and once each
    * time the device is opened.
@@ -74,7 +81,8 @@ export interface KeeperDeps {
   readonly key: DeviceKey;
   /** The key this device recorded as its server's. */
   readonly server: PeerId;
-  readonly kinds: readonly string[];
+  /** The schema's kinds of partition, and what each is within. */
+  readonly kinds: Parameters<typeof workingKeys>[1];
   readonly clock: () => Temporal.Instant;
   /** Runs something later; answers what cancels it. */
   readonly schedule: (run: () => void, after: Temporal.Duration) => () => void;
@@ -155,6 +163,12 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
     deps.owner === undefined ? (kept.user() ?? mesh.grants.latest(self)?.account) : deps.owner;
   const prove = createProver({ carrier, key: deps.key, server: deps.server, person });
   const live = createLiveAccess(mesh, deps.server);
+  const { hold, openWorking } = createOpened({
+    grants: mesh.grants,
+    self,
+    kept,
+    kinds: deps.kinds,
+  });
   const later = (after: Temporal.Duration): void => {
     cancel();
     // after whatever question is out, never joined to it: that one planned this very timer, and
@@ -270,6 +284,7 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
 
   const restored = (async (): Promise<void> => {
     const last = await kept.restore();
+    mesh.grants.open(last.held);
     // where somebody chose to work since this run began stands over what the last run kept
     if (last.working !== undefined && Object.keys(working).length === 0) working = last.working;
     // somebody has just signed out here: nobody acts, and nothing is asked until `refresh`
@@ -306,7 +321,12 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
       working = active;
       await kept.work(active);
       await started;
+      await openWorking(active);
       if (!ended && !covers(active)) await ask();
+    },
+    hold: async (partition, held) => {
+      await restored;
+      await hold(partition, held);
     },
     signOut: async () => {
       await started;

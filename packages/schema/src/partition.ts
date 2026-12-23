@@ -1,5 +1,6 @@
 import type { RoleSet } from "@syncmesh/policy";
 
+import { nestedPartition, partitionId } from "@syncmesh/kernel";
 import { NO_ROLES } from "@syncmesh/policy";
 import { panic } from "@syncmesh/result";
 
@@ -30,7 +31,11 @@ export const RESERVED = new Set<string>(["global", "user", "local"]);
  * The schema describes the data model. Where files go is storage's business, and a device that
  * holds too many of them is answered by `scopedStores`' cache, never by the app drawing a tree.
  */
-export interface Partition<N extends string = string, R extends string = string> {
+export interface Partition<
+  N extends string = string,
+  R extends string = string,
+  O extends string = string,
+> {
   /** The discriminant that marks a declared kind, for a manifest built where the types did not reach. */
   readonly declared: true;
   readonly name: N;
@@ -40,9 +45,29 @@ export interface Partition<N extends string = string, R extends string = string>
    * this kind — no Postgres fold, no watchdogs, no corrections, because a judge has to read.
    */
   readonly sealed: boolean;
-  /** The roles its rules may name, as {@link ranked} or {@link unranked} built them; {@link NO_ROLES} for a kind whose rules never name one. */
+  /**
+   * The roles its rules may name, as {@link ranked} or {@link unranked} built them; the roles of
+   * the partition around it where it declares none of its own, and {@link NO_ROLES} for a kind
+   * whose rules never name one.
+   */
   readonly roles: RoleSet<R>;
+  /** The names of the partitions around this one, outermost first; empty for one within none. */
+  readonly outer: readonly O[];
+  /** The partition this one is within, for good. */
+  readonly within?: Partition | undefined;
+  /** Which role in the partition around it is which role here, without anybody being added. */
+  readonly inherit?: Readonly<Record<string, string>> | undefined;
 }
+
+/** The field a partition's id goes by, and one for each partition around it: `workspaceId`, `organizationId`. */
+export type PartitionIdFields<N extends string, O extends string> = {
+  readonly [K in `${N | O}Id`]: string;
+};
+
+/** Which partition, by its id: the ids of the ones around it beside it where it is within any. */
+export type PartitionIds<N extends string, O extends string> = [O] extends [never]
+  ? string
+  : PartitionIdFields<N, O>;
 
 /**
  * A declared partition, for one table whose column for it is not named `<partition>Id`: what
@@ -51,10 +76,11 @@ export interface Partition<N extends string = string, R extends string = string>
 export interface PlacedPartition<
   N extends string = string,
   R extends string = string,
-> extends Partition<N, R> {
+  O extends string = string,
+> extends Partition<N, R, O> {
   /** The partition this is, and the table's own column that holds its id. */
   readonly placed: {
-    readonly partition: Partition<N, R>;
+    readonly partition: Partition<N, R, O>;
     readonly column: DrizzleColumnLike;
   };
 }
@@ -66,7 +92,7 @@ export interface PlacedPartition<
 export interface Membership<N extends string = string, R extends string = string> {
   /** The partition's declared name: `"organization"`. */
   readonly partition: N;
-  /** Which one: the organization's id. */
+  /** Which one: the organization's id, and for one within others `acme/design`, outermost first. */
   readonly id: string;
   /** The role held there; `undefined` in a partition that declares no roles. */
   readonly role: R | undefined;
@@ -88,15 +114,23 @@ export interface HeldAbilities<R extends string> {
 }
 
 /** `membership`'s arguments: the id, and what is held there: a role, abilities, or both. */
-export type MembershipArgs<R extends string> = [R] extends [never]
-  ? [id: string, held?: HeldAbilities<never>]
-  : [id: string, held: R | HeldAbilities<R>];
+export type MembershipArgs<
+  R extends string,
+  N extends string = string,
+  O extends string = never,
+> = [R] extends [never]
+  ? [id: PartitionIds<N, O>, held?: HeldAbilities<never>]
+  : [O] extends [never]
+    ? [id: string, held: R | HeldAbilities<R>]
+    : // a role around it may already say what is held here
+      [id: PartitionIds<N, O>, held?: R | HeldAbilities<R>];
 
 /** What {@link partition} returns: the partition, and a way to name the column a table keeps its id in. */
 export interface DeclaredPartition<
   N extends string = string,
   R extends string = string,
-> extends Partition<N, R> {
+  O extends string = never,
+> extends Partition<N, R, O> {
   /**
    * Somebody's membership of one partition of this kind. A role the partition did not declare is
    * a type error.
@@ -108,20 +142,48 @@ export interface DeclaredPartition<
    * @example Roles an admin edits, kept as rows
    * organization.membership(row.organizationId, { abilities: row.abilities })
    */
-  readonly membership: (...args: MembershipArgs<R>) => Membership<N, R>;
-  /** One partition of this kind, by its id: `organization.of("acme")`. */
-  readonly of: (id: string) => PartitionRef<N>;
+  readonly membership: (...args: MembershipArgs<R, N, O>) => Membership<N, R>;
+  /**
+   * One partition of this kind, by its id: `organization.of("acme")`, and
+   * `workspace.of({ organizationId: "acme", workspaceId: "design" })`.
+   */
+  readonly of: (id: PartitionIds<N, O>) => PartitionRef<N>;
   /**
    * The same partition, for a table whose column for it has another name than `<partition>Id`.
    *
    * @example
    * notes: { table: notes, partition: organization.column(notes.org), allow: … }
    */
-  readonly column: (column: DrizzleColumnLike) => PlacedPartition<N, R>;
+  readonly column: (column: DrizzleColumnLike) => PlacedPartition<N, R, O>;
 }
 
 /** The role names a table in this kind may write in `role(...)`. */
 export type RolesOf<P> = P extends Partition<string, infer R> ? R : never;
+
+/** What {@link partition} may say of a kind that is within another. */
+export interface WithinOptions<W extends Partition, R extends string> {
+  /** The partition each one of these is in, for good: a workspace in an organization. */
+  readonly within: W;
+  /**
+   * Who in the partition around them is in every one of these without being added, and as what:
+   * `{ owner: "admin", admin: "admin" }`. One made with no connection is covered from the start.
+   */
+  readonly inherit?: { readonly [K in RolesOf<W>]?: R };
+}
+
+const nestedKinds = (within: Partition | undefined): readonly string[] =>
+  within === undefined ? [] : [...within.outer, within.name];
+
+/** One partition's id as its key holds it: its own, after the ids of the ones around it. */
+const composedId = (
+  name: string,
+  outer: readonly string[],
+  id: string | Readonly<Record<string, string>>,
+): string => {
+  if (!(id instanceof Object)) return id;
+  const ids = [...outer, name].map((kind) => id[`${kind}Id`] ?? "");
+  return nestedPartition(name, ids).map(partitionId).unwrap();
+};
 
 /**
  * Declares a partition kind.
@@ -130,36 +192,92 @@ export type RolesOf<P> = P extends Partition<string, infer R> ? R : never;
  * const ward = partition("ward", { roles: ranked("consultant", "nurse", "student") });
  * const notes = partition("notes", { sealed: true, roles: ward.roles });
  * ```
+ *
+ * One may be within another. Each workspace syncs on its own, and a device holds the rows of the
+ * ones its person is in; with no roles of its own it uses the roles of what it is within.
+ *
+ * ```ts
+ * const workspace = partition("workspace", {
+ *   within: organization,
+ *   inherit: { owner: "owner", admin: "admin" },
+ * });
+ * ```
  */
-export function partition<const N extends string, const R extends string = never>(
+export function partition<
+  const N extends string,
+  W extends Partition,
+  const R extends string = RolesOf<W>,
+>(
   name: N,
   options: {
     readonly sealed?: boolean;
     readonly roles?: RoleSet<R>;
+  } & WithinOptions<W, NoInfer<R>>,
+): DeclaredPartition<N, R, OuterOf<W> | W["name"]>;
+export function partition<const N extends string, const R extends string = never>(
+  name: N,
+  options?: {
+    readonly sealed?: boolean;
+    readonly roles?: RoleSet<R>;
+    readonly within?: undefined;
+  },
+): DeclaredPartition<N, R>;
+export function partition(
+  name: string,
+  options: {
+    readonly sealed?: boolean;
+    readonly roles?: RoleSet;
+    readonly within?: Partition | undefined;
+    readonly inherit?: Readonly<Record<string, string | undefined>>;
   } = {},
-): DeclaredPartition<N, R> {
+): DeclaredPartition<string, string, string> {
   if (RESERVED.has(name)) panic(`partition kind "${name}" is reserved`);
   if (parseTableName(name).isErr())
     panic(`partition kind "${name}": a kind name follows the table grammar`);
+  const { within } = options;
+  if (within !== undefined && (isReserved(within) || isPlaced(within)))
+    panic(`partition kind "${name}": it is within a partition the app declared, by its own value`);
+  const roles = options.roles ?? within?.roles ?? NO_ROLES;
+  const outer = nestedKinds(within);
+  if (outer.includes(name)) panic(`partition kind "${name}" is within itself`);
   const kind = {
     declared: true,
     name,
     sealed: options.sealed ?? false,
-    roles: options.roles ?? NO_ROLES,
+    roles,
+    outer,
+    ...(within !== undefined && { within, inherit: inherited(name, roles, options.inherit) }),
   } as const;
-  const membership = (id: string, held?: R | HeldAbilities<R>): Membership<N, R> =>
-    held instanceof Object
-      ? { partition: name, id, role: held.role, abilities: held.abilities }
-      : { partition: name, id, role: held };
-  const declared: DeclaredPartition<N, R> = {
+  const id = (given: string | Readonly<Record<string, string>>) => composedId(name, outer, given);
+  const declared: DeclaredPartition<string, string, string> = {
     ...kind,
-    // SAFETY: the conditional tuple is `[id]` or `[id, role]`, and this takes the wider of the two
-    membership: membership as DeclaredPartition<N, R>["membership"],
-    of: (id) => ({ partition: name, id }),
+    membership: (given: Parameters<typeof id>[0], held?: string | HeldAbilities<string>) =>
+      held instanceof Object
+        ? { partition: name, id: id(given), role: held.role, abilities: held.abilities }
+        : { partition: name, id: id(given), role: held },
+    of: (given) => ({ partition: name, id: id(given) }),
     column: (column) => ({ ...kind, placed: { partition: declared, column } }),
   };
   return declared;
 }
+
+/** The names of the partitions around one, in its type. */
+export type OuterOf<P> = P extends Partition<string, string, infer O> ? O : never;
+
+/** `inherit`, checked the way the types cannot: each role it gives is one of this partition's. */
+const inherited = (
+  name: string,
+  roles: RoleSet,
+  inherit: Readonly<Record<string, string | undefined>> = {},
+): Readonly<Record<string, string>> => {
+  const given = Object.entries(inherit).flatMap(([from, to]) =>
+    to === undefined ? [] : [[from, to] as const],
+  );
+  const odd = given.find(([, to]) => !roles.names.includes(to));
+  if (odd !== undefined)
+    panic(`partition kind "${name}": inherit gives "${odd[1]}", no role of it`);
+  return Object.fromEntries(given);
+};
 
 /** Whether a table entry's partition names the column that holds its id. */
 export const isPlaced = (value: Partition): value is PlacedPartition => "placed" in value;
@@ -208,27 +326,30 @@ export const isPartition = (value: unknown): value is Partition =>
  * Every device holds the rows and only the server writes them: reference data. A table in it
  * takes no `allow`, because what the partition is *is* its rule. On the wire its name is `global`.
  */
-export const everyone: Partition<"global", never> = {
+export const everyone: Partition<"global", never, never> = {
   declared: true,
   name: "global",
   sealed: false,
   roles: NO_ROLES,
+  outer: [],
 };
 
 /** The user's own devices hold the rows, and the user writes them. On the wire its name is `user`. */
-export const personal: Partition<"user", never> = {
+export const personal: Partition<"user", never, never> = {
   declared: true,
   name: "user",
   sealed: false,
   roles: NO_ROLES,
+  outer: [],
 };
 
 /** The rows never leave this device, and are refused on the wire. Its stored name is `local`. */
-export const deviceOnly: Partition<"local", never> = {
+export const deviceOnly: Partition<"local", never, never> = {
   declared: true,
   name: "local",
   sealed: false,
   roles: NO_ROLES,
+  outer: [],
 };
 
 /** @deprecated Use {@link everyone}. */

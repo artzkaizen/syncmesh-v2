@@ -22,6 +22,7 @@ const desk = (first: AccessReading = { state: "unasked" }) => {
       worked.push(active);
       return Promise.resolve();
     },
+    hold: () => Promise.resolve(),
     signOut: () => Promise.resolve(),
   };
   return {

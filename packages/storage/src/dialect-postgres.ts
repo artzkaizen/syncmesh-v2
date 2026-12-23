@@ -69,7 +69,7 @@ const capture: CaptureSql = {
       return `${sql} ${sqlType(column.def.kind)}${constraint}`;
     });
     const place = partitionPlace(table);
-    if (place !== undefined) columns.push(`${place.column} TEXT`);
+    if (place !== undefined) columns.push(...place.columns.map((column) => `${column} TEXT`));
     return `CREATE TABLE IF NOT EXISTS ${pgRelation(table)} (${columns.join(", ")})`;
   },
   captureDdl: (tables) => {

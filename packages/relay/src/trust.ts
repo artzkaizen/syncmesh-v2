@@ -1,7 +1,7 @@
 import type { PartitionKey, PeerId, SyncEvent } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
-import { topPartition } from "@syncmesh/kernel";
+import { parsePartitionKey, topPartition } from "@syncmesh/kernel";
 import { Temporal, addToInstant } from "@syncmesh/temporal";
 import { grantFrame } from "@syncmesh/transport";
 import { BadSignature, grantAt, openGrant } from "@syncmesh/wire";
@@ -48,7 +48,7 @@ export interface AdmittedGrant {
 }
 
 /** What a wire the room holds was found to say: its signatures are checked once. */
-const opened = new WeakMap<Uint8Array, AdmittedGrant>();
+const opened = new WeakMap<Uint8Array, Map<string, AdmittedGrant>>();
 
 /**
  * The records of a grant's wire the room's issuers signed, or `undefined` when they signed none.
@@ -59,9 +59,14 @@ function verified(room: RoomState, wire: Uint8Array): AdmittedGrant | undefined 
   if (trust === undefined) return undefined;
   const judged =
     trust.grace === undefined ? room.now() : addToInstant(room.now(), trust.grace.negated());
-  const held = opened.get(wire) ?? openGrant(wire, trust.issuers).unwrapOr(undefined);
+  // read as this room reads it: access to every workspace of an organization is access to this one
+  const slice = room.store.shared?.room ?? "";
+  const known = opened.get(wire) ?? new Map<string, AdmittedGrant>();
+  const here = parsePartitionKey(slice).map((partition) => [partition]);
+  const held =
+    known.get(slice) ?? openGrant(wire, trust.issuers, here.unwrapOr([])).unwrapOr(undefined);
   if (held === undefined) return undefined;
-  opened.set(wire, held);
+  opened.set(wire, known.set(slice, held));
   const grant = grantAt(held.grant, judged);
   return grant && { grant, wire: held.wire };
 }

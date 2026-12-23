@@ -17,10 +17,11 @@ import type { NamedActor } from "./named-actor.js";
 import type { Settling } from "./settling.js";
 import type { StatusSource } from "./write.js";
 
-import { parseCall, partitionField } from "../acting.js";
+import { parseCall } from "../acting.js";
 import { bindMesh } from "../binding.js";
 import { deferredSubscribe } from "../deferred.js";
 import { asError } from "../errors.js";
+import { partitionField, partitionKinds } from "../partition-path.js";
 import { isDef } from "../procedures.js";
 import { createQueryCall } from "../read.js";
 import { servedLives } from "../served-live.js";
@@ -64,10 +65,14 @@ type Leaf = ((input: unknown) => unknown) | { readonly [key: string]: Leaf };
 /** The partition a call went to, by its id field: what `write.partition` reads. */
 const calledPartition = (def: ProcedureDef, sent: unknown): Readonly<Record<string, string>> => {
   if (def.partition === undefined) return {};
-  const field = partitionField(def.partition);
-  // SAFETY: `parseCall` settled the partition into this field before the body ran
-  const id = (sent as Readonly<Record<string, string>>)[field];
-  return id === undefined ? {} : { [field]: id };
+  // SAFETY: `parseCall` settled the partition into its fields before the body ran
+  const named = sent as Readonly<Record<string, string>>;
+  return Object.fromEntries(
+    partitionKinds(def).flatMap((kind) => {
+      const id = named[partitionField(kind)];
+      return id === undefined ? [] : [[partitionField(kind), id]];
+    }),
+  );
 };
 
 /**
@@ -79,7 +84,7 @@ export function deviceApi<
   PC extends PresenceMap = Record<string, never>,
   M extends ActiveMode = "ambient",
 >(source: ApiMesh<PC> | LazyApiMesh<PC>, router: R, deps: ApiDeps): DeviceApi<R, M> {
-  const { lazy, mesh, scope, handle, context, reading, write } = bindMesh(source);
+  const { lazy, mesh, known, scope, handle, context, reading, write } = bindMesh(source);
   const { settling, usable } = deps;
   const active = (): ActivePartitions => deps.active.get();
   /** Whoever this device acts as; an empty account is how a device says nobody. */
@@ -118,7 +123,7 @@ export function deviceApi<
   };
   /** The partition one call is about, once its input is settled; none where the input was refused. */
   const about = (path: string, def: ProcedureDef, input: unknown): string | undefined =>
-    parseCall<never>(path, def, input, active())
+    parseCall<never>(path, def, input, active(), known())
       .map((call) => scope(def, call.sent))
       .unwrapOr(undefined);
 
@@ -127,7 +132,7 @@ export function deviceApi<
     lazy,
     handle: (def: ProcedureDef, sent: unknown) => handle(def, sent, who),
     parse: <I>(path: string, def: ProcedureDef, input: unknown) =>
-      parseCall<I>(path, def, input, active()),
+      parseCall<I>(path, def, input, active(), known()),
     running: (def: QueryDef<never, unknown>, parsed: never, sent: unknown) =>
       def.run(reading(def, parsed, handle(def, sent, who), who)),
     settled: () => mesh().settled(),
@@ -171,11 +176,11 @@ export function deviceApi<
   };
 
   const asking = createAsking({ key, lazy, onMoved });
-  const permission = createPermission({ asking, active, opening, failed, scope, acting });
+  const permission = createPermission({ asking, active, known, opening, failed, scope, acting });
 
   const rehearsal = (path: string, def: MutationDef<never, unknown>, input: unknown): Rehearsal => {
     const run = async (): Promise<ResultType<void, WriteError>> => {
-      const call = parseCall<never>(path, def, input, active());
+      const call = parseCall<never>(path, def, input, active(), known());
       if (call.isErr()) return failed(path, def, call.error);
       const who = await opening(path, def, input);
       if (who.isErr()) return failed(path, def, who.error);
@@ -218,7 +223,8 @@ export function deviceApi<
           can: (given: unknown) => rehearsal(path, child, given),
         });
       else {
-        const call = (given: unknown) => callServer(deps.link, path, child, given, active());
+        const call = (given: unknown) =>
+          callServer(deps.link, path, child, given, { active: active(), known: known() });
         const { performs } = child;
         out[name] =
           performs === undefined

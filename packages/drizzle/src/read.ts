@@ -5,7 +5,7 @@ import type { Compiled, SqlDialect } from "@syncmesh/storage";
 import type { SQL } from "drizzle-orm";
 
 import { syncedRules, type Engine } from "@syncmesh/engine";
-import { partitionId, partitionKind } from "@syncmesh/kernel";
+import { partitionId, partitionIds, partitionKind } from "@syncmesh/kernel";
 import { omitUndefined } from "@syncmesh/result";
 import { databaseName, type Table as SchemaTable } from "@syncmesh/schema";
 import { compileField, compileRead, sqlIdentifier } from "@syncmesh/storage";
@@ -42,7 +42,10 @@ export interface ReadScope {
   readonly partition?: PartitionKey;
   readonly actor?: Principal;
   /** The rules the partition publishes for a table, in place of the app's own. */
-  readonly published?: (table: TableName) => AllowBlock | undefined;
+  readonly published?: (
+    table: TableName,
+    partition: PartitionKey | undefined,
+  ) => AllowBlock | undefined;
 }
 
 /** A face's read scope from its deps, without carrying absent keys. */
@@ -64,15 +67,24 @@ export const readScope = (
     // asked of the row each time a statement is built: rules published while a handle is open
     // bind its next read, as they bind its next write
     ...(engine !== undefined && {
-      published: (table) => syncedRules(table, partition, engine.row),
+      published: (table, about) => syncedRules(table, about, engine.row),
     }),
   };
 };
 
+const equalTo = (column: string, id: string): SQL => sql`${sql.raw(sqlIdentifier(column))} = ${id}`;
+const allOf = (parts: readonly SQL[]): SQL =>
+  sql.join(
+    parts.map((part) => sql`(${part})`),
+    sql` AND `,
+  );
+
 /**
- * A table's rows of one partition: the hidden column holds the whole key, the app's own column
- * the id. A table whose own column is about another kind of partition has no row of this one,
- * and a table with no partition column has one instance, so nothing to pin.
+ * A table's rows of one partition: the hidden column holds the whole key, the app's own columns
+ * the ids. A partition holds the tables of the ones within it too, so asked about an
+ * organization, a table of its workspaces is pinned by its organization alone. A table of any
+ * other kind has no row of this one, and a table with no partition column has one instance, so
+ * nothing to pin.
  */
 const partitionPin = (
   table: Pick<SchemaTable, "partitionColumn"> | undefined,
@@ -81,8 +93,52 @@ const partitionPin = (
   const own = table?.partitionColumn;
   if (own === undefined) return sql`"_partition" = ${String(partition)}`;
   if (own === false) return undefined;
-  if (own.kind !== partitionKind(partition)) return sql`1 = 0`;
-  return sql`${sql.raw(sqlIdentifier(own.name))} = ${partitionId(partition)}`;
+  const { outer = [] } = own;
+  const kinds = [...outer, own];
+  const depth = kinds.findIndex(({ kind }) => kind === partitionKind(partition));
+  if (depth === -1) return sql`1 = 0`;
+  const ids = outer.length === 0 ? [partitionId(partition)] : partitionIds(partition);
+  return allOf(kinds.slice(0, depth + 1).map(({ name }, at) => equalTo(name, ids[at] ?? "")));
+};
+
+/** Whether a table's rows are in partitions within the one asked about, and not in it itself. */
+const isNested = (
+  table: Pick<SchemaTable, "partitionColumn"> | undefined,
+  partition: PartitionKey | undefined,
+): boolean => {
+  const own = table?.partitionColumn;
+  if (own === undefined || own === false || partition === undefined) return false;
+  return own.outer?.some(({ kind }) => kind === partitionKind(partition)) === true;
+};
+
+/**
+ * What an actor may read of a table whose rows are in several partitions of the one asked about:
+ * each partition's rows by the role they hold in that one, and no row of a partition they are
+ * not in.
+ */
+const readAcross = (
+  actor: Principal,
+  kind: string,
+  ruled: (partition: PartitionKey | undefined, as: Principal) => SQL,
+  pin: (partition: PartitionKey) => SQL | undefined,
+): SQL => {
+  const { exact = [], covers = [] } = actor.nested ?? {};
+  const named = exact.flatMap(([partition, as]) => {
+    const pinned = partitionKind(partition) === kind ? pin(partition) : undefined;
+    return pinned === undefined ? [] : [{ pinned, rows: allOf([pinned, ruled(partition, as)]) }];
+  });
+  const cover = covers.find(([of]) => of === kind)?.[1];
+  const parts = named.map(({ rows }) => rows);
+  if (cover !== undefined)
+    parts.push(
+      allOf([ruled(undefined, cover), ...named.map(({ pinned }) => sql`NOT (${pinned})`)]),
+    );
+  return parts.length === 0
+    ? sql`1 = 0`
+    : sql.join(
+        parts.map((part) => sql`(${part})`),
+        sql` OR `,
+      );
 };
 
 /** The `WHERE` a source carries: the actor's `read` rule and the pin, or nothing to filter. */
@@ -96,18 +152,22 @@ export const readPredicate = (name: string, scope: ReadScope): SQL => {
   if (actor !== undefined && entry !== undefined) {
     // SAFETY: kindRoles is typed by the manifest's own kinds; this entry's partition is one of them
     const roles = schema.kindRoles(entry.partition as never);
-    const allow = scope.published?.(entry.table.name) ?? entry.allow;
-    filters.push(fragment(compileRead(entry.table, roles, allow, actor, { dialect })));
+    const ruled = (about: PartitionKey | undefined, as: Principal): SQL => {
+      const allow = scope.published?.(entry.table.name, about) ?? entry.allow;
+      return fragment(compileRead(entry.table, roles, allow, as, { dialect }));
+    };
+    filters.push(
+      isNested(entry.table, partition)
+        ? readAcross(actor, entry.partition, ruled, (each) => partitionPin(entry.table, each))
+        : ruled(partition, actor),
+    );
   }
   if (partition !== undefined) {
     const pin = partitionPin(entry?.table, partition);
     if (pin !== undefined) filters.push(pin);
   }
   if (filters.length === 0) return dialect === "postgres" ? sql`TRUE` : sql`1`;
-  return sql.join(
-    filters.map((f) => sql`(${f})`),
-    sql` AND `,
-  );
+  return allOf(filters);
 };
 
 /**

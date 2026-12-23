@@ -17,6 +17,23 @@ type Entry = ValidatorSchema["entries"][number];
 
 const RESERVED = new Set(["global", "user", "local"]);
 
+/** Whether a partition within others is named by all of their ids, which only a schema can say. */
+const checkNesting = (
+  table: string,
+  kind: string,
+  actual: string,
+  path: readonly string[] = [kind],
+): Result<void, WrongPartition> =>
+  path.length === 1 || actual.split("/").length === path.length
+    ? Result.ok(undefined)
+    : Result.err(
+        new WrongPartition({
+          table,
+          expected: kind,
+          message: `a ${kind} is named by ${path.join(", ")}, outermost first`,
+        }),
+      );
+
 /** Whether an event's partition is one its table is in, and one whatever vouched for its author names. */
 export function checkPartition(
   table: string,
@@ -24,6 +41,8 @@ export function checkPartition(
   event: ProbeEvent,
   author: Author | undefined,
   authority: PeerId | undefined,
+  /** The table's kind and the ones around it, outermost first; absent for one within none. */
+  path?: readonly string[],
 ): Result<void, ValidationError> {
   const kind = entry.partition;
   if (entry.visibility === "authority") {
@@ -64,7 +83,8 @@ export function checkPartition(
       new WrongPartition({ table, expected: kind, message: `expected a ${kind} partition` }),
     );
   }
-  return checkConfined(table, kind, actual, author);
+  const named = checkNesting(table, kind, actual, path);
+  return named.isErr() ? named : checkConfined(table, kind, actual, author);
 }
 
 /**

@@ -1,5 +1,6 @@
 import type { PartitionKey, PeerId } from "@syncmesh/kernel";
 
+import { isWithin } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
@@ -7,7 +8,12 @@ import type { CborValue } from "./cbor.js";
 
 import { decodeCbor, type MalformedCbor } from "./cbor-decode.js";
 import { encodeCbor } from "./cbor.js";
-import { MalformedGrant, decodeRecordOrigin, type GrantRecordOrigin } from "./grant-record.js";
+import {
+  MalformedGrant,
+  decodeRecordOrigin,
+  type GrantRecordOrigin,
+  type GrantScope,
+} from "./grant-record.js";
 import { bytesEqual } from "./hex.js";
 
 /** One record of a grant as it travels: its core, and the issuer's signature over exactly those bytes. */
@@ -48,7 +54,17 @@ export const joinGrant = (records: readonly SignedRecord[]): Uint8Array =>
 
 /** The slot a record fills among one device's: a newer one replaces it, and no other. */
 export const recordSlot = ({ scope }: Pick<GrantRecordOrigin, "scope">): string =>
-  scope?.partition ?? "";
+  scope === undefined
+    ? ""
+    : scope.kind === "within"
+      ? `${scope.of} within ${scope.partition}`
+      : scope.partition;
+
+/** Whether a record's scope covers one partition: it names it, or names what it is within. */
+export const scopeCovers = (scope: GrantScope, partition: PartitionKey): boolean =>
+  scope.kind === "within"
+    ? isWithin(partition, scope.partition, scope.of)
+    : scope.partition === partition;
 
 interface OriginRecord extends SignedRecord {
   readonly origin: GrantRecordOrigin;
@@ -106,7 +122,7 @@ export function sliceGrant(wire: Uint8Array, reader: GrantReader): Uint8Array | 
   if (records[0]?.origin.device === reader.device) return wire;
   const kept = records.filter(
     ({ origin: { scope } }) =>
-      scope === undefined || reader.partitions.some((partition) => partition === scope.partition),
+      scope === undefined || reader.partitions.some((partition) => scopeCovers(scope, partition)),
   );
   const shares = kept.some(({ origin }) => origin.scope !== undefined);
   if (!shares && records.some(({ origin }) => origin.scope !== undefined)) return undefined;

@@ -6,7 +6,7 @@ import { Temporal, addToInstant } from "@syncmesh/temporal";
 
 import type { Claims } from "./claims-codec.js";
 import type { GrantRecord, PastStanding, Standing } from "./grant-record.js";
-import type { Grant, GrantEntry, WrappedKey } from "./grant.js";
+import type { Grant, GrantEntry, GrantWithin, WrappedKey } from "./grant.js";
 import type { Identity } from "./identity.js";
 
 import { encodeCbor } from "./cbor.js";
@@ -14,6 +14,16 @@ import { claimsToCbor } from "./claims-codec.js";
 import { joinGrant } from "./grant-bundle.js";
 import { encodeGrantRecord } from "./grant-record.js";
 import { bytesToHex } from "./hex.js";
+
+/** Access asked for to every partition of one kind within another. */
+export interface RequestedWithin {
+  readonly partition: PartitionKey;
+  readonly of: string;
+  readonly role?: string | undefined;
+  readonly abilities?: readonly string[] | undefined;
+  /** The role held in each partition around them, by its kind. */
+  readonly outer?: Readonly<Record<string, string>> | undefined;
+}
 
 export interface GrantRequest {
   readonly account: string;
@@ -25,6 +35,10 @@ export interface GrantRequest {
   /** The abilities held in each partition, by its key: `{ "organization:acme": ["notes.read"] }`. */
   readonly abilities?: Readonly<Record<string, readonly string[]>>;
   readonly partitions: readonly PartitionKey[];
+  /** Every partition of a kind within another, each with the role held in all of them. */
+  readonly within?: readonly RequestedWithin[];
+  /** The role held in what a partition is within, by its key: `{ "workspace:acme/design": { "organization": "admin" } }`. */
+  readonly outer?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly claims?: Claims;
   /** Already wrapped to `device` with `wrapKey`; each travels in its own partition's record. */
   readonly keys?: readonly WrappedKey[];
@@ -91,16 +105,25 @@ function entryEnd(entry: GrantEntry | undefined, request: GrantRequest) {
   return Temporal.Instant.compare(at, request.now) > 0 ? request.now : at;
 }
 
+const sameCover = (
+  a: Pick<GrantWithin, "partition" | "of">,
+  b: Pick<GrantWithin, "partition" | "of">,
+): boolean => a.partition === b.partition && a.of === b.of;
+
 /** The records one request comes to, before anything is signed. */
 function grantRecords(request: GrantRequest): readonly GrantRecord[] {
   const { account, device, now, claims = {} } = request;
   const held = request.replaces?.account === account ? request.replaces.entries : undefined;
+  const heldWithin = request.replaces?.account === account ? request.replaces.within : [];
   const base = { account, device, claims, issuedAt: now };
   const expiresAt = addToInstant(now, request.validFor);
   const partitions = [...new Set(request.partitions)];
   const live = partitions.map((partition) => {
     const role = request.roles?.[partition] ?? request.role;
-    const vouched = withAbilities(claims, request.abilities?.[partition]);
+    const vouched = withAbilities(claims, {
+      abilities: request.abilities?.[partition],
+      outer: request.outer?.[partition],
+    });
     const standing = role === undefined ? { claims: vouched } : { claims: vouched, role };
     const entry = held?.get(partition);
     const keys = request.keys?.filter((key) => key.partition === partition);
@@ -124,8 +147,32 @@ function grantRecords(request: GrantRequest): readonly GrantRecord[] {
       const endedAt = entryEnd(entry, request) ?? now;
       return role === undefined ? { ...end, scope, endedAt } : { ...end, scope, endedAt, role };
     });
+  const covering = (request.within ?? []).map((each): GrantRecord => {
+    const { partition, of, role, abilities, outer } = each;
+    const claimed = withAbilities(claims, { abilities, outer });
+    const standing = role === undefined ? { claims: claimed } : { claims: claimed, role };
+    const was = heldWithin.find((one) => sameCover(one, each));
+    const past = was && [...was.past, { ...was, until: was.endedAt ?? now }];
+    return {
+      ...base,
+      ...standing,
+      expiresAt,
+      scope: { kind: "within", partition, of },
+      past: foldPast(past ?? [], standing, undefined),
+    };
+  });
+  const uncovered = heldWithin
+    .filter(
+      (one) =>
+        one.endedAt === undefined && !(request.within ?? []).some((each) => sameCover(one, each)),
+    )
+    .map(({ partition, of, role, claims: was, past }): GrantRecord => {
+      const end = { ...base, claims: was, expiresAt: now, past, endedAt: now };
+      const scope = { kind: "within", partition, of } as const;
+      return role === undefined ? { ...end, scope } : { ...end, scope, role };
+    });
   const own = { ...base, expiresAt, ...omitUndefined({ role: request.role }) };
-  return [own, ...live, ...ended];
+  return [own, ...live, ...ended, ...covering, ...uncovered];
 }
 
 /** Mints a signed grant as wire bytes: one record per partition, and one that names none. */

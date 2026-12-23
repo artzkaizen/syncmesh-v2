@@ -60,12 +60,13 @@ const absent = <T>(value: unknown): T | undefined =>
 const answerAccess = async (
   access: AccessDesk | undefined,
   verb: string,
-  active: unknown,
+  given: unknown,
 ): Promise<CallAnswer> => {
   if (access === undefined) return null;
   if (verb === "refresh") await access.refresh();
   // SAFETY: a tab sends what its own typed `client.active.set` took
-  if (verb === "work") await access.work(absent<ActivePartitions>(active) ?? {});
+  if (verb === "work") await access.work(absent<ActivePartitions>(given) ?? {});
+  if (verb === "hold" || verb === "release") await access.hold(String(given), verb === "hold");
   if (verb === "signOut") await access.signOut();
   return access.get();
 };

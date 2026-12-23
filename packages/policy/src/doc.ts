@@ -105,6 +105,10 @@ const parsers = {
     Array.isArray(j.columns) && j.columns.every(isString)
       ? Result.ok({ kind: "changed", columns: j.columns })
       : malformed(p, "changed needs column names"),
+  outerRole: (j: Json, p: string) =>
+    isString(j.partition) && Array.isArray(j.admits) && j.admits.every(isString)
+      ? Result.ok({ kind: "outerRole", partition: j.partition, admits: j.admits })
+      : malformed(p, "outerRole needs a partition and the roles that will do"),
   granted: (j: Json, p: string) =>
     isString(j.ability)
       ? Result.ok({ kind: "granted", ability: j.ability })

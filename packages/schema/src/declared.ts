@@ -4,7 +4,13 @@ import type { OwnOf, SchemaAbilities, TableAbilities } from "./abilities.js";
 import type { ActionInputs, ActionPartitions, ActionsOf, DeclaredActions } from "./actions.js";
 import type { ColumnsFromDrizzle, DrizzleTableLike, FromDrizzleOptions } from "./from-drizzle.js";
 import type { TableEntry } from "./manifest.js";
-import type { Partition, PlacedPartition, ReservedPartition, RolesOf } from "./partition.js";
+import type {
+  OuterOf,
+  Partition,
+  PlacedPartition,
+  ReservedPartition,
+  RolesOf,
+} from "./partition.js";
 import type { PresenceBlock, PresenceMap } from "./presence.js";
 import type { GroupedSchema } from "./relations.js";
 import type { AllowRules, CheckRule, FieldRules, Rule, Rules } from "./rule-types.js";
@@ -25,8 +31,8 @@ export type PartitionKeyOf<P> = P extends PlacedPartition
   ? never
   : P extends typeof everyone | typeof deviceOnly
     ? never
-    : P extends Partition<infer N, string>
-      ? `${N}Id`
+    : P extends Partition<infer N, string, infer O>
+      ? `${N | O}Id`
       : never;
 
 /**
@@ -63,12 +69,18 @@ interface DeclaredBase<D extends DrizzleTableLike, P> {
 }
 
 /** The rules of a table in a declared partition: required, and typed to its roles and columns. */
-interface DeclaredRules<C extends Columns, R extends string, U, A extends string> {
+interface DeclaredRules<
+  C extends Columns,
+  R extends string,
+  U,
+  A extends string,
+  O extends string,
+> {
   /** What may be done to this table beside the four things every table has: `["approve"]`. */
   readonly abilities?: readonly A[];
-  readonly allow: AllowRules<C, R, U, A>;
+  readonly allow: AllowRules<C, R, U, A, O>;
   /** Per column, who may read its value where the server serves rows. */
-  readonly fields?: FieldRules<C, R, U, A>;
+  readonly fields?: FieldRules<C, R, U, A, O>;
   readonly visibility?: undefined;
 }
 
@@ -105,7 +117,7 @@ export type DeclaredTable<
   readonly partition: P;
 } & (P extends ReservedPartition
     ? ReservedRules
-    : DeclaredRules<DeclaredColumns<D, P>, RolesOf<P>, U, A>);
+    : DeclaredRules<DeclaredColumns<D, P>, RolesOf<P>, U, A, OuterOf<P>>);
 
 export type DrizzleTables = Readonly<Record<string, DrizzleTableLike>>;
 export type TablePartitions = Readonly<Record<string, Partition>>;
@@ -245,8 +257,7 @@ export function manifestEntry(name: string, declared: AnyDeclaredTable): Manifes
     columns: Object.keys(columns),
     abilities: declared.abilities ?? [],
   });
-  const held = placed.partitionKey;
-  if (held !== undefined)
+  for (const held of placed.partitionKeys)
     Object.defineProperty(handles.row, held, {
       get: () =>
         panic(

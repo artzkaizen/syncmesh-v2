@@ -1,7 +1,12 @@
 import type { ColumnName, PartitionKey, TableName } from "@syncmesh/kernel";
 
-import { partitionId, partitionKind } from "@syncmesh/kernel";
-import { PARTITION_COLUMN, postgresSource, type Table } from "@syncmesh/schema";
+import { partitionId, partitionIds, partitionKind } from "@syncmesh/kernel";
+import {
+  PARTITION_COLUMN,
+  postgresSource,
+  type PartitionColumn,
+  type Table,
+} from "@syncmesh/schema";
 
 /*
  * Every identifier below reaches the SQL as a parsed brand — TableName / ColumnName, grammar
@@ -37,18 +42,28 @@ export const tableColumns = (table: Table) =>
 
 /** Where a table keeps each row's partition, and in what form. */
 export interface PartitionPlace {
-  /** The column, quoted. */
-  readonly column: string;
-  /** What the column holds for a row of `partition`: its id in the app's own column, the whole key in the hidden one. */
-  readonly held: (partition: PartitionKey | undefined) => string | null;
+  /** The columns, quoted: one, or for a partition within others one for each, outermost first. */
+  readonly columns: readonly string[];
+  /**
+   * What each column holds for a row of `partition`: the ids in the app's own columns, the whole
+   * key in the hidden one, and nothing for a partition of another kind.
+   */
+  readonly held: (partition: PartitionKey | undefined) => readonly (string | null)[];
   /** The row's whole partition key as SQL, read from `alias` (`NEW`, `OLD`) or from the table itself. */
   readonly key: (alias?: string) => string;
   /** The kind of partition the app's own column holds ids of; absent for the hidden column, which holds any key. */
   readonly kind?: string;
 }
 
+/** The ids a table's own columns hold for a row, as one SQL text in the form a partition's key has. */
+export const placedId = (own: PartitionColumn, alias?: string): string =>
+  // `||` answers NULL where any id is missing: a row half placed is placed nowhere
+  [...(own.outer ?? []), own]
+    .map(({ name }) => `${alias === undefined ? "" : `${alias}.`}${sqlIdentifier(name)}`)
+    .join(` || '/' || `);
+
 /**
- * How a table keeps its rows' partition: the app's own column holding the id, or the hidden
+ * How a table keeps its rows' partition: the app's own columns holding the ids, or the hidden
  * column holding the whole key. `undefined` for a table with neither.
  *
  * @param hidden the hidden column's name for a table that declares none of its own; `false` for a store that keeps none
@@ -63,21 +78,23 @@ export function partitionPlace(
     if (hidden === false) return undefined;
     const column = sqlIdentifier(hidden);
     return {
-      column,
-      held: (partition) => partition ?? null,
+      columns: [column],
+      held: (partition) => [partition ?? null],
       key: (alias) => (alias === undefined ? column : `${alias}.${column}`),
     };
   }
-  const column = sqlIdentifier(own.name);
+  const columns = [...(own.outer ?? []), own].map(({ name }) => sqlIdentifier(name));
   return {
-    column,
+    columns,
     kind: own.kind,
-    held: (partition) =>
-      partition !== undefined && partitionKind(partition) === own.kind
-        ? partitionId(partition)
-        : null,
-    // a kind follows the table grammar, so it is its own literal; `||` answers NULL for a NULL id
-    key: (alias) => `('${own.kind}:' || ${alias === undefined ? column : `${alias}.${column}`})`,
+    held: (partition) => {
+      if (partition === undefined || partitionKind(partition) !== own.kind)
+        return columns.map(() => null);
+      // an id may hold a slash where its kind is within none and holds none
+      return columns.length === 1 ? [partitionId(partition)] : partitionIds(partition);
+    },
+    // a kind follows the table grammar, so it is its own literal
+    key: (alias) => `('${own.kind}:' || ${placedId(own, alias)})`,
   };
 }
 
@@ -134,5 +151,5 @@ export const placedImage = (
   const columns = tableColumns(table);
   const own = table.partitionColumn;
   if (own === undefined || own === false) return image(columns, alias);
-  return image(columns, alias, [`'${PLACED}', ${alias}.${sqlIdentifier(own.name)}`]);
+  return image(columns, alias, [`'${PLACED}', ${placedId(own, alias)}`]);
 };

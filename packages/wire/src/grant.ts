@@ -1,19 +1,13 @@
 import type { PartitionKey, PeerId } from "@syncmesh/kernel";
 
-import { ABILITIES, heldAbilities, partitionKind, withoutAbilities } from "@syncmesh/kernel";
 import { Result, TaggedError } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { Claims } from "./claims-codec.js";
 
 import { decodeCbor, type MalformedCbor } from "./cbor-decode.js";
-import {
-  joinGrant,
-  recordSlot,
-  splitGrant,
-  supersedes,
-  type SignedRecord,
-} from "./grant-bundle.js";
+import { joinGrant, splitGrant, type SignedRecord } from "./grant-bundle.js";
+import { createGrant, isPersonal, standingRecords } from "./grant-read.js";
 import {
   decodeGrantRecord,
   type GrantRecord,
@@ -23,6 +17,8 @@ import {
 } from "./grant-record.js";
 import { bytesEqual, bytesToHex, hexToBytes } from "./hex.js";
 import { verify } from "./identity.js";
+
+export { createGrant, grantIn, standingRecords } from "./grant-read.js";
 
 /** What a grant says about its device in one partition. */
 export interface GrantEntry extends Standing {
@@ -34,6 +30,12 @@ export interface GrantEntry extends Standing {
   readonly past: readonly PastStanding[];
   /** When the holder's access here ended. The entry stays: earlier writes are judged by it. */
   readonly endedAt?: Temporal.Instant;
+}
+
+/** What a grant says about its device in every partition of one kind within another. */
+export interface GrantWithin extends GrantEntry {
+  /** The kind of partition covered: `workspace`. `partition` is the one around them. */
+  readonly of: string;
 }
 
 /**
@@ -55,7 +57,17 @@ export interface Grant {
   readonly abilities: Readonly<Record<string, readonly string[]>>;
   /** The partitions the device is in now: every entry that has not ended. */
   readonly partitions: readonly PartitionKey[];
+  /** The ones a record names: every partition but those only {@link Grant.within} covers. */
+  readonly named: readonly PartitionKey[];
+  /** The role held in each partition around one the device is in, by its key and then by kind. */
+  readonly outer: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly entries: ReadonlyMap<PartitionKey, GrantEntry>;
+  /**
+   * Every partition of a kind within another, held at once: an admin's access to each workspace
+   * of an organization, the ones made since included. A partition one of these covers is among
+   * {@link Grant.partitions} and {@link Grant.entries} from the moment this device opens it.
+   */
+  readonly within: readonly GrantWithin[];
   /** When the newest record was minted, and how long it holds. */
   readonly issuedAt: Temporal.Instant;
   readonly expiresAt: Temporal.Instant;
@@ -125,73 +137,6 @@ export function verifyRecord(
     });
 }
 
-const isPersonal = (partition: PartitionKey): boolean => partitionKind(partition) === "user";
-
-const latest = (instants: readonly Temporal.Instant[]): Temporal.Instant | undefined =>
-  [...instants].sort((a, b) => Temporal.Instant.compare(a, b)).at(-1);
-
-/** Newest mint first; of two minted at once, the one every device picks alike. */
-const newer = (a: GrantRecord, b: GrantRecord): GrantRecord => {
-  const order = Temporal.Instant.compare(b.issuedAt, a.issuedAt);
-  return order > 0 || (order === 0 && b.account < a.account) ? b : a;
-};
-
-/**
- * The records of one device that stand, wherever they are read: the newest about each partition,
- * and of those only the ones of the account the newest of all names. A device is one person's, so
- * what an earlier account held on it is over, whichever parts of the two a reader was sent.
- */
-export function standingRecords<R extends { readonly record: GrantRecord }>(
-  records: readonly R[],
-): readonly R[] {
-  const held = new Map<string, R>();
-  for (const each of records) {
-    const slot = recordSlot(each.record);
-    const current = held.get(slot);
-    if (current === undefined || supersedes(each.record, current.record)) held.set(slot, each);
-  }
-  const [first, ...rest] = [...held.values()].map(({ record }) => record);
-  const account = first && rest.reduce(newer, first).account;
-  return [...held.values()].filter(({ record }) => record.account === account);
-}
-
-/** What a device's records say together: one entry per partition, and the newest word on the rest. */
-export function createGrant(records: readonly [GrantRecord, ...GrantRecord[]]): Grant {
-  const newest = records.reduce(newer);
-  const own = records.find((record) => record.scope === undefined);
-  const entries = new Map<PartitionKey, GrantEntry>();
-  for (const { scope, past = [], keys: _keys, device: _device, ...entry } of records)
-    if (scope !== undefined)
-      entries.set(scope.partition, { ...entry, past, partition: scope.partition });
-  const live = [...entries.values()].filter((entry) => entry.endedAt === undefined);
-  // a person's own partition declares no roles, so it says nothing about which one they hold
-  const shared = live.filter((entry) => !isPersonal(entry.partition));
-  const role = (shared[0] ?? newest).role;
-  const keys = records.flatMap(({ scope, keys: held = [] }) =>
-    scope === undefined ? [] : held.map((key) => ({ partition: scope.partition, ...key })),
-  );
-  return {
-    account: newest.account,
-    device: newest.device,
-    partitions: live.map((entry) => entry.partition),
-    roles: Object.fromEntries(
-      live.flatMap(({ partition, role: held }) => (held === undefined ? [] : [[partition, held]])),
-    ),
-    abilities: Object.fromEntries(
-      live
-        .filter(({ claims }) => Object.hasOwn(claims, ABILITIES))
-        // the names were written as texts and signed: what is no text names no ability
-        .map(({ partition, claims }) => [partition, heldAbilities(claims).map(String)]),
-    ),
-    entries,
-    issuedAt: newest.issuedAt,
-    expiresAt: own?.expiresAt ?? latest(records.map((each) => each.expiresAt)) ?? newest.expiresAt,
-    claims: withoutAbilities(newest.claims),
-    ...(keys.length > 0 && { keys }),
-    ...(role !== undefined && shared.every((entry) => entry.role === role) && { role }),
-  };
-}
-
 /**
  * Decodes a grant and keeps the records the issuer signed. A record that does not verify, or
  * whose form this build does not know, is left out and the rest stand; with none left the first
@@ -210,10 +155,13 @@ export const parseGrant = (
  * {@link parseGrant}, beside the bytes of the records that verified and no others: what a hop that
  * keeps and forwards grants may keep, since a record beside them that nobody signed could name a
  * later time and take a real one's place.
+ *
+ * @param opened Partitions the reader works in, for access that covers one without naming it.
  */
 export function openGrant(
   wire: Uint8Array,
   issuer: PeerId | readonly PeerId[],
+  opened: Iterable<PartitionKey> = [],
 ): Result<{ readonly grant: Grant; readonly wire: Uint8Array }, GrantError> {
   const issuers = [issuer].flat();
   return splitGrant(wire).andThen((signed) => {
@@ -224,7 +172,7 @@ export function openGrant(
       );
       const whole = kept.length === read.length;
       return {
-        grant: createGrant(records),
+        grant: createGrant(records, opened),
         wire: whole ? wire : joinGrant(kept.map(({ record }) => record)),
       };
     });

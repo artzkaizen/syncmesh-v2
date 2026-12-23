@@ -131,7 +131,7 @@ const open = (
     carrier,
     key,
     server: server.$mesh.engine.peerId,
-    kinds: ["organization"],
+    kinds: { kinds: ["organization"] },
     clock,
     schedule: time.schedule,
     owner: as.owner,

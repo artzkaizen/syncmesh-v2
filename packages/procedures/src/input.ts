@@ -2,7 +2,7 @@ import type { StandardResult, StandardSchemaV1 } from "@syncmesh/schema";
 
 import { speaksJsonSchema } from "@syncmesh/schema";
 
-import { partitionField } from "./acting.js";
+import { partitionField } from "./partition-path.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-runtime-typeof, anti-slop/no-unsafe-dictionary-type, anti-slop/require-safety-comment-for-type-assertion -- this is a Standard Schema: it is handed whatever a caller sent and is the parse of it */
 
@@ -14,17 +14,16 @@ const isFields = (value: unknown): value is Fields =>
 /** What the app's own schema made of the input, with the partition's id put beside it. */
 const beside = (
   inner: StandardResult<unknown>,
-  field: string,
-  id: string,
+  ids: Readonly<Record<string, string>>,
 ): StandardResult<Fields> => {
   if (inner.issues !== undefined) return inner;
   if (inner.value !== undefined && !isFields(inner.value))
-    return { issues: [{ message: `an input beside ${field} is an object` }] };
-  return { value: { ...inner.value, [field]: id } };
+    return { issues: [{ message: `an input beside ${Object.keys(ids).join(", ")} is an object` }] };
+  return { value: { ...inner.value, ...ids } };
 };
 
 /** The app's JSON Schema with the partition's id as one more required text field. */
-const describedBeside = (inner: StandardSchemaV1 | undefined, field: string) => {
+const describedBeside = (inner: StandardSchemaV1 | undefined, fields: readonly string[]) => {
   const standard = inner?.["~standard"];
   if (standard !== undefined && !speaksJsonSchema(standard)) return undefined;
   const converter =
@@ -36,33 +35,43 @@ const describedBeside = (inner: StandardSchemaV1 | undefined, field: string) => 
       const required = Array.isArray(own.required) ? own.required : [];
       return {
         ...own,
-        properties: { ...properties, [field]: { type: "string" } },
-        required: [...required.filter((name) => name !== field), field],
+        properties: {
+          ...properties,
+          ...Object.fromEntries(fields.map((field) => [field, { type: "string" }])),
+        },
+        required: [...required.filter((name) => !fields.includes(String(name))), ...fields],
       };
     };
   return { input: converter("input"), output: converter("output") };
 };
 
 /**
- * The input schema of a procedure in a partition: the app's own schema, and the partition's id
- * as a field every call carries by the time it is parsed. The handler's `input` always has it.
+ * The input schema of a procedure in a partition: the app's own schema, and the partition's id,
+ * with the ids of the ones around it, as fields every call carries by the time it is parsed. The
+ * handler's `input` always has them.
+ *
+ * @param path The kinds the partition is named by, outermost first.
  */
 export function partitionInput(
-  partition: string,
+  path: readonly string[],
   inner: StandardSchemaV1 | undefined,
 ): StandardSchemaV1<unknown, Fields> {
-  const field = partitionField(partition);
+  const fields = path.map(partitionField);
   const validate = (value: unknown): StandardResult<Fields> | Promise<StandardResult<Fields>> => {
-    const id = isFields(value) ? value[field] : undefined;
-    if (typeof id !== "string" || id === "")
-      return { issues: [{ message: `${field} says which ${partition} the call is about` }] };
+    const ids: Record<string, string> = {};
+    for (const [at, field] of fields.entries()) {
+      const id = isFields(value) ? value[field] : undefined;
+      if (typeof id !== "string" || id === "")
+        return { issues: [{ message: `${field} says which ${path[at] ?? ""} the call is about` }] };
+      ids[field] = id;
+    }
     const parsed = inner === undefined ? { value: {} } : inner["~standard"].validate(value);
     return parsed instanceof Promise
-      ? parsed.then((settled) => beside(settled, field, id))
-      : beside(parsed, field, id);
+      ? parsed.then((settled) => beside(settled, ids))
+      : beside(parsed, ids);
   };
   const standard = { version: 1 as const, vendor: "syncmesh", validate };
-  const jsonSchema = describedBeside(inner, field);
+  const jsonSchema = describedBeside(inner, fields);
   if (jsonSchema !== undefined) Object.assign(standard, { jsonSchema });
   return { "~standard": standard };
 }

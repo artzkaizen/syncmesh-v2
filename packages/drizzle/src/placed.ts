@@ -3,9 +3,9 @@ import type { SqlDialect } from "@syncmesh/storage";
 import type { SQL } from "drizzle-orm";
 
 import { WrongPartition } from "@syncmesh/engine";
-import { partitionId, partitionKind } from "@syncmesh/kernel";
+import { partitionId, partitionIds, partitionKind } from "@syncmesh/kernel";
 import { databaseName } from "@syncmesh/schema";
-import { Table, and, eq, getColumns, is } from "drizzle-orm";
+import { Table, and, eq, getColumns, is, sql } from "drizzle-orm";
 
 import type { ReadSchema } from "./read.js";
 
@@ -64,11 +64,10 @@ export interface PlacedDeps {
 /** The verbs a selection of columns is handed to. */
 const SELECTS = new Set<string | symbol>(["select", "selectDistinct"]);
 
-/** The column of a table a write is held to one partition by, and the partition's id. */
+/** The columns of a table a write is held to one partition by, each with the id it holds. */
 interface Filling {
   readonly table: string;
-  readonly key: string;
-  readonly id: string;
+  readonly ids: readonly (readonly [key: string, id: string])[];
   /** The rows of the partition, as a condition: what an update or a delete is limited to. */
   readonly pin: SQL;
 }
@@ -105,24 +104,37 @@ export function placement(deps: PlacedDeps) {
     const own = tables.find((table) => databaseName(table, dialect) === name)?.partitionColumn;
     if (own === undefined || own === false || own.kind !== partitionKind(partition))
       return undefined;
-    const held = Object.entries(getColumns(source)).find(([, column]) => column.name === own.name);
-    if (held === undefined) return undefined;
-    const id = partitionId(partition);
-    return { table: name, key: held[0], id, pin: eq(held[1], id) };
+    const columns = Object.entries(getColumns(source));
+    const held = [...(own.outer ?? []), own].flatMap(({ name }) =>
+      columns.filter(([, column]) => column.name === name),
+    );
+    const ids = own.outer === undefined ? [partitionId(partition)] : partitionIds(partition);
+    if (held.length !== ids.length) return undefined;
+    return {
+      table: name,
+      ids: held.map(([key], at) => [key, ids[at] ?? ""] as const),
+      pin: sql.join(
+        held.map(([, column], at) => eq(column, ids[at] ?? "")),
+        sql` and `,
+      ),
+    };
   };
 
-  /** One row of an insert with the partition's id filled in; a row naming another is refused. */
+  /** One row of an insert with the partition's ids filled in; a row naming another is refused. */
   const filled = (fill: Filling, row: unknown) => {
     if (typeof row !== "object" || row === null) return row;
-    const given = (row as Record<string, unknown>)[fill.key];
-    if (given === undefined) return { ...row, [fill.key]: fill.id };
-    if (typeof given === "string" && given !== fill.id)
-      throw new WrongPartition({
-        table: fill.table,
-        expected: String(partition),
-        message: `${fill.table}.${fill.key} holds the id of the partition a row is in, ${fill.id} for this write; an insert does not name another (${given})`,
-      });
-    return row;
+    const given = row as Record<string, unknown>;
+    for (const [key, id] of fill.ids) {
+      const named = given[key];
+      if (typeof named === "string" && named !== id)
+        throw new WrongPartition({
+          table: fill.table,
+          expected: String(partition),
+          message: `${fill.table}.${key} holds the id of the partition a row is in, ${id} for this write; an insert does not name another (${named})`,
+        });
+    }
+    const left = fill.ids.filter(([key]) => given[key] === undefined);
+    return left.length === 0 ? row : { ...row, ...Object.fromEntries(left) };
   };
 
   /** What a builder method is handed, in this database's own terms: its tables, its statuses. */

@@ -58,6 +58,8 @@ export interface ValidatorSchema {
   readonly dropped?: ReadonlySet<string>;
   /** The roles a kind's rules may name, and whether their order is seniority. */
   kindRoles(kind: string): RoleSet;
+  /** A kind and the kinds around it, outermost first; absent, no kind is within another. */
+  kindPath?(kind: string): readonly string[];
   /** The manifest's own tables (`_policy`, `_corrections`); absent, they cannot be written at all. */
   readonly reserved?: readonly Table[];
 }
@@ -176,7 +178,14 @@ export function createValidator(options: ValidatorOptions): Validator {
   ): Result<void, ValidationError> => {
     const { event, before, author, authority, ruled, checked } = judged;
     const table = String(change.table);
-    const partition = checkPartition(table, entry, event, author, authority);
+    const partition = checkPartition(
+      table,
+      entry,
+      event,
+      author,
+      authority,
+      schema.kindPath?.(entry.partition),
+    );
     if (partition.isErr()) return partition;
     const held = before.partition(change.table, change.key);
     if (held !== undefined && held !== event.partition) {

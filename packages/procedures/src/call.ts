@@ -171,7 +171,7 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
           message: `${name} runs on the server, and this server was given no body for it`,
         }),
       );
-    const call = parseCall<never>(name, def, input, caller?.active);
+    const call = parseCall<never>(name, def, input, caller?.active, caller?.partitions);
     if (call.isErr()) return Result.err(call.error);
     const { sent, parsed } = call.value;
     const outside = refusedOutside(def, sent, caller);
@@ -208,7 +208,7 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
         .andThen((result) => result)
         .map((result) => (def.legacy === true ? result : result.data));
     }
-    const call = parseCall<never>(name, def, input, caller?.active);
+    const call = parseCall<never>(name, def, input, caller?.active, caller?.partitions);
     if (call.isErr()) return Result.err(call.error);
     const replica = open(def, call.value.sent, acting);
     if (replica.isErr()) return replica;

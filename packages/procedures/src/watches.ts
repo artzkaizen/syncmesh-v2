@@ -3,14 +3,14 @@ import type { Logger, StoredEvent } from "@syncmesh/engine";
 import type { ArrivedEvent, SqlDriver, WatchLog } from "@syncmesh/storage";
 import type { InferSelectModel, Table as DrizzleTable } from "drizzle-orm";
 
-import { parsePartitionKey, partitionId, partitionKind } from "@syncmesh/kernel";
+import { parsePartitionKey, partitionKind } from "@syncmesh/kernel";
 import { Result, panic } from "@syncmesh/result";
 import { syncedTables } from "@syncmesh/schema";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 import { eq, getColumns, getTableUniqueName } from "drizzle-orm";
 
-import { partitionField } from "./acting.js";
 import { asError } from "./errors.js";
+import { partitionFields } from "./partition-path.js";
 
 /** One row the server took a change to, as `server.watch` hands it over. */
 export interface WatchedChange<Row = object> {
@@ -93,10 +93,15 @@ const schemaTable = (schema: MeshSchema, table: DrizzleTable) => {
   );
 };
 
-const inPartition = (event: StoredEvent["event"]): Readonly<Record<string, string>> => {
+const inPartition = (
+  schema: MeshSchema,
+  event: StoredEvent["event"],
+): Readonly<Record<string, string>> => {
   if (event.partition === undefined) return {};
   return parsePartitionKey(event.partition)
-    .map((key) => ({ [partitionField(partitionKind(key))]: partitionId(key) }))
+    .map((key) =>
+      partitionFields(schema.kindPath?.(partitionKind(key)) ?? [partitionKind(key)], key),
+    )
     .unwrapOr({});
 };
 
@@ -135,7 +140,7 @@ function followTable(
         // SAFETY: a row of the very table the watcher was typed against
         row: (change.kind === "delete" ? undefined : await readRow(change.key)) as never,
         changed: [...cells].flatMap(([each]) => (each.startsWith("_") ? [] : [each])),
-        partition: inPartition(event),
+        partition: inPartition(mesh.schema, event),
         write: event.id,
         at: event.hlc[0],
       } satisfies WatchedChange<never>;

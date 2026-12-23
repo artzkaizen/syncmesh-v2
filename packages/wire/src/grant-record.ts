@@ -23,14 +23,19 @@ export interface PastStanding extends Standing {
 }
 
 /**
- * What one record of a device's access is about. One form today, a partition by its exact key;
- * "every workspace within an organization" (plan/api-redesign.md, 15.8) is a second `kind`. A
- * record of a form a build does not know is skipped, and the records beside it stand.
+ * What one record of a device's access is about: a partition by its exact key, or every
+ * partition of one kind within another (plan/api-redesign.md, 15.8), the ones made since
+ * included. A record of a form a build does not know is skipped, and the records beside it stand.
  */
-export interface GrantScope {
-  readonly kind: "partition";
-  readonly partition: PartitionKey;
-}
+export type GrantScope =
+  | { readonly kind: "partition"; readonly partition: PartitionKey }
+  | {
+      readonly kind: "within";
+      /** The partition around them: `organization:acme`. */
+      readonly partition: PartitionKey;
+      /** Which kind inside it: `workspace`. */
+      readonly of: string;
+    };
 
 /** One partition's content key for one epoch, sealed to the grant's device. */
 export interface RecordKey {
@@ -79,8 +84,8 @@ const KEY = {
   endedAt: 10,
 } as const;
 
-/** The forms a scope takes, as its first element says: `[0, "organization:acme"]`. */
-const SCOPE = { partition: 0 } as const;
+/** The forms a scope takes, as its first element says: `[0, "organization:acme"]`, `[1, "organization:acme", "workspace"]`. */
+const SCOPE = { partition: 0, within: 1 } as const;
 
 /** The core bytes one record's signature covers. */
 export function encodeGrantRecord(record: GrantRecord): Uint8Array {
@@ -94,7 +99,11 @@ export function encodeGrantRecord(record: GrantRecord): Uint8Array {
   ]);
   if (record.role !== undefined) core.set(KEY.role, record.role);
   if (record.scope !== undefined)
-    core.set(KEY.scope, [SCOPE[record.scope.kind], record.scope.partition]);
+    core.set(KEY.scope, [
+      SCOPE[record.scope.kind],
+      record.scope.partition,
+      ...(record.scope.kind === "within" ? [record.scope.of] : []),
+    ]);
   if (record.keys !== undefined && record.keys.length > 0)
     core.set(
       KEY.keys,
@@ -182,13 +191,20 @@ export function decodeGrantRecord(core: CborValue): Result<GrantRecord, Malforme
 
 function decodeScope(value: CborValue | undefined): Result<GrantScope | undefined, MalformedGrant> {
   if (value === undefined) return Result.ok(undefined);
-  if (!Array.isArray(value) || value.length !== 2 || value[0] !== SCOPE.partition)
+  if (!Array.isArray(value)) return malformed("this build does not read the scope");
+  const [form, partition, of] = value;
+  const exact = form === SCOPE.partition && value.length === 2;
+  if (!exact && !(form === SCOPE.within && value.length === 3))
     return malformed("this build does not read the scope");
-  const [, partition] = value;
   if (!isString(partition)) return malformed("partition is not text");
   return parsePartitionKey(partition)
     .mapError(reported)
-    .map((key) => ({ kind: "partition", partition: key }));
+    .andThen((key): Result<GrantScope, MalformedGrant> => {
+      if (exact) return Result.ok({ kind: "partition", partition: key });
+      return isString(of) && of !== ""
+        ? Result.ok({ kind: "within", partition: key, of })
+        : malformed("the kind of partition within is not text");
+    });
 }
 
 /** `[[epoch, wrapped], …]`, or nothing: what a record of an unsealed partition carries. */

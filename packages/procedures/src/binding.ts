@@ -100,6 +100,12 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
     return { ...writable, db: readOnly(writable.db) };
   };
 
+  /** The partitions whoever is calling is in, for a call that names one by its own id alone. */
+  const known = (acting?: Acting): readonly string[] => {
+    const caller = acting === undefined ? lazy.current()?.auth.principal() : acting(undefined);
+    return caller?.partitions ?? Object.keys(caller?.roles ?? {});
+  };
+
   const write = async (
     path: string,
     def: MutationDef<never, unknown>,
@@ -108,7 +114,7 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
     acting?: Acting,
     active?: ActivePartitions,
   ) => {
-    const call = parseCall<never>(path, def, input, active);
+    const call = parseCall<never>(path, def, input, active, known(acting));
     if (call.isErr()) return Result.err(call.error);
     const { sent, parsed } = call.value;
     const open = handle(def, sent, acting);
@@ -145,6 +151,6 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
     return Result.ok({ ...receipt, sent, data: ran.value });
   };
 
-  return { lazy, mesh, scope, handle, context, reading, write };
+  return { lazy, mesh, known, scope, handle, context, reading, write };
 }
 /* oxlint-enable anti-slop/no-unknown-parameters */

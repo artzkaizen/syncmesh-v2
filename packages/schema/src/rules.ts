@@ -15,6 +15,7 @@ import {
   is,
   not,
   operatorCount,
+  outerRole,
   owner,
   patchOnly,
   role,
@@ -25,6 +26,7 @@ import {
 import { panic } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
+import type { Partition } from "./partition.js";
 import type { Rule, Rules } from "./rule-types.js";
 
 const USER_ID = "id";
@@ -168,11 +170,22 @@ export const OPERATORS = {
 /** `granted`, before the operation it is written in is known. */
 const GRANTED = granted("");
 
+/** `user.role("admin")`, or `user.role(organization, "admin")` for the partition around the row's. */
+const askedRole = (partition: string | Partition, name?: string): PolicyNode => {
+  if (!(partition instanceof Object)) return role(partition);
+  const { names, ordered } = partition.roles;
+  const at = names.indexOf(name ?? "");
+  // the roles that will do are written into the rule: a device judges it with no other partition's
+  // declaration in hand
+  const admits = at === -1 ? [] : ordered ? names.slice(0, at + 1) : [names[at] ?? ""];
+  return outerRole(partition.name, admits);
+};
+
 /** What names the user: `id`, `role(…)`, and each vouched field by its own name. */
 export const userHandle = () =>
   // a Standard Schema does not list its fields, so `user.<field>` is answered as it is asked
   new Proxy(
-    { role },
+    { role: askedRole },
     {
       get: (held, name) => {
         if (name === "role") return held.role;

@@ -51,14 +51,26 @@ function partitionColumn(name: string, key: string, columns: Columns) {
 export interface PlacedTable {
   readonly columns: Columns;
   readonly storage: TableStorage;
-  /** The key of the column that holds the partition's id; a rule and a write never name it. */
-  readonly partitionKey: string | undefined;
+  /** The keys of the columns that hold the partition's id and those of the ones around it; no rule and no write names one. */
+  readonly partitionKeys: readonly string[];
+}
+
+/** The keys of the columns that hold the ids of the partitions around a table's own, outermost first. */
+function outerKeys(name: string, drizzle: DrizzleColumns, written: Partition): readonly string[] {
+  return entryPartition(written).outer.map((outer) => {
+    const key = `${outer}Id`;
+    if (Object.hasOwn(drizzle, key)) return key;
+    return panic(
+      `${name}: a table in the partition "${entryPartition(written).name}" also keeps the id of the ${outer} it is within, in a column named ${key}, and this table has none`,
+    );
+  });
 }
 
 /**
- * Splits a declared table's columns into what syncs and where it is stored. The column that
- * holds the partition's id is the app's and is filled by syncmesh, so it is no column of the
- * schema; every other column is stored under its Drizzle database name.
+ * Splits a declared table's columns into what syncs and where it is stored. The columns that
+ * hold the partition's id, and the ids of the ones around it, are the app's and are filled by
+ * syncmesh, so they are no columns of the schema; every other column is stored under its Drizzle
+ * database name.
  *
  * @param columns the table's columns by the frozen mapping, every one of them
  */
@@ -69,8 +81,10 @@ export function placeTable(
   columns: Columns,
 ): PlacedTable {
   const runtime = readRuntime(drizzle);
-  const key = partitionKey(name, runtime.columns, written);
-  const named = Object.entries(runtime.columns).filter(([at]) => at !== key);
+  const own = partitionKey(name, runtime.columns, written);
+  const outer = own === undefined ? [] : outerKeys(name, runtime.columns, written);
+  const keys = own === undefined ? [] : [...outer, own];
+  const named = Object.entries(runtime.columns).filter(([at]) => !keys.includes(at));
   const renamed = named.filter(([at, info]) => info.name !== at);
   const storage = {
     partitionColumn: false,
@@ -78,10 +92,20 @@ export function placeTable(
       databaseNames: Object.fromEntries(renamed.map(([at, info]) => [at, info.name])),
     }),
   } satisfies TableStorage;
-  if (key === undefined) return { columns, storage, partitionKey: key };
-  partitionColumn(name, key, columns);
-  const synced = Object.fromEntries(Object.entries(columns).filter(([at]) => at !== key));
+  if (own === undefined) return { columns, storage, partitionKeys: keys };
+  for (const key of keys) partitionColumn(name, key, columns);
+  const synced = Object.fromEntries(Object.entries(columns).filter(([at]) => !keys.includes(at)));
   bindSource(synced, runtime.schema, runtime.name);
-  const held = { kind: entryPartition(written).name, name: runtime.columns[key]?.name ?? key };
-  return { columns: synced, storage: { ...storage, partitionColumn: held }, partitionKey: key };
+  const stored = (key: string): string => runtime.columns[key]?.name ?? key;
+  const held = {
+    kind: entryPartition(written).name,
+    name: stored(own),
+    ...(outer.length > 0 && {
+      outer: outer.map((key, at) => ({
+        kind: entryPartition(written).outer[at] ?? "",
+        name: stored(key),
+      })),
+    }),
+  };
+  return { columns: synced, storage: { ...storage, partitionColumn: held }, partitionKeys: keys };
 }

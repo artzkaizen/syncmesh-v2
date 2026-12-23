@@ -1,6 +1,6 @@
 import type { CellValue } from "@syncmesh/kernel";
 
-import { ABILITIES } from "@syncmesh/kernel";
+import { ABILITIES, OUTER_ROLES } from "@syncmesh/kernel";
 
 import type { TestOp } from "./compare.js";
 import type { Operand } from "./value.js";
@@ -46,6 +46,8 @@ export type PolicyNode =
   | { readonly kind: "every"; readonly list: Operand; readonly of: PolicyNode }
   /** The write gives at least one of these columns another value than it has. */
   | { readonly kind: "changed"; readonly columns: readonly string[] }
+  /** The user's role in the partition of this kind around the row's is one of these. */
+  | { readonly kind: "outerRole"; readonly partition: string; readonly admits: readonly string[] }
   /** The user holds this ability in the row's partition: `notes.delete`, `actions.exportReports`. */
   | { readonly kind: "granted"; readonly ability: string }
   | { readonly kind: "any"; readonly of: readonly PolicyNode[] }
@@ -156,6 +158,11 @@ export const is = (op: TestOp, left: Operand, right?: Operand): PolicyNode =>
 export const some = (list: Operand, of: PolicyNode): PolicyNode => ({ kind: "some", list, of });
 export const every = (list: Operand, of: PolicyNode): PolicyNode => ({ kind: "every", list, of });
 export const changed = (columns: readonly string[]): PolicyNode => ({ kind: "changed", columns });
+export const outerRole = (partition: string, admits: readonly string[]): PolicyNode => ({
+  kind: "outerRole",
+  partition,
+  admits,
+});
 export const granted = (ability: string): PolicyNode => ({ kind: "granted", ability });
 
 /** The rules directly inside one. */
@@ -196,6 +203,7 @@ export const operatorCount = (node: PolicyNode): number =>
 /** The vouched fields one rule itself reads, by their own name: a dotted path's first part. */
 const ownClaims = (node: PolicyNode): readonly string[] => {
   if (node.kind === "granted") return [ABILITIES];
+  if (node.kind === "outerRole") return [OUTER_ROLES];
   const paths = nodeOperands(node).flatMap((part) =>
     part.of === "user" && part.name !== "id" ? [part.name] : [],
   );

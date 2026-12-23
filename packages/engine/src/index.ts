@@ -231,7 +231,7 @@ export {
 export type { RepairApi, RepairRow, TableDigests } from "./digest.js";
 export { divergentRows, divergentTables, rowDigest, rowDigests, tableDigests } from "./digest.js";
 export { SuiteFailure, check, equal, spreadable, type SuiteCase } from "./suite.js";
-export { belongsTo, principalWithin, type Author, type Principal } from "./principal.js";
+export * from "./principal.js";
 export type { Durations, Inspector, InspectorOptions, TelemetryStats } from "./inspector.js";
 export { createInspector } from "./inspector.js";
 export { workspaceAccess, type AccessLease, type WorkspaceAuthority } from "./access.js";

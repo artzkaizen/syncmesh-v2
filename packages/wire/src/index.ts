@@ -112,6 +112,7 @@ export {
   grantAt,
   openGrant,
   parseGrant,
+  grantIn,
   partitionPrincipal,
   standingsAt,
   unreadRecord,

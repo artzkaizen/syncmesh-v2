@@ -1,7 +1,9 @@
+import type { HeldWithin } from "@syncmesh/engine";
+import type { PartitionKey } from "@syncmesh/kernel";
 import type { AllowBlock } from "@syncmesh/policy";
 import type { AbilityFacts, Membership, RoleSet, StandardSchemaV1 } from "@syncmesh/schema";
 
-import { ABILITIES } from "@syncmesh/kernel";
+import { ABILITIES, isWithin } from "@syncmesh/kernel";
 import { blockClaims } from "@syncmesh/policy";
 import { personal, readAbilities } from "@syncmesh/schema";
 
@@ -14,6 +16,10 @@ export interface AccessSchema {
   readonly kinds: readonly string[];
   readonly kindRoles: (kind: string) => RoleSet;
   readonly user?: StandardSchemaV1 | undefined;
+  /** A kind and the kinds around it, outermost first; absent, no kind is within another. */
+  readonly kindPath?: (kind: string) => readonly string[];
+  /** Which role in the partition around a kind is which role in it. */
+  readonly kindInherit?: (kind: string) => Readonly<Record<string, string>>;
   /** The schema's tables, each with the kind of partition it is in. */
   readonly entries?: readonly {
     readonly partition: string;
@@ -50,17 +56,32 @@ export const membershipKey = (held: Pick<Membership, "partition" | "id">): strin
   `${held.partition}:${held.id}`;
 
 /** The partitions somebody says they are working in, as the engine names them. */
-export const workingKeys = (working: ActivePartitions, kinds: readonly string[]): string[] =>
-  kinds.flatMap((kind) => {
-    const id = working[partitionField(kind)];
-    return id === undefined ? [] : [`${kind}:${id}`];
+export const workingKeys = (
+  working: ActivePartitions,
+  schema: Pick<AccessSchema, "kinds" | "kindPath">,
+): string[] =>
+  schema.kinds.flatMap((kind) => {
+    const ids = kindPath(schema, kind).map((each) => working[partitionField(each)]);
+    // SAFETY: with none missing, every one is an id
+    return ids.includes(undefined) ? [] : [`${kind}:${(ids as string[]).join("/")}`];
   });
+
+/** A kind and the kinds around it, outermost first. */
+export const kindPath = (schema: Pick<AccessSchema, "kindPath">, kind: string): readonly string[] =>
+  schema.kindPath?.(kind) ?? [kind];
+
+/** The ids a membership's partition is named by: one, or one for each partition around it too. */
+const partitionIdsOf = ({ id }: Pick<Membership, "id">): readonly string[] => id.split("/");
 
 /** Whether a membership names a partition the schema declares, and a role that partition has. */
 export const fitsSchema = (schema: AccessSchema, held: Membership): boolean => {
   if (!schema.kinds.includes(held.partition)) return false;
   const { names } = schema.kindRoles(held.partition);
-  if (held.role === undefined) return names.length === 0 || held.abilities !== undefined;
+  const path = kindPath(schema, held.partition);
+  if (partitionIdsOf(held).length !== path.length) return false;
+  // in a partition within another, a role held around it may be the one held in it
+  if (held.role === undefined)
+    return names.length === 0 || path.length > 1 || held.abilities !== undefined;
   return names.some((name) => name === held.role);
 };
 
@@ -107,7 +128,86 @@ export interface AccessChoice {
   readonly roles: Readonly<Record<string, string>>;
   /** By partition key; a partition whose membership names no abilities is not here. */
   readonly abilities: Readonly<Record<string, readonly string[]>>;
+  /** The role held in what each partition is within, by its key and then by kind. */
+  readonly outer: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  /** What is held in every partition of a kind within another: what a role there gives by itself. */
+  readonly within: readonly Covering[];
 }
+
+/** One role held in every partition of a kind within another. */
+export interface Covering extends HeldWithin {
+  readonly role: string;
+  readonly outer: Readonly<Record<string, string>>;
+}
+
+/** Whether what somebody was signed covers a partition: by name, or by holding every one of its kind. */
+export const choiceCovers = (choice: AccessChoice, partition: string): boolean =>
+  choice.partitions.includes(partition) ||
+  // SAFETY: the room or the call a partition was read from is named by its key
+  choice.within.some((each) => isWithin(partition as PartitionKey, each.partition, each.of));
+
+/** Of two roles in one kind the more senior where they are ranked, and otherwise the first given. */
+const senior = (
+  schema: AccessSchema,
+  kind: string,
+  a: string | undefined,
+  b: string | undefined,
+): string | undefined => {
+  if (a === undefined || b === undefined) return a ?? b;
+  const { names, ordered } = schema.kindRoles(kind);
+  return ordered && names.indexOf(b) < names.indexOf(a) ? b : a;
+};
+
+/** The partitions around one, outermost first, each with its kind and key. */
+const around = (schema: AccessSchema, key: string) => {
+  const at = key.indexOf(":");
+  const ids = key.slice(at + 1).split("/");
+  return kindPath(schema, key.slice(0, at))
+    .slice(0, -1)
+    .map((kind, depth) => ({ kind, key: `${kind}:${ids.slice(0, depth + 1).join("/")}` }));
+};
+
+/**
+ * The role held in each partition somebody is named in: the one they were given, the one a role
+ * around it gives, or, in a kind with no roles of its own, the one they hold around it.
+ */
+const settledRoles = (
+  schema: AccessSchema,
+  held: ReadonlyMap<string, Membership>,
+): ReadonlyMap<string, string> => {
+  const roles = new Map<string, string>();
+  const outermostFirst = [...held].sort(([a], [b]) => a.split("/").length - b.split("/").length);
+  for (const [key, { partition, role }] of outermostFirst) {
+    const parent = around(schema, key).at(-1);
+    const above = parent && roles.get(parent.key);
+    const inherited = above === undefined ? undefined : schema.kindInherit?.(partition)[above];
+    const shared = parent && schema.kindRoles(partition) === schema.kindRoles(parent.kind);
+    const given = role ?? (shared === true ? above : undefined);
+    const settled = senior(schema, partition, given, inherited);
+    if (settled !== undefined) roles.set(key, settled);
+  }
+  return roles;
+};
+
+/** What a role in one partition gives in every partition of each kind within it, at any depth. */
+const coverings = (
+  schema: AccessSchema,
+  partition: PartitionKey,
+  kind: string,
+  role: string,
+  outer: Readonly<Record<string, string>>,
+): readonly Covering[] =>
+  schema.kinds
+    .filter((each) => kindPath(schema, each).at(-2) === kind)
+    .flatMap((of) => {
+      const inside = schema.kindInherit?.(of)[role];
+      if (inside === undefined) return [];
+      const beyond = { ...outer, [kind]: role };
+      return [
+        { partition, of, role: inside, outer: beyond },
+        ...coverings(schema, partition, of, inside, beyond),
+      ];
+    });
 
 /** Whether `next` is held above `held` where the partition ranks its roles. */
 const outranks = (schema: AccessSchema, next: Membership, held: Membership): boolean => {
@@ -136,6 +236,28 @@ export function chooseAccess(
     const key = membershipKey(each);
     abilities[key] = [...new Set([...(abilities[key] ?? []), ...each.abilities])].sort();
   }
-  const roles = [...held].flatMap(([key, { role }]) => (role === undefined ? [] : [[key, role]]));
-  return { partitions: [...held.keys()], roles: Object.fromEntries(roles), abilities };
+  const roles = settledRoles(schema, held);
+  const outer: Record<string, Readonly<Record<string, string>>> = {};
+  const within: Covering[] = [];
+  for (const [key, { partition }] of held) {
+    const beyond = Object.fromEntries(
+      around(schema, key).flatMap((each) => {
+        const role = roles.get(each.key);
+        return role === undefined ? [] : [[each.kind, role] as const];
+      }),
+    );
+    if (Object.keys(beyond).length > 0) outer[key] = beyond;
+    const role = roles.get(key);
+    if (role === undefined) continue;
+    // SAFETY: a membership's key is `<kind>:<id>` of a kind the schema declares
+    const named = key as PartitionKey;
+    within.push(...coverings(schema, named, partition, role, beyond));
+  }
+  return {
+    partitions: [...held.keys()],
+    roles: Object.fromEntries(roles),
+    abilities,
+    outer,
+    within,
+  };
 }
