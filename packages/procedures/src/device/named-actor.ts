@@ -2,6 +2,7 @@ import type { Principal } from "@syncmesh/engine";
 import type { Result as ResultType } from "@syncmesh/result";
 
 import { principalWithin } from "@syncmesh/engine";
+import { ABILITIES, heldAbilities } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
 import type { ActivePartitions } from "../acting.js";
@@ -63,7 +64,12 @@ export const askedBy = (
   const chosen = active[partitionField(partition)];
   const fallback = chosen === undefined ? undefined : `${partition}:${chosen}`;
   const about = procedureScope([partition], def, input) ?? fallback;
-  const who = asking && [asking.account, principalWithin(asking, about).role ?? null];
+  const within = asking && principalWithin(asking, about);
+  const who = within && [
+    within.account,
+    within.role ?? null,
+    ...(Object.hasOwn(within.claims, ABILITIES) ? [heldAbilities(within.claims).join()] : []),
+  ];
   return [chosen ?? null, who ?? null];
 };
 

@@ -16,6 +16,7 @@ import { bindMesh } from "./binding.js";
 import { callerPrincipal, outsiderRefusal } from "./caller.js";
 import { InputInvalid, NoBodyBound, SignedOut, asError, createThrowers } from "./errors.js";
 import { ended } from "./outcome.js";
+import { actionRefusal } from "./performs.js";
 import { findProcedure } from "./routes.js";
 import { validate } from "./validate.js";
 import { failureBody, httpAnswer, parseAnswer } from "./wire.js";
@@ -120,6 +121,11 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
       return Result.err(
         new SignedOut({ message: `${name} answers a signed-in user, and nobody is signed in` }),
       );
+    // what the server's own code asks for is asked by nobody a rule is about
+    if (def.performs !== undefined && caller?.itself !== true) {
+      const refused = actionRefusal(def.performs, acting(bound.scope(def, sent, acting)), parsed);
+      if (refused !== undefined) return Result.err(refused);
+    }
     // the handles resolve lazily: a body that reads no tables never opens one
     return Result.ok({
       input: parsed,

@@ -2,6 +2,7 @@ import type { Principal } from "@syncmesh/engine";
 import type { JsonValue } from "@syncmesh/kernel";
 
 import { belongsTo } from "@syncmesh/engine";
+import { withAbilities } from "@syncmesh/kernel";
 import { omitUndefined } from "@syncmesh/result";
 
 import type { ActivePartitions } from "./acting.js";
@@ -31,11 +32,15 @@ export interface Caller {
    * partition is named here, this is the caller's role in it, whatever {@link Caller.role} says.
    */
   readonly roles?: Readonly<Record<string, string>>;
+  /** The abilities held in each partition, by its key: `{ "organization:acme": ["notes.delete"] }`. */
+  readonly abilities?: Readonly<Record<string, readonly string[]>>;
   /**
    * Which partition of each kind the session is working in: `{ organizationId: "acme" }`. A call
    * that passes no id for its partition is about the one named here.
    */
   readonly active?: ActivePartitions;
+  /** The server calling itself, from its own code. Never taken from a request. */
+  readonly itself?: true;
 }
 
 /** No account and no role: what a call is judged as when the host named no caller. */
@@ -57,7 +62,12 @@ export const callerPrincipal = (
   const belongs = belongsTo({ ...known, partitions, ...omitUndefined({ roles }) }, scope);
   if (!belongs) return { ...known, partitions: [] };
   const held = roles?.[scope] ?? (partitions.includes(scope) ? role : undefined);
-  return omitUndefined({ ...known, role: held, partitions: [scope] });
+  return omitUndefined({
+    account,
+    claims: withAbilities(claims, caller.abilities?.[scope]),
+    role: held,
+    partitions: [scope],
+  });
 };
 
 /**

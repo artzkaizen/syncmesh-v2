@@ -83,6 +83,12 @@ const sameRoles = (
 const sameClaims = (held: Grant, who: Vouched): boolean =>
   JSON.stringify(held.claims) === JSON.stringify(who.claims);
 
+/** Whether the same abilities are held in each of these partitions. */
+const sameAbilities = (held: Grant, choice: AccessChoice): boolean =>
+  choice.partitions.every(
+    (partition) => held.abilities[partition]?.join() === choice.abilities[partition]?.join(),
+  );
+
 /** The partitions a device held that its user has since left. */
 const departed = (
   held: Grant | undefined,
@@ -146,7 +152,12 @@ export function createSigner(deps: SignerDeps) {
     // nothing is left to sign for: a fresh grant would only erase what the ended one records
     if (choice.partitions.length === 0 && held.partitions.length > 0) return true;
     const { roles, partitions } = choice;
-    return sameRoles(held.roles, roles, partitions) && sameClaims(held, who) && stillFresh(held);
+    return (
+      sameRoles(held.roles, roles, partitions) &&
+      sameAbilities(held, choice) &&
+      sameClaims(held, who) &&
+      stillFresh(held)
+    );
   };
 
   /**

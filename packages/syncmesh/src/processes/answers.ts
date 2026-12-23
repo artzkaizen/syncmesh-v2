@@ -1,7 +1,7 @@
 import type { PeerId } from "@syncmesh/kernel";
 import type { AuthUser, ProcedureCall, ServerAccess, ServerFetch } from "@syncmesh/procedures";
 import type { Watched, Write } from "@syncmesh/procedures/device";
-import type { ServerStatus, StatusLedger } from "@syncmesh/procedures/internal";
+import type { Operate, ServerStatus, StatusLedger } from "@syncmesh/procedures/internal";
 import type { RelayHost } from "@syncmesh/relay";
 import type { Result as ResultType } from "@syncmesh/result";
 
@@ -20,6 +20,7 @@ export interface Answering {
   readonly access: ServerAccess;
   readonly recheck: (userId: string) => Promise<void>;
   readonly status: Watched<ServerStatus>;
+  readonly operate: Operate;
   readonly hold?: (room: string) => Promise<void>;
   // oxlint-disable-next-line anti-slop/no-unknown-type-aliases -- the app's procedures as they are walked by name
   readonly api: object;
@@ -90,6 +91,12 @@ const ANSWERS: Answers = {
       if (ended.isErr()) return ended.error;
     }
     return undefined;
+  },
+  operate: async (server, { operation, given }) => {
+    // SAFETY: a process asks an operation with what that operation is given, and both sides of a
+    // server run one build
+    const done = await server.operate(operation, given as never);
+    return done.isErr() ? { error: done.error } : { value: done.value };
   },
   hold: async (server, room) => {
     await server.hold?.(room);

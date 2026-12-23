@@ -12,7 +12,7 @@ import type {
   ServerOptions as BuiltOptions,
 } from "@syncmesh/procedures";
 import type { DeviceApi, Watched } from "@syncmesh/procedures/device";
-import type { ServerStatus, Watch } from "@syncmesh/procedures/internal";
+import type { ServerOperations, ServerStatus, Watch } from "@syncmesh/procedures/internal";
 import type { BunWebSocketHandlers, RelayLimits, RelayRetention } from "@syncmesh/relay";
 import type { ColumnsMap, PresenceMap, StandardSchemaV1, UserFields } from "@syncmesh/schema";
 import type { PostgresDriver } from "@syncmesh/storage";
@@ -23,9 +23,11 @@ import { createServer as buildServer, postgres, sqlite } from "@syncmesh/procedu
 import {
   announceAuth,
   createWatches,
+  operator,
   resolveFace,
   serverApi,
   serverApiAs,
+  serverOperations,
   serverStatus,
 } from "@syncmesh/procedures/internal";
 import { Temporal } from "@syncmesh/temporal";
@@ -149,6 +151,7 @@ export type Server<
   R extends Router,
   PC extends PresenceMap = Record<string, never>,
   F = unknown,
+  C extends ColumnsMap = ColumnsMap,
 > = Omit<BuiltServer<R, PC>, "api" | "status" | "watch" | "websocket"> & {
   /** Bun's socket callbacks, for a mount on Bun that does not hand them over itself. */
   readonly websocket: BunWebSocketHandlers;
@@ -173,7 +176,7 @@ export type Server<
   readonly status: Watched<ServerStatus>;
   /** Runs a function for each row change the server takes in, in every partition. */
   readonly watch: Watch;
-};
+} & ServerOperations<C, F>;
 
 /**
  * The app's backend: it holds every partition, runs the `.server()` bodies, answers the `.http`
@@ -189,7 +192,7 @@ export async function createServer<
   S extends StandardSchemaV1 | undefined = undefined,
 >(
   options: ServerOptions<R, C, PC, UserFields<S>> & { readonly schema: { readonly user?: S } },
-): Promise<Server<R, PC, UserFields<S>>> {
+): Promise<Server<R, PC, UserFields<S>, C>> {
   const { address, auth, clock, connection, database, retention, ...rest } = options;
   assertLongLived();
   // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
@@ -234,6 +237,14 @@ export async function createServer<
       api: serverApi(built.$mesh, procedures, built),
       as: (user: AuthUser) => serverApiAs(built.$mesh, procedures, built, user),
       status: serverStatus(built.$mesh),
+      operate: operator({
+        mesh: built.$mesh,
+        schema: options.schema,
+        driver,
+        log,
+        now: clock?.now ?? (() => Temporal.Now.instant()),
+        serve: built["~serve"],
+      }),
     });
   };
   const where = await locateDatabase(database, connection);
@@ -252,6 +263,9 @@ export async function createServer<
   });
   // SAFETY: every member `Server` names is put on it here: the ones every process answers, and
   // the running server's own, read off it by name
-  const held = { watch: watches.watch } as Server<R, PC, UserFields<S>>;
+  const held = {
+    watch: watches.watch,
+    ...serverOperations<C, UserFields<S>>(options.schema, server.operate),
+  } as Server<R, PC, UserFields<S>, C>;
   return Object.defineProperties(held, Object.getOwnPropertyDescriptors(server));
 }

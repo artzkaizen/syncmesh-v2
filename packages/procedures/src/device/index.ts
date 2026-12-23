@@ -44,6 +44,8 @@ export {
   NoActivePartition,
   NotAllowed,
   NotYet,
+  Invalid,
+  NeedsUpdate,
   NothingWritten,
   Refused,
   ServerUnreachable,

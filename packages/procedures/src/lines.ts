@@ -1,7 +1,7 @@
 import type { Handle } from "@syncmesh/client";
 import type { ReadOnlyDb, Runnable } from "@syncmesh/drizzle";
 import type { PeerId } from "@syncmesh/kernel";
-import type { Output, Partition, RolesOf, StandardSchemaV1 } from "@syncmesh/schema";
+import type { Action, Output, Partition, RolesOf, StandardSchemaV1 } from "@syncmesh/schema";
 
 import type { Throwers } from "./errors.js";
 import type {
@@ -162,8 +162,55 @@ export interface ProcedureLines<
   readonly http: (route: HttpLine<V>) => Lines<V, U, P, A, I, O, E, Db>;
   /** A `.server()` procedure in no partition with roles answers a caller with no user too. */
   readonly public: () => Lines<V, U, P, A, I, O, E, Db>;
+  /**
+   * The declared action this carries out, whose rule the server judges before the body runs and a
+   * device answers `can` from. The call is about the action's partition, so it needs no
+   * `.partition(…)` line. Only a `.server()` procedure performs one: nothing else can enforce it.
+   *
+   * @example
+   * export: mutation
+   *   .performs(schema.actions.exportReports)
+   *   .output(z.object({ url: z.string() }))
+   *   .server()
+   */
+  readonly performs: <Q extends Partition>(
+    action: Pick<Action<Q>, "name" | "partition" | "rule">,
+  ) => PerformingLines<V, U, Q, A, I, O, E, Db>;
   /** The body, which runs where the call is made. */
   readonly handler: HandlerEnding<V, U, P, A, I, O, E, Db>;
+}
+
+/** The lines after `.performs(…)`: the chain ends on the server, and its call answers `can`. */
+export interface PerformingLines<
+  V extends "query" | "mutation",
+  U,
+  P extends Partition | undefined,
+  A,
+  I,
+  O,
+  E extends DeclaredErrors,
+  Db,
+> {
+  /** What the caller passes beside the partition's id; the action's rule reads it too. */
+  readonly input: <S extends StandardSchemaV1>(
+    schema: S,
+  ) => PerformingLines<V, U, P, Accepted<S>, Output<S>, O, E, Db>;
+  readonly output: <S extends StandardSchemaV1>(
+    schema: S,
+  ) => PerformingLines<V, U, P, A, I, Output<S>, E, Db>;
+  readonly errors: <const D extends DeclaredErrors>(
+    errors: D,
+  ) => PerformingLines<V, U, P, A, I, O, D, Db>;
+  readonly http: (route: HttpLine<V>) => PerformingLines<V, U, P, A, I, O, E, Db>;
+  /** The body lives on the server, and runs once the action's rule has let the caller through. */
+  readonly server: [O] extends [Unset]
+    ? never
+    : () => ReturnType<ServerEnding<V, U, P, A, I, O, E, Db>["server"]> & Performing;
+}
+
+/** Carries, on a procedure, the action it performs. */
+export interface Performing {
+  readonly performs: Action;
 }
 
 /** `.server()`, present once `.output(…)` has said what the server answers. */

@@ -1,7 +1,7 @@
 import type { PeerId, SeqNum } from "@syncmesh/kernel";
 import type { AuthUser, CallOptions, CallOutcome } from "@syncmesh/procedures";
 import type { Change, DeviceId } from "@syncmesh/procedures/device";
-import type { ServerStatus } from "@syncmesh/procedures/internal";
+import type { Operation, ServerStatus } from "@syncmesh/procedures/internal";
 import type { OperationRow, VouchRow } from "@syncmesh/storage";
 
 import { noteRemoteAddress } from "@syncmesh/procedures";
@@ -81,6 +81,10 @@ export interface Questions {
     readonly answer: readonly VouchRow[];
   };
   readonly access: { readonly sent: AccessChange; readonly answer: Error | undefined };
+  readonly operate: {
+    readonly sent: { readonly operation: Operation; readonly given: unknown };
+    readonly answer: { readonly value: unknown } | { readonly error: Error };
+  };
   readonly hold: { readonly sent: string; readonly answer: undefined };
   readonly status: { readonly sent: undefined; readonly answer: ServerStatus };
 }

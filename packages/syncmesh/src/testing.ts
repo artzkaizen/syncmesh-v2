@@ -4,7 +4,7 @@
  *
  * @module
  */
-import type { Router } from "@syncmesh/procedures";
+import type { AuthUser, Router } from "@syncmesh/procedures";
 import type { DeviceClient } from "@syncmesh/procedures/device";
 import type {
   ColumnsMap,
@@ -14,7 +14,9 @@ import type {
   UserFields,
 } from "@syncmesh/schema";
 
+import { createLogger } from "@syncmesh/engine";
 import { createServer, sqlite } from "@syncmesh/procedures";
+import { operator, serverApiAs, serverOperations } from "@syncmesh/procedures/internal";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 import { bytesToHex, randomBytes } from "@syncmesh/wire";
 
@@ -66,11 +68,14 @@ export async function createTestServer<
   // loaded here, so the entry itself imports on a runtime that has no `bun:sqlite`
   const { bunSqliteDriver } = await import("@syncmesh/sqlite-bun");
   const memory = () => bunSqliteDriver(":memory:");
+  const driver = memory();
+  // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
+  const procedures = options.procedures ?? ({} as R);
   const heard = { recheck: (_userId: string): Promise<void> => Promise.resolve() };
   const server = await createServer({
     ...options,
     // as a server an app runs: its database is its only store, here one in memory
-    storage: sqlite({ driver: memory(), oneCopy: true }),
+    storage: sqlite({ driver, oneCopy: true }),
     secret: bytesToHex(randomBytes(32)),
     auth: {
       user: (request) => members.get(token(request))?.user,
@@ -105,7 +110,16 @@ export async function createTestServer<
     }
   };
   const recheck = (userId: string): Promise<void> => heard.recheck(userId);
-  return Object.assign(server, {
+  const operate = operator({
+    mesh: server.$mesh,
+    schema: options.schema,
+    driver,
+    log: createLogger(options.log),
+    now: options.now ?? (() => Temporal.Now.instant()),
+    serve: server["~serve"],
+  });
+  return Object.assign(server, serverOperations<C, UserFields<S>>(options.schema, operate), {
+    as: (user: AuthUser) => serverApiAs(server.$mesh, procedures, server, user),
     settled,
     "~testing": { members, devices, options, memory, recheck },
   });

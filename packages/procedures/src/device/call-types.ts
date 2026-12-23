@@ -1,7 +1,7 @@
 import type { Live } from "@syncmesh/drizzle";
 import type { Result as ResultType } from "@syncmesh/result";
 
-import type { NamesPartition } from "../lines.js";
+import type { NamesPartition, Performing } from "../lines.js";
 import type { AuthorityDef, DeclaredErrors, MutationDef, QueryDef, Router } from "../procedures.js";
 import type { CallError, Declared, ReadError, WriteError } from "./errors.js";
 import type { Write } from "./write.js";
@@ -89,7 +89,13 @@ export type DeviceApi<R extends Router, M extends ActiveMode = "ambient"> = {
           readonly can: (input: Passed<R[K], I, M>) => Rehearsal<Declared<E>>;
         }
       : R[K] extends ServerDef<infer I, infer T, infer E extends DeclaredErrors>
-        ? (input: Passed<R[K], I, M>) => Promise<ResultType<T, CallError<Declared<E>>>>
+        ? ((input: Passed<R[K], I, M>) => Promise<ResultType<T, CallError<Declared<E>>>>) &
+            (R[K] extends Performing
+              ? {
+                  /** Whether its action's rule would let this person, from what this device holds. */
+                  readonly can: (input: Passed<R[K], I, M>) => Rehearsal<Declared<E>>;
+                }
+              : unknown)
         : R[K] extends Router
           ? DeviceApi<R[K], M>
           : never;

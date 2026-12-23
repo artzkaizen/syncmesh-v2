@@ -1,7 +1,7 @@
 import type { Handle } from "@syncmesh/client";
 import type { Principal } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
-import type { Partition, StandardSchemaV1 } from "@syncmesh/schema";
+import type { Action, Partition, StandardSchemaV1 } from "@syncmesh/schema";
 
 import { panic } from "@syncmesh/result";
 import { isReserved } from "@syncmesh/schema";
@@ -25,6 +25,7 @@ interface Draft {
   readonly errors?: DeclaredErrors;
   readonly http?: HttpRoute;
   readonly public?: true;
+  readonly performs?: Action;
 }
 
 /** What a procedure's `run` is handed by the mesh it is bound to, whichever body it wraps. */
@@ -45,6 +46,7 @@ const declared = (draft: Draft) => {
   if (draft.output !== undefined) Object.assign(said, { output: draft.output });
   if (draft.errors !== undefined) Object.assign(said, { errors: draft.errors });
   if (draft.http !== undefined) Object.assign(said, { http: draft.http });
+  if (draft.performs !== undefined) Object.assign(said, { performs: draft.performs });
   return said;
 };
 
@@ -118,7 +120,20 @@ const lines = (draft: Draft) => ({
   errors: (errors: DeclaredErrors) => lines({ ...draft, errors }),
   http: (http: HttpRoute) => lines({ ...draft, http }),
   public: () => lines({ ...draft, public: true }),
-  handler: (body: Body) => handled(draft, body),
+  performs: (performs: Action) => {
+    const about = draft.partition ?? performs.partition;
+    if (about !== performs.partition)
+      panic(
+        `.performs(${performs.name}) is about one ${performs.partition.name}, and the procedure says .partition(${about.name})`,
+      );
+    return lines({ ...draft, partition: about, performs });
+  },
+  handler: (body: Body) =>
+    draft.performs === undefined
+      ? handled(draft, body)
+      : panic(
+          `.performs(${draft.performs.name}) ends in .server(): only the server can enforce it`,
+        ),
   server: () => served(draft),
 });
 

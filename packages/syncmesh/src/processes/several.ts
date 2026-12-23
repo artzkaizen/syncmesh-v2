@@ -13,6 +13,7 @@ import type { OwnerLock, TurnTiming } from "./tenure.js";
 import { passedAccess } from "./access.js";
 import { createAsker, createReceiver, passedPath } from "./asking.js";
 import { createDoor, runningServer } from "./door.js";
+import { passedOperate } from "./operations.js";
 import { routedApi } from "./routed-api.js";
 import { createRuns } from "./runs.js";
 import { passedStatus } from "./status.js";
@@ -99,6 +100,7 @@ export async function openSeveral<R extends Router, B extends Opened>(deps: Seve
     api: api(),
     as: api,
     status: status.watched,
+    operate: passedOperate(ask),
     access,
     routes: face.routes,
     openapi: face.openapi,

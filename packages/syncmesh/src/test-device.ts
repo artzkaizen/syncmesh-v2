@@ -1,5 +1,6 @@
-import type { Router, Server, ServerOptions } from "@syncmesh/procedures";
-import type { Carrier, DeviceClient, InterimWiring } from "@syncmesh/procedures/device";
+import type { AuthUser, Router, Server, ServerOptions } from "@syncmesh/procedures";
+import type { Carrier, DeviceApi, DeviceClient, InterimWiring } from "@syncmesh/procedures/device";
+import type { ServerOperations } from "@syncmesh/procedures/internal";
 import type { ColumnsMap, Membership, PresenceMap } from "@syncmesh/schema";
 import type { SqlDriver } from "@syncmesh/storage";
 
@@ -33,20 +34,23 @@ export type TestServer<
   C extends ColumnsMap = ColumnsMap,
   PC extends PresenceMap = Record<string, never>,
   F = unknown,
-> = Server<R, PC> & {
-  /** Resolves once no device holds a write the others have not taken, and nothing is in flight. */
-  readonly settled: () => Promise<void>;
-  /** Adapter surface. Not for application code. */
-  readonly "~testing": {
-    readonly members: Map<string, TestMember<F>>;
-    readonly devices: Set<DeviceClient<R, PC>>;
-    readonly options: TestServerOptions<R, C, PC, F>;
-    /** A fresh database in memory, for the server's own copy and for each device's. */
-    readonly memory: () => SqlDriver;
-    /** Says a user's sessions changed, as an auth adapter that heard it would. */
-    readonly recheck: (userId: string) => Promise<void>;
+> = Server<R, PC> &
+  ServerOperations<C, F> & {
+    /** The procedures, run as that user, whose memberships are the ones a test device gave. */
+    readonly as: (user: AuthUser<F>) => DeviceApi<R, "explicit">;
+    /** Resolves once no device holds a write the others have not taken, and nothing is in flight. */
+    readonly settled: () => Promise<void>;
+    /** Adapter surface. Not for application code. */
+    readonly "~testing": {
+      readonly members: Map<string, TestMember<F>>;
+      readonly devices: Set<DeviceClient<R, PC>>;
+      readonly options: TestServerOptions<R, C, PC, F>;
+      /** A fresh database in memory, for the server's own copy and for each device's. */
+      readonly memory: () => SqlDriver;
+      /** Says a user's sessions changed, as an auth adapter that heard it would. */
+      readonly recheck: (userId: string) => Promise<void>;
+    };
   };
-};
 
 const SYNC = "http://localhost/sync";
 

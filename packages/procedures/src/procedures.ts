@@ -3,7 +3,7 @@ import type { ReadOnlyDb, Runnable } from "@syncmesh/drizzle";
 import type { Principal } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 import type { Result as ResultType } from "@syncmesh/result";
-import type { StandardSchemaV1 } from "@syncmesh/schema";
+import type { Action, StandardSchemaV1 } from "@syncmesh/schema";
 
 import type { ActingFacts } from "./acting.js";
 import type { CallError } from "./api.js";
@@ -84,6 +84,8 @@ interface Declared<E extends DeclaredErrors> {
   readonly partition?: string;
   /** What a `.server()` body's `user` is settled from; a `.handler` body settles its own. */
   readonly acting?: ActingFacts;
+  /** The declared action a `.server()` procedure carries out: its rule is judged before the body. */
+  readonly performs?: Action;
   /** Where a caller without the client reaches it; absent, it is not reachable over plain HTTP. */
   readonly http?: HttpRoute;
   /**
@@ -256,6 +258,10 @@ export type ServerHandlers<R extends Router> = {
 
 /** @deprecated Use {@link ServerHandlers}. */
 export type AuthorityHandlers<R extends Router> = ServerHandlers<R>;
+
+/** Whether a call answers `can`: every write does, and a `.server()` one that performs an action. */
+export const answersCan = (def: ProcedureDef): boolean =>
+  def.kind === "mutation" || def.performs !== undefined;
 
 /** A leaf, as opposed to a group: the three kinds the grammar can end in. */
 export const isDef = (node: ProcedureDef | Router): node is ProcedureDef =>

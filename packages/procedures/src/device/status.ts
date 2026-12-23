@@ -59,9 +59,11 @@ const SENTENCES = new Map([
   ["access", "it waits for its author's access to arrive"],
   ["unknown-table", "it writes a table that device does not know yet"],
   ["row-not-arrived", "it changes a row that device has not been sent yet"],
+  ["unknown-rule", "it is judged by rules that device cannot read yet"],
   ["unknown-kind", "it carries a kind of change that device cannot read yet"],
   ["clock-ahead", "its time is ahead of that device's clock"],
   ["NotAllowed", "a rule of the schema refused it"],
+  ["Invalid", "a row in it breaks its table's check"],
   ["SchemaViolation", "a row in it does not fit the table's schema"],
   ["WrongPartition", "it writes a row that belongs to another partition"],
   ["UserForged", "it names a user it was made for, which only the server may say"],
@@ -79,6 +81,7 @@ const WAITING = new Map([
   ["PartitionNotGranted", "access"],
   ["UnknownTable", "unknown-table"],
   ["UnknownChangeKind", "unknown-kind"],
+  ["RulesUnreadable", "unknown-rule"],
   ["ClockAhead", "clock-ahead"],
 ]);
 
@@ -88,9 +91,15 @@ const verdict = (refusal: OperationRefusal) => {
   if (waits !== undefined) return { waiting: true, tag: waits };
   return {
     waiting: false,
-    tag: refusal.verdict === "PolicyDenied" ? "NotAllowed" : refusal.verdict,
+    tag: APP_TAGS.get(refusal.verdict) ?? refusal.verdict,
   };
 };
+
+/** The engine's verdicts an app knows by another word. */
+const APP_TAGS = new Map([
+  ["PolicyDenied", "NotAllowed"],
+  ["CheckRefused", "Invalid"],
+]);
 
 type Said = Pick<WriteStatus, "server" | "reason">;
 

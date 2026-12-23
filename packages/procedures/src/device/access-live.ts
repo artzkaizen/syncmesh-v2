@@ -31,13 +31,13 @@ export function createLiveAccess(mesh: Pick<Mesh, "engine">, server: PeerId) {
      */
     principal: ({ account, claims, role, ...grant }: Grant): Principal => {
       const live = new Set<string>(partitions(grant));
-      const roles = Object.fromEntries(
-        Object.entries(grant.roles).filter(([partition]) => live.has(partition)),
-      );
+      const still = <T>(held: Readonly<Record<string, T>>) =>
+        Object.fromEntries(Object.entries(held).filter(([partition]) => live.has(partition)));
+      const [roles, abilities] = [still(grant.roles), still(grant.abilities)];
       const ended = grant.partitions.length > 0 && live.size === 0;
       return role === undefined || ended
-        ? { account, claims, roles }
-        : { account, claims, role, roles };
+        ? { account, claims, roles, abilities }
+        : { account, claims, role, roles, abilities };
     },
     /**
      * Folds the server's signed word that this device's access ended somewhere. From then on the

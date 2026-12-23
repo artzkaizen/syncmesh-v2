@@ -227,12 +227,13 @@ export function serveAccess(deps: ServedAccessDeps) {
     const keys = [...memberships.map(membershipKey), ...(own === undefined ? [] : [own])];
     // the server's own node writes for a caller, so its access has to name the partition too
     await opened.serve(keys);
-    const { roles } = chooseAccess(schema, memberships);
+    const { roles, abilities } = chooseAccess(schema, memberships);
     return Result.ok({
       account: user.id,
       claims: claims.value,
       partitions: keys,
       roles,
+      abilities,
       active,
     });
   };

@@ -99,7 +99,7 @@ export function serverApi<R extends Router, PC extends PresenceMap>(
     const principal = mesh.auth.principal();
     if (principal === undefined || principal.account === "") return {};
     const partitions = mesh.grants.latest(self)?.partitions ?? [];
-    return { caller: { ...principal, partitions } };
+    return { caller: { ...principal, partitions, itself: true as const } };
   };
   const carry = ownLink(server.call, () => Promise.resolve(Result.ok(itself().caller)));
   const kinds = scopeKinds(mesh.schema);

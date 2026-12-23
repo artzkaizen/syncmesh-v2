@@ -115,6 +115,8 @@ export {
   NoActivePartition,
   NoBodyBound,
   NotAllowed,
+  Invalid,
+  NeedsUpdate,
   NothingWritten,
   SchemaNotSynchronous,
   ServerUnreachable,

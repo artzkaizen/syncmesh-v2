@@ -4,6 +4,7 @@ import type { StatusLedger } from "@syncmesh/procedures/internal";
 import type { Result as ResultType } from "@syncmesh/result";
 
 import { isDef } from "@syncmesh/procedures";
+import { answersCan } from "@syncmesh/procedures/internal";
 import { createDeviceWrite } from "@syncmesh/procedures/internal";
 import { Result, panic } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
@@ -120,7 +121,7 @@ export function routedApi<R extends Router>(deps: RoutedApiDeps): DeviceApi<R, "
         const run = (input: unknown) =>
           own(path)?.(input) ?? passed(path, input, { rehearse: false, safe: false });
         const can = (input: unknown) => own(path)?.can?.(input) ?? question(path, input, true);
-        out[name] = child.kind === "mutation" ? Object.assign(run, { can }) : run;
+        out[name] = answersCan(child) ? Object.assign(run, { can }) : run;
       }
     }
     return out;

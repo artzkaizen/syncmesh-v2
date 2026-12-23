@@ -1,11 +1,11 @@
-import { PolicyDenied } from "@syncmesh/engine";
+import { CheckRefused, PolicyDenied, RulesUnreadable } from "@syncmesh/engine";
 import { isTaggedError, type Result } from "@syncmesh/result";
 import { ruleWords } from "@syncmesh/schema";
 
 import type { ProcedureDef } from "./procedures.js";
 import type { CallOutcome } from "./wire.js";
 
-import { NotAllowed, StoreFailed } from "./errors.js";
+import { Invalid, NeedsUpdate, NotAllowed, StoreFailed } from "./errors.js";
 
 /**
  * A refusal the caller's own rules made, found under Drizzle's wrapper: the capture throws
@@ -48,15 +48,28 @@ const notAllowed = (denied: PolicyDenied): NotAllowed => {
   });
 };
 
+/** A table's check, in the words it was written in: there `row` is the row as the write leaves it. */
+const invalid = ({ table, because }: CheckRefused): Invalid => {
+  const rule = because
+    .map((step) => ruleWords(step.node).replaceAll(/\bnext\./g, "row."))
+    .join(", ");
+  return new Invalid({
+    rule,
+    message: `a row of ${table} would break its check, which asks for ${rule}`,
+  });
+};
+
 /**
  * A failure under the tag an app is told about (section 5.7 of `plan/api-redesign.md`): a rule's
- * refusal is `NotAllowed`, as is a row written for another partition than the call's, and a
+ * refusal is `NotAllowed` and a check's is `Invalid`, as is a row written for another partition than the call's, and a
  * failed database is `StoreFailed`. Anything else is already itself.
  */
 export const appError = (error: Error): Error => {
   const denied = policyRefusal(error);
   if (denied !== undefined) return notAllowed(denied);
   const own = tagged(error);
+  if (own instanceof CheckRefused) return invalid(own);
+  if (own instanceof RulesUnreadable) return new NeedsUpdate({ message: own.message });
   // a row belongs to the partition its call is about: the app neither names another nor moves it
   if (isTaggedError(own) && own._tag === "WrongPartition")
     return new NotAllowed({
@@ -74,6 +87,8 @@ const REFUSALS = new Set([
   "NothingWritten",
   "InvalidPartitionKey",
   "NotAllowed",
+  "Invalid",
+  "NeedsUpdate",
   "SignedOut",
   "NoActivePartition",
 ]);

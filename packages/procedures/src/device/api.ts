@@ -24,6 +24,7 @@ import { asError } from "../errors.js";
 import { isDef } from "../procedures.js";
 import { createQueryCall } from "../read.js";
 import { servedLives } from "../served-live.js";
+import { createAsking, createPermission } from "./asking.js";
 import { bodyFailed, named, nobodys } from "./errors.js";
 import { actingBefore, askedBy, createOpening } from "./named-actor.js";
 import { callServer } from "./server-call.js";
@@ -169,6 +170,9 @@ export function deviceApi<
     };
   };
 
+  const asking = createAsking({ key, lazy, onMoved });
+  const permission = createPermission({ asking, active, opening, failed, scope, acting });
+
   const rehearsal = (path: string, def: MutationDef<never, unknown>, input: unknown): Rehearsal => {
     const run = async (): Promise<ResultType<void, WriteError>> => {
       const call = parseCall<never>(path, def, input, active());
@@ -187,21 +191,7 @@ export function deviceApi<
       const verdict = rehearsed.andThen((inner) => inner);
       return verdict.isErr() ? failed(path, def, verdict.error) : Result.ok(undefined);
     };
-    return {
-      "~mesh": {
-        key: key(path, def, input),
-        subscribe: (listener) => {
-          const offAccess = deferredSubscribe(lazy, (m) => m.grants.onRegistered(() => listener()));
-          const offMoved = onMoved(listener);
-          return () => {
-            offAccess();
-            offMoved();
-          };
-        },
-      },
-      /* oxlint-disable-next-line unicorn/no-thenable -- a rehearsal is awaited to ask it, and nothing runs when it is built */
-      then: (onFulfilled, onRejected) => run().then(onFulfilled, onRejected),
-    };
+    return asking(path, def, input, run);
   };
 
   const statement = async (path: string, def: MutationDef<never, unknown>, input: unknown) => {
@@ -227,7 +217,16 @@ export function deviceApi<
         out[name] = Object.assign((given: unknown) => statement(path, child, given), {
           can: (given: unknown) => rehearsal(path, child, given),
         });
-      else out[name] = (given) => callServer(deps.link, path, child, given, active());
+      else {
+        const call = (given: unknown) => callServer(deps.link, path, child, given, active());
+        const { performs } = child;
+        out[name] =
+          performs === undefined
+            ? call
+            : Object.assign(call, {
+                can: (given: unknown) => permission(path, child, performs, given),
+              });
+      }
     }
     return out;
   };

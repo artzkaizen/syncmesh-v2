@@ -10,7 +10,14 @@ import type { SignerDeps } from "./sign.js";
 
 import { authHooks } from "../auth.js";
 import { validate } from "../validate.js";
-import { SERVER_ACCOUNT, fitsSchema, membershipKey, topRole } from "./choice.js";
+import {
+  SERVER_ACCOUNT,
+  currentAbilities,
+  everyAbility,
+  fitsSchema,
+  membershipKey,
+  topRole,
+} from "./choice.js";
 import { createSigner } from "./sign.js";
 
 export interface AccessDeps extends SignerDeps {
@@ -46,6 +53,21 @@ export function openAccess(deps: AccessDeps) {
   const hooks = authHooks(auth);
   const signer = createSigner(deps);
 
+  const told = new Set<string>();
+  /** Says once that a role kept by the app names an ability the schema calls something else, or has not. */
+  const stale = (name: string, became: "renamed" | "unknown"): void => {
+    if (told.has(name)) return;
+    told.add(name);
+    const table = name.slice(0, name.indexOf("."));
+    const why =
+      became === "renamed"
+        ? "is a table's old name: it is read as the new one until the role is rewritten"
+        : schema.dropped?.has(table) === true
+          ? "is of a table that was dropped, and gives nothing"
+          : "is not in the schema, and gives nothing";
+    log.warn("access.ability", `a role holds the ability ${name}, which ${why}`);
+  };
+
   /**
    * What somebody belongs to, as far as the schema declares it. Where every partition is
    * everyone's (`devAuth()`), that is whatever was asked for and whatever the server serves.
@@ -55,18 +77,22 @@ export function openAccess(deps: AccessDeps) {
       hooks.everyPartition === true
         ? [...new Set([...asked, ...signer.served])].map((key) => {
             const { partition, id } = splitKey(key);
-            return { partition, id, role: topRole(schema, partition) };
+            const every = everyAbility(schema);
+            const top = { partition, id, role: topRole(schema, partition) };
+            return every === undefined ? top : { ...top, abilities: every };
           })
         : await auth.memberships(user);
-    return said.filter((held) => {
-      const fits = fitsSchema(schema, held);
-      if (!fits && hooks.everyPartition !== true)
-        log.warn(
-          "access.failed",
-          `a membership of ${user.id} names ${membershipKey(held)} with the role ${String(held.role)}, which the schema does not declare`,
-        );
-      return fits;
-    });
+    return said
+      .map((each) => currentAbilities(schema, each, stale))
+      .filter((held) => {
+        const fits = fitsSchema(schema, held);
+        if (!fits && hooks.everyPartition !== true)
+          log.warn(
+            "access.failed",
+            `a membership of ${user.id} names ${membershipKey(held)} with the role ${String(held.role)}, which the schema does not declare`,
+          );
+        return fits;
+      });
   };
 
   /** What the schema says is known about a user, checked: what every device will judge rules by. */

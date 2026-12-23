@@ -87,6 +87,23 @@ export class NotAllowed extends TaggedError("NotAllowed")<{
   message: string;
 }> {}
 
+/**
+ * The row would break what its table's `check` says is true of every row. `rule` is the part that
+ * failed, in the words the check is written in. No role lets it through.
+ */
+export class Invalid extends TaggedError("Invalid")<{
+  readonly rule: string;
+  message: string;
+}> {}
+
+/**
+ * The organization's published rules use something this build cannot judge, so it may read there
+ * and not write. A newer build of the app may.
+ */
+export class NeedsUpdate extends TaggedError("NeedsUpdate")<{
+  message: string;
+}> {}
+
 /** Nobody is acting where somebody must be: no session, or access that says too little. */
 export class SignedOut extends TaggedError("SignedOut")<{
   message: string;

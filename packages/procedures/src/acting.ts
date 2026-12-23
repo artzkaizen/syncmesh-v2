@@ -2,6 +2,7 @@ import type { Principal } from "@syncmesh/engine";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { RoleSet, StandardSchemaV1 } from "@syncmesh/schema";
 
+import { ABILITIES, withoutAbilities } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
 import type { ProcedureDef } from "./procedures.js";
@@ -40,7 +41,7 @@ export const needsUser = (facts: ActingFacts): boolean => (facts.roles?.names.le
 
 /**
  * The `user` of one call. In a partition with roles there is always one, holding a role there:
- * nobody acting is `SignedOut`, and somebody with no role in it is `NotAllowed`. Elsewhere,
+ * nobody acting is `SignedOut`, and somebody with no role and no abilities in it is `NotAllowed`. Elsewhere,
  * nobody acting is `undefined`.
  */
 export function resolveUser(
@@ -53,14 +54,14 @@ export function resolveUser(
     return needed
       ? Result.err(new SignedOut({ message: "nobody is signed in, and this call acts as a user" }))
       : Result.ok(undefined);
-  if (needed && principal.role === undefined)
+  if (needed && principal.role === undefined && !Object.hasOwn(principal.claims, ABILITIES))
     return Result.err(
       new NotAllowed({
         rule: "a role in this partition",
         message: `${principal.account} holds no role in the partition this call is about`,
       }),
     );
-  const known = validate<Record<string, unknown>>(facts.user, principal.claims);
+  const known = validate<Record<string, unknown>>(facts.user, withoutAbilities(principal.claims));
   if (known.isErr())
     return Result.err(
       new SignedOut({

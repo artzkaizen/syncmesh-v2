@@ -10,6 +10,8 @@ import {
   InputInvalid,
   NoActivePartition,
   NotAllowed,
+  Invalid,
+  NeedsUpdate,
   NothingWritten,
   ServerUnreachable,
   SignedOut,
@@ -152,6 +154,8 @@ const SERVER_ERRORS = [
   NotAllowed,
   SignedOut,
   NoActivePartition,
+  Invalid,
+  NeedsUpdate,
   NothingWritten,
   StoreFailed,
 ] satisfies readonly RevivableTagged[];

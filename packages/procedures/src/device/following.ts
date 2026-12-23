@@ -3,7 +3,7 @@ import type { Topic } from "@syncmesh/client";
 import type { Router } from "../procedures.js";
 import type { Read, Rehearsal } from "./call-types.js";
 
-import { isDef } from "../procedures.js";
+import { answersCan, isDef } from "../procedures.js";
 
 /**
  * What a member that follows the open copy is built over: the copy that is open now, and a way to
@@ -87,7 +87,7 @@ export function followingApi<K extends { readonly api: object }>(
       const at = [...path, name];
       if (!isDef(child)) out[name] = build(child, at);
       else if (child.kind === "query") out[name] = (input) => read(at, input);
-      else if (child.kind === "mutation")
+      else if (answersCan(child))
         out[name] = Object.assign((input: unknown) => call(at, input), {
           can: (input: unknown) => rehearsal(at, input),
         });

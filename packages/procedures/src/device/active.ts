@@ -1,6 +1,7 @@
 import type { Principal } from "@syncmesh/engine";
 
 import { principalWithin } from "@syncmesh/engine";
+import { withoutAbilities } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
 import type { ActingUser, ActivePartitions } from "../acting.js";
@@ -100,7 +101,11 @@ export const workingUser = (
 ): ActingUser => {
   const [working] = workingKeys(active, kinds);
   const { account, claims } = principal;
-  return { ...claims, id: account, role: principalWithin(principal, working).role };
+  return {
+    ...withoutAbilities(claims),
+    id: account,
+    role: principalWithin(principal, working).role,
+  };
 };
 
 const NONE: ActivePartitions = {};

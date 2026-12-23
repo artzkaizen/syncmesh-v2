@@ -1,11 +1,14 @@
 import type { HandlerDb } from "@syncmesh/drizzle";
 import type {
+  ActionInputs,
+  ActionPartitions,
   DeclaredSchema,
   DrizzleTables,
   PartitionKeyOf,
   PresenceMap,
   SchemaDeclaration,
   StandardSchemaV1,
+  TableAbilities,
   TablePartitions,
   UserFields,
 } from "@syncmesh/schema";
@@ -41,9 +44,12 @@ export function syncSchema<
   const P extends TablePartitions,
   U extends StandardSchemaV1 | undefined = undefined,
   const PC extends PresenceMap = Record<string, never>,
+  const A extends TableAbilities = {},
+  const X extends ActionPartitions = {},
+  const I extends ActionInputs = {},
 >(
-  manifest: SchemaDeclaration<D, P, U, PC>,
-): DeclaredSchema<D, P, U, PC> & ProcedureHeads<UserFields<U>, SchemaDb<D, P>> {
+  manifest: SchemaDeclaration<D, P, U, PC, A, X, I>,
+): DeclaredSchema<D, P, U, PC, A, X, I> & ProcedureHeads<UserFields<U>, SchemaDb<D, P>> {
   const schema = declareSchema(manifest);
   return Object.assign(schema, procedureHeads<UserFields<U>, SchemaDb<D, P>>(schema.user));
 }

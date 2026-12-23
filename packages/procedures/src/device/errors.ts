@@ -9,6 +9,8 @@ import {
   InputInvalid,
   NoActivePartition,
   NotAllowed,
+  Invalid,
+  NeedsUpdate,
   NothingWritten,
   ServerUnreachable,
   SignedOut,
@@ -57,7 +59,7 @@ export type ReadError<E = never> =
  *
  * @typeParam E - The failures the procedure itself declared.
  */
-export type WriteError<E = never> = ReadError<E> | NothingWritten;
+export type WriteError<E = never> = ReadError<E> | NothingWritten | Invalid | NeedsUpdate;
 
 /**
  * What a call to a `.server()` procedure can fail with.
@@ -70,6 +72,8 @@ export type CallError<E = never> = WriteError<E>;
 const NAMED = new Set([
   "InputInvalid",
   "NotAllowed",
+  "Invalid",
+  "NeedsUpdate",
   "SignedOut",
   "NoActivePartition",
   "ServerUnreachable",
@@ -185,6 +189,8 @@ export {
   InputInvalid,
   NoActivePartition,
   NotAllowed,
+  Invalid,
+  NeedsUpdate,
   NothingWritten,
   ServerUnreachable,
   SignedOut,

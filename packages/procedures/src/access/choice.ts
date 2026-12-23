@@ -1,6 +1,9 @@
-import type { Membership, RoleSet, StandardSchemaV1 } from "@syncmesh/schema";
+import type { AllowBlock } from "@syncmesh/policy";
+import type { AbilityFacts, Membership, RoleSet, StandardSchemaV1 } from "@syncmesh/schema";
 
-import { personal } from "@syncmesh/schema";
+import { ABILITIES } from "@syncmesh/kernel";
+import { blockClaims } from "@syncmesh/policy";
+import { personal, readAbilities } from "@syncmesh/schema";
 
 import type { ActivePartitions } from "../acting.js";
 
@@ -12,7 +15,13 @@ export interface AccessSchema {
   readonly kindRoles: (kind: string) => RoleSet;
   readonly user?: StandardSchemaV1 | undefined;
   /** The schema's tables, each with the kind of partition it is in. */
-  readonly entries?: readonly { readonly partition: string }[];
+  readonly entries?: readonly {
+    readonly partition: string;
+    readonly allow?: AllowBlock | undefined;
+  }[];
+  readonly dropped?: ReadonlySet<string> | undefined;
+  /** What a role's abilities are read against; absent on a schema written with columns alone. */
+  readonly abilityFacts?: AbilityFacts | undefined;
 }
 
 /**
@@ -51,18 +60,53 @@ export const workingKeys = (working: ActivePartitions, kinds: readonly string[])
 export const fitsSchema = (schema: AccessSchema, held: Membership): boolean => {
   if (!schema.kinds.includes(held.partition)) return false;
   const { names } = schema.kindRoles(held.partition);
-  return names.length === 0 ? held.role === undefined : names.some((name) => name === held.role);
+  if (held.role === undefined) return names.length === 0 || held.abilities !== undefined;
+  return names.some((name) => name === held.role);
 };
 
 /** The most senior role a partition declares: the first one named. None where it declares none. */
 export const topRole = (schema: AccessSchema, kind: string): string | undefined =>
   schema.kindRoles(kind).names[0];
 
+/**
+ * Every ability there is, where some rule asks for one: what whoever may do anything holds.
+ * Nothing where no rule does, so access says no more than it has to.
+ */
+export const everyAbility = (schema: AccessSchema): readonly string[] | undefined => {
+  const facts = schema.abilityFacts;
+  if (facts === undefined) return undefined;
+  const asked =
+    facts.actions.length > 0 ||
+    schema.entries?.some((entry) => entry.allow && blockClaims(entry.allow).has(ABILITIES));
+  if (asked !== true) return undefined;
+  const tables = [...facts.tables].flatMap(([table, own]) => own.map((name) => `${table}.${name}`));
+  return [...tables, ...facts.actions.map((name) => `actions.${name}`)];
+};
+
+/**
+ * A membership with its abilities as the schema names them today: one under a table's old name
+ * is held under its new one, and one no table has is left out. `stale` is told of both.
+ */
+export const currentAbilities = (
+  schema: AccessSchema,
+  held: Membership,
+  stale: (name: string, became: "renamed" | "unknown") => void,
+): Membership => {
+  const facts = schema.abilityFacts;
+  if (held.abilities === undefined || facts === undefined) return held;
+  const read = readAbilities(facts, held.abilities);
+  for (const name of read.renamed) stale(name, "renamed");
+  for (const name of read.unknown) stale(name, "unknown");
+  return { ...held, abilities: read.known };
+};
+
 /** What one device's access says: the partitions its user is in, and the role held in each. */
 export interface AccessChoice {
   readonly partitions: readonly string[];
   /** By partition key; a partition that declares no roles is not named. */
   readonly roles: Readonly<Record<string, string>>;
+  /** By partition key; a partition whose membership names no abilities is not here. */
+  readonly abilities: Readonly<Record<string, readonly string[]>>;
 }
 
 /** Whether `next` is held above `held` where the partition ranks its roles. */
@@ -85,6 +129,13 @@ export function chooseAccess(
     const known = held.get(key);
     if (known === undefined || outranks(schema, each, known)) held.set(key, each);
   }
+  const abilities: Record<string, readonly string[]> = {};
+  // every ability of every membership: two roles in one partition are held side by side
+  for (const each of memberships) {
+    if (each.abilities === undefined) continue;
+    const key = membershipKey(each);
+    abilities[key] = [...new Set([...(abilities[key] ?? []), ...each.abilities])].sort();
+  }
   const roles = [...held].flatMap(([key, { role }]) => (role === undefined ? [] : [[key, role]]));
-  return { partitions: [...held.keys()], roles: Object.fromEntries(roles) };
+  return { partitions: [...held.keys()], roles: Object.fromEntries(roles), abilities };
 }
