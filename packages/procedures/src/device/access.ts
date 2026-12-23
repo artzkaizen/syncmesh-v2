@@ -43,7 +43,13 @@ export interface AccessReading {
   readonly active?: ActivePartitions;
   /** How many partitions this device's access names. */
   readonly partitions?: number;
+  /** Set while its connections run over an HTTP stream, because a WebSocket cannot open. */
+  readonly over?: "stream";
 }
+
+/** What was heard, and that the connections run over HTTP where they do. */
+const overStream = (reading: AccessReading, { using }: Carrier): AccessReading =>
+  using?.() === "stream" ? { ...reading, over: "stream" } : reading;
 
 /** A device's access, as its client and every tab of it read and steer it. */
 export interface AccessDesk {
@@ -286,7 +292,7 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
 
   return {
     restored,
-    get: heard.get,
+    get: () => overStream(heard.get(), carrier),
     subscribe: heard.subscribe,
     refresh: async () => {
       await started;

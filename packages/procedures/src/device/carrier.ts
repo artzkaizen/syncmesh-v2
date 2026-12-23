@@ -1,3 +1,4 @@
+import type * as Relay from "@syncmesh/relay";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { Transport } from "@syncmesh/transport";
 
@@ -25,6 +26,11 @@ export interface Carrier {
   readonly ask: (question: AccessQuestion) => Promise<ResultType<Answered, Error>>;
   /** The connection to one partition, by the name the server knows it under. */
   readonly connect: (partition: string) => Promise<Transport>;
+  /**
+   * What its connections run over now: a WebSocket, or an HTTP stream where one cannot open.
+   * Absent on a carrier that has no such choice.
+   */
+  readonly using?: () => "websocket" | "stream";
 }
 
 export interface HttpCarrierOptions {
@@ -42,22 +48,40 @@ export interface HttpCarrierOptions {
 /** The name a connection to the server for one partition runs under. */
 export const SERVER_LINK = "server:";
 
-/** `/sync` as the socket address it is served at, from the page or worker this runs in. */
-const socketUrl = (url: string): string => {
+/** `/sync` as a whole address, from the page or worker this runs in. */
+const wholeUrl = (url: string): string => {
   // SAFETY: `location` where the runtime has one (a page, a worker), which is where a relative url resolves
   const here = (globalThis as { readonly location?: { readonly href: string } }).location?.href;
-  return new URL(url, here).href.replace(/^http/, "ws").replace(/\/+$/, "");
+  return new URL(url, here).href.replace(/\/+$/, "");
 };
 
 /**
  * The default carrier: `POST <url>/access` with the page's cookies, and a WebSocket per
- * partition at `<url>/<partition>`.
+ * partition at `<url>/<partition>`. Where a WebSocket cannot open, every partition goes over one
+ * HTTP stream at `<url>/stream`.
  *
  * @param url The server's sync path: `"/sync"`, or `"https://app.example/sync"`.
  */
 export function httpCarrier(url: string, options: HttpCarrierOptions = {}): Carrier {
   const send = options.fetch ?? ((target: string, init: RequestInit) => fetch(target, init));
+  let dialling: Promise<ReturnType<typeof open>> | undefined;
+  let using: (() => "websocket" | "stream") | undefined;
+  const open = (relay: typeof Relay) => {
+    const whole = wholeUrl(url);
+    const { headers } = options;
+    const socket = (partition: string) =>
+      relay.webSocketDial(
+        // a partition's own colon stays as it is, so the room is named the same at both ends
+        `${whole.replace(/^http/, "ws")}/${encodeURIComponent(partition).replaceAll("%3A", ":")}`,
+        headers === undefined ? {} : { headers },
+      )();
+    const stream = relay.createStreamDials(relay.streamPath(whole), { headers, fetch: send });
+    const dials = relay.createFallbackDial({ socket, stream });
+    ({ using } = dials);
+    return { relay, dial: dials.dial };
+  };
   return {
+    using: () => using?.() ?? "websocket",
     ask: (question) =>
       Result.tryPromise({
         try: async () => {
@@ -80,14 +104,14 @@ export function httpCarrier(url: string, options: HttpCarrierOptions = {}): Carr
       }),
     connect: async (partition) => {
       // loaded here so a client with no server never pulls the connection code
-      const relay = await import("@syncmesh/relay");
-      const dial = relay.webSocketDial(
-        // a partition's own colon stays as it is, so the room is named the same at both ends
-        `${socketUrl(url)}/${encodeURIComponent(partition).replaceAll("%3A", ":")}`,
-        options.headers === undefined ? {} : { headers: options.headers },
-      );
+      dialling ??= import("@syncmesh/relay").then(open);
+      const { relay, dial } = await dialling;
       const tuning = options.reconnectMs === undefined ? {} : { reconnectMs: options.reconnectMs };
-      return relay.relayTransport({ dial, name: `${SERVER_LINK}${partition}`, ...tuning });
+      return relay.relayTransport({
+        dial: () => dial(partition),
+        name: `${SERVER_LINK}${partition}`,
+        ...tuning,
+      });
     },
   };
 }

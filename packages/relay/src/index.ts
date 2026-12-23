@@ -78,6 +78,11 @@ export type { RelayDial, RelayTransportOptions } from "./transport.js";
 export { relayTransport } from "./transport.js";
 export type { WebSocketDialOptions } from "./dial.js";
 export { hostDial, webSocketDial } from "./dial.js";
+export type { Carried } from "./fallback-dial.js";
+export { createFallbackDial } from "./fallback-dial.js";
+export { createStreamDials } from "./stream-dial.js";
+export { createStreamDoor } from "./stream-door.js";
+export { streamPath } from "./stream-wire.js";
 export type {
   BunSocket,
   BunWebSocketHandlers,

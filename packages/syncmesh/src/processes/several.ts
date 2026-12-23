@@ -4,7 +4,7 @@ import type { ServerFace } from "@syncmesh/procedures/internal";
 
 import { accessPath } from "@syncmesh/procedures";
 import { MESH_SURFACES, authHooks, mounted, openRequestDoor } from "@syncmesh/procedures/internal";
-import { bunWebSocket } from "@syncmesh/relay";
+import { bunWebSocket, streamPath } from "@syncmesh/relay";
 import { Result } from "@syncmesh/result";
 
 import type { Opened, RunsDeps } from "./runs.js";
@@ -43,7 +43,13 @@ export async function openSeveral<R extends Router, B extends Opened>(deps: Seve
   const turn = createTurn({ ...deps, ...createRuns(deps) });
   const ask = createAsker({ turn, path, log });
   const receiver = createReceiver(turn, log);
-  const { custody, fetch, handler } = createDoor({ ...deps, turn, ask, receiver, path });
+  const { custody, fetch, handler, closeStreams } = createDoor({
+    ...deps,
+    turn,
+    ask,
+    receiver,
+    path,
+  });
   const { access, recheck } = passedAccess(ask);
   const api = (as?: AuthUser) => {
     const routed = { turn, ask, procedures };
@@ -73,6 +79,7 @@ export async function openSeveral<R extends Router, B extends Opened>(deps: Seve
 
   const close = async (): Promise<void> => {
     stopListening?.();
+    closeStreams();
     status.stop();
     await turn.close();
     await deps.release();
@@ -106,7 +113,13 @@ export async function openSeveral<R extends Router, B extends Opened>(deps: Seve
     },
     "~mount": {
       ...mount,
-      served: [...mount.served, { method: "POST" as const, path: passedPath(path) }],
+      served: [
+        ...mount.served,
+        ...[passedPath(path), streamPath(path), `${streamPath(path)}/*`].map((address) => ({
+          method: "POST" as const,
+          path: address,
+        })),
+      ],
     },
     $ready: Promise.resolve(),
     $close: close,

@@ -4,7 +4,7 @@ import type { RelayHost } from "@syncmesh/relay";
 
 import { accessPath, noteRemoteAddress } from "@syncmesh/procedures";
 import { remoteAddress } from "@syncmesh/procedures/internal";
-import { asksUpgrade, requestRoom } from "@syncmesh/relay";
+import { asksUpgrade, createStreamDoor, requestRoom } from "@syncmesh/relay";
 import { Result, panic } from "@syncmesh/result";
 
 import type { Answering } from "./answers.js";
@@ -72,9 +72,13 @@ export function createDoor(deps: DoorDeps) {
     return answered.isOk() ? answered.value : unanswered(answered.error);
   };
   const enrolment = accessPath(path);
+  // held by the process that was asked: its rooms are the ones a socket would reach from here
+  const streams = createStreamDoor(custody, { path });
   const route = async (request: Request, by: "handler" | "fetch"): Promise<Response> => {
     const posts = request.method === "POST";
     if (posts && pathname(request) === passedPath(path)) return receiver.answer(request);
+    const streamed = streams.take(request);
+    if (streamed !== undefined) return streamed;
     const enrols = posts && pathname(request) === enrolment;
     const here = turn.now()?.built;
     if (here === undefined) return passOn(request, by, enrols || READS.has(request.method));
@@ -91,7 +95,9 @@ export function createDoor(deps: DoorDeps) {
   // answered only for an upgrade it took
   const fetch = (async (request: Request, upgrading?: Parameters<ServerFetch>[1]) => {
     noteRemoteAddress(request, upgrading?.requestIP?.(request)?.address);
-    if (!asksUpgrade(request)) return route(request, "fetch");
+    // never the running server's own `fetch`: it answers every GET with a room described, which is
+    // a relay's port and not this one, whose GETs are the app's routes
+    if (!asksUpgrade(request)) return route(request, "handler");
     // a room is served at its own name, and under the sync path, where another process asks for it
     const named = decodeURIComponent(requestRoom(request));
     const prefix = `${path.replaceAll(/^\/+|\/+$/g, "")}/`;
@@ -105,5 +111,10 @@ export function createDoor(deps: DoorDeps) {
           status: 426,
         });
   }) as ServerFetch;
-  return { custody, fetch, handler: (request: Request) => route(request, "handler") };
+  return {
+    custody,
+    fetch,
+    handler: (request: Request) => route(request, "handler"),
+    closeStreams: streams.close,
+  };
 }

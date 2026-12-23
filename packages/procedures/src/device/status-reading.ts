@@ -114,8 +114,19 @@ const accessStatus = (access: AccessReading): ClientStatus | undefined => {
 const unopened = (waitingOn: string | undefined): ClientStatus =>
   waitingOn === undefined ? READINGS.opening : { state: "opening", message: waitingOn };
 
+/** Said beside a connection that carries, where it is not the usual one. */
+const OVER_HTTP =
+  "It runs over an HTTP stream, because a WebSocket could not be opened from here; that is slower.";
+
 /** What the engine's health and the session say together, in the client's words. */
-export const clientStatus = (
+export const clientStatus = (...said: Parameters<typeof readStatus>): ClientStatus => {
+  const status = readStatus(...said);
+  const carries = status.state === "catching-up" || status.state === "up-to-date";
+  if (!carries || said[1].access?.over !== "stream" || status === NOTHING_TO_SYNC) return status;
+  return { state: status.state, message: `${status.message} ${OVER_HTTP}` };
+};
+
+const readStatus = (
   health: MeshHealth | undefined,
   facts: {
     readonly signedIn: boolean;
