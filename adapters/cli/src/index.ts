@@ -29,7 +29,8 @@ const HELP = `syncmesh <command>
   status [--url <address>]       what the running server is doing, and what is stuck
   adopt --dry-run --schema <f>   the rows a first start would take in, with nothing done
   files move [--to database]     moves the server's files to its fileStore, or back
-  generate [--out <directory>]   syncmesh's own tables as a Drizzle schema, and its triggers as SQL
+  generate [--out <directory>]   syncmesh's own tables as a Drizzle schema, and its triggers as SQL; --schema <f> also
+                                 warns about rows no erasure of a user would find
 
   --database <url or file>       the app's database; DATABASE_URL when absent
   --token <token>                SYNCMESH_TOKEN when absent

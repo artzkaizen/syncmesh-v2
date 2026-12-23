@@ -84,6 +84,11 @@ describe.skipIf(ROOT === undefined)("bunx syncmesh", () => {
   test("generate writes the tables for drizzle-kit, and the triggers as SQL that runs again", async () => {
     const wrote = await cli("generate", "--out", folder);
     expect(wrote).toMatchObject({ code: 0 });
+    expect(wrote.out).not.toContain("warning");
+    // a table whose rule says whose a row is, and which no erasure of that person would find
+    const schemaFile = join(import.meta.dir, "groups-schema.ts");
+    const warned = await cli("generate", "--out", folder, "--schema", schemaFile);
+    expect(warned.out).toContain("warning: notes: a rule compares authorId with user.id");
     const tables = await readFile(join(folder, "syncmesh-schema.ts"), "utf8");
     expect(tables).toContain(`export const events = syncmesh.table("events"`);
     expect(new Bun.Transpiler({ loader: "ts" }).scan(tables).exports).toContain("stateRows");

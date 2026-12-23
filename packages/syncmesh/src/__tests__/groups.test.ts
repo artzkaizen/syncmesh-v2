@@ -7,42 +7,21 @@ import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { createFrameTransport, loopbackPair } from "@syncmesh/transport";
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { partition, ranked, sharedKey, syncSchema } from "syncmesh";
+import { sharedKey } from "syncmesh";
 import { syncmesh as mountOnBun } from "syncmesh/bun";
 import { createRelay } from "syncmesh/relay";
 import { z } from "zod";
 
 import { until } from "./fixtures.js";
+import { notes, schema, site } from "./groups-schema.js";
 
 /**
  * Groups with no server (plan/api-redesign.md, 5.9 and 15.15): real devices, each with its own
  * database, that reach each other over a radio and nothing else.
  */
-const notes = sqliteTable("notes", {
-  id: text().primaryKey(),
-  siteId: text().notNull(),
-  body: text().notNull(),
-  authorId: text().notNull(),
-});
-const site = partition("site", { roles: ranked("owner", "member") });
-const schema = syncSchema({
-  tables: {
-    notes: {
-      table: notes,
-      partition: site,
-      allow: ({ user, row, and, eq: same }) => ({
-        read: user.role("member"),
-        insert: and(user.role("member"), same(row.authorId, user.id)),
-        update: user.role("member"),
-        delete: user.role("owner"),
-      }),
-    },
-  },
-});
 const { query, mutation } = schema;
 const id = z.object({ id: z.string() });
 const procedures = {

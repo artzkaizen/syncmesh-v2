@@ -5,7 +5,9 @@ import { join } from "node:path";
 
 import type { Flags } from "./options.js";
 
+import { loadSchema } from "./look.js";
 import { Misused, openDatabase } from "./options.js";
+import { warnUnowned } from "./unowned.js";
 
 /** One column of one of syncmesh's own tables, as the database describes it. */
 interface OwnColumn {
@@ -153,7 +155,8 @@ const triggerFile = async (driver: SqlDriver): Promise<string> => {
 /**
  * `bunx syncmesh generate`: syncmesh's own tables as a Drizzle schema file, so drizzle-kit
  * migrates them with the app's, and beside it the triggers as SQL. Read from a development
- * database the server has started on, which has exactly what this version makes.
+ * database the server has started on, which has exactly what this version makes. With `--schema` it
+ * also names the tables whose rules say whose a row is and that no export or erasure would find.
  */
 export async function generate(_words: readonly string[], flags: Flags): Promise<string> {
   const { driver, close } = await openDatabase(flags);
@@ -173,7 +176,9 @@ export async function generate(_words: readonly string[], flags: Flags): Promise
     ];
     await writeFile(tables, drizzleFile(columns, await readKeys(driver)));
     await writeFile(triggers, await triggerFile(driver));
-    return `Wrote ${tables} and ${triggers}.`;
+    const warnings =
+      flags.schema === undefined ? [] : warnUnowned((await loadSchema(flags)).entries);
+    return [`Wrote ${tables} and ${triggers}.`, ...warnings].join("\n");
   } finally {
     await close();
   }
