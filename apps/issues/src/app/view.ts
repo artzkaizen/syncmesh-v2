@@ -1,4 +1,4 @@
-import type { Answered } from "@syncmesh/react";
+import type { Answered, RowWriteStatus } from "syncmesh";
 
 import type { IssueStatus } from "../domain.js";
 import type {
@@ -15,7 +15,7 @@ import type {
 import { ISSUE_STATUS, OPEN_STATUS } from "../domain.js";
 
 /**
- * What the screen does to rows after the mesh has handed them over, with no React in it.
+ * What the screen does to rows after they are read, with no React in it.
  *
  * Grouping, sorting and the arithmetic behind a drag are the three things in this app most
  * likely to be quietly wrong — a group in the wrong order, a sort that is not stable, a drop that
@@ -299,19 +299,9 @@ export const byId = <T extends { readonly id: string }>(
   rows: readonly T[],
 ): ReadonlyMap<string, T> => new Map(rows.map((row) => [row.id, row]));
 
-/**
- * The detail read's row: the issue's own columns, plus which write this device's copy came from.
- *
- * `issues.get` selects that one extra column and `issues.list` does not, which is the only
- * difference between the two shapes and the reason the panel can open on a list row while it
- * waits for its own read — see {@link issuePanel}.
- */
-export type SyncReach = "local" | "delivered" | "remote";
-
 export type IssueDetailRow = IssueRow & {
-  readonly operation: string | null;
-  /** Where this row's own write got to, selected with the row rather than watched beside it. */
-  readonly sync: SyncReach | null;
+  /** What became of the last write to this row, selected with the row. */
+  readonly sync: RowWriteStatus;
 };
 
 /**
@@ -324,13 +314,7 @@ export type IssueDetailRow = IssueRow & {
  * not here *yet*, and saying so flatly would be as wrong as the opposite. `missing` is a claim
  * about this device's storage, and it is the one that needs the most evidence.
  *
- * `deleted` is the one that is a claim about the **issue** rather than about this device, and it
- * is the only one of the five that is positive knowledge: the row is gone from every query
- * because a tombstone in the replica's own state is hiding it, which is a fact this device holds
- * rather than an absence it is interpreting. It outranks `catching-up` and `missing` for that
- * reason — a device that is still hearing from the mesh already knows this much — and it says
- * nothing about *who* deleted it, because the tombstone names a device and a device is not a
- * person (`Engine.deletedAt`).
+ * `deleted` is the only positive one: this panel was showing the issue, and it has gone.
  */
 export type Panel =
   | { readonly kind: "waiting" }
@@ -341,19 +325,13 @@ export type Panel =
   | {
       readonly kind: "open";
       readonly row: IssueRow;
-      /**
-       * Absent until the detail read lands — *cannot say*, never "no operation". The panel opens
-       * on the list's row a frame or two before its own read comes back, and the badge that draws
-       * this is the one thing on the header that the list could not supply.
-       */
-      readonly operation: string | null | undefined;
-      /** Absent for the same reason `operation` is: the list's row carries neither. */
-      readonly sync: SyncReach | null | undefined;
+      /** Absent until the panel's own read lands: the list's row does not carry it. */
+      readonly sync: RowWriteStatus | undefined;
     };
 
 /** What the panel needs of the read it asked for: `useQuery`'s shape, and nothing more. */
 export interface PanelRead {
-  readonly data: readonly IssueDetailRow[] | undefined;
+  readonly data: readonly IssueDetailRow[];
   readonly answered: Answered;
   readonly error: Error | undefined;
 }
@@ -369,55 +347,24 @@ export interface PanelRead {
  * writing to the wrong one. Matching by id means that panel has no state to draw and cannot be
  * built, rather than being built and then being wrong for a short time.
  *
- * **`listed` is what makes "not on this device" unsayable about a row that is on this device.**
- * It is the rows the list beside this panel is drawing — not a cache and not a copy, the array
- * the screen is rendering — and the id is matched in it here rather than by the caller, for the
- * same reason the read's own rows are. Two live queries over one table
- * re-run at different instants, and the panel's re-runs on acknowledgements as well as on folds,
- * so there are moments when the store answers the panel's question with nothing while the list
- * still holds the row: measured during a leader handover, where the panel went open → "not on
- * this device" → open in 34 ms with the list untouched throughout. A read that disagrees with
- * the rows on screen is not evidence of absence; it is this device failing to answer twice
- * running, and the honest rendering of that is that the panel is still opening.
- *
- * It also used to cover a second cause, and no longer has to. This panel's `issues.get` ran
- * *inside* the rehearsal `useCan` had open on the same handle — three empty-successful reads over
- * two ordinary opens — because a bare `SELECT` joined whatever transaction was on the connection.
- * That was a bug in `@syncmesh/drizzle`'s proxy, not a race between two honest answers, and it is
- * fixed where it belongs: a statement is placed by the sink it came through, so a read beside a
- * rehearsal now waits for it. The cross-check stays for the handover case above, which is a real
- * disagreement between two reads and not a read that was answered out of somebody's staged rows.
- *
- * **`isReady` and not `!isPending`**, because a read that threw is neither pending nor
- * successful, and calling it ready turns a failed read into a confident empty one. That is what
- * `unreadable` is for: the reason is shown rather than swallowed, because a query this device
- * could not run is news.
+ * `listed` is the rows the list beside this panel is drawing. Two live queries over one table run
+ * again at different instants, so there are moments when the panel's own read answers with nothing
+ * while the list still draws the row: that is no evidence the issue is gone, and the panel stays
+ * open on the list's row. A read that failed is `unreadable`, and says why.
  */
 export const issuePanel = (
   id: string,
   found: PanelRead,
   listed: readonly IssueRow[],
-  /**
-   * Whether this device holds a tombstone for the issue — `Engine.deletedAt`, asked of the mesh
-   * and reduced to the one thing a screen may say from it.
-   *
-   * Defaulted, because a caller that cannot ask has not learned that the issue is *present*: the
-   * absence of an answer is not an answer, and the panel falls back to the two sentences it could
-   * always say. It is read after the rows and before the read's own state, so a row that a
-   * concurrent edit brought back still opens, and an issue this device watched a peer delete says
-   * so rather than waiting on a catch-up that will never produce it.
-   */
+  /** Whether this panel was showing the issue and it has gone: `useDeleted`. */
   deleted = false,
 ): Panel => {
-  const row = found.data?.find((candidate) => candidate.id === id);
-  if (row !== undefined) return { kind: "open", row, operation: row.operation, sync: row.sync };
+  const row = found.data.find((candidate) => candidate.id === id);
+  if (row !== undefined) return { kind: "open", row, sync: row.sync };
   const known = listed.find((candidate) => candidate.id === id);
-  if (known !== undefined)
-    return { kind: "open", row: known, operation: undefined, sync: undefined };
+  if (known !== undefined) return { kind: "open", row: known, sync: undefined };
   if (deleted) return { kind: "deleted" };
-  // `answered !== "none"` implies rows, because `"local"` *means* the store handed some back —
-  // but the pair is two fields and this is the branch that must not guess, so it checks both
-  if (found.answered === "none" || found.data === undefined)
+  if (found.answered === "none")
     return found.error === undefined
       ? { kind: "waiting" }
       : { kind: "unreadable", reason: found.error.message };

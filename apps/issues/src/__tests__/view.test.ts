@@ -33,6 +33,7 @@ const ranks = sequence(6);
 
 const rowAt = (index: number, patch: Partial<IssueRow> = {}): IssueRow => ({
   id: `issue-${index}`,
+  workspaceId: "acme",
   number: index,
   teamId: "team-eng",
   projectId: null,
@@ -195,6 +196,7 @@ describe("labels", () => {
   const tags = [
     {
       id: "1",
+      workspaceId: "acme",
       issueId: "issue-0",
       labelId: "label-bug",
       addedBy: "acct_ada",
@@ -202,6 +204,7 @@ describe("labels", () => {
     },
     {
       id: "2",
+      workspaceId: "acme",
       issueId: "issue-0",
       labelId: "label-a11y",
       addedBy: "acct_ada",
@@ -209,6 +212,7 @@ describe("labels", () => {
     },
     {
       id: "3",
+      workspaceId: "acme",
       issueId: "issue-1",
       labelId: "label-bug",
       addedBy: "acct_ada",
@@ -236,31 +240,20 @@ describe("labels", () => {
  * writes to that issue the moment anything touches it. The assignee picker commits on `change`,
  * and a browser will fire `change` on a focused `<select>` for a typed letter, so "wrong row for
  * a moment" and "wrong issue reassigned" are the same sentence here.
- *
- * **Why the three tests that were here before did not catch a real "not on this device".** They
- * were exhaustive over the two booleans `issuePanel` took — and the bug was that two booleans were
- * not enough to ask the question with. `isPending` was set by hand in every case, so the one
- * origin of `isPending: false` that mattered could not be written down: a read that *threw* is
- * neither pending nor successful, and calling it settled turns a failed read into a confident
- * empty one. And `issuePanel` had one source of rows, so an empty answer that contradicted the
- * rows on screen — which is what a leader handover produces, and what the user saw — had no way
- * of being expressed at all. Both gaps are inputs, not assertions, which is why passing tests sat
- * over a false sentence for a day.
  */
 describe("the detail panel's state", () => {
   const read = (
     rows: readonly IssueDetailRow[] | undefined,
     patch: Partial<PanelRead> = {},
   ): PanelRead => ({
-    data: rows,
+    data: rows ?? [],
     answered: rows === undefined ? "none" : "settled",
     error: undefined,
     ...patch,
   });
   const detail = (index: number): IssueDetailRow => ({
     ...rowAt(index),
-    operation: "op-1",
-    sync: "local",
+    sync: { server: "not-reached" },
   });
   const NONE: readonly IssueRow[] = [];
 
@@ -269,8 +262,7 @@ describe("the detail panel's state", () => {
     expect(issuePanel("issue-0", read([row]), NONE)).toEqual({
       kind: "open",
       row,
-      operation: "op-1",
-      sync: "local",
+      sync: { server: "not-reached" },
     });
     // the read for issue-1 has not landed and the previous issue's row is all there is: the panel
     // has nothing to draw, rather than drawing issue-0's assignee under issue-1's name
@@ -279,13 +271,6 @@ describe("the detail panel's state", () => {
 
   test("a read still in flight is never reported missing", () => {
     expect(issuePanel("issue-0", read(undefined), NONE)).toEqual({ kind: "waiting" });
-    // A device with no transport settles before its own first read comes back, so "everything has
-    // answered" was never a licence to call an unarrived answer an empty one. `answered` makes
-    // that state unrepresentable — `"settled"` requires the store — and this pins the belt beside
-    // the braces: rows that are not there are not an absence, whatever the progression says.
-    expect(issuePanel("issue-0", read(undefined, { answered: "settled" }), NONE)).toEqual({
-      kind: "waiting",
-    });
   });
 
   test("a read that fell over says so, rather than reporting the issue absent", () => {
@@ -304,27 +289,24 @@ describe("the detail panel's state", () => {
     expect(issuePanel("issue-0", read([]), [listed])).toEqual({
       kind: "open",
       row: listed,
-      operation: undefined,
       sync: undefined,
     });
     // and the same while the read has not answered at all, which is the ordinary click
     expect(issuePanel("issue-0", read(undefined), [listed])).toEqual({
       kind: "open",
       row: listed,
-      operation: undefined,
       sync: undefined,
     });
     // the list's row is matched by id here, never taken as the first of them
     expect(issuePanel("issue-1", read([]), [listed])).toEqual({ kind: "missing" });
   });
 
-  test("the detail read wins over the list's row, because it carries the operation", () => {
+  test("the detail read wins over the list's row, because it says what became of the write", () => {
     const row = detail(0);
     expect(issuePanel("issue-0", read([row]), [rowAt(0)])).toEqual({
       kind: "open",
       row,
-      operation: "op-1",
-      sync: "local",
+      sync: { server: "not-reached" },
     });
   });
 
@@ -363,13 +345,11 @@ describe("the detail panel's state", () => {
     expect(issuePanel("issue-0", read([row]), NONE, true)).toEqual({
       kind: "open",
       row,
-      operation: "op-1",
-      sync: "local",
+      sync: { server: "not-reached" },
     });
     expect(issuePanel("issue-0", read([]), [rowAt(0)], true)).toEqual({
       kind: "open",
       row: rowAt(0),
-      operation: undefined,
       sync: undefined,
     });
   });

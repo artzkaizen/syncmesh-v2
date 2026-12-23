@@ -1,33 +1,37 @@
-import { mutation } from "@syncmesh/procedures";
-import * as z from "zod";
+import { eq, max } from "drizzle-orm";
+import { z } from "zod";
 
-import { Id, scoped } from "../domain.js";
+import { Id } from "../domain.js";
+import { record } from "../history.js";
+import { mutation, workspace } from "../schema.js";
+import { issue } from "../tables.js";
 
 /**
- * `ENG-42`: the one thing in this tracker a device cannot decide for itself.
+ * Gives an issue the next number of its team: `ENG-42`. The server calls it for each issue as the
+ * issue arrives (`server/index.ts`); on a device the rule on `issue` refuses it, because only the
+ * server holds every team's issues, and only there is `max + 1` a number nobody else is giving.
  *
- * A gapless per-team sequence is a fact about every device at once, and no amount of local
- * cleverness produces one. Two people filing an issue on two planes both compute "the highest
- * number I have seen, plus one" and both get 42; when the planes land, one of them has to lose
- * an identifier they have already put in a commit message. LiveStore's Linear clone makes
- * exactly this choice — `highestIssueId$ + 1` as the primary key — and carries a `TODO` about
- * it, which is the honest version of the same story.
- *
- * So the number is not the identity. The identity is a UUID allocated on the device, and the
- * number is a *later fact* an authority attaches. Until it lands the issue exists, syncs,
- * merges and can be commented on; it just renders as `ENG-•`.
- *
- * The `.authority()` terminal is where the body would be, and there is none: after
- * `.output(...)` the chain has no `.handler`, so a body cannot be written in shared code by
- * mistake. What ships to the device is this declaration. The server's half lives in
- * `../authority.ts` and is checked against this shape at the object literal.
+ * An issue that has a number keeps it, so an issue handed over twice does not use two.
  */
-export const claimNumber = mutation
-  .route({ method: "POST", path: "/issues/{issueId}/number", tags: ["issues"] })
-  .input(scoped({ issueId: Id }))
-  .output(z.object({ number: z.int().min(1), identifier: z.string().min(3) }))
-  .errors({
-    NO_SUCH_ISSUE: { message: "the issue has not reached the authority yet" },
-    NO_SUCH_TEAM: { message: "the issue names a team the authority does not hold" },
-  })
-  .authority();
+export const number = mutation
+  .partition(workspace)
+  .input(z.object({ id: Id }))
+  .handler(async ({ input, db, user }) => {
+    const [row] = await db.select().from(issue).where(eq(issue.id, input.id));
+    if (row === undefined || row.number !== null) return;
+    // `max` passes over the issues that have none, which `ORDER BY number DESC` does on one
+    // database and not on the other
+    const [highest] = await db
+      .select({ number: max(issue.number) })
+      .from(issue)
+      .where(eq(issue.teamId, row.teamId));
+    const next = (highest?.number ?? 0) + 1;
+    await db.update(issue).set({ number: next }).where(eq(issue.id, input.id));
+    await record(db, {
+      issueId: input.id,
+      actorId: user.id,
+      kind: "numbered",
+      to: String(next),
+      when: new Date(),
+    });
+  });

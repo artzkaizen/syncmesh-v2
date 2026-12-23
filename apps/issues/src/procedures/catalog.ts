@@ -1,12 +1,10 @@
-import { mutation, query } from "@syncmesh/procedures";
-import { Temporal } from "@syncmesh/temporal";
 import { and, asc, count, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
-import * as z from "zod";
+import { z } from "zod";
 
-import { Id, OPEN_STATUS, ProjectStatus, scoped } from "../domain.js";
+import { Id, OPEN_STATUS, ProjectStatus } from "../domain.js";
 import { between } from "../rank.js";
+import { mutation, query, workspace } from "../schema.js";
 import { issue, label, member, project, team } from "../tables.js";
-import { at, atOrNull, parseInstant } from "../time.js";
 
 /**
  * The things issues hang off: teams, people, projects, labels.
@@ -18,15 +16,16 @@ import { at, atOrNull, parseInstant } from "../time.js";
 
 export const teams = {
   list: query
-    .input(scoped({}))
+    .partition(workspace)
     .handler(({ db }) =>
       db.select().from(team).where(isNull(team.archivedAt)).orderBy(asc(team.key)),
     ),
 
   /** Making a team is an admin's — the manifest's `$default: role("admin")` is the whole rule. */
   create: mutation
+    .partition(workspace)
     .input(
-      scoped({
+      z.object({
         key: z.string().regex(/^[A-Z]{2,5}$/),
         name: z.string().min(1).max(80),
         color: z.string().min(1).max(16),
@@ -34,23 +33,25 @@ export const teams = {
     )
     .handler(async ({ input, db }) => {
       const id = crypto.randomUUID();
-      await db.insert(team).values({ ...input, id, archivedAt: null });
+      await db
+        .insert(team)
+        .values({ id, key: input.key, name: input.name, color: input.color, archivedAt: null });
       return { id };
     }),
 
   /** Archived, not deleted: the issues keep their prefix, and the prefix keeps its meaning. */
-  archive: mutation.input(scoped({ id: Id })).handler(async ({ input, db }) => {
-    await db
-      .update(team)
-      .set({ archivedAt: at(Temporal.Now.instant()) })
-      .where(eq(team.id, input.id));
-    return { id: input.id };
-  }),
+  archive: mutation
+    .partition(workspace)
+    .input(z.object({ id: Id }))
+    .handler(async ({ input, db }) => {
+      await db.update(team).set({ archivedAt: new Date() }).where(eq(team.id, input.id));
+      return { id: input.id };
+    }),
 };
 
 export const members = {
   list: query
-    .input(scoped({}))
+    .partition(workspace)
     .handler(({ db }) =>
       db.select().from(member).where(isNull(member.deactivatedAt)).orderBy(asc(member.name)),
     ),
@@ -68,7 +69,7 @@ export const members = {
    * is built, so a guest's count reflects what a guest can see instead of quietly leaking totals
    * through an aggregate — the leak an unscoped aggregate makes is why that is not optional.
    */
-  workload: query.input(scoped({})).handler(({ db }) => {
+  workload: query.partition(workspace).handler(({ db }) => {
     const source = issue;
     return db
       .select({ assigneeId: source.assigneeId, open: count() })
@@ -83,15 +84,17 @@ export const members = {
    * is the difference between a permission and a convention.
    */
   rename: mutation
-    .input(scoped({ id: Id, name: z.string().min(1).max(80) }))
+    .partition(workspace)
+    .input(z.object({ id: Id, name: z.string().min(1).max(80) }))
     .handler(async ({ input, db }) => {
       await db.update(member).set({ name: input.name }).where(eq(member.id, input.id));
       return { id: input.id };
     }),
 
   invite: mutation
+    .partition(workspace)
     .input(
-      scoped({
+      z.object({
         id: Id,
         name: z.string().min(1).max(80),
         handle: z.string().min(1).max(40),
@@ -100,24 +103,35 @@ export const members = {
       }),
     )
     .handler(async ({ input, db }) => {
-      await db.insert(member).values({ ...input, deactivatedAt: null });
+      await db.insert(member).values({
+        id: input.id,
+        name: input.name,
+        handle: input.handle,
+        email: input.email,
+        avatarColor: input.avatarColor,
+        deactivatedAt: null,
+      });
       return { id: input.id };
     }),
 };
 
 export const projects = {
-  list: query.input(scoped({ teamId: Id.optional() })).handler(({ input, db }) => {
-    const source = project;
-    return db
-      .select()
-      .from(source)
-      .where(input.teamId === undefined ? undefined : eq(source.teamId, input.teamId))
-      .orderBy(asc(source.rank), asc(source.id));
-  }),
+  list: query
+    .partition(workspace)
+    .input(z.object({ teamId: Id.optional() }))
+    .handler(({ input, db }) => {
+      const source = project;
+      return db
+        .select()
+        .from(source)
+        .where(input.teamId === undefined ? undefined : eq(source.teamId, input.teamId))
+        .orderBy(asc(source.rank), asc(source.id));
+    }),
 
   create: mutation
+    .partition(workspace)
     .input(
-      scoped({
+      z.object({
         teamId: Id,
         name: z.string().min(1).max(120),
         summary: z.string().max(2000).optional(),
@@ -139,7 +153,7 @@ export const projects = {
         summary: input.summary ?? "",
         status: input.status ?? "planned",
         leadId: input.leadId ?? null,
-        targetDate: atOrNull(input.targetDate == null ? null : parseInstant(input.targetDate)),
+        targetDate: input.targetDate == null ? null : new Date(input.targetDate),
         rank: between(last?.rank ?? null, null),
         archivedAt: null,
       });
@@ -147,8 +161,9 @@ export const projects = {
     }),
 
   update: mutation
+    .partition(workspace)
     .input(
-      scoped({
+      z.object({
         id: Id,
         name: z.string().min(1).max(120).optional(),
         summary: z.string().max(2000).optional(),
@@ -157,7 +172,7 @@ export const projects = {
       }),
     )
     .handler(async ({ input, db }) => {
-      const { id, ...patch } = input;
+      const { id, workspaceId: _, ...patch } = input;
       await db.update(project).set(patch).where(eq(project.id, id));
       return { id };
     }),
@@ -168,29 +183,36 @@ export const projects = {
    * with no way back. `api.projects.remove.can(input)` rehearses it against the same rules, so a
    * UI can grey the button out without keeping a second copy of the rule (book ch. 15).
    */
-  remove: mutation.input(scoped({ id: Id })).handler(async ({ input, db }) => {
-    await db.delete(project).where(eq(project.id, input.id));
-    return { id: input.id };
-  }),
+  remove: mutation
+    .partition(workspace)
+    .input(z.object({ id: Id }))
+    .handler(async ({ input, db }) => {
+      await db.delete(project).where(eq(project.id, input.id));
+      return { id: input.id };
+    }),
 };
 
 export const labels = {
   /** A team's labels plus the workspace-wide ones, which is what a label picker shows. */
-  list: query.input(scoped({ teamId: Id.optional() })).handler(({ input, db }) =>
-    db
-      .select()
-      .from(label)
-      .where(
-        input.teamId === undefined
-          ? undefined
-          : or(isNull(label.teamId), eq(label.teamId, input.teamId)),
-      )
-      .orderBy(asc(label.name)),
-  ),
+  list: query
+    .partition(workspace)
+    .input(z.object({ teamId: Id.optional() }))
+    .handler(({ input, db }) =>
+      db
+        .select()
+        .from(label)
+        .where(
+          input.teamId === undefined
+            ? undefined
+            : or(isNull(label.teamId), eq(label.teamId, input.teamId)),
+        )
+        .orderBy(asc(label.name)),
+    ),
 
   create: mutation
+    .partition(workspace)
     .input(
-      scoped({
+      z.object({
         name: z.string().min(1).max(40),
         color: z.string().min(1).max(16),
         teamId: Id.nullable().optional(),
@@ -198,12 +220,17 @@ export const labels = {
     )
     .handler(async ({ input, db }) => {
       const id = crypto.randomUUID();
-      await db.insert(label).values({ ...input, id, teamId: input.teamId ?? null });
+      await db
+        .insert(label)
+        .values({ id, name: input.name, color: input.color, teamId: input.teamId ?? null });
       return { id };
     }),
 
-  remove: mutation.input(scoped({ id: Id })).handler(async ({ input, db }) => {
-    await db.delete(label).where(eq(label.id, input.id));
-    return { id: input.id };
-  }),
+  remove: mutation
+    .partition(workspace)
+    .input(z.object({ id: Id }))
+    .handler(async ({ input, db }) => {
+      await db.delete(label).where(eq(label.id, input.id));
+      return { id: input.id };
+    }),
 };

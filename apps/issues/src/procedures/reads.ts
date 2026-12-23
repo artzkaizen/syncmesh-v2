@@ -1,11 +1,11 @@
 import type { Column, SQLWrapper } from "drizzle-orm";
 
-import { columns, rowOperationId, rowSyncState } from "@syncmesh/drizzle";
-import { query } from "@syncmesh/procedures";
 import { and, asc, count, desc, eq, inArray, like, lte, or, sql } from "drizzle-orm";
-import * as z from "zod";
+import { columns, writeStatus } from "syncmesh";
+import { z } from "zod";
 
-import { Id, ISSUE_STATUS, IssueStatus, OPEN_STATUS, scoped } from "../domain.js";
+import { Id, ISSUE_STATUS, IssueStatus, OPEN_STATUS } from "../domain.js";
+import { query, workspace } from "../schema.js";
 import { comment, issue, issueLabel } from "../tables.js";
 
 /**
@@ -102,8 +102,9 @@ const issueWhere = (
  * is the read that answers that question.
  */
 export const list = query
+  .partition(workspace)
   .input(
-    scoped({
+    z.object({
       ...ISSUE_FILTERS,
       limit: z.int().min(1).max(500).optional(),
       /**
@@ -168,32 +169,37 @@ export const list = query
  * a drag across columns changes `status` and `rank` in the same write, and two subscriptions
  * would show the card in neither column or both for the length of one fold.
  */
-export const board = query.input(scoped({ teamId: Id })).handler(({ input, db }) => {
-  const source = issue;
-  return db
-    .select()
-    .from(source)
-    .where(and(eq(source.teamId, input.teamId), inArray(source.status, [...OPEN_STATUS])))
-    .orderBy(...byRank(source));
-});
+export const board = query
+  .partition(workspace)
+  .input(z.object({ teamId: Id }))
+  .handler(({ input, db }) => {
+    const source = issue;
+    return db
+      .select()
+      .from(source)
+      .where(and(eq(source.teamId, input.teamId), inArray(source.status, [...OPEN_STATUS])))
+      .orderBy(...byRank(source));
+  });
 
 /**
- * One issue, with where its own write has got to and which operation it belongs to (book ch. 10).
+ * One issue, with what has become of the last write to it.
  * Selected here and not on the list, because these two columns make the query re-run when an
  * acknowledgement lands — which is what a detail view wants and what a hundred-row board does not.
  */
-export const get = query.input(scoped({ id: Id })).handler(({ input, db, self }) =>
-  db
-    // `sync` is a column and not a subscription: it arrives with the row it is about, so a badge
-    // cannot render a reach that belongs to a different fetch of a different issue
-    .select({
-      ...columns(issue),
-      operation: rowOperationId(issue),
-      sync: rowSyncState(self, issue),
-    })
-    .from(issue)
-    .where(eq(issue.id, input.id)),
-);
+export const get = query
+  .partition(workspace)
+  .input(z.object({ id: Id }))
+  .handler(({ input, db }) =>
+    db
+      // `sync` is a column and not a subscription: it arrives with the row it is about, so a badge
+      // cannot render a reach that belongs to a different fetch of a different issue
+      .select({
+        ...columns(issue),
+        sync: writeStatus(issue),
+      })
+      .from(issue)
+      .where(eq(issue.id, input.id)),
+  );
 
 /**
  * Search, as a tracker's search actually is: a substring of the title or the body, newest first.
@@ -220,7 +226,8 @@ const numberIn = (text: string): number | undefined => {
 };
 
 export const search = query
-  .input(scoped({ text: z.string().min(1).max(200), limit: z.int().min(1).max(100).optional() }))
+  .partition(workspace)
+  .input(z.object({ text: z.string().min(1).max(200), limit: z.int().min(1).max(100).optional() }))
   .handler(({ input, db }) => {
     const source = issue;
     const needle = `%${input.text.replaceAll("%", "\\%").replaceAll("_", "\\_")}%`;
@@ -264,15 +271,18 @@ export const search = query
  *
  * One subscription covers every status.
  */
-export const counts = query.input(scoped(ISSUE_FILTERS)).handler(({ input, db }) => {
-  const source = issue;
-  return db
-    .select({ status: source.status, total: count() })
-    .from(source)
-    .where(issueWhere(input, source))
-    .groupBy(source.status)
-    .orderBy(asc(source.status));
-});
+export const counts = query
+  .partition(workspace)
+  .input(z.object(ISSUE_FILTERS))
+  .handler(({ input, db }) => {
+    const source = issue;
+    return db
+      .select({ status: source.status, total: count() })
+      .from(source)
+      .where(issueWhere(input, source))
+      .groupBy(source.status)
+      .orderBy(asc(source.status));
+  });
 
 /**
  * A person's queue across every team — the view the workspace partition exists to make
@@ -280,7 +290,8 @@ export const counts = query.input(scoped(ISSUE_FILTERS)).handler(({ input, db })
  * pinned to one instance, and "everything assigned to me" spans all of them.
  */
 export const assigned = query
-  .input(scoped({ assigneeId: Id, openOnly: z.boolean().optional() }))
+  .partition(workspace)
+  .input(z.object({ assigneeId: Id, openOnly: z.boolean().optional() }))
   .handler(({ input, db }) => {
     const source = issue;
     return db
@@ -297,7 +308,8 @@ export const assigned = query
 
 /** The labels on one issue, as the chips a card renders. */
 export const labels = query
-  .input(scoped({ issueId: Id }))
+  .partition(workspace)
+  .input(z.object({ issueId: Id }))
   .handler(({ input, db }) =>
     db
       .select()
@@ -308,7 +320,7 @@ export const labels = query
 
 /** How many issues carry each label, for the sidebar. Counted live rather than kept on the label row. */
 export const labelTotals = query
-  .input(scoped({}))
+  .partition(workspace)
   .handler(({ db }) =>
     db
       .select({ labelId: issueLabel.labelId, total: count() })
@@ -319,10 +331,10 @@ export const labelTotals = query
 
 /**
  * The workspace's own heartbeat: how much is open, how much landed, how much is unnumbered and
- * therefore still waiting on an authority. The last one is the number a devtool wants, because
+ * therefore still waiting on the server. The last one is the number a devtool wants, because
  * it is the only one on this screen that a network outage can move.
  */
-export const summary = query.input(scoped({})).handler(({ db }) => {
+export const summary = query.partition(workspace).handler(({ db }) => {
   const source = issue;
   return db
     .select({
@@ -358,8 +370,9 @@ export const summary = query.input(scoped({})).handler(({ db }) => {
  * flips it once for display, which is the one place that decision belongs.
  */
 export const thread = query
+  .partition(workspace)
   .input(
-    scoped({
+    z.object({
       issueId: Id,
       /** Resume strictly before this comment: `{ at, id }` taken from the oldest row drawn. */
       before: z.object({ at: z.int(), id: Id }).optional(),
@@ -385,7 +398,10 @@ export const thread = query
   });
 
 /** How many comments the thread holds — counted without the cursor, so "earlier" is exact. */
-export const threadCount = query.input(scoped({ issueId: Id })).handler(({ input, db }) => {
-  const source = comment;
-  return db.select({ total: count() }).from(source).where(eq(source.issueId, input.issueId));
-});
+export const threadCount = query
+  .partition(workspace)
+  .input(z.object({ issueId: Id }))
+  .handler(({ input, db }) => {
+    const source = comment;
+    return db.select({ total: count() }).from(source).where(eq(source.issueId, input.issueId));
+  });

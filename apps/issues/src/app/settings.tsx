@@ -1,32 +1,19 @@
 import type { ReactNode } from "react";
+import type { RecordedWrite } from "syncmesh";
 
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-
-import type { Scale } from "./install.js";
-import type { Reach } from "./reach.js";
+import { useStatus } from "syncmesh/react";
 
 import { Avatar } from "./atoms.js";
-import { useActing, useCatalog, useTab } from "./context.js";
-import { AUTHORITY_URL } from "./identity.js";
-import { leaveWorkspace, readScale, wipeReplica } from "./install.js";
-import { mesh } from "./mesh.js";
-import { watchReach } from "./reach.js";
-import { BUTTON, CAPTION, COLOR, HAIRLINE, SEVERITY_COLOR, SPACE, TEXT } from "./ui.js";
+import { useCatalog } from "./context.js";
+import { leave, useMe } from "./session.js";
+import { client } from "./sync.js";
+import { BUTTON, CAPTION, COLOR, HAIRLINE, SPACE, TEXT } from "./ui.js";
 
 /**
- * Everything about *this install* rather than about the workspace: who it is, what it can reach,
- * what it is holding, and the two destructive buttons.
- *
- * All four are facts the rest of the app deliberately refuses to guess at, gathered in the one
- * place somebody goes looking for them. The relay comes off the same broadcast the corner badge
- * reads, because there is one answer and two views of it; the authority is what this build was
- * *told*, which is a different question from whether it answered; and the three counts underneath
- * are the log itself, read across the port like any other query.
- *
- * **Nothing here polls.** The relay's state is pushed when it changes, and the size of the log is
- * read once when this screen opens — three `count(*)`s over the whole store is a real cost and a
- * number nobody watches tick, so it is a fact as of the moment somebody asked rather than a meter.
+ * What is about this browser rather than about the workspace: who is working in it, whether it
+ * reaches the server, and what it wrote that the server has not taken yet.
  */
 
 const Section = ({ title, children }: { readonly title: string; readonly children: ReactNode }) => (
@@ -58,59 +45,27 @@ const Caption = ({ children }: { readonly children: ReactNode }) => (
   <span style={{ ...TEXT.xs, color: COLOR.textFaint }}>{children}</span>
 );
 
-/**
- * A button that asks first, and asks with the sentence that says what is lost.
- *
- * `confirm` rather than a modal of this app's own: both of these are rare, both are irreversible
- * in the only sense that matters here, and a dialog the page draws itself is one more surface to
- * get the focus trap wrong on. What matters is that the question names the consequence.
- */
-const Dangerous = ({
-  label,
-  asks,
-  onConfirm,
-}: {
-  readonly label: string;
-  readonly asks: string;
-  readonly onConfirm: () => void;
-}) => (
-  <button
-    onClick={() => {
-      if (globalThis.confirm(asks)) onConfirm();
-    }}
-    style={{
-      ...BUTTON,
-      borderColor: COLOR.hairline,
-      color: SEVERITY_COLOR.critical,
-      margin: SPACE.md,
-    }}
-    type="button"
-  >
-    {label}
-  </button>
-);
-
-export function Settings() {
-  const follower = mesh.api.$mesh;
-  const { durable, role, shared } = useTab();
-  const acting = useActing();
-  const catalog = useCatalog();
-  const me = catalog.member.get(acting.actor.account);
-
-  const [reach, setReach] = useState<Reach>();
-  useEffect(() => watchReach(setReach), []);
-
-  const [scale, setScale] = useState<Scale>();
+/** The writes only this browser holds, read when the screen opens and when the client's status moves. */
+const useUnsent = (state: string): readonly RecordedWrite[] | undefined => {
+  const [unsent, setUnsent] = useState<readonly RecordedWrite[]>();
   useEffect(() => {
     let live = true;
-    void readScale(follower).then((held) => {
-      if (live) setScale(held);
+    void client.writes.unsent().then((read) => {
+      if (live && read.isOk()) setUnsent(read.value);
     });
     return () => {
       live = false;
     };
-  }, [follower]);
+  }, [state]);
+  return unsent;
+};
 
+export function Settings() {
+  const { account, role } = useMe();
+  const catalog = useCatalog();
+  const status = useStatus(client);
+  const unsent = useUnsent(status.state);
+  const me = catalog.member.get(account);
   return (
     <>
       <Section title="Account">
@@ -125,10 +80,9 @@ export function Settings() {
         >
           <Avatar size={32} who={me} />
           <span style={{ display: "grid", flex: 1, gap: 1 }}>
-            <span style={TEXT.sm}>{me?.name ?? acting.actor.account}</span>
+            <span style={TEXT.sm}>{me?.name ?? account}</span>
             <Caption>
-              {me === undefined ? "not in this workspace yet" : `@${me.handle}`} ·{" "}
-              {acting.actor.role}
+              {me === undefined ? "not in this workspace yet" : `@${me.handle}`} · {role}
             </Caption>
           </span>
           <Link style={{ ...BUTTON, textDecoration: "none" }} to="/identity">
@@ -136,18 +90,13 @@ export function Settings() {
           </Link>
         </div>
         <div style={{ padding: SPACE.md }}>
-          <button
-            onClick={leaveWorkspace}
-            style={{ ...BUTTON, color: COLOR.textDim }}
-            type="button"
-          >
+          <button onClick={leave} style={{ ...BUTTON, color: COLOR.textDim }} type="button">
             Sign out
           </button>
           <div style={{ marginTop: SPACE.sm }}>
             <Caption>
-              Signing out forgets the choice and asks again; the log and this device&rsquo;s key are
-              untouched. This build mints its own grant from a bundled issuer key, so it can act as
-              anyone at any role — a real deployment asks an authority instead.
+              What was written here and has not been sent stays in this browser until the same
+              person comes back.
             </Caption>
           </div>
         </div>
@@ -165,45 +114,11 @@ export function Settings() {
       </Section>
 
       <Section title="Sync">
+        <Detail label="State" value={status.message} />
         <Detail
-          label="Relay"
-          value={reach?.url ?? "none configured — this install is local only"}
+          label="Not on the server yet"
+          value={unsent === undefined ? "reading…" : unsent.length.toLocaleString()}
         />
-        <Detail label="Relay state" value={reach?.state ?? "not reported yet"} />
-        <Detail label="Authority" value={AUTHORITY_URL} />
-        <Detail label="This device" value={reach?.device ?? "not reported yet"} />
-        <Detail label="Storage" value={durable ? "SQLite over OPFS" : "memory — not saved"} />
-        <Detail label="This tab" value={shared ? role : `${role}, single-tab mode`} />
-      </Section>
-
-      <Section title="This device is holding">
-        {scale === undefined ? (
-          <Detail label="Events" value="reading the log…" />
-        ) : (
-          <>
-            <Detail label="Events" value={scale.events.toLocaleString()} />
-            <Detail label="State rows" value={scale.rows.toLocaleString()} />
-            <Detail
-              label="Log size"
-              value={`${Math.round(scale.bytes / 1024).toLocaleString()} KB`}
-            />
-          </>
-        )}
-      </Section>
-
-      <Section title="Danger">
-        <Dangerous
-          asks="Delete this device's replica and rejoin from scratch? Anything written here that no peer has carried yet is lost."
-          label="Reset local replica"
-          onConfirm={wipeReplica}
-        />
-        <div style={{ padding: `0 ${String(SPACE.md)}px ${String(SPACE.md)}px` }}>
-          <Caption>
-            The log lives on the peers too, so this loses nothing that was acknowledged — it makes
-            this device new again, which is the only way to watch a first sync more than once. Every
-            window of this origin reloads when it is done.
-          </Caption>
-        </div>
       </Section>
     </>
   );

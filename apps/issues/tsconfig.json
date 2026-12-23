@@ -5,7 +5,7 @@
     "noEmit": true,
     "customConditions": ["@syncmesh/source"],
     "jsx": "react-jsx",
-    "lib": ["ESNext", "DOM", "DOM.Iterable"]
+    "lib": ["ESNext", "DOM", "DOM.Iterable", "WebWorker"]
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src", "vite.config.ts", "drizzle.config.ts"]
 }

@@ -1,13 +1,14 @@
-import { useCan, useQuery } from "@syncmesh/react";
+import { useCan, useQuery } from "syncmesh/react";
 
 import type { IssueRow, Panel } from "./view.js";
 
-import { ISSUE_STATUS, PRIORITY_NAME, WORKSPACE_ID } from "../domain.js";
+import { ISSUE_STATUS, PRIORITY_NAME } from "../domain.js";
 import { Avatar, Identifier, LabelChip, Section, StatusMark } from "./atoms.js";
-import { useActor, useCatalog, useApi, useFollower, useShownRows } from "./context.js";
+import { useCatalog, useShownRows } from "./context.js";
 import { useDeleted } from "./deleted.js";
-import { useOpened } from "./opened.js";
+import { say } from "./say.js";
 import { SyncBadge } from "./sync-badge.js";
+import { api } from "./sync.js";
 import { Thread } from "./thread.js";
 import {
   BUTTON,
@@ -24,26 +25,17 @@ import {
 import { issuePanel } from "./view.js";
 
 /**
- * One issue, opened.
- *
- * Every control here is a procedure call and nothing else — `issues.setStatus`, `issues.assign`,
- * `issueLabels.attach`. None of them awaits anything: a write is a statement, the live query
- * underneath this panel re-runs when the fold lands, and the row redraws. That is why there is no
- * loading state on any button and no optimistic copy of the issue in React state; the optimism is
- * the replica's, and it is real rather than simulated.
+ * Everything you can change about one issue. Each control is one procedure call and waits for
+ * nothing: the write lands on this device's copy, and the row under the panel is read again.
  */
 
 function StatusPicker({ row }: { readonly row: IssueRow }) {
-  const api = useApi();
-  const actor = useActor().account;
   return (
     <div style={{ display: "flex", flexWrap: "wrap", gap: SPACE.xs }}>
       {ISSUE_STATUS.map((status) => (
         <button
           key={status}
-          onClick={() =>
-            api.issues.setStatus({ workspaceId: WORKSPACE_ID, id: row.id, actorId: actor, status })
-          }
+          onClick={() => say(api.issues.setStatus({ id: row.id, status }))}
           style={{
             ...BUTTON,
             alignItems: "center",
@@ -76,21 +68,20 @@ function StatusPicker({ row }: { readonly row: IssueRow }) {
  * panel, which is the lesser harm of the two by some distance.
  */
 function AssigneePicker({ row }: { readonly row: IssueRow }) {
-  const api = useApi();
-  const actor = useActor().account;
   const catalog = useCatalog();
   return (
     <div style={{ alignItems: "center", display: "flex", gap: SPACE.sm }}>
       <Avatar who={row.assigneeId === null ? undefined : catalog.member.get(row.assigneeId)} />
       <select
         onChange={(event) => {
-          api.issues.assign({
-            workspaceId: WORKSPACE_ID,
-            id: row.id,
-            actorId: actor,
-            assigneeId: event.target.value === "" ? null : event.target.value,
-          });
+          const assigned = say(
+            api.issues.assign({
+              id: row.id,
+              assigneeId: event.target.value === "" ? null : event.target.value,
+            }),
+          );
           event.target.blur();
+          return assigned;
         }}
         style={{ ...BUTTON, color: COLOR.text }}
         value={row.assigneeId ?? ""}
@@ -107,20 +98,18 @@ function AssigneePicker({ row }: { readonly row: IssueRow }) {
 }
 
 function PriorityPicker({ row }: { readonly row: IssueRow }) {
-  const api = useApi();
-  const actor = useActor().account;
   return (
     <div style={{ display: "flex", gap: SPACE.xs }}>
       {PRIORITY_NAME.map((name, level) => (
         <button
           key={name}
           onClick={() =>
-            api.issues.edit({
-              workspaceId: WORKSPACE_ID,
-              id: row.id,
-              actorId: actor,
-              priority: level,
-            })
+            say(
+              api.issues.edit({
+                id: row.id,
+                priority: level,
+              }),
+            )
           }
           style={{
             ...BUTTON,
@@ -138,8 +127,6 @@ function PriorityPicker({ row }: { readonly row: IssueRow }) {
 
 /** Attach and detach, as a row of every label with the attached ones lit. Both are one row written. */
 function LabelPicker({ row }: { readonly row: IssueRow }) {
-  const api = useApi();
-  const actor = useActor().account;
   const catalog = useCatalog();
   const attached = new Set(
     catalog.tags.filter((tag) => tag.issueId === row.id).map((tag) => tag.labelId),
@@ -151,13 +138,14 @@ function LabelPicker({ row }: { readonly row: IssueRow }) {
           key={label.id}
           onClick={() => {
             const input = {
-              workspaceId: WORKSPACE_ID,
               issueId: row.id,
               labelId: label.id,
-              actorId: actor,
             };
-            if (attached.has(label.id)) api.issueLabels.detach(input);
-            else api.issueLabels.attach(input);
+            return say(
+              attached.has(label.id)
+                ? api.issueLabels.detach(input)
+                : api.issueLabels.attach(input),
+            );
           }}
           style={{
             ...BUTTON,
@@ -187,7 +175,7 @@ function LabelPicker({ row }: { readonly row: IssueRow }) {
  * for where the fact comes from.
  */
 const SAID = {
-  "catching-up": "Not on this device yet — still hearing from the rest of the mesh.",
+  "catching-up": "Not on this device yet — still being received.",
   deleted: "That issue was deleted.",
   missing: "That issue is not on this device.",
   waiting: "Opening\u2026",
@@ -206,65 +194,24 @@ function Blank({ panel }: { readonly panel: Exclude<Panel, { kind: "open" }> }) 
 }
 
 /**
- * Mounted **once per issue**, so switching issues replaces this panel rather than updating it.
+ * Mounted once per issue, so switching issues replaces the panel. Were it updated in place, the
+ * `<select>` the last issue was assigned with would stay the focused element under the next one, and
+ * it writes on `change`.
  *
- * Gating the controls on the row having arrived — which `view.ts`'s `issuePanel` also does — shortens the
- * window in which the wrong thing is on screen; remounting closes it. Were the panel merely
- * updated, the fiber, its DOM nodes and, decisively, the browser's focus would all survive the
- * move from one issue to the next, so the `<select>` the last issue was assigned with would still
- * be the focused element when the next issue's panel drew over it. That control commits on
- * `change`, and the browser will change it for a typed letter — see {@link AssigneePicker}. A
- * remount drops the node, and the focus with it, which is what makes "a control left over from
- * the issue before" unrepresentable instead of merely brief.
- *
- * The id used to be a prop with a `key` beside it. It is a **route param** now, and the router's
- * match id interpolates it, so two issues are two matches under two React keys and the remount is
- * the routing's rather than something a caller has to remember — `routes/_shell/issues/$issueId.tsx`
- * records the measurement that confirmed it.
- *
- * **It opens on the row the list already handed the screen, and only the badge waits.** The mesh
- * is in a dedicated worker, so `issues.get` is a `MessagePort` round trip; the hop itself is
- * 0.014 ms but the reply arrives as a task, so React is guaranteed to paint at least one frame
- * before the row does. Measured on a click, mesh warm: 12 ms of "Opening…" between the two
- * renders. That frame was being spent re-fetching an issue this tab already had in memory — the
- * identical row, out of the identical query, sitting one pane to the left — so the panel is built
- * from it and the read it asks for supplies the one column the list does not select. See
- * `view.ts`'s `issuePanel`.
+ * It opens on the row the list already has, and its own read adds what the list does not carry: what
+ * became of the last write to it.
  */
 export function Detail({ id, onClose }: { readonly id: string; readonly onClose: () => void }) {
-  const api = useApi();
-  const actor = useActor().account;
-  const mesh = useFollower();
   const catalog = useCatalog();
-  const found = useQuery(api.issues.get({ workspaceId: WORKSPACE_ID, id }));
-  const panel = issuePanel(id, found, useShownRows(), useDeleted(mesh, id, found.data));
-
-  useOpened(api, id, panel.kind === "open" ? panel.row.number : undefined);
+  const found = useQuery(api.issues.get({ id }));
+  const panel = issuePanel(id, found, useShownRows(), useDeleted(id, found.data));
 
   /**
-   * Both gates rehearse the write they guard.
-   *
-   * Rehearsing is the real check: the handler runs against the replica, the staged change is
-   * judged by the rules every receiver runs, and the transaction rolls back — so this panel cannot
-   * keep a second, drifting copy of a rule. The editing gate rehearses `issues.edit` with no field
-   * named: the row is touched and nothing on it changes, which is the update every picker below
-   * makes minus the value, and exactly what `issue.update` judges.
-   *
-   * It is worth knowing what this line cost before it was safe. Wired up, it used to **delete the
-   * issue it was asked about** — 120 issues down to 119 for every detail panel opened, with no
-   * `issue.delete` in the ledger to show for it. The handle kept one transaction slot and could
-   * not tell two borrowers apart, so the rehearsal and this panel's `views` bump each overwrote
-   * the other, and the rehearsed `DELETE` was committed by the view write's `COMMIT`. The handle
-   * now takes turns and a rehearsal holds one from `BEGIN` to settle, so the two serialise.
-   *
-   * Turns only ever ordered *transactions* against each other, though, and the read on the line
-   * above is not one. It joined the rehearsal instead of waiting for it and came back with zero
-   * rows for an issue that is on this device — this panel saying "That issue is not on this
-   * device" about a row the list was drawing, on essentially every open. A statement is placed by
-   * the sink it came through now, so the rehearsal's staged `DELETE` is invisible to this read.
+   * Both gates rehearse the write they guard: the handler runs against this copy, the rules judge
+   * what it staged, and it is rolled back. So this panel keeps no second copy of a rule.
    */
-  const mayDelete = useCan(api.issues.remove.can({ workspaceId: WORKSPACE_ID, id }));
-  const mayEdit = useCan(api.issues.edit.can({ workspaceId: WORKSPACE_ID, id, actorId: actor }));
+  const mayDelete = useCan(api.issues.remove.can({ id }));
+  const mayEdit = useCan(api.issues.edit.can({ id }));
 
   if (panel.kind !== "open") return <Blank panel={panel} />;
 
@@ -284,7 +231,7 @@ export function Detail({ id, onClose }: { readonly id: string; readonly onClose:
       <div style={{ display: "grid", gap: SPACE.lg, padding: SPACE.lg }}>
         <div style={{ alignItems: "center", display: "flex", gap: SPACE.sm }}>
           <Identifier number={row.number} teamKey={team?.key ?? "???"} />
-          <SyncBadge operation={panel.operation} sync={panel.sync} />
+          <SyncBadge sync={panel.sync} />
           <span style={{ ...TEXT.xs, color: COLOR.textFaint, marginLeft: "auto" }}>
             {row.views} views · updated {ago(row.updatedAt)}
           </span>
@@ -322,8 +269,8 @@ export function Detail({ id, onClose }: { readonly id: string; readonly onClose:
         <button
           disabled={!mayDelete}
           onClick={() => {
-            api.issues.remove({ workspaceId: WORKSPACE_ID, id: row.id });
             onClose();
+            return say(api.issues.remove({ id: row.id }));
           }}
           style={{
             ...BUTTON,
