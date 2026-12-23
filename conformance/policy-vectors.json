@@ -1457,9 +1457,9 @@
             "825866a700010158200b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041021103821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a40001016572616e6b7302626b3103a16573636f7265015840dda555ee1e71cc2cb271d673b12b7581a9daf47a4ff026894e077031b8c965d70b7094ceb88cc3993a50c07b6f861930e9dac0ffb98dba06a6d0ae9645a8c508"
           ],
           "report": {
-            "folded": 10,
+            "folded": 8,
             "skipped": 0,
-            "quarantined": 7
+            "quarantined": 9
           },
           "parked": [
             {
@@ -1681,6 +1681,12 @@
               "op": "insert"
             },
             {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-9",
               "reason": "refused",
               "verdict": "PolicyDenied",
@@ -1700,6 +1706,12 @@
             },
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-13",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-14",
               "reason": "refused",
               "verdict": "PolicyDenied",
               "op": "insert"
@@ -1954,6 +1966,12 @@
               "op": "insert"
             },
             {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-9",
               "reason": "refused",
               "verdict": "PolicyDenied",
@@ -1973,6 +1991,12 @@
             },
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-13",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-14",
               "reason": "refused",
               "verdict": "PolicyDenied",
               "op": "insert"
@@ -1998,8 +2022,7 @@
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-19",
               "reason": "refused",
-              "verdict": "PolicyDenied",
-              "op": "insert"
+              "verdict": "RulesUnreadable"
             },
             {
               "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-5",
@@ -2238,6 +2261,12 @@
               "op": "insert"
             },
             {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-9",
               "reason": "refused",
               "verdict": "PolicyDenied",
@@ -2257,6 +2286,12 @@
             },
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-13",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-14",
               "reason": "refused",
               "verdict": "PolicyDenied",
               "op": "insert"
@@ -2282,8 +2317,7 @@
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-19",
               "reason": "refused",
-              "verdict": "PolicyDenied",
-              "op": "insert"
+              "verdict": "RulesUnreadable"
             },
             {
               "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-5",
@@ -2528,6 +2562,12 @@
               "op": "insert"
             },
             {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-9",
               "reason": "refused",
               "verdict": "PolicyDenied",
@@ -2547,6 +2587,12 @@
             },
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-13",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-14",
               "reason": "refused",
               "verdict": "PolicyDenied",
               "op": "insert"
@@ -2572,8 +2618,7 @@
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-19",
               "reason": "refused",
-              "verdict": "PolicyDenied",
-              "op": "insert"
+              "verdict": "RulesUnreadable"
             },
             {
               "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-5",
@@ -2814,6 +2859,12 @@
               "op": "insert"
             },
             {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-9",
               "reason": "refused",
               "verdict": "PolicyDenied",
@@ -2833,6 +2884,12 @@
             },
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-13",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-14",
               "reason": "refused",
               "verdict": "PolicyDenied",
               "op": "insert"
@@ -2858,8 +2915,7 @@
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-19",
               "reason": "refused",
-              "verdict": "PolicyDenied",
-              "op": "insert"
+              "verdict": "RulesUnreadable"
             },
             {
               "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-5",
@@ -3120,6 +3176,12 @@
               "op": "insert"
             },
             {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-9",
               "reason": "refused",
               "verdict": "PolicyDenied",
@@ -3139,6 +3201,12 @@
             },
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-13",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-14",
               "reason": "refused",
               "verdict": "PolicyDenied",
               "op": "insert"
@@ -3164,8 +3232,7 @@
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-19",
               "reason": "refused",
-              "verdict": "PolicyDenied",
-              "op": "insert"
+              "verdict": "RulesUnreadable"
             },
             {
               "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-5",
@@ -3456,6 +3523,12 @@
               "op": "insert"
             },
             {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-9",
               "reason": "refused",
               "verdict": "PolicyDenied",
@@ -3475,6 +3548,12 @@
             },
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-13",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-14",
               "reason": "refused",
               "verdict": "PolicyDenied",
               "op": "insert"
@@ -3500,8 +3579,7 @@
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-19",
               "reason": "refused",
-              "verdict": "PolicyDenied",
-              "op": "insert"
+              "verdict": "RulesUnreadable"
             },
             {
               "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-5",
@@ -3800,6 +3878,12 @@
               "op": "insert"
             },
             {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-9",
               "reason": "refused",
               "verdict": "PolicyDenied",
@@ -3819,6 +3903,12 @@
             },
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-13",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-14",
               "reason": "refused",
               "verdict": "PolicyDenied",
               "op": "insert"
@@ -3844,8 +3934,7 @@
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-19",
               "reason": "refused",
-              "verdict": "PolicyDenied",
-              "op": "insert"
+              "verdict": "RulesUnreadable"
             },
             {
               "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-5",
@@ -4151,6 +4240,12 @@
               "op": "insert"
             },
             {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-9",
               "reason": "refused",
               "verdict": "PolicyDenied",
@@ -4170,6 +4265,12 @@
             },
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-13",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-14",
               "reason": "refused",
               "verdict": "PolicyDenied",
               "op": "insert"
@@ -4195,8 +4296,7 @@
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-19",
               "reason": "refused",
-              "verdict": "PolicyDenied",
-              "op": "insert"
+              "verdict": "RulesUnreadable"
             },
             {
               "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-5",
@@ -4297,9 +4397,9 @@
             "825881a70001015820b79a5770956e8d5e416f49b671092d075615b1ac6ed0a0507b0c9fb2defb008b020303821b0000018bcfe47da000056d706f6c6963792e766563746f7206696f72673a67616d6d610781a4000001656e6f7465730262727303a3626964627273676f776e657249646a616363745f73706c6974657469746c656178584058afc9227b523a2226fa8adb3a1930c9be82caadca201e16901484ebd830fc37688a118fc08e0842e99f1b4a94eda3f89707f0955413c60d7abe980b2ce1c30d"
           ],
           "report": {
-            "folded": 4,
+            "folded": 2,
             "skipped": 0,
-            "quarantined": 1
+            "quarantined": 3
           },
           "parked": [
             {
@@ -4521,6 +4621,12 @@
               "op": "insert"
             },
             {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-9",
               "reason": "refused",
               "verdict": "PolicyDenied",
@@ -4540,6 +4646,12 @@
             },
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-13",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-14",
               "reason": "refused",
               "verdict": "PolicyDenied",
               "op": "insert"
@@ -4565,8 +4677,7 @@
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-19",
               "reason": "refused",
-              "verdict": "PolicyDenied",
-              "op": "insert"
+              "verdict": "RulesUnreadable"
             },
             {
               "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-5",
@@ -4656,10 +4767,19 @@
               "op": "insert"
             },
             {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-14",
+              "reason": "refused",
+              "verdict": "RulesUnreadable"
+            },
+            {
               "id": "b79a5770956e8d5e416f49b671092d075615b1ac6ed0a0507b0c9fb2defb008b-2",
               "reason": "refused",
-              "verdict": "PolicyDenied",
-              "op": "update"
+              "verdict": "RulesUnreadable"
+            },
+            {
+              "id": "b79a5770956e8d5e416f49b671092d075615b1ac6ed0a0507b0c9fb2defb008b-3",
+              "reason": "refused",
+              "verdict": "RulesUnreadable"
             }
           ]
         },
@@ -4676,9 +4796,9 @@
             "825884a70001015820c99e2b37de93002df68326a785493cd4aa487d1a45fa2117aa105048923bf781020303821b0000018bcfd3188000056d706f6c6963792e766563746f7206696f72673a67616d6d610781a4000001656e6f7465730262733503a3626964627335676f776e6572496469616363745f6c656674657469746c65657374696c6c5840960a49d1febcbee78245792b2660bfac1d7db35f16462c2b9d8baa39ddbf6f750acea80e107c60414530794c297eecbc2ef1a96740931746879b9f9c95989b0a"
           ],
           "report": {
-            "folded": 6,
+            "folded": 5,
             "skipped": 0,
-            "quarantined": 2
+            "quarantined": 3
           },
           "parked": [
             {
@@ -4900,6 +5020,12 @@
               "op": "insert"
             },
             {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-9",
               "reason": "refused",
               "verdict": "PolicyDenied",
@@ -4919,6 +5045,12 @@
             },
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-13",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-14",
               "reason": "refused",
               "verdict": "PolicyDenied",
               "op": "insert"
@@ -4944,8 +5076,7 @@
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-19",
               "reason": "refused",
-              "verdict": "PolicyDenied",
-              "op": "insert"
+              "verdict": "RulesUnreadable"
             },
             {
               "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-5",
@@ -5035,10 +5166,19 @@
               "op": "insert"
             },
             {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-14",
+              "reason": "refused",
+              "verdict": "RulesUnreadable"
+            },
+            {
               "id": "b79a5770956e8d5e416f49b671092d075615b1ac6ed0a0507b0c9fb2defb008b-2",
               "reason": "refused",
-              "verdict": "PolicyDenied",
-              "op": "update"
+              "verdict": "RulesUnreadable"
+            },
+            {
+              "id": "b79a5770956e8d5e416f49b671092d075615b1ac6ed0a0507b0c9fb2defb008b-3",
+              "reason": "refused",
+              "verdict": "RulesUnreadable"
             },
             {
               "id": "481ede772da15785c9e59a086201b8c3f9c307129e3fc6d7f34aa4dfed5814e5-2",
@@ -5050,6 +5190,11 @@
               "id": "c99e2b37de93002df68326a785493cd4aa487d1a45fa2117aa105048923bf781-2",
               "reason": "refused",
               "verdict": "GrantRevoked"
+            },
+            {
+              "id": "c99e2b37de93002df68326a785493cd4aa487d1a45fa2117aa105048923bf781-3",
+              "reason": "refused",
+              "verdict": "RulesUnreadable"
             }
           ]
         },
@@ -5295,6 +5440,12 @@
               "op": "insert"
             },
             {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "update"
+            },
+            {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-9",
               "reason": "refused",
               "verdict": "PolicyDenied",
@@ -5314,6 +5465,12 @@
             },
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-13",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "insert"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-14",
               "reason": "refused",
               "verdict": "PolicyDenied",
               "op": "insert"
@@ -5339,8 +5496,7 @@
             {
               "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-19",
               "reason": "refused",
-              "verdict": "PolicyDenied",
-              "op": "insert"
+              "verdict": "RulesUnreadable"
             },
             {
               "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-5",
@@ -5430,10 +5586,19 @@
               "op": "insert"
             },
             {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-14",
+              "reason": "refused",
+              "verdict": "RulesUnreadable"
+            },
+            {
               "id": "b79a5770956e8d5e416f49b671092d075615b1ac6ed0a0507b0c9fb2defb008b-2",
               "reason": "refused",
-              "verdict": "PolicyDenied",
-              "op": "update"
+              "verdict": "RulesUnreadable"
+            },
+            {
+              "id": "b79a5770956e8d5e416f49b671092d075615b1ac6ed0a0507b0c9fb2defb008b-3",
+              "reason": "refused",
+              "verdict": "RulesUnreadable"
             },
             {
               "id": "481ede772da15785c9e59a086201b8c3f9c307129e3fc6d7f34aa4dfed5814e5-2",
@@ -5445,6 +5610,11 @@
               "id": "c99e2b37de93002df68326a785493cd4aa487d1a45fa2117aa105048923bf781-2",
               "reason": "refused",
               "verdict": "GrantRevoked"
+            },
+            {
+              "id": "c99e2b37de93002df68326a785493cd4aa487d1a45fa2117aa105048923bf781-3",
+              "reason": "refused",
+              "verdict": "RulesUnreadable"
             },
             {
               "id": "e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0-14",
@@ -5519,18 +5689,15 @@
           "q2",
           "r1",
           "ra",
-          "rg",
-          "rs",
           "s1",
           "s2",
           "s3",
-          "s5",
           "theirs",
           "u1",
           "u8"
         ],
         "profiles": ["me", "u6"],
-        "ranks": ["fix1", "k1", "k2", "k4", "nothing"],
+        "ranks": ["fix1", "k1", "k2", "nothing"],
         "settings": ["theme"],
         "shifts": [],
         "tasks": ["t1", "t7", "v1", "v3"]

@@ -26,8 +26,9 @@ import {
 
 import type { Engine, MutateOptions } from "./engine.js";
 import type { LinkRung, MutateError, ValidationError } from "./errors.js";
+import type { Author } from "./principal.js";
 import type { Tx } from "./tx.js";
-import type { Author, ProbeEvent, StateLookup } from "./validate.js";
+import type { ProbeEvent, StateLookup } from "./validate.js";
 
 import { column, moment, text } from "./authority.js";
 import { LinkRefused } from "./errors.js";

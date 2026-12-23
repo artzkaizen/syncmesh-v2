@@ -12,6 +12,9 @@ import {
   claimIncludes,
   deny,
   evaluate,
+  granted,
+  gte,
+  is,
   not,
   owner,
   patchOnly,
@@ -54,7 +57,12 @@ export const PRINCIPALS: readonly (readonly [string, Principal])[] = [
     { account: "acct_two", role: "viewer", claims: { sites: [], modules: ["jobs"] } },
   ],
   ["no role", { account: "acct_x", claims: { tier: "acct_one" } }],
+  ["a role kept as data", { account: "acct_y", claims: { "~abilities": ["jobs.read"] } }],
 ];
+
+const TITLE = { of: "row", column: "title" } as const;
+const RANK = { of: "row", column: "rank" } as const;
+const TIER = { of: "user", name: "tier" } as const;
 
 export const RULES: readonly (readonly [string, AllowBlock])[] = [
   ["deny all", { $default: deny }],
@@ -73,6 +81,29 @@ export const RULES: readonly (readonly [string, AllowBlock])[] = [
   ["rowIs on a boolean and a number", { $default: deny, read: rowIs({ done: false, rank: 2 }) }],
   ["patchOnly reads as allowed", { $default: deny, read: patchOnly(["title"]) }],
   ["empty any and all", { $default: deny, read: any(all(), any()) }],
+  ["not of a column the table lacks", { $default: deny, read: not(owner("nope")) }],
+  ["not of a claim nobody has", { $default: deny, read: not(claimHas("absent", "rank")) }],
+  ["not of a list the user has", { $default: deny, read: not(claimHas("sites", "rank")) }],
+  ["ordered texts", { $default: deny, read: gte("title", "acct_two") }],
+  ["two columns, never of two kinds", { $default: deny, read: is("eq", TITLE, RANK) }],
+  ["a user field beside a column", { $default: deny, read: is("eq", TITLE, TIER) }],
+  ["a missing user field", { $default: deny, read: is("isNull", TIER) }],
+  [
+    "a fallback for a missing one",
+    {
+      $default: deny,
+      read: is("eq", TITLE, { of: "coalesce", values: [TIER, { of: "const", value: "nobody" }] }),
+    },
+  ],
+  [
+    "a column in a constant list",
+    { $default: deny, read: is("in", RANK, { of: "const", value: [1, "2", 3] }) },
+  ],
+  [
+    "not in an empty list",
+    { $default: deny, read: not(is("in", RANK, { of: "const", value: [] })) },
+  ],
+  ["an ability", { $default: deny, read: granted("jobs.read") }],
   ["a column the table lacks", { $default: allow, read: owner("nope") }],
 ];
 

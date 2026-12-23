@@ -19,7 +19,7 @@ import {
   rowIs,
   type AllowBlock,
 } from "../ast.js";
-import { evaluate, explain, roleAtLeast, type RoleSet } from "../evaluate.js";
+import { evaluate, explain, roleAtLeast, type RoleSet } from "../index.js";
 import { ruleText } from "../text.js";
 import { ctx, grant, grantWithoutRole, row } from "./fixtures.js";
 

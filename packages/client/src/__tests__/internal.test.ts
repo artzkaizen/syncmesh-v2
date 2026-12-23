@@ -1,3 +1,5 @@
+import type { PolicyDoc } from "@syncmesh/policy";
+
 import { correct, revokeDevice, setPolicy } from "@syncmesh/engine";
 import {
   parsePartitionKey,
@@ -137,6 +139,27 @@ describe("mesh.internal — the machinery, kept out of your namespace", () => {
     expect(mesh.internal.revocations().map((r) => r.reason)).toEqual(["stolen"]);
     expect(mesh.internal.rows("_revocations").size).toBe(1);
     expect(mesh.internal.links()).toEqual([]); // no account has vouched for anything here
+    await mesh.stop();
+  });
+});
+
+describe("rules this build cannot judge", () => {
+  test("refuse this device's writes there, and are never answered by the rules it bundles", async () => {
+    const mesh = await governing();
+    const handle = mesh.on("org:acme").unwrap();
+    const add = (id: string) =>
+      handle.db.run(`insert into notes (id, body, _partition) values ('${id}','one','org:acme')`);
+    await add("n1");
+    // SAFETY: what a later build may publish: a question this one has no evaluator for
+    const later = JSON.parse(`{"notes":{"$default":{"kind":"matches"}}}`) as PolicyDoc;
+    (await setPolicy(mesh.engine, ACME, later)).unwrap();
+    const refused = await add("n2").then(
+      () => undefined,
+      (error: Error) => error,
+    );
+    expect(refused?.cause).toMatchObject({ _tag: "RulesUnreadable" });
+    (await setPolicy(mesh.engine, ACME, {})).unwrap();
+    await add("n2");
     await mesh.stop();
   });
 });

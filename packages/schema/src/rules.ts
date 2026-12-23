@@ -1,235 +1,259 @@
-import type { CellValue } from "@syncmesh/kernel";
+import type { JsonValue } from "@syncmesh/kernel";
+import type { AllowBlock, ArithmeticOp, Operand, PolicyNode, TestOp } from "@syncmesh/policy";
 
 import {
+  MAX_OPERATORS,
   all,
   allow,
   any,
+  changed,
   claimEquals,
   claimHas,
   deny,
-  gt,
-  gte,
-  isIn,
-  lt,
-  lte,
-  ne,
+  every,
+  granted,
+  is,
   not,
+  operatorCount,
   owner,
   patchOnly,
   role,
   rowIs,
-  type AllowBlock,
-  type PolicyNode,
+  rules as rulesInside,
+  some,
 } from "@syncmesh/policy";
+import { panic } from "@syncmesh/result";
+import { Temporal } from "@syncmesh/temporal";
 
-import type { Value } from "./column.js";
-import type { Columns } from "./table.js";
-
-declare const HOLDS: unique symbol;
-
-/** A column of the row a rule is judged for: the row as stored, or as written by an insert. */
-export interface RowRef<T> {
-  readonly of: "row";
-  readonly name: string;
-  readonly [HOLDS]?: T;
-}
-
-/** Something the server vouches for about whoever is acting: their id, or a field `schema.user` declares. */
-export interface UserRef<T> {
-  readonly of: "user";
-  readonly name: string;
-  readonly [HOLDS]?: T;
-}
-
-/** One condition of a table's `allow` block, as the data every device and the server evaluate. */
-export type Rule = PolicyNode;
-
-type Scalar = string | number | boolean | null;
-
-/** A column's value as a rule may write it down; a column that holds no scalar compares to nothing. */
-type Constant<T> = T extends Scalar ? T : never;
-
-/** `row.<column>`, typed from the table. */
-export type RowHandle<C extends Columns> = {
-  readonly [K in keyof C & string]: RowRef<Value<C[K]>>;
-};
-
-/** `user.id`, `user.role(…)` and `user.<field>` for each field `schema.user` declares. */
-export type UserHandle<U, R extends string> = {
-  readonly [K in Exclude<keyof U, "id" | "role"> & string]: UserRef<U[K]>;
-} & {
-  readonly id: UserRef<string>;
-  /** The user's role in the row's partition is this one, or a more senior one where roles are ranked. */
-  readonly role: (name: R) => Rule;
-};
-
-/**
- * What a table's `allow` and `fields` callbacks are handed: the typed row and user, and the
- * operators by Drizzle's names. They are passed in, so the file keeps Drizzle's own `eq` for its
- * handlers.
- */
-export interface RuleHandles<C extends Columns, R extends string, U> {
-  readonly user: UserHandle<U, R>;
-  readonly row: RowHandle<C>;
-  readonly always: Rule;
-  readonly never: Rule;
-  readonly and: (...rules: readonly Rule[]) => Rule;
-  readonly or: (...rules: readonly Rule[]) => Rule;
-  readonly not: (rule: Rule) => Rule;
-  /** The column equals a constant, the user's id, or a field the server vouches for. */
-  readonly eq: <T>(column: RowRef<T>, value: Constant<T> | UserRef<NonNullable<T>>) => Rule;
-  readonly ne: <T>(column: RowRef<T>, value: Constant<T>) => Rule;
-  readonly gt: <T>(column: RowRef<T>, value: Constant<T>) => Rule;
-  readonly gte: <T>(column: RowRef<T>, value: Constant<T>) => Rule;
-  readonly lt: <T>(column: RowRef<T>, value: Constant<T>) => Rule;
-  readonly lte: <T>(column: RowRef<T>, value: Constant<T>) => Rule;
-  /** The column is one of these constants, or in a list the user carries. */
-  readonly inArray: <T>(
-    column: RowRef<T>,
-    list: readonly Constant<T>[] | UserRef<readonly NonNullable<T>[]>,
-  ) => Rule;
-  /** The write touches only these columns. */
-  readonly changesOnly: (...columns: readonly RowRef<unknown>[]) => Rule;
-}
-
-/**
- * Who may do what, with every operation named: the four of them, or `read` and a `write` that
- * covers insert, update and delete. An operation left out is a type error, never a default.
- */
-export type Rules =
-  | {
-      readonly read: Rule;
-      readonly insert: Rule;
-      readonly update: Rule;
-      readonly delete: Rule;
-      readonly write?: undefined;
-    }
-  | {
-      readonly read: Rule;
-      readonly write: Rule;
-      readonly insert?: undefined;
-      readonly update?: undefined;
-      readonly delete?: undefined;
-    };
-
-/** A table's `allow`: `({ user, row, and, eq, … }) => ({ read, insert, update, delete })`. */
-export type AllowRules<C extends Columns, R extends string, U> = (
-  handles: RuleHandles<C, R, U>,
-) => Rules;
-
-/** A table's `fields`: per column, who may read its value. */
-export type FieldRules<C extends Columns, R extends string, U> = (
-  handles: RuleHandles<C, R, U>,
-) => { readonly [K in keyof C & string]?: Rule };
+import type { Rule, Rules } from "./rule-types.js";
 
 const USER_ID = "id";
 
-const comparison =
-  (compare: (column: string, value: CellValue) => Rule) =>
-  (column: RowRef<never>, value: Scalar): Rule =>
-    compare(column.name, value);
+/** What a rule's author wrote where a value goes. */
+type Written =
+  | Operand
+  | Temporal.Instant
+  | string
+  | number
+  | boolean
+  | null
+  | readonly (string | number | boolean | null | Temporal.Instant)[];
 
-const eq = (column: RowRef<never>, value: Scalar | UserRef<never>): Rule => {
-  if (!(value instanceof Object)) return rowIs({ [column.name]: value });
-  return value.name === USER_ID ? owner(column.name) : claimEquals(value.name, column.name);
+const isWrittenList = (written: Written): written is Extract<Written, readonly unknown[]> =>
+  Array.isArray(written);
+
+const isOperand = (written: Written): written is Operand =>
+  written instanceof Object && "of" in written && !(written instanceof Temporal.Instant);
+
+const constant = (value: Exclude<Written, Operand>): JsonValue => {
+  if (value instanceof Temporal.Instant) return value.epochMilliseconds;
+  return isWrittenList(value)
+    ? value.map((item) => (item instanceof Temporal.Instant ? item.epochMilliseconds : item))
+    : value;
 };
 
-const inArray = (column: RowRef<never>, list: readonly Scalar[] | UserRef<never>): Rule =>
-  "of" in list ? claimHas(list.name, column.name) : isIn(column.name, list);
+const operand = (written: Written): Operand =>
+  isOperand(written) ? written : { of: "const", value: constant(written) };
+
+const compare =
+  (op: TestOp) =>
+  (value: Operand, other: Written): PolicyNode =>
+    is(op, value, operand(other));
 
 /**
- * The handles for one table. Every operator builds the rule data the engine and the Rust peer
- * already evaluate, so a rule written here changes no verdict and nothing on the wire.
+ * Equality, with a missing constant asked for as what it is. The forms a rule data had before two
+ * values could be compared are kept where they say the same: a stored column beside a constant,
+ * the user's id, or a field the server vouches for.
  */
-export function ruleHandles(columns: readonly string[]): RuleHandles<Columns, string, object> {
-  const row = Object.fromEntries(
-    columns.map((name) => [name, { of: "row", name } satisfies RowRef<never>]),
-  );
+const equal = (value: Operand, other: Written): PolicyNode => {
+  if (other === null) return is("isNull", value);
+  if (value.of !== "row") return is("eq", value, operand(other));
+  if (!isOperand(other)) {
+    const written = constant(other);
+    return written instanceof Object
+      ? is("eq", value, { of: "const", value: written })
+      : rowIs({ [value.column]: written });
+  }
+  if (other.of !== "user") return is("eq", value, other);
+  return other.name === USER_ID ? owner(value.column) : claimEquals(other.name, value.column);
+};
+
+const inArray = (value: Operand, list: Written): PolicyNode =>
+  value.of === "row" && isOperand(list) && list.of === "user"
+    ? claimHas(list.name, value.column)
+    : is("in", value, operand(list));
+
+const calculate =
+  (op: ArithmeticOp) =>
+  (left: Operand, right: Written | Temporal.DurationLike): Operand => {
+    // SAFETY: a value is one of `Written`'s forms, and what is left is a length of time
+    const time = isTime(right) ? milliseconds(right) : operand(right as Written);
+    return { of: "math", op, left, right: time };
+  };
+
+const isTime = (value: Written | Temporal.DurationLike): value is Temporal.DurationLike =>
+  value instanceof Object && !Array.isArray(value) && !("of" in value);
+
+/** A length of time as the number a moment moves by. A month has no one length, so it throws. */
+const milliseconds = (time: Temporal.DurationLike): Operand => ({
+  of: "const",
+  value: Temporal.Duration.from(time).total("milliseconds"),
+});
+
+/** How many lists are around the rule being written: each `some` and `every` calls its rule at once. */
+let depth = 0;
+
+const overItems =
+  (build: (list: Operand, of: PolicyNode) => PolicyNode) =>
+  (list: Operand, rule: (item: Operand) => PolicyNode): PolicyNode => {
+    const item: Operand = { of: "item", depth };
+    depth += 1;
+    try {
+      return build(list, rule(item));
+    } finally {
+      depth -= 1;
+    }
+  };
+
+const names = (columns: readonly Extract<Operand, { of: "row" }>[]) =>
+  columns.map((each) => each.column);
+
+/** The operators, which are the same in every rule. */
+export const OPERATORS = {
+  always: allow,
+  never: deny,
+  and: all,
+  or: any,
+  not,
+  when: (condition: PolicyNode, then: PolicyNode, otherwise: PolicyNode) =>
+    any(all(condition, then), all(not(condition), otherwise)),
+  eq: equal,
+  ne: (value: Operand, other: Written) =>
+    other === null ? is("isNotNull", value) : is("ne", value, operand(other)),
+  gt: compare("gt"),
+  gte: compare("gte"),
+  lt: compare("lt"),
+  lte: compare("lte"),
+  isNull: (value: Operand) => is("isNull", value),
+  isNotNull: (value: Operand) => is("isNotNull", value),
+  coalesce: (value: Operand, fallback: Written): Operand => ({
+    of: "coalesce",
+    values: [value, operand(fallback)],
+  }),
+  inArray,
+  size: (list: Operand): Operand => ({ of: "size", list }),
+  some: overItems(some),
+  every: overItems(every),
+  add: calculate("add"),
+  sub: calculate("sub"),
+  mul: calculate("mul"),
+  div: calculate("div"),
+  mod: calculate("mod"),
+  length: (text: Operand): Operand => ({ of: "length", text }),
+  startsWith: compare("startsWith"),
+  endsWith: compare("endsWith"),
+  contains: compare("contains"),
+  at: { of: "at" },
+  changed: (column: Extract<Operand, { of: "row" }>) => changed([column.column]),
+  unchanged: (...columns: readonly Extract<Operand, { of: "row" }>[]) =>
+    not(changed(names(columns))),
+  changesOnly: (...columns: readonly Extract<Operand, { of: "row" }>[]) =>
+    patchOnly(names(columns)),
+  moves: (
+    { column }: Extract<Operand, { of: "row" }>,
+    { from, to }: { readonly from: Written; readonly to: Written },
+  ) => all(equal({ of: "row", column }, from), equal({ of: "next", column }, to)),
+} as const;
+
+/** `granted`, before the operation it is written in is known. */
+const GRANTED = granted("");
+
+/** What names the user: `id`, `role(…)`, and each vouched field by its own name. */
+export const userHandle = () =>
   // a Standard Schema does not list its fields, so `user.<field>` is answered as it is asked
-  const user = new Proxy(
+  new Proxy(
     { role },
     {
       get: (held, name) => {
         if (name === "role") return held.role;
         // oxlint-disable-next-line anti-slop/no-runtime-typeof -- a symbol key is the runtime inspecting the handle, never a field
-        return typeof name === "string"
-          ? ({ of: "user", name } satisfies UserRef<never>)
-          : undefined;
+        return typeof name === "string" ? { of: "user", name } : undefined;
       },
     },
   );
-  // SAFETY: `row` has one reference per column, and the proxy answers `id`, `role` and every field
-  // by name; the type parameters of the caller's `RuleHandles` are what narrow both
-  return {
-    user,
-    row,
-    always: allow,
-    never: deny,
-    and: all,
-    or: any,
-    not,
-    eq,
-    ne: comparison(ne),
-    gt: comparison(gt),
-    gte: comparison(gte),
-    lt: comparison(lt),
-    lte: comparison(lte),
-    inArray,
-    changesOnly: (...changed) => patchOnly(changed.map((column) => column.name)),
-  } as RuleHandles<Columns, string, object>;
+
+const refs = (columns: readonly string[], of: "row" | "next") =>
+  Object.fromEntries(columns.map((column) => [column, { of, column } satisfies Operand]));
+
+/** What one table's rules are written with. */
+export interface TableHandles {
+  readonly table: string;
+  readonly columns: readonly string[];
+  /** The table's own abilities, beside the four every table has. */
+  readonly abilities?: readonly string[];
 }
 
-/** The named operations as the block the engine reads: nothing is allowed that was not named. */
-export const allowBlock = (rules: Rules): AllowBlock => {
-  const block = { $default: deny, read: rules.read };
-  if (rules.write !== undefined) return { ...block, write: rules.write };
-  return { ...block, insert: rules.insert, update: rules.update, delete: rules.delete };
+/** The handles of a table's `allow` and `fields`. The types of the entry they are for narrow them. */
+export const ruleHandles = ({ table, columns, abilities = [] }: TableHandles) => ({
+  ...OPERATORS,
+  user: userHandle(),
+  row: refs(columns, "row"),
+  next: refs(columns, "next"),
+  granted: GRANTED,
+  can: Object.fromEntries(abilities.map((name) => [name, granted(`${table}.${name}`)])),
+});
+
+/** The handles of a table's `check`, where `row` is the row as the write leaves it. */
+export const checkHandles = (columns: readonly string[]) => ({
+  ...OPERATORS,
+  row: refs(columns, "next"),
+});
+
+/** A rule with `granted` as the ability of the operation it stands in. */
+export const grantedAs = (rule: PolicyNode, ability: string): PolicyNode => {
+  switch (rule.kind) {
+    case "granted":
+      return rule.ability === "" ? granted(ability) : rule;
+    case "any":
+    case "all":
+      return { ...rule, of: rule.of.map((each) => grantedAs(each, ability)) };
+    case "not":
+    case "some":
+    case "every":
+      return { ...rule, of: grantedAs(rule.of, ability) };
+    default:
+      return rule;
+  }
 };
 
-/** A constant as a rule writes it: text quoted, numbers, booleans and null bare. */
-const constant = (value: CellValue): string =>
-  value instanceof Uint8Array ? `<${value.byteLength} bytes>` : JSON.stringify(value);
+const asksGranted = (rule: PolicyNode): boolean =>
+  rulesInside(rule).some((each) => each.kind === "granted" && each.ability === "");
 
-const row = (column: string): string => `row.${column}`;
+/** Refuses a rule no device would judge. A definition mistake throws at module load. */
+export const boundRule = (where: string, rule: PolicyNode): PolicyNode =>
+  operatorCount(rule) > MAX_OPERATORS
+    ? panic(`${where}: a rule has at most ${MAX_OPERATORS} operators, and this has more`)
+    : rule;
 
-/**
- * A rule in the words a table's `allow` block is written in, for a refusal that says which part
- * failed. Total: every kind of rule data has a spelling.
- *
- * @example
- * ruleWords({ kind: "owner", column: "authorId" }); // "eq(row.authorId, user.id)"
- */
-export function ruleWords(rule: Rule): string {
-  switch (rule.kind) {
-    case "allow":
-      return "always";
-    case "deny":
-      return "never";
-    case "role":
-      return `user.role(${JSON.stringify(rule.role)})`;
-    case "owner":
-      return `eq(${row(rule.column)}, user.id)`;
-    case "claimEquals":
-      return `eq(${row(rule.column)}, user.${rule.claim})`;
-    case "claimHas":
-      return `inArray(${row(rule.column)}, user.${rule.claim})`;
-    case "claimIncludes":
-      return `user.${rule.claim} includes ${JSON.stringify(rule.value)}`;
-    case "rowIs":
-      return Object.entries(rule.where)
-        .map(([column, value]) => `eq(${row(column)}, ${constant(value)})`)
-        .join(" and ");
-    case "compare":
-      return `${rule.op}(${row(rule.column)}, ${constant(rule.value)})`;
-    case "isIn":
-      return `inArray(${row(rule.column)}, [${rule.values.map(constant).join(", ")}])`;
-    case "patchOnly":
-      return `changesOnly(${rule.columns.map(row).join(", ")})`;
-    case "any":
-      return `or(${rule.of.map(ruleWords).join(", ")})`;
-    case "all":
-      return `and(${rule.of.map(ruleWords).join(", ")})`;
-    case "not":
-      return `not(${ruleWords(rule.of)})`;
-  }
-}
+/** The named operations as the block the engine reads: nothing is allowed that was not named. */
+export const allowBlock = (table: string, rules: Rules): AllowBlock => {
+  const ruled = (op: string, rule: Rule): PolicyNode =>
+    boundRule(`${table}.allow.${op}`, grantedAs(rule, `${table}.${op}`));
+  const block = { $default: deny, read: ruled("read", rules.read) };
+  if (rules.write === undefined)
+    return {
+      ...block,
+      insert: ruled("insert", rules.insert),
+      update: ruled("update", rules.update),
+      delete: ruled("delete", rules.delete),
+    };
+  const { write } = rules;
+  if (!asksGranted(write)) return { ...block, write: ruled("write", write) };
+  // each of the three is an ability of its own
+  return {
+    ...block,
+    insert: ruled("insert", write),
+    update: ruled("update", write),
+    delete: ruled("delete", write),
+  };
+};

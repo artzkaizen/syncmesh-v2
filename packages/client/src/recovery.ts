@@ -217,6 +217,10 @@ const nextStep = (issue: RecoveryIssue): string => {
       return "The author's grant does not cover this instance: widen it, or leave the write where it is.";
     case "PolicyDenied":
       return issue.policy === undefined ? REFUSED_BY_RULES : policyNext(issue.policy);
+    case "CheckRefused":
+      return "The row would break its table's check. No access and no later rule lets it in: write a row the check holds for.";
+    case "RulesUnreadable":
+      return "This build cannot judge the rules published here: update the app, and this folds then.";
     case "TableDropped":
       return `${issue.author.slice(0, 8)} is on an older build that still writes a table this build dropped: upgrade that device. Nothing here will fold it.`;
     default:

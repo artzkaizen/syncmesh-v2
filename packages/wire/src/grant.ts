@@ -1,6 +1,6 @@
 import type { PartitionKey, PeerId } from "@syncmesh/kernel";
 
-import { partitionKind } from "@syncmesh/kernel";
+import { ABILITIES, heldAbilities, partitionKind, withoutAbilities } from "@syncmesh/kernel";
 import { Result, TaggedError } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
@@ -51,6 +51,8 @@ export interface Grant {
   readonly role?: string;
   /** The role held in each partition the device is in now, by its key. */
   readonly roles: Readonly<Record<string, string>>;
+  /** The abilities held in each partition the device is in now, by its key; absent where none are named. */
+  readonly abilities: Readonly<Record<string, readonly string[]>>;
   /** The partitions the device is in now: every entry that has not ended. */
   readonly partitions: readonly PartitionKey[];
   readonly entries: ReadonlyMap<PartitionKey, GrantEntry>;
@@ -175,10 +177,16 @@ export function createGrant(records: readonly [GrantRecord, ...GrantRecord[]]): 
     roles: Object.fromEntries(
       live.flatMap(({ partition, role: held }) => (held === undefined ? [] : [[partition, held]])),
     ),
+    abilities: Object.fromEntries(
+      live
+        .filter(({ claims }) => Object.hasOwn(claims, ABILITIES))
+        // the names were written as texts and signed: what is no text names no ability
+        .map(({ partition, claims }) => [partition, heldAbilities(claims).map(String)]),
+    ),
     entries,
     issuedAt: newest.issuedAt,
     expiresAt: own?.expiresAt ?? latest(records.map((each) => each.expiresAt)) ?? newest.expiresAt,
-    claims: newest.claims,
+    claims: withoutAbilities(newest.claims),
     ...(keys.length > 0 && { keys }),
     ...(role !== undefined && shared.every((entry) => entry.role === role) && { role }),
   };

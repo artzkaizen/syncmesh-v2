@@ -13,15 +13,17 @@ import type { TableState } from "@syncmesh/kernel";
 import type { Temporal } from "@syncmesh/temporal";
 import type { Grant } from "@syncmesh/wire";
 
-import { type AllowBlock, type Operation, type RoleSet } from "@syncmesh/policy";
+import { type AllowBlock, type Operation, type PolicyNode, type RoleSet } from "@syncmesh/policy";
 import { Result, omitUndefined } from "@syncmesh/result";
 import { type Table } from "@syncmesh/schema";
+
+import type { Author } from "./principal.js";
 
 import { checkAuthor } from "./author.js";
 import { RESERVED_TABLE_NAMES, correctedRow, correctedRows } from "./authority.js";
 import { checkClock } from "./clock-check.js";
 import { checkCells, policyPatch } from "./doc-rules.js";
-import { WrongPartition, type ValidationError } from "./errors.js";
+import { RulesUnreadable, WrongPartition, type ValidationError } from "./errors.js";
 import { checkPartition } from "./partition-check.js";
 import {
   type PolicyQuestion,
@@ -34,7 +36,8 @@ import { type ReliedCell, reliedColumns } from "./reliance.js";
 import { checkReserved } from "./reserved.js";
 import { resolveEntry, retiredColumn } from "./retired.js";
 import { resolveAuthority, type RetiredAuthority } from "./rotation.js";
-import { syncedRules } from "./rules.js";
+import { checkedColumns, checkRow } from "./row-check.js";
+import { UNREADABLE, publishedRules } from "./rules.js";
 
 /** What validation needs from a schema, structurally, so any concrete `Schema<P, R, C>` fits. */
 export interface ValidatorSchema {
@@ -43,6 +46,8 @@ export interface ValidatorSchema {
     readonly partition: string;
     readonly visibility: "partition" | "authority";
     readonly allow?: AllowBlock;
+    /** What is true of every row, whoever writes it. */
+    readonly check?: PolicyNode;
     /** A retired table (D31): its events fold, this device's own writes to it are refused. */
     readonly retired?: true;
   }[];
@@ -156,6 +161,9 @@ export interface Validator {
 
 export function createValidator(options: ValidatorOptions): Validator {
   const { schema, now, maxDrift } = options;
+  /** When an event was made; a probe is not stamped yet, and is being made now. */
+  const writtenAt = (event: ProbeEvent) =>
+    event.hlc?.[0].epochMilliseconds ?? now?.().epochMilliseconds;
   const entries = new Map(schema.entries.map((e) => [String(e.table.name), e]));
   const reserved = new Map((schema.reserved ?? []).map((t) => [String(t.name), t]));
 
@@ -166,7 +174,7 @@ export function createValidator(options: ValidatorOptions): Validator {
     entry: Entry,
     judged: { readonly event: ProbeEvent; readonly before: StateLookup } & Judged,
   ): Result<void, ValidationError> => {
-    const { event, before, author, authority, ruled } = judged;
+    const { event, before, author, authority, ruled, checked } = judged;
     const table = String(change.table);
     const partition = checkPartition(table, entry, event, author, authority);
     if (partition.isErr()) return partition;
@@ -178,9 +186,15 @@ export function createValidator(options: ValidatorOptions): Validator {
     }
     const cells = checkCells(entry.table, options.docs, change, event, index, before.row);
     if (cells.isErr()) return cells;
-    if (cells.value === "settled" || !ruled(change)) return Result.ok(undefined);
-    const question = policyQuestion(entry, event, change, author, before.row, schema);
-    return question === undefined ? Result.ok(undefined) : checkPolicy(question, change);
+    if (cells.value === "settled") return Result.ok(undefined);
+    const at = writtenAt(event);
+    if (ruled(change)) {
+      const question = policyQuestion(entry, { ...event, at }, change, author, before.row, schema);
+      if (question === UNREADABLE) return Result.err(rulesUnreadable(table, event.partition));
+      const allowed = question === undefined ? Result.ok(undefined) : checkPolicy(question, change);
+      if (allowed.isErr()) return allowed;
+    }
+    return checked(change) ? checkRow(entry, change, before.row, at) : Result.ok(undefined);
   };
 
   /** Every change of an event, under one reading of who made it. */
@@ -208,28 +222,34 @@ export function createValidator(options: ValidatorOptions): Validator {
     const { authority, standings, server } = writer.value;
     // what the server writes for itself, and its overwrite of a row it corrects, is no member's
     const corrected = correctedRows(event, authority);
-    const ruled = ({ table, key }: Change): boolean =>
-      !server && !corrected.has(correctedRow(table, String(key)));
+    // a row put back as it stood may have been written before the table said what is true of it
+    const checked = ({ table, key }: Change): boolean =>
+      !corrected.has(correctedRow(table, String(key)));
+    const ruled = (change: Change): boolean => !server && checked(change);
     const [first, ...since] = standings;
-    const verdict = judge(event, before, { author: first, authority, ruled });
+    const verdict = judge(event, before, { author: first, authority, ruled, checked });
     if (verdict.isOk() || since.length === 0) return verdict;
     const allowed = since.some((author) =>
-      judge(event, before, { author, authority, ruled }).isOk(),
+      judge(event, before, { author, authority, ruled, checked }).isOk(),
     );
     return allowed ? Result.ok(undefined) : verdict;
   };
 
   const relied: Validator["relied"] = (event, before) => {
     const writer = resolveWriter(event, before, options).unwrapOr(undefined);
-    if (writer === undefined || writer.server) return [];
+    if (writer === undefined) return [];
     const [author] = writer.standings;
+    const at = writtenAt(event);
     return event.changes.flatMap((change) => {
       const { table, key } = change;
       const entry = entries.get(String(table));
       if (entry === undefined || change.kind === "unknown") return [];
-      const question = policyQuestion(entry, event, change, author, before.row, schema);
-      if (question === undefined) return [];
-      return reliedColumns(question).map((column) => ({ table, key, column }));
+      const question = writer.server
+        ? undefined
+        : policyQuestion(entry, { ...event, at }, change, author, before.row, schema);
+      const read = question === undefined || question === UNREADABLE ? [] : reliedColumns(question);
+      const columns = new Set([...read, ...checkedColumns(entry.check, change, before.row)]);
+      return [...columns].map((column) => ({ table, key, column }));
     });
   };
 
@@ -261,19 +281,30 @@ interface Judged {
   readonly author: Author | undefined;
   readonly authority: PeerId | undefined;
   readonly ruled: (change: Change) => boolean;
+  /** Which of its changes the tables' checks bind: everybody's, bar a row a correction puts back. */
+  readonly checked: (change: Change) => boolean;
 }
+
+const rulesUnreadable = (table: string, partition: PartitionKey | undefined) =>
+  new RulesUnreadable({
+    table,
+    partition: String(partition),
+    message: `the rules published for ${String(partition)} use something this build cannot judge: update it`,
+  });
 
 /** What the rules in force are asked of one change; `undefined` when there is no rule or no author. */
 function policyQuestion(
   entry: Entry,
-  event: Pick<ProbeEvent, "partition">,
+  event: Pick<ProbeEvent, "partition"> & { readonly at: number | undefined },
   change: Change,
   author: Author | undefined,
   before: RowLookup,
   schema: ValidatorSchema,
-): PolicyQuestion | undefined {
+): PolicyQuestion | typeof UNREADABLE | undefined {
   const { table } = entry;
-  const synced = syncedRules(table.name, event.partition, before);
+  const published = publishedRules(event.partition, before);
+  if (published === UNREADABLE) return UNREADABLE;
+  const synced = published?.[table.name];
   const rules =
     synced === undefined ? sourced(entry.allow, "manifest") : sourced(synced, "policy-doc");
   if (author === undefined || rules === undefined) return undefined;
@@ -281,7 +312,8 @@ function policyQuestion(
     change.kind === "doc" ? (change.genesis === true ? "replace" : "update") : change.kind;
   const row = before(change.table, change.key);
   const roles = schema.kindRoles(entry.partition);
-  return { op, table, rules, context: policyContext(author, roles, row, policyPatch(change)) };
+  const context = policyContext(author, roles, row, policyPatch(change), event.at);
+  return { op, table, rules, context };
 }
 
 function checkPolicy(question: PolicyQuestion, change: Change): Result<void, ValidationError> {
@@ -290,60 +322,3 @@ function checkPolicy(question: PolicyQuestion, change: Change): Result<void, Val
   if (refused === undefined) return Result.ok(undefined);
   return Result.err(createRuleDenied(table.name, change.key, refused, rules, context));
 }
-
-/** Who a rule is evaluated for: what a grant says about its holder, or an actor a server vouches for. */
-export type Principal = Pick<Grant, "account" | "role" | "claims"> & {
-  /**
-   * The role held in each partition, by its key: `{ "organization:acme": "admin" }`. Where it is
-   * given it is the whole answer, and a partition it does not name is one with no role.
-   */
-  readonly roles?: Readonly<Record<string, string>>;
-  /**
-   * The partitions they belong to, by key, as whoever vouches for them says: what a server's write
-   * for somebody is held to. Absent, they belong where they hold a role, and nowhere else.
-   */
-  readonly partitions?: readonly string[];
-};
-
-/** A person's own partition, by its key: `user:ada`. */
-const isOwn = (partition: string): boolean => partition.startsWith("user:");
-
-/**
- * Whether somebody belongs to a partition: it is named as one of theirs, they hold a role in it,
- * or it is their own. Everybody belongs to what is in no partition, and nobody named to nothing
- * else.
- */
-export function belongsTo(principal: Principal, partition: string | undefined): boolean {
-  const { account, role, roles, partitions } = principal;
-  if (partition === undefined) return true;
-  if (account === "") return false;
-  if (partitions?.includes(partition) === true || roles?.[partition] !== undefined) return true;
-  if (isOwn(partition)) return partition === `user:${account}`;
-  return partitions === undefined && roles === undefined && role !== undefined;
-}
-
-/**
- * A principal as they are in one partition: the role held there, with {@link Principal.roles}
- * read, and whether they belong there, with {@link Principal.partitions}.
- */
-export function principalWithin(principal: Principal, partition: string | undefined): Principal {
-  const { account, claims, roles, role: held } = principal;
-  // what is in no partition, and a person's own, are theirs under whatever role they have
-  const own = partition === undefined || isOwn(partition);
-  const role =
-    roles === undefined ? held : own ? (roles[partition ?? ""] ?? held) : roles[partition];
-  const partitions =
-    principal.partitions === undefined || partition === undefined
-      ? undefined
-      : belongsTo(principal, partition)
-        ? [partition]
-        : [];
-  return omitUndefined({ account, role, claims, partitions });
-}
-
-/**
- * A principal as `checkAuthor` resolved it, with what it is confined to when whatever vouched for
- * it named any partitions. A {@link Grant} already satisfies this; a link does not name
- * partitions, and `undefined` is "this rung has nothing to say" rather than "no partitions".
- */
-export type Author = Principal & { readonly entries?: ReadonlyMap<PartitionKey, unknown> };

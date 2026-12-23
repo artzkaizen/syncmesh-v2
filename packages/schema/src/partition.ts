@@ -70,12 +70,27 @@ export interface Membership<N extends string = string, R extends string = string
   readonly id: string;
   /** The role held there; `undefined` in a partition that declares no roles. */
   readonly role: R | undefined;
+  /** What they may do there, by name, where the app keeps its roles as data. */
+  readonly abilities?: readonly string[];
 }
 
-/** `membership`'s arguments: the id, and a role exactly when the partition declares roles. */
+/** One partition by its id, as {@link DeclaredPartition.of} names it: what a server's own calls are about. */
+export interface PartitionRef<N extends string = string> {
+  readonly partition: N;
+  readonly id: string;
+}
+
+/** What a role kept as data gives: its abilities, beside one of the partition's own roles or alone. */
+export interface HeldAbilities<R extends string> {
+  readonly role?: R;
+  /** As `schema.parseAbilities` or `schema.abilities.only` returns them. */
+  readonly abilities: readonly string[];
+}
+
+/** `membership`'s arguments: the id, and what is held there: a role, abilities, or both. */
 export type MembershipArgs<R extends string> = [R] extends [never]
-  ? [id: string]
-  : [id: string, role: R];
+  ? [id: string, held?: HeldAbilities<never>]
+  : [id: string, held: R | HeldAbilities<R>];
 
 /** What {@link partition} returns: the partition, and a way to name the column a table keeps its id in. */
 export interface DeclaredPartition<
@@ -89,8 +104,13 @@ export interface DeclaredPartition<
    * @example
    * memberships: async (user) =>
    *   (await rows(user.id)).map((row) => organization.membership(row.organizationId, row.role)),
+   *
+   * @example Roles an admin edits, kept as rows
+   * organization.membership(row.organizationId, { abilities: row.abilities })
    */
   readonly membership: (...args: MembershipArgs<R>) => Membership<N, R>;
+  /** One partition of this kind, by its id: `organization.of("acme")`. */
+  readonly of: (id: string) => PartitionRef<N>;
   /**
    * The same partition, for a table whose column for it has another name than `<partition>Id`.
    *
@@ -127,11 +147,15 @@ export function partition<const N extends string, const R extends string = never
     sealed: options.sealed ?? false,
     roles: options.roles ?? NO_ROLES,
   } as const;
-  const membership = (id: string, role?: R): Membership<N, R> => ({ partition: name, id, role });
+  const membership = (id: string, held?: R | HeldAbilities<R>): Membership<N, R> =>
+    held instanceof Object
+      ? { partition: name, id, role: held.role, abilities: held.abilities }
+      : { partition: name, id, role: held };
   const declared: DeclaredPartition<N, R> = {
     ...kind,
     // SAFETY: the conditional tuple is `[id]` or `[id, role]`, and this takes the wider of the two
     membership: membership as DeclaredPartition<N, R>["membership"],
+    of: (id) => ({ partition: name, id }),
     column: (column) => ({ ...kind, placed: { partition: declared, column } }),
   };
   return declared;

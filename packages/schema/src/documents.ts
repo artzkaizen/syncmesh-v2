@@ -1,7 +1,7 @@
 import type { ColumnName } from "@syncmesh/kernel";
-import type { AllowBlock, PolicyNode } from "@syncmesh/policy";
+import type { AllowBlock } from "@syncmesh/policy";
 
-import { resolveAllow } from "@syncmesh/policy";
+import { resolveAllow, storedColumns } from "@syncmesh/policy";
 import { TaggedError, panic } from "@syncmesh/result";
 
 import type { Columns, Table } from "./table.js";
@@ -142,31 +142,6 @@ export function docColumnEntries(
   );
 }
 
-/** The columns a rule reads the row's value of. `patchOnly` names columns a write touches, not values. */
-function columnsRead(node: PolicyNode): readonly string[] {
-  switch (node.kind) {
-    case "owner":
-    case "claimHas":
-    case "claimEquals":
-    case "compare":
-    case "isIn":
-      return [node.column];
-    case "rowIs":
-      return Object.keys(node.where);
-    case "any":
-    case "all":
-      return node.of.flatMap(columnsRead);
-    case "not":
-      return columnsRead(node.of);
-    case "allow":
-    case "deny":
-    case "role":
-    case "claimIncludes":
-    case "patchOnly":
-      return [];
-  }
-}
-
 /** The operations the fold judges on every peer; `read` is served, and a custom one is the app's. */
 const FOLDED_OPS = ["insert", "update", "delete", "replace"] as const;
 
@@ -186,7 +161,9 @@ export function checkDerivedRules(
 ): void {
   const derived = new Set(Object.keys(derive).flatMap((key) => [key, tbl.columnNames[key] ?? key]));
   for (const op of FOLDED_OPS) {
-    const read = columnsRead(resolveAllow(allow, op)).find((column) => derived.has(column));
+    const read = storedColumns(resolveAllow(allow, op), undefined).find((column) =>
+      derived.has(column),
+    );
     if (read === undefined) continue;
     const column = `${name}.${read}`;
     throw new InvalidDerive({

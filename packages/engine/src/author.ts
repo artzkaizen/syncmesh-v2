@@ -6,7 +6,8 @@ import { RESERVED } from "@syncmesh/schema";
 import { partitionPrincipal, standingsAt } from "@syncmesh/wire";
 
 import type { ValidationError } from "./errors.js";
-import type { Author, ProbeEvent, RowLookup, StateLookup, ValidatorOptions } from "./validate.js";
+import type { Author } from "./principal.js";
+import type { ProbeEvent, RowLookup, StateLookup, ValidatorOptions } from "./validate.js";
 
 import { linkedAuthor } from "./accounts.js";
 import { moment, revocationKey } from "./authority.js";

@@ -100,7 +100,12 @@ describe("a schema declared with { table, partition, allow }", () => {
             kind: "all",
             of: [
               { kind: "claimHas", claim: "teams", column: "teamId" },
-              { kind: "compare", column: "stars", op: "gt", value: 3 },
+              {
+                kind: "is",
+                op: "gt",
+                left: { of: "row", column: "stars" },
+                right: { of: "const", value: 3 },
+              },
               { kind: "not", of: { kind: "rowIs", where: { body: "locked" } } },
             ],
           },

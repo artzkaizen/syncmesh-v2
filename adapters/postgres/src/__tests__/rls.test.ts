@@ -101,13 +101,13 @@ describe("RLS from the read rules — Postgres itself is the filter", () => {
   });
 });
 
-test("compiled RLS denies a missing owner and negates a nullable comparison within the pinned partition", async () => {
+test("compiled RLS denies a missing owner, and not() of a missing value, within the pinned partition", async () => {
   const driver = pgliteDriver(new PGlite());
   (await installCapture(driver, [JOBS])).unwrap();
   await asFold(driver, () =>
     driver.run(`INSERT INTO jobs(id,title,rank,done,hours,"_partition") VALUES
     ('a','alice',1,false,NULL,'org:acme'), ('b','alice',1,false,2,'org:acme'),
-    ('c','alice',1,false,NULL,'org:other'), ('d','bob',1,false,NULL,'org:acme')`),
+    ('e','alice',1,false,3,'org:acme'), ('c','alice',1,false,3,'org:other'), ('d','bob',1,false,NULL,'org:acme')`),
   );
   (
     await installRls(
@@ -129,7 +129,8 @@ test("compiled RLS denies a missing owner and negates a nullable comparison with
       { partition: ACME },
     ))
       await driver.run(sql, params);
-    expect(await read()).toEqual([["a"]]);
+    // `a` has no hours to compare: the comparison fails, and a failure refuses either way round
+    expect(await read()).toEqual([["e"]]);
   });
   expect(await read()).toEqual([]);
   await driver.run("RESET ROLE");

@@ -83,7 +83,9 @@ export type { RoleSet } from "@syncmesh/policy";
 export type {
   DeclaredPartition,
   Membership,
+  HeldAbilities,
   MembershipArgs,
+  PartitionRef,
   Partition,
   PlacedPartition,
   ReservedPartition,
@@ -106,16 +108,40 @@ export {
 } from "./partition.js";
 export type {
   AllowRules,
+  CheckHandles,
+  CheckRule,
   FieldRules,
+  Need,
   RowHandle,
   RowRef,
   Rule,
   RuleHandles,
+  RuleOperators,
+  RuleValue,
   Rules,
   UserHandle,
   UserRef,
-} from "./rules.js";
-export { ruleWords } from "./rules.js";
+} from "./rule-types.js";
+export { ruleWords } from "./rule-words.js";
+export { grantedAs, ruleHandles } from "./rules.js";
+export type {
+  Ability,
+  AbilityChoice,
+  AbilityFacts,
+  AbilityList,
+  ReadAbilities,
+  SchemaAbilities,
+  TableAbilities,
+} from "./abilities.js";
+export { UnknownAbility, readAbilities } from "./abilities.js";
+export type {
+  Action,
+  ActionHandles,
+  ActionInputs,
+  ActionPartitions,
+  ActionsOf,
+  DeclaredActions,
+} from "./actions.js";
 export type {
   DeclaredColumns,
   DeclaredSchema,

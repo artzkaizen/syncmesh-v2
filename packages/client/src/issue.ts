@@ -27,6 +27,11 @@ export class DeviceOfAnother extends TaggedError("DeviceOfAnother")<{
   device: PeerId;
   message: string;
 }> {}
+/** Whether two lists name the same things, in whatever order; a list that is absent names none. */
+const sameNames = (a: readonly string[] | undefined, b: readonly string[] | undefined): boolean =>
+  (a === undefined) === (b === undefined) &&
+  [...(a ?? [])].sort().join() === [...(b ?? [])].sort().join();
+
 function matches(
   previous: Grant,
   request: IssueRequest,
@@ -39,6 +44,7 @@ function matches(
     issued.epochMilliseconds === previous.issuedAt.epochMilliseconds &&
     previous.account === request.account &&
     partitions.every((scope) => previous.roles[scope] === role(scope)) &&
+    partitions.every((scope) => sameNames(previous.abilities[scope], request.abilities?.[scope])) &&
     equalClaims(previous.claims, request.claims ?? {}) &&
     addToInstant(issued, request.validFor).epochMilliseconds ===
       previous.expiresAt.epochMilliseconds &&
@@ -106,9 +112,9 @@ export function grantIssuer(registry: GrantRegistry, options: MeshGrantsOptions)
           }),
         );
       }
-      const { account, device, role, roles, claims, validFor } = request;
+      const { account, device, role, roles, abilities, claims, validFor } = request;
       const full = {
-        ...omitUndefined({ role, roles, claims }),
+        ...omitUndefined({ role, roles, abilities, claims }),
         account,
         device,
         partitions,

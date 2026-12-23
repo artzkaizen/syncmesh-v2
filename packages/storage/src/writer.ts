@@ -171,6 +171,8 @@ export function createWriter(deps: WriterDeps): Write {
     if (can(schema, actor, what, row, patch, source)) return undefined;
     // the same why the receivers would give, asked only now that the answer is no
     const answer = why(schema, actor, what, row, patch, source);
+    // what refuses it is this build: the validator says so in its own word
+    if (answer.rung === "update") return undefined;
     // no rule to pass: the kind says who authors these rows, and this node is who it names
     if (answer.rung === "kind" && serves && deps.asItself === true) return undefined;
     return createPolicyDenied(change.table, change.key, change.kind, answer);

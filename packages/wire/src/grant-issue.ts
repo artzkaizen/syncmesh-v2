@@ -1,5 +1,6 @@
 import type { PartitionKey, PeerId } from "@syncmesh/kernel";
 
+import { withAbilities } from "@syncmesh/kernel";
 import { omitUndefined } from "@syncmesh/result";
 import { Temporal, addToInstant } from "@syncmesh/temporal";
 
@@ -21,6 +22,8 @@ export interface GrantRequest {
   readonly role?: string;
   /** The role held in each partition, by its key: `{ "organization:acme": "admin" }`. */
   readonly roles?: Readonly<Record<string, string>>;
+  /** The abilities held in each partition, by its key: `{ "organization:acme": ["notes.read"] }`. */
+  readonly abilities?: Readonly<Record<string, readonly string[]>>;
   readonly partitions: readonly PartitionKey[];
   readonly claims?: Claims;
   /** Already wrapped to `device` with `wrapKey`; each travels in its own partition's record. */
@@ -97,7 +100,8 @@ function grantRecords(request: GrantRequest): readonly GrantRecord[] {
   const partitions = [...new Set(request.partitions)];
   const live = partitions.map((partition) => {
     const role = request.roles?.[partition] ?? request.role;
-    const standing = role === undefined ? { claims } : { claims, role };
+    const vouched = withAbilities(claims, request.abilities?.[partition]);
+    const standing = role === undefined ? { claims: vouched } : { claims: vouched, role };
     const entry = held?.get(partition);
     const keys = request.keys?.filter((key) => key.partition === partition);
     const was = entry && [...entry.past, { ...entry, until: entryEnd(entry, request) ?? now }];

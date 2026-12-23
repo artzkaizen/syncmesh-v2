@@ -2,7 +2,8 @@ import type { PartitionKey, PeerId } from "@syncmesh/kernel";
 
 import { Result } from "@syncmesh/result";
 
-import type { Author, ProbeEvent, ValidatorSchema } from "./validate.js";
+import type { Author } from "./principal.js";
+import type { ProbeEvent, ValidatorSchema } from "./validate.js";
 
 import {
   LocalOnly,

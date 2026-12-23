@@ -226,6 +226,26 @@ export class PolicyDenied extends TaggedError("PolicyDenied")<{
   message: string;
 }> {}
 /**
+ * The row would not be what its table's `check` says every row is. `because` holds the parts of
+ * the check that failed. It binds every writer, so no other grant would have let it through.
+ */
+export class CheckRefused extends TaggedError("CheckRefused")<{
+  table: string;
+  key: string;
+  because: readonly PolicyStep[];
+  message: string;
+}> {}
+/**
+ * The partition's published rules use something this build has no evaluator for. The write is
+ * kept and passed on and not judged by older rules: two devices never judge one write by two
+ * rules. An update of the app reads them.
+ */
+export class RulesUnreadable extends TaggedError("RulesUnreadable")<{
+  table: string;
+  partition: string;
+  message: string;
+}> {}
+/**
  * The stamp runs further ahead of this device's clock than the drift bound allows (D34). Not a
  * forgery verdict — a phone with its clock set wrong writes exactly this — but a stamp admitted
  * as it stands would win every `lww` cell it touches and drag every receiver's clock after it.
@@ -261,4 +281,6 @@ export type ValidationError =
   | SchemaViolation
   | DocChangeRefused
   | DocColumnWrite
-  | PolicyDenied;
+  | PolicyDenied
+  | CheckRefused
+  | RulesUnreadable;

@@ -1,6 +1,13 @@
 import type { CellValue, JsonValue, Row } from "@syncmesh/kernel";
 
-import type { CompareOp, PolicyNode } from "./ast.js";
+import { canonicalJson, heldAbilities } from "@syncmesh/kernel";
+
+import type { PolicyNode } from "./ast.js";
+import type { Truth } from "./compare.js";
+import type { Items, Operand } from "./value.js";
+
+import { sameWorth, test } from "./compare.js";
+import { FAILED, cellIn, claimAt, scalarKind, storedCell, worth, writtenCell } from "./value.js";
 
 /** What a rule may read about the caller: the signed grant's account, role and claims. Nothing else. */
 export interface PolicyGrant {
@@ -35,146 +42,131 @@ export interface PolicyContext {
   readonly row?: Row;
   /** The columns the write sets; absent for a read or a delete. */
   readonly patch?: Row;
+  /** When the write was made, in epoch milliseconds; absent where nothing is being written. */
+  readonly at?: number;
+  /** What the caller of an action passed. */
+  readonly input?: Readonly<Record<string, JsonValue>>;
 }
 
 type Handlers = {
   readonly [K in PolicyNode["kind"]]: (
     node: Extract<PolicyNode, { kind: K }>,
     ctx: PolicyContext,
-  ) => boolean;
+    items: Items,
+  ) => Truth;
 };
+
+/** A cell as a rule compares it; bytes are no value a rule can compare. */
+const comparable = (cell: CellValue | undefined): JsonValue | undefined =>
+  cell instanceof Uint8Array ? undefined : cell;
+
+/** Whether a value is one of a list's; a missing value, or no list at all, is a failure. */
+const listed = (list: JsonValue | undefined, value: CellValue | undefined): Truth => {
+  const kind = scalarKind(value);
+  if (!Array.isArray(list) || kind === undefined || kind === "null") return undefined;
+  return list.some((item) => item === value);
+};
+
+/** `yes` to every one, `no` to any, and otherwise a failure: the order they are asked in is nothing. */
+export const everyTruth = (truths: readonly Truth[]): Truth =>
+  truths.includes(false) ? false : truths.includes(undefined) ? undefined : true;
+
+export const someTruth = (truths: readonly Truth[]): Truth =>
+  truths.includes(true) ? true : truths.includes(undefined) ? undefined : false;
+
+export const flip = (truth: Truth): Truth => (truth === undefined ? undefined : !truth);
 
 const handlers: Handlers = {
   allow: () => true,
   deny: () => false,
   role: (node, ctx) => roleAtLeast(ctx.roles, ctx.grant.role, node.role),
-  owner: (node, ctx) => storedCell(ctx, node.column) === ctx.grant.account,
-  claimHas: (node, ctx) => {
-    const list = claimAt(ctx.grant.claims, node.claim);
-    const value = storedCell(ctx, node.column);
-    return (
-      Array.isArray(list) && value !== undefined && list.some((item) => sameScalar(item, value))
-    );
-  },
-  claimIncludes: (node, ctx) => {
-    const list = claimAt(ctx.grant.claims, node.claim);
-    return Array.isArray(list) && list.some((item) => sameScalar(item, node.value));
-  },
-  claimEquals: (node, ctx) => {
-    const value = storedCell(ctx, node.column);
-    return value !== undefined && sameScalar(claimAt(ctx.grant.claims, node.claim), value);
-  },
+  owner: (node, ctx) => sameWorth(comparable(storedCell(ctx, node.column)), ctx.grant.account),
+  claimHas: (node, ctx) =>
+    listed(claimAt(ctx.grant.claims, node.claim), storedCell(ctx, node.column)),
+  claimIncludes: (node, ctx) => listed(claimAt(ctx.grant.claims, node.claim), node.value),
+  claimEquals: (node, ctx) =>
+    sameWorth(claimAt(ctx.grant.claims, node.claim), comparable(storedCell(ctx, node.column))),
   rowIs: (node, ctx) =>
-    Object.entries(node.where).every(([column, expected]) =>
-      sameScalar(storedCell(ctx, column), expected),
+    everyTruth(
+      Object.entries(node.where).map(([column, expected]) => {
+        const cell = comparable(storedCell(ctx, column));
+        return expected === null ? (cell ?? null) === null : sameWorth(cell, comparable(expected));
+      }),
     ),
-  compare: (node, ctx) => compareCells(writtenCell(ctx, node.column), node.op, node.value),
+  compare: (node, ctx) =>
+    test(
+      node.op,
+      comparable(writtenCell(ctx, node.column)) ?? null,
+      comparable(node.value) ?? null,
+    ),
   isIn: (node, ctx) => {
-    const value = writtenCell(ctx, node.column);
-    return value !== undefined && node.values.some((item) => sameScalar(item, value));
+    const cell = writtenCell(ctx, node.column);
+    const kind = scalarKind(cell);
+    return kind === undefined || kind === "null"
+      ? undefined
+      : node.values.some((item) => item === cell);
   },
   patchOnly: (node, ctx) => {
     const allowed = new Set<string>(node.columns);
     for (const column of (ctx.patch ?? new Map()).keys()) if (!allowed.has(column)) return false;
     return true;
   },
-  any: (node, ctx) => node.of.some((n) => evaluate(n, ctx)),
-  all: (node, ctx) => node.of.every((n) => evaluate(n, ctx)),
-  not: (node, ctx) => !evaluate(node.of, ctx),
+  is: (node, ctx, items) =>
+    test(
+      node.op,
+      worth(node.left, ctx, items),
+      node.right === undefined ? null : worth(node.right, ctx, items),
+    ),
+  some: (node, ctx, items) => overList(node.list, node.of, ctx, items, someTruth),
+  every: (node, ctx, items) => overList(node.list, node.of, ctx, items, everyTruth),
+  changed: (node, ctx) => node.columns.some((column) => changes(ctx, column)),
+  granted: (node, ctx) => heldAbilities(ctx.grant.claims).includes(node.ability),
+  any: (node, ctx, items) => someTruth(node.of.map((n) => truth(n, ctx, items))),
+  all: (node, ctx, items) => everyTruth(node.of.map((n) => truth(n, ctx, items))),
+  not: (node, ctx, items) => flip(truth(node.of, ctx, items)),
 };
 
-/** Pure: two devices with the same node and context get the same verdict. No clock, no lookups. */
-export function evaluate(node: PolicyNode, ctx: PolicyContext): boolean {
+const overList = (
+  list: Operand,
+  of: PolicyNode,
+  ctx: PolicyContext,
+  items: Items,
+  joined: (truths: readonly Truth[]) => Truth,
+): Truth => {
+  const found = worth(list, ctx, items);
+  if (found === FAILED || !Array.isArray(found)) return undefined;
+  return joined(found.map((item) => truth(of, ctx, [...items, item])));
+};
+
+/** Whether the write gives a column another value than the stored row has. */
+const changes = (ctx: PolicyContext, column: string): boolean => {
+  const written = cellIn(ctx.patch, column);
+  if (written === undefined) return false;
+  const stored = cellIn(ctx.row, column) ?? null;
+  return stored !== written && canonical(stored) !== canonical(written);
+};
+
+/** A cell's text form: equal cells have equal texts, whatever order an object's keys are in. */
+const canonical = (cell: CellValue): string =>
+  cell instanceof Uint8Array ? `bytes:${cell.toString()}` : canonicalJson(cell);
+
+/** Whether a rule holds, where it can be said at all. */
+export function truth(node: PolicyNode, ctx: PolicyContext, items: Items): Truth {
   // SAFETY: handlers is total over PolicyNode["kind"], and each handler's node type is the member with that kind
-  return (handlers[node.kind] as (n: PolicyNode, c: PolicyContext) => boolean)(node, ctx);
+  return (handlers[node.kind] as (n: PolicyNode, c: PolicyContext, i: Items) => Truth)(
+    node,
+    ctx,
+    items,
+  );
 }
 
 /**
- * One leaf of a rule that decided a verdict, and where it sits in the tree: `path` indexes through
- * each `any` / `all` `of` list from the root, and a `not` adds a `0`. `held` is what the leaf
- * itself said, before any `not` above it turned it round.
+ * Pure: two devices with the same node and context get the same verdict. No clock, no lookups. A
+ * rule that fails, because a value is missing or two are of different kinds, refuses, and `not`
+ * does not turn a failure into a yes.
  */
-export interface PolicyStep {
-  readonly node: PolicyNode;
-  readonly path: readonly number[];
-  readonly held: boolean;
-}
-
-/**
- * A verdict with the leaves that decided it. A denial names the leaves that failed — under `all`
- * the first that did, under `any` every one, since all of them had to — and an allow the leaves
- * that held, in the same short-circuit order {@link evaluate} reads them in.
- */
-export interface PolicyVerdict {
-  readonly allowed: boolean;
-  readonly because: readonly PolicyStep[];
-}
-
-/**
- * {@link evaluate}, with its reasons: the same verdict, always, and the leaves of the rule that
- * reached it. Slower than `evaluate` by the steps it collects, so the write path evaluates and
- * asks this only once the answer is no.
- *
- * @example
- * const verdict = explain(any(role("admin"), owner("author")), ctx);
- * if (!verdict.allowed) console.log(verdict.because.map((step) => step.node.kind)); // ["role", "owner"]
- */
-export function explain(node: PolicyNode, ctx: PolicyContext): PolicyVerdict {
-  return explainAt(node, ctx, []);
-}
-
-function explainAt(node: PolicyNode, ctx: PolicyContext, path: readonly number[]): PolicyVerdict {
-  if (node.kind === "not") {
-    const inner = explainAt(node.of, ctx, [...path, 0]);
-    return { allowed: !inner.allowed, because: inner.because };
-  }
-  if (node.kind === "all" || node.kind === "any") {
-    // `all` stops at its first no, `any` at its first yes; until then every reason is collected
-    const stopsAt = node.kind === "any";
-    const because: PolicyStep[] = [];
-    for (const [index, child] of node.of.entries()) {
-      const verdict = explainAt(child, ctx, [...path, index]);
-      if (verdict.allowed === stopsAt) return verdict;
-      because.push(...verdict.because);
-    }
-    return { allowed: !stopsAt, because };
-  }
-  const held = evaluate(node, ctx);
-  return { allowed: held, because: [{ node, path, held }] };
-}
-
-function cellIn(source: Row | undefined, column: string): CellValue | undefined {
-  for (const [name, value] of source ?? []) if (name === column) return value;
-  return undefined;
-}
-
-/**
- * The value a rule sees for a column that says whose a row is or what state it is in: the stored
- * row, and the incoming write only where no stored row has the column. A write cannot answer the
- * question for a row that already has an answer, so a writer who puts their own account in the
- * column an `owner` rule reads is still judged against the account that was there.
- */
-function storedCell(ctx: PolicyContext, column: string): CellValue | undefined {
-  return cellIn(ctx.row, column) ?? cellIn(ctx.patch, column);
-}
-
-/**
- * The columns of the stored row one leaf of a rule reads, for the write `patch` is: what an allow
- * rested on, asked of each leaf {@link explain} names. A leaf that reads the incoming write
- * first reads the row only where the write does not set the column.
- */
-export function storedColumns(node: PolicyNode, patch: Row | undefined): readonly string[] {
-  if (node.kind === "owner" || node.kind === "claimHas" || node.kind === "claimEquals")
-    return [node.column];
-  if (node.kind === "rowIs") return Object.keys(node.where);
-  if (node.kind === "compare" || node.kind === "isIn")
-    return cellIn(patch, node.column) === undefined ? [node.column] : [];
-  return [];
-}
-
-/** The value a rule sees for a column whose new value it checks: the incoming write first, then the stored row. */
-function writtenCell(ctx: PolicyContext, column: string): CellValue | undefined {
-  return cellIn(ctx.patch, column) ?? cellIn(ctx.row, column);
+export function evaluate(node: PolicyNode, ctx: PolicyContext): boolean {
+  return truth(node, ctx, []) === true;
 }
 
 /**
@@ -189,59 +181,3 @@ export function roleAtLeast(roles: RoleSet, have: string | undefined, wanted: st
   if (mine === -1 || needed === -1) return false;
   return roles.ordered ? mine <= needed : mine === needed;
 }
-
-/** The value under a dotted path in a grant's claims; `undefined` when the path leaves the object. */
-export function claimAt(
-  claims: Readonly<Record<string, JsonValue>>,
-  path: string,
-): JsonValue | undefined {
-  let current: JsonValue | undefined = claims;
-  for (const key of path.split(".")) {
-    if (current === null || current === undefined || Array.isArray(current) || !isObject(current))
-      return undefined;
-    current = current[key];
-  }
-  return current;
-}
-
-/* oxlint-disable anti-slop/no-runtime-typeof -- a JSON value's runtime type is the fact being checked */
-const isObject = (v: JsonValue): v is { readonly [key: string]: JsonValue } =>
-  typeof v === "object" && v !== null;
-
-export type ScalarKind = "string" | "number" | "boolean" | "null";
-
-/** The kind of a scalar a rule can compare, or `undefined` for bytes, arrays and objects — never identities. */
-export const scalarKind = (v: JsonValue | CellValue | undefined): ScalarKind | undefined => {
-  if (v === null) return "null";
-  if (typeof v === "string") return "string";
-  if (typeof v === "number") return "number";
-  if (typeof v === "boolean") return "boolean";
-  return undefined;
-};
-
-/**
- * An ordered comparison, and the same strictness equality has: two scalars of one kind, or false.
- * A null orders against nothing, and a boolean has no order — both read as "the rule is not
- * satisfied", never as an accidental true.
- */
-const compareCells = (
-  value: CellValue | undefined,
-  op: CompareOp,
-  expected: CellValue,
-): boolean => {
-  if (op === "ne") return value !== undefined && !sameScalar(expected, value);
-  const kind = scalarKind(value);
-  if (kind === undefined || kind === "null" || kind === "boolean") return false;
-  if (scalarKind(expected) !== kind) return false;
-  // SAFETY: both sides just proved the same orderable kind — two strings, or two numbers
-  const [a, b] = [value, expected] as [string, string] | [number, number];
-  if (op === "lt") return a < b;
-  if (op === "lte") return a <= b;
-  if (op === "gt") return a > b;
-  return a >= b;
-};
-
-/** Scalars compare by value; bytes, arrays and objects never match a rule (they are not identities). */
-const sameScalar = (a: JsonValue | CellValue | undefined, b: CellValue): boolean =>
-  scalarKind(a) !== undefined && a === b;
-/* oxlint-enable anti-slop/no-runtime-typeof */

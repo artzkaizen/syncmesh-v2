@@ -1,10 +1,12 @@
 import type { Principal, ValidatorSchema } from "@syncmesh/engine";
-import type { PartitionKey } from "@syncmesh/kernel";
+import type { PartitionKey, TableName } from "@syncmesh/kernel";
+import type { AllowBlock } from "@syncmesh/policy";
 import type { Compiled, SqlDialect } from "@syncmesh/storage";
 import type { SQL } from "drizzle-orm";
 
 import { syncedRules, type Engine } from "@syncmesh/engine";
 import { partitionId, partitionKind } from "@syncmesh/kernel";
+import { omitUndefined } from "@syncmesh/result";
 import { databaseName, type Table as SchemaTable } from "@syncmesh/schema";
 import { compileField, compileRead, sqlIdentifier } from "@syncmesh/storage";
 import { getColumns, sql, type Column, type Table } from "drizzle-orm";
@@ -39,6 +41,8 @@ export interface ReadScope {
   readonly dialect: SqlDialect;
   readonly partition?: PartitionKey;
   readonly actor?: Principal;
+  /** The rules the partition publishes for a table, in place of the app's own. */
+  readonly published?: (table: TableName) => AllowBlock | undefined;
 }
 
 /** A face's read scope from its deps, without carrying absent keys. */
@@ -52,23 +56,17 @@ export const readScope = (
     readonly actor?: Principal;
   },
 ): ReadScope => {
-  const { engine, partition } = deps;
-  const schema =
-    !deps.check || !engine
-      ? deps.schema
-      : {
-          ...deps.schema,
-          kindRoles: deps.schema.kindRoles.bind(deps.schema),
-          entries: deps.schema.entries.map((entry) => {
-            const allow = syncedRules(entry.table.name, partition, engine.row);
-            return allow ? { ...entry, allow } : entry;
-          }),
-        };
-  const scope: ReadScope = { schema, dialect };
-  if (deps.check) Object.assign(scope, { check: deps.check });
-  if (deps.partition !== undefined) Object.assign(scope, { partition: deps.partition });
-  if (deps.actor !== undefined) Object.assign(scope, { actor: deps.actor });
-  return scope;
+  const { schema, engine, partition, check, actor } = deps;
+  return {
+    schema,
+    dialect,
+    ...omitUndefined({ check, partition, actor }),
+    // asked of the row each time a statement is built: rules published while a handle is open
+    // bind its next read, as they bind its next write
+    ...(engine !== undefined && {
+      published: (table) => syncedRules(table, partition, engine.row),
+    }),
+  };
 };
 
 /**
@@ -98,7 +96,8 @@ export const readPredicate = (name: string, scope: ReadScope): SQL => {
   if (actor !== undefined && entry !== undefined) {
     // SAFETY: kindRoles is typed by the manifest's own kinds; this entry's partition is one of them
     const roles = schema.kindRoles(entry.partition as never);
-    filters.push(fragment(compileRead(entry.table, roles, entry.allow, actor, { dialect })));
+    const allow = scope.published?.(entry.table.name) ?? entry.allow;
+    filters.push(fragment(compileRead(entry.table, roles, allow, actor, { dialect })));
   }
   if (partition !== undefined) {
     const pin = partitionPin(entry?.table, partition);

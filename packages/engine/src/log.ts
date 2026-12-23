@@ -38,6 +38,7 @@ export type LogEventName =
   | "auth.dev"
   | "auth.key"
   | "access.changed"
+  | "access.ability"
   | "access.failed"
   // a node's own mesh
   | "mesh.event.written"

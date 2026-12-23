@@ -12,7 +12,7 @@ import type { Table } from "@syncmesh/schema";
 
 import { allowEntry, evaluate, explain, resolveAllow, ruleText } from "@syncmesh/policy";
 
-import type { Principal } from "./validate.js";
+import type { Principal } from "./principal.js";
 
 import { PolicyDenied, type PolicyRule } from "./errors.js";
 
@@ -24,10 +24,11 @@ import { PolicyDenied, type PolicyRule } from "./errors.js";
  * - `principal` — nothing names who this device writes as: no grant, no link.
  * - `kind` — the table has no rules, so its partition kind decides: reads always, writes on
  *   `user` and `local` tables only.
+ * - `update` — the partition's published rules use something this build cannot judge.
  * - `policy` — a rule decided; `rule` names it and `because` its deciding leaves.
  */
 export type PolicyWhy =
-  | { readonly allowed: boolean; readonly rung: "table" | "principal" | "kind" }
+  | { readonly allowed: boolean; readonly rung: "table" | "principal" | "kind" | "update" }
   | {
       readonly allowed: boolean;
       readonly rung: "policy";
@@ -150,12 +151,13 @@ export function policyContext(
   roles: RoleSet,
   row: Row | undefined,
   patch: Row | undefined,
+  at?: number,
 ): PolicyContext {
   const policyGrant: PolicyGrant =
     principal.role === undefined
       ? { account: principal.account, claims: principal.claims }
       : { account: principal.account, claims: principal.claims, role: principal.role };
-  const base = { grant: policyGrant, roles };
+  const base = { grant: policyGrant, roles, ...(at !== undefined && { at }) };
   if (row !== undefined && patch !== undefined) return { ...base, row, patch };
   if (row !== undefined) return { ...base, row };
   if (patch !== undefined) return { ...base, patch };

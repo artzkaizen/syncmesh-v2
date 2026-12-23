@@ -1,5 +1,12 @@
 import type { CellValue } from "@syncmesh/kernel";
 
+import { ABILITIES } from "@syncmesh/kernel";
+
+import type { TestOp } from "./compare.js";
+import type { Operand } from "./value.js";
+
+import { operandParts } from "./value.js";
+
 /** A rule as data: no closures, so every device evaluates the same one and it can sync as the `_policy` row (RFC-0008). */
 export type PolicyNode =
   | { readonly kind: "allow" }
@@ -26,6 +33,21 @@ export type PolicyNode =
   | { readonly kind: "isIn"; readonly column: string; readonly values: readonly CellValue[] }
   /** Every column the write touches is one of these. */
   | { readonly kind: "patchOnly"; readonly columns: readonly string[] }
+  /** A question asked of one value, or of two: any two of a column, a user field and a constant. */
+  | {
+      readonly kind: "is";
+      readonly op: TestOp;
+      readonly left: Operand;
+      readonly right?: Operand;
+    }
+  /** The rule holds for at least one item of a list; inside it, `item` is the one it is at. */
+  | { readonly kind: "some"; readonly list: Operand; readonly of: PolicyNode }
+  /** The rule holds for every item of a list, and for an empty one. */
+  | { readonly kind: "every"; readonly list: Operand; readonly of: PolicyNode }
+  /** The write gives at least one of these columns another value than it has. */
+  | { readonly kind: "changed"; readonly columns: readonly string[] }
+  /** The user holds this ability in the row's partition: `notes.delete`, `actions.exportReports`. */
+  | { readonly kind: "granted"; readonly ability: string }
   | { readonly kind: "any"; readonly of: readonly PolicyNode[] }
   | { readonly kind: "all"; readonly of: readonly PolicyNode[] }
   | { readonly kind: "not"; readonly of: PolicyNode };
@@ -129,13 +151,64 @@ export const any = (...of: readonly PolicyNode[]): PolicyNode => ({ kind: "any",
 export const all = (...of: readonly PolicyNode[]): PolicyNode => ({ kind: "all", of });
 export const not = (of: PolicyNode): PolicyNode => ({ kind: "not", of });
 
-/** The vouched fields a rule reads, by their own name: a dotted path's first part. */
-const nodeClaims = (node: PolicyNode): readonly string[] => {
-  if ("claim" in node) return node.claim.split(".").slice(0, 1);
-  if (node.kind === "not") return nodeClaims(node.of);
-  return node.kind === "any" || node.kind === "all" ? node.of.flatMap(nodeClaims) : [];
+export const is = (op: TestOp, left: Operand, right?: Operand): PolicyNode =>
+  right === undefined ? { kind: "is", op, left } : { kind: "is", op, left, right };
+export const some = (list: Operand, of: PolicyNode): PolicyNode => ({ kind: "some", list, of });
+export const every = (list: Operand, of: PolicyNode): PolicyNode => ({ kind: "every", list, of });
+export const changed = (columns: readonly string[]): PolicyNode => ({ kind: "changed", columns });
+export const granted = (ability: string): PolicyNode => ({ kind: "granted", ability });
+
+/** The rules directly inside one. */
+const parts = (node: PolicyNode): readonly PolicyNode[] => {
+  switch (node.kind) {
+    case "any":
+    case "all":
+      return node.of;
+    case "not":
+    case "some":
+    case "every":
+      return [node.of];
+    default:
+      return [];
+  }
 };
+
+/** A rule and every rule inside it. */
+export const rules = (node: PolicyNode): readonly PolicyNode[] => [
+  node,
+  ...parts(node).flatMap(rules),
+];
+
+/** The operands one rule itself holds, each with every operand inside it. */
+export const nodeOperands = (node: PolicyNode): readonly Operand[] => {
+  if (node.kind === "is")
+    return [node.left, ...(node.right === undefined ? [] : [node.right])].flatMap(operandParts);
+  return node.kind === "some" || node.kind === "every" ? operandParts(node.list) : [];
+};
+
+/** How many operators a rule may be made of: enough for any rule a person reads, and a bound on judging one. */
+export const MAX_OPERATORS = 256;
+
+/** How many operators a rule is made of. */
+export const operatorCount = (node: PolicyNode): number =>
+  rules(node).reduce((sum, each) => sum + 1 + nodeOperands(each).length, 0);
+
+/** The vouched fields one rule itself reads, by their own name: a dotted path's first part. */
+const ownClaims = (node: PolicyNode): readonly string[] => {
+  if (node.kind === "granted") return [ABILITIES];
+  const paths = nodeOperands(node).flatMap((part) =>
+    part.of === "user" && part.name !== "id" ? [part.name] : [],
+  );
+  if ("claim" in node) paths.push(node.claim);
+  return paths.flatMap((path) => path.split(".").slice(0, 1));
+};
+
+/** The vouched fields a rule reads. */
+export const ruleClaimNames = (node: PolicyNode): ReadonlySet<string> =>
+  new Set(rules(node).flatMap(ownClaims));
 
 /** The vouched fields an allow block reads in any of its rules. */
 export const blockClaims = (block: AllowBlock): ReadonlySet<string> =>
-  new Set(Object.values(block).flatMap((node) => (node === undefined ? [] : nodeClaims(node))));
+  new Set(
+    Object.values(block).flatMap((node) => (node === undefined ? [] : [...ruleClaimNames(node)])),
+  );

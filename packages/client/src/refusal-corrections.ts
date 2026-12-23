@@ -15,7 +15,7 @@ import { RESERVED } from "@syncmesh/schema";
  * or its author's powers had been withdrawn before it was written. A missing or ended grant is
  * not one, since a renewal takes those writes; neither is a clock that runs ahead.
  */
-const FINAL = new Set<ValidationError["_tag"]>(["PolicyDenied", "GrantRevoked"]);
+const FINAL = new Set<ValidationError["_tag"]>(["PolicyDenied", "CheckRefused", "GrantRevoked"]);
 
 type Fix = Parameters<typeof correct>[2];
 

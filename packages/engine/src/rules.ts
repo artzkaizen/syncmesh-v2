@@ -44,13 +44,36 @@ export function graceMillis(
 }
 
 /** One parsed policy doc per `_policy` record, so a hot path re-parses nothing. */
-const parsedDocs = new WeakMap<object, PolicyDoc>();
+const parsedDocs = new WeakMap<object, PolicyDoc | typeof UNREADABLE>();
+
+/** Rules were published for a partition, and this build has no evaluator for them. */
+export const UNREADABLE = Symbol("unreadable");
 
 /**
- * The rules for one table as the `_policy` row for an instance states them, when one has
- * synced — permissions deploy by sync, so a change binds every device that holds the instance
- * without an app release. Absent or unparsable, the bundled manifest stands, which is what the
- * `?? entry.allow` at the call sites says.
+ * The rules an instance's `_policy` row publishes, when one has synced — permissions deploy by
+ * sync, so a change binds every device that holds the instance without an app release.
+ * {@link UNREADABLE} where they use something this build cannot judge, which is never answered
+ * by the rules the build bundles; `undefined` where none are published.
+ */
+export function publishedRules(
+  partition: PartitionKey | undefined,
+  rows: RowLookup,
+): PolicyDoc | typeof UNREADABLE | undefined {
+  const rules = policyRow(partition, rows)?.get(RULES_COLUMN);
+  // a json column's cell is the doc itself; anything not an object was never a doc
+  if (rules === null || rules === undefined || rules instanceof Uint8Array) return undefined;
+  if (Array.isArray(rules) || !(rules instanceof Object)) return undefined;
+  const held = parsedDocs.get(rules);
+  if (held !== undefined) return held;
+  const doc = parsePolicyDoc(rules).unwrapOr(UNREADABLE);
+  parsedDocs.set(rules, doc);
+  return doc;
+}
+
+/**
+ * The rules for one table as its instance publishes them. Absent, the bundled manifest stands,
+ * which is what the `?? entry.allow` at the call sites says; what this build cannot read is
+ * absent here too, and a write is refused for it where it is judged ({@link publishedRules}).
  *
  * Enforcement and the UI's `can` both read it from here, so a doc can never bind one and not the
  * other: a button that lights up is a write that lands.
@@ -60,17 +83,8 @@ export function syncedRules(
   partition: PartitionKey | undefined,
   rows: RowLookup,
 ): AllowBlock | undefined {
-  const record = policyRow(partition, rows);
-  if (record === undefined) return undefined;
-  const rules = record.get(RULES_COLUMN);
-  // a json column's cell is the doc itself; anything not an object was never a doc
-  if (rules === null || rules === undefined || rules instanceof Uint8Array) return undefined;
-  if (Array.isArray(rules) || !(rules instanceof Object)) return undefined;
-  const held = parsedDocs.get(rules);
-  const doc = held ?? parsePolicyDoc(rules).unwrapOr(undefined);
-  if (doc === undefined) return undefined;
-  if (held === undefined) parsedDocs.set(rules, doc);
-  return doc[String(table)];
+  const doc = publishedRules(partition, rows);
+  return doc === undefined || doc === UNREADABLE ? undefined : doc[String(table)];
 }
 
 /**

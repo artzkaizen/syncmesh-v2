@@ -26,6 +26,8 @@ export interface IssueRequest {
   readonly role?: string;
   /** The role held in each partition, by its key: `{ "organization:acme": "admin" }`. */
   readonly roles?: Readonly<Record<string, string>>;
+  /** The abilities held in each partition, by its key: `{ "organization:acme": ["notes.read"] }`. */
+  readonly abilities?: Readonly<Record<string, readonly string[]>>;
   /**
    * The partitions the device is in from now on. One it was in and that is not here is ended: its
    * grant goes on saying what its holder was there, so what they wrote before stays valid.
@@ -253,8 +255,8 @@ export function openGrants(
 
 /** What re-issues a grant as it stands: the same account, vouched fields and role per partition. */
 const renewal = (held: Grant, validFor: Temporal.Duration): IssueRequest => {
-  const { account, device, partitions, roles, claims, role } = held;
-  const request = { account, device, partitions, roles, claims, validFor };
+  const { account, device, partitions, roles, abilities, claims, role } = held;
+  const request = { account, device, partitions, roles, abilities, claims, validFor };
   return role === undefined ? request : { ...request, role };
 };
 

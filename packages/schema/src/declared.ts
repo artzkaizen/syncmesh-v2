@@ -1,18 +1,20 @@
 import { panic } from "@syncmesh/result";
 
+import type { OwnOf, SchemaAbilities, TableAbilities } from "./abilities.js";
+import type { ActionInputs, ActionPartitions, ActionsOf, DeclaredActions } from "./actions.js";
 import type { ColumnsFromDrizzle, DrizzleTableLike, FromDrizzleOptions } from "./from-drizzle.js";
 import type { TableEntry } from "./manifest.js";
 import type { Partition, PlacedPartition, ReservedPartition, RolesOf } from "./partition.js";
 import type { PresenceBlock, PresenceMap } from "./presence.js";
 import type { GroupedSchema } from "./relations.js";
-import type { AllowRules, FieldRules, Rule, Rules } from "./rules.js";
+import type { AllowRules, CheckRule, FieldRules, Rule, Rules } from "./rule-types.js";
 import type { Output, StandardSchemaV1 } from "./standard-schema.js";
 import type { Columns, TableStorage } from "./table.js";
 
 import { fromDrizzle } from "./from-drizzle.js";
 import { everyone, isReserved, type deviceOnly } from "./partition.js";
 import { entryPartition, placeTable } from "./placement.js";
-import { allowBlock, ruleHandles } from "./rules.js";
+import { allowBlock, boundRule, checkHandles, grantedAs, ruleHandles } from "./rules.js";
 
 /**
  * The key of the column that holds a table's partition id, where the types can name it:
@@ -36,7 +38,7 @@ export type DeclaredColumns<D extends DrizzleTableLike, P> = [PartitionKeyOf<P>]
   : Omit<ColumnsFromDrizzle<D>, PartitionKeyOf<P>>;
 
 /** What every table entry may say, whatever partition it is in. */
-interface DeclaredBase<D extends DrizzleTableLike> {
+interface DeclaredBase<D extends DrizzleTableLike, P> {
   /** The Drizzle table. */
   readonly table: D;
   /** Per column: `"max"`, `"min"`, `"counter"`, or a document adapter. Absent, the last write wins. */
@@ -45,18 +47,34 @@ interface DeclaredBase<D extends DrizzleTableLike> {
   readonly window?: true;
   /** Still read from other devices, refused for new writes. */
   readonly retired?: true;
+  /**
+   * What is true of every row, whoever writes it, the server included. Judged on every device.
+   *
+   * @example
+   * check: ({ row, and, eq, gte, add }) =>
+   *   and(gte(row.net, 0), eq(row.total, add(row.net, row.tax))),
+   */
+  readonly check?: CheckRule<DeclaredColumns<D, P>>;
+  /**
+   * The name this table had, while roles kept in the app's database still name its abilities by
+   * it. Take the line out once they are rewritten.
+   */
+  readonly formerly?: string;
 }
 
 /** The rules of a table in a declared partition: required, and typed to its roles and columns. */
-interface DeclaredRules<C extends Columns, R extends string, U> {
-  readonly allow: AllowRules<C, R, U>;
+interface DeclaredRules<C extends Columns, R extends string, U, A extends string> {
+  /** What may be done to this table beside the four things every table has: `["approve"]`. */
+  readonly abilities?: readonly A[];
+  readonly allow: AllowRules<C, R, U, A>;
   /** Per column, who may read its value where the server serves rows. */
-  readonly fields?: FieldRules<C, R, U>;
+  readonly fields?: FieldRules<C, R, U, A>;
   readonly visibility?: undefined;
 }
 
 /** A table in `everyone`, `personal` or `deviceOnly`: what the partition is *is* its rule. */
 interface ReservedRules {
+  readonly abilities?: undefined;
   readonly allow?: undefined;
   readonly fields?: undefined;
   /** `"server"`: the server decides which rows reach which device. Only in `everyone`. */
@@ -78,11 +96,16 @@ interface ReservedRules {
  *   }),
  * }
  */
-export type DeclaredTable<D extends DrizzleTableLike, P extends Partition, U> = DeclaredBase<D> & {
+export type DeclaredTable<
+  D extends DrizzleTableLike,
+  P extends Partition,
+  U,
+  A extends string = never,
+> = DeclaredBase<D, P> & {
   readonly partition: P;
 } & (P extends ReservedPartition
     ? ReservedRules
-    : DeclaredRules<DeclaredColumns<D, P>, RolesOf<P>, U>);
+    : DeclaredRules<DeclaredColumns<D, P>, RolesOf<P>, U, A>);
 
 export type DrizzleTables = Readonly<Record<string, DrizzleTableLike>>;
 export type TablePartitions = Readonly<Record<string, Partition>>;
@@ -100,12 +123,24 @@ export interface SchemaDeclaration<
   P extends TablePartitions,
   U extends StandardSchemaV1 | undefined,
   PC extends PresenceMap,
+  A extends TableAbilities = {},
+  X extends ActionPartitions = {},
+  I extends ActionInputs = {},
 > {
   /** What the server vouches for about whoever is acting, beside their id and role. */
   readonly user?: U;
   readonly tables: {
-    readonly [K in keyof D]: DeclaredTable<D[K], K extends keyof P ? P[K] : never, UserFields<U>>;
-  } & { readonly [K in keyof P]: { readonly partition: P[K] } };
+    readonly [K in keyof D]: DeclaredTable<
+      D[K],
+      K extends keyof P ? P[K] : never,
+      UserFields<U>,
+      OwnOf<A, K>
+    >;
+  } & { readonly [K in keyof P]: { readonly partition: P[K] } } & {
+    readonly [K in keyof A]: { readonly abilities?: A[K] };
+  };
+  /** What somebody may do that writes no row: run on the server by a procedure that names it. */
+  readonly actions?: ActionsOf<X, I, UserFields<U>>;
   readonly presence?: PresenceBlock<PC>;
   /** Stamped on every event; raised whenever the shape changes, and changes are additive only. */
   readonly version?: number;
@@ -119,13 +154,23 @@ export type DeclaredSchema<
   P extends TablePartitions,
   U extends StandardSchemaV1 | undefined,
   PC extends PresenceMap,
+  A extends TableAbilities = {},
+  X extends ActionPartitions = {},
+  I extends ActionInputs = {},
 > = GroupedSchema<
   { readonly [K in keyof D]: DeclaredColumns<D[K], K extends keyof P ? P[K] : never> },
   {},
   PC
 > & {
   readonly user: U;
-};
+  /** Each action, for the `.server()` procedure that performs it. */
+  readonly actions: DeclaredActions<X, I>;
+} & SchemaAbilities<RuledTables<P>, A, X>;
+
+/** The tables whose rows are in a declared partition: the ones with rules, and so with abilities. */
+type RuledTables<P extends TablePartitions> = {
+  readonly [K in keyof P & string]: P[K] extends ReservedPartition ? never : K;
+}[keyof P & string];
 
 /** The loose view of one declared entry the conversion reads; the overload types each one. */
 export interface AnyDeclaredTable {
@@ -134,6 +179,9 @@ export interface AnyDeclaredTable {
   readonly allow?: ((handles: never) => Rules) | undefined;
   readonly fields?: ((handles: never) => Readonly<Record<string, Rule | undefined>>) | undefined;
   readonly merge?: object | undefined;
+  readonly abilities?: readonly string[] | undefined;
+  readonly check?: ((handles: never) => Rule) | undefined;
+  readonly formerly?: string | undefined;
   readonly visibility?: "server" | undefined;
   readonly window?: true | undefined;
   readonly retired?: true | undefined;
@@ -149,6 +197,23 @@ export interface ManifestTable {
   readonly storage: TableStorage;
 }
 
+/** Each column's rule, where `granted` is the ability to read the table. */
+const fieldRules = (name: string, fields: Readonly<Record<string, Rule | undefined>>) =>
+  Object.fromEntries(
+    Object.entries(fields).map(([column, rule]) => [
+      column,
+      rule && boundRule(`${name}.fields.${column}`, grantedAs(rule, `${name}.read`)),
+    ]),
+  );
+
+/** A table's `check` as data. */
+const checkRule = (name: string, columns: readonly string[], check: AnyDeclaredTable["check"]) => {
+  if (check === undefined) return {};
+  // SAFETY: the handles carry every column by name; the entry's own type parameters, checked
+  // where it was written, are what the callback was typed against
+  return { check: boundRule(`${name}.check`, check(checkHandles(columns) as never)) };
+};
+
 /**
  * A declared entry as the manifest's own entry: the table's columns by the frozen mapping, less
  * the one that holds its partition's id, and its rules as the data the engine evaluates.
@@ -163,18 +228,23 @@ export function manifestEntry(name: string, declared: AnyDeclaredTable): Manifes
     panic(`${name}: visibility "server" is for a table in the partition \`everyone\``);
   const placed = placeTable(name, declared.table, declared.partition, every);
   const { columns, storage } = placed;
+  const checked = checkRule(name, Object.keys(columns), declared.check);
   const served = declared.window === true ? ({ sync: "window" } as const) : {};
   const retired = declared.retired === true ? ({ retired: true } as const) : {};
   if (declared.visibility === "server")
-    return { entry: { columns, visibility: "authority", ...retired }, storage };
+    return { entry: { columns, visibility: "authority", ...retired, ...checked }, storage };
   const { allow, fields } = declared;
-  const options = { ...served, ...retired };
+  const options = { ...served, ...retired, ...checked };
   if (isReserved(partition)) {
     if (allow !== undefined) panic(`${name}: a table in a reserved partition takes no allow rule`);
     return { entry: { columns, partition, ...options }, storage };
   }
   if (allow === undefined) panic(`${name}: a table in a declared partition needs an allow rule`);
-  const handles = ruleHandles(Object.keys(columns));
+  const handles = ruleHandles({
+    table: name,
+    columns: Object.keys(columns),
+    abilities: declared.abilities ?? [],
+  });
   const held = placed.partitionKey;
   if (held !== undefined)
     Object.defineProperty(handles.row, held, {
@@ -186,9 +256,10 @@ export function manifestEntry(name: string, declared: AnyDeclaredTable): Manifes
   // SAFETY: the handles carry every column and answer every user field by name; the entry's own
   // type parameters, checked where it was written, are what the callbacks were typed against
   const judged = handles as never;
-  const ruled = { columns, partition, ...options, allow: () => allowBlock(allow(judged)) };
+  const ruled = { columns, partition, ...options, allow: () => allowBlock(name, allow(judged)) };
   return {
-    entry: fields === undefined ? ruled : { ...ruled, fields: () => fields(judged) },
+    entry:
+      fields === undefined ? ruled : { ...ruled, fields: () => fieldRules(name, fields(judged)) },
     storage,
   };
 }

@@ -258,7 +258,12 @@ export async function openWaitingStore(
     },
     forAuthor: (author) =>
       pools.size() === 0 ? none : reading(sql.selectByAuthor, [author, "access"]),
-    unread: () => reading(sql.selectByTag, ["unknown-table"]),
+    unread: async () => {
+      const tables = await reading(sql.selectByTag, ["unknown-table"]);
+      if (tables.isErr()) return tables;
+      const rules = await reading(sql.selectByTag, ["unknown-rule"]);
+      return rules.map((held) => [...tables.value, ...held]);
+    },
     due: (now) => (pools.size() === 0 ? none : reading(sql.selectDue, [now.epochMilliseconds])),
     settle: (ids) => {
       const gone = ids.flatMap((id) => pools.get(id) ?? []);

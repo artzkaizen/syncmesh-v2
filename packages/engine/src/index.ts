@@ -126,7 +126,9 @@ export {
   LocalOnly,
   NoGrant,
   PartitionNotGranted,
+  CheckRefused,
   PolicyDenied,
+  RulesUnreadable,
   UserForged,
   ReadOnlyPartition,
   RetiredWrite,
@@ -178,9 +180,8 @@ export type {
   ValidatorOptions,
   ValidatorSchema,
 } from "./validate.js";
-export type { RetiredAuthority } from "./rotation.js";
 export { createValidator } from "./validate.js";
-
+export type { RetiredAuthority } from "./rotation.js";
 export { can, why, type PolicySource } from "./can.js";
 export type { ExplainedRule, PolicyWhy } from "./policy-why.js";
 export { createPolicyDenied, policyContext } from "./policy-why.js";
@@ -229,14 +230,12 @@ export {
 } from "./authority.js";
 export type { RepairApi, RepairRow, TableDigests } from "./digest.js";
 export { divergentRows, divergentTables, rowDigest, rowDigests, tableDigests } from "./digest.js";
-export type { SuiteCase } from "./suite.js";
-export { SuiteFailure, check, equal, spreadable } from "./suite.js";
-export { graceMillis } from "./rules.js";
-export { belongsTo, principalWithin, type Author, type Principal } from "./validate.js";
+export { SuiteFailure, check, equal, spreadable, type SuiteCase } from "./suite.js";
+export { belongsTo, principalWithin, type Author, type Principal } from "./principal.js";
 export type { Durations, Inspector, InspectorOptions, TelemetryStats } from "./inspector.js";
 export { createInspector } from "./inspector.js";
 export { workspaceAccess, type AccessLease, type WorkspaceAuthority } from "./access.js";
-export { ruleClaims, syncedRules } from "./rules.js";
+export { graceMillis, ruleClaims, syncedRules } from "./rules.js";
 export {
   NOTICE_LIFETIME,
   NoticeRejected,
