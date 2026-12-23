@@ -176,6 +176,7 @@ export type { Act, ActAbout, ActStore } from "./acts.js";
 export { forgetRows, openActs } from "./acts.js";
 export { forgetAccepted } from "./answer-store.js";
 export { lastWrite, openIssuedAccess, type IssuedAccess } from "./issued-access.js";
+export { WriteTooLarge, type WriteLimit } from "./write-limit.js";
 export { openMovedRows, type MovedRows } from "./moved-rows.js";
 export type { Followers } from "./followers.js";
 export { eachFollower, indexFollowers } from "./followers.js";

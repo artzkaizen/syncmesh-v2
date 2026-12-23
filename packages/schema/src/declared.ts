@@ -320,6 +320,7 @@ const checkRule = (name: string, columns: readonly string[], check: AnyDeclaredT
 export function manifestEntry(name: string, declared: AnyDeclaredTable): ManifestTable {
   const mapping = {};
   if (declared.merge !== undefined) Object.assign(mapping, { merge: declared.merge });
+  if (declared.writes === "server") Object.assign(mapping, { byServer: true });
   // `merge` was typed against this table's columns by the overload that accepted it
   const every = fromDrizzle(declared.table, mapping);
   const partition = entryPartition(declared.partition);

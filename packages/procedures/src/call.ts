@@ -116,8 +116,9 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
     def: ServerDef,
     sent: unknown,
     parsed: never,
-    caller?: Caller,
+    given: CallOptions,
   ) => {
+    const { caller } = given;
     const acting: Acting = (scope) => callerPrincipal(caller, scope);
     const user = resolveUser(def.acting ?? {}, acting(bound.scope(def, sent, acting)));
     if (user.isErr()) return user;
@@ -135,6 +136,7 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
       input: parsed,
       user: user.value,
       device: mesh.engine.peerId,
+      callId: given.requestId ?? crypto.randomUUID(),
       errors: createThrowers(def.errors),
       files: options.files ?? NO_FILES,
       get db() {
@@ -167,8 +169,9 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
     name: string,
     def: ServerDef,
     input: unknown,
-    caller: Caller | undefined,
+    given: CallOptions,
   ): Promise<Result<unknown, Error>> => {
+    const { caller } = given;
     const body = handlers === undefined ? undefined : bodyAt(handlers, name);
     if (body === undefined)
       return Result.err(
@@ -185,7 +188,7 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
     const fields =
       def.legacy === true
         ? Result.ok(gateFields(def, parsed, caller))
-        : serverFields(name, def, sent, parsed, caller);
+        : serverFields(name, def, sent, parsed, given);
     if (fields.isErr()) return Result.err(fields.error);
     const answered = await Result.tryPromise({
       try: async () => body(fields.value),
@@ -199,13 +202,14 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
     name: string,
     def: ProcedureDef,
     input: unknown,
-    caller: Caller | undefined,
+    given: CallOptions,
   ): Promise<Result<unknown, Error>> => {
-    if (def.kind === "authority") return decide(name, def, input, caller);
+    const { caller } = given;
+    if (def.kind === "authority") return decide(name, def, input, given);
     const acting: Acting = (scope) => callerPrincipal(caller, scope);
     if (def.kind === "mutation") {
       const written = await Result.tryPromise({
-        try: () => bound.write(name, def, input, undefined, acting, caller?.active),
+        try: () => bound.write(name, def, input, given.requestId, acting, caller?.active),
         catch: asError,
       });
       // a caller without the client is answered what the body returned; the earlier grammar
@@ -228,7 +232,7 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
   return async (name, input, given = {}) => {
     const def = findProcedure(procedures, name);
     if (def === undefined) return { outcome: "unknown", name };
-    const [answered, duration] = await timed(() => run(name, def, input, given.caller));
+    const [answered, duration] = await timed(() => run(name, def, input, given));
     const outcome = ended(answered, def);
     const parent = parseTraceparent(given.traceparent ?? options.traceparent?.());
     const fields = { name, outcome: outcome.outcome, ms: duration.total("milliseconds") };

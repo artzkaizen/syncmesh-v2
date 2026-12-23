@@ -136,20 +136,18 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
   options: MeshOptions<C, D, PC>,
   deps: Assembled,
 ): Mesh<D, PC> {
-  const { schema, identity, trust } = options;
+  const { schema, identity, trust, writeLimit } = options;
   const { grants, keys, now, booted, blobStore, narrowing } = deps;
   const { engine } = booted;
 
   const tally = createHandleTally();
-  const auth = openAuth(options, now, async () => {
-    // sync stops before the credential is dropped, never the other way round
-    await flush();
-    await links.stop();
-  });
+  // sync stops before the credential is dropped, never the other way round
+  const auth = openAuth(options, now, () => flush().then(() => links.stop()));
   const wiredDeps = { engine, self: identity.peerId, now };
   Object.assign(wiredDeps, omitUndefined({ store: booted.operations, answers: booted.answers }));
   const wired = wireOperations(wiredDeps);
-  Object.assign(wired.extras, sessionExtras(auth, wired.view, readableWith(schema, keys)));
+  const read = readableWith(schema, keys);
+  Object.assign(wired.extras, sessionExtras(auth, wired.view, read, writeLimit));
   const on = meterHandles<D>(tally, openHandles<C, D, PC>(schema, booted, wired.extras));
   const flush = createFlush({ transports: () => links.list() });
   const snapshots = createHub<SnapshotInstalled>();

@@ -4,6 +4,7 @@ import type { PeerId } from "@syncmesh/kernel";
 import type { Action, Output, Partition, RolesOf, StandardSchemaV1 } from "@syncmesh/schema";
 
 import type { Throwers } from "./errors.js";
+import type { ServerFiles } from "./files/server-files.js";
 import type { Move } from "./moves/ask.js";
 import type {
   AuthorityDef,
@@ -72,6 +73,11 @@ export interface HandlerFields<I, Db, U, P, E extends DeclaredErrors> {
   readonly user: User<U, P>;
   /** This device's id. */
   readonly device: PeerId;
+  /**
+   * The call's own id, the same when a caller without an answer sends it again: hand it to a
+   * payment provider as its idempotency key. A write goes by it in the ledger too.
+   */
+  readonly callId: string;
   /** One maker per failure the procedure declared: `throw errors.RoomTaken()`. */
   readonly errors: Throwers<E>;
 }
@@ -84,6 +90,8 @@ export interface ServerFields<
   E extends DeclaredErrors,
   Db = Handle["db"],
 > extends HandlerFields<I, Db, U, P, E> {
+  /** The files the server keeps: to read one a row names, or add another. */
+  readonly files: ServerFiles;
   /** The whole database, not limited to the call's partition or to what `user` may read. */
   readonly database: Db;
 }

@@ -40,6 +40,8 @@ interface BaseContext<I> {
    * asks *where did my write get to*, and "my" is this.
    */
   readonly self: PeerId;
+  /** The call's own id. */
+  readonly callId: string;
 }
 
 /**

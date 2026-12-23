@@ -18,6 +18,11 @@ import type { DeviceId } from "./status.js";
 export interface ClientLimits {
   /** The largest file `client.files.put` takes. 100 MB where nothing is said. */
   readonly file?: number;
+  /**
+   * How many bytes one write may carry. 1 MB where nothing is said, and never more than 1,000
+   * rows: a write over either is refused before anything of it is written.
+   */
+  readonly write?: number;
   readonly files?: {
     /** How much of the files its rows name this device keeps, the newest first. 2 GB where nothing is said. */
     readonly onDevice?: number;

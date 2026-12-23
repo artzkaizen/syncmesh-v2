@@ -2,7 +2,7 @@ import type { Principal } from "@syncmesh/engine";
 import type { InvalidPartitionKey, PartitionKey } from "@syncmesh/kernel";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { ColumnsMap, PresenceMap, Schema } from "@syncmesh/schema";
-import type { OperationStore, SqlDialect, SqlDriver } from "@syncmesh/storage";
+import type { WriteLimit, OperationStore, SqlDialect, SqlDriver } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
 import type { KeyRing } from "@syncmesh/wire";
 
@@ -61,6 +61,8 @@ export interface HandleExtras {
   readonly person?: Person | undefined;
   /** Whether that session is the server's own, whose writes name nobody (`Session.server`). */
   readonly isServer?: () => boolean;
+  /** The most one write may carry. */
+  readonly limit?: WriteLimit | undefined;
   /**
    * Whether this device can read a sealed partition's content (book ch. 14). Absent, nothing is
    * sealed here, which is every mesh that declares no sealed kind.
@@ -73,11 +75,13 @@ export const sessionExtras = (
   auth: Pick<Auth, "principal" | "isServer">,
   ledger: { readonly onChange: NonNullable<HandleExtras["onWritesHeard"]> } | undefined,
   canRead: NonNullable<HandleExtras["canRead"]>,
+  limit?: WriteLimit,
 ) =>
   omitUndefined({
     sessionPrincipal: auth.principal,
     isServer: auth.isServer,
     canRead,
+    limit,
     onWritesHeard: ledger?.onChange,
   });
 
@@ -156,6 +160,7 @@ export function openHandles<C extends ColumnsMap, D extends SqlDialect, PC exten
       if (extras.now !== undefined) Object.assign(drizzleOptions, { now: extras.now });
       if (extras.onWritesHeard !== undefined)
         Object.assign(drizzleOptions, { onWritesHeard: extras.onWritesHeard });
+      if (extras.limit) Object.assign(drizzleOptions, { limit: extras.limit });
       if (extras.check) Object.assign(drizzleOptions, { check: extras.check });
       const handle = meshDrizzle<D>(drizzleOptions);
       handles.set(key, handle);

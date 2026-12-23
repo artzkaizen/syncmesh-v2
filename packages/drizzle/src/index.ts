@@ -1,6 +1,6 @@
 import type { Engine, Principal, Validator } from "@syncmesh/engine";
 import type { PartitionKey } from "@syncmesh/kernel";
-import type { OperationStore, SqlDialect, SqlDriver } from "@syncmesh/storage";
+import type { WriteLimit, OperationStore, SqlDialect, SqlDriver } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
 
 import { syncedTables } from "@syncmesh/schema";
@@ -81,6 +81,8 @@ export interface MeshDrizzleOptions<D extends SqlDialect = "sqlite"> {
    */
   readonly operations?: OperationStore;
   readonly now?: () => Temporal.Instant;
+  /** The most one write may carry. */
+  readonly limit?: WriteLimit | undefined;
   /** Told when anything is heard of a write of this device: what re-runs a query of `rowStatus`. */
   readonly onWritesHeard?: (listener: () => void) => () => void;
 }
@@ -98,7 +100,15 @@ export function meshDrizzle<D extends SqlDialect = "sqlite">(
 ): MeshHandle<D> {
   const { engine, validate, driver, schema, partition, as: actor } = options;
   const tables = syncedTables(schema);
-  const writerDeps = { check: options.check, engine, validate, driver, tables, schema };
+  const writerDeps = {
+    check: options.check,
+    engine,
+    validate,
+    driver,
+    tables,
+    schema,
+    limit: options.limit,
+  };
   if (actor !== undefined)
     Object.assign(writerDeps, {
       actor,

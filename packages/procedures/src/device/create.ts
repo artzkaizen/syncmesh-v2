@@ -2,6 +2,7 @@ import type { Mesh, SessionProvider } from "@syncmesh/client";
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
 
 import { createLogger } from "@syncmesh/engine";
+import { MB } from "@syncmesh/schema";
 
 import type { ClientOptions as MeshClientOptions } from "../options.js";
 import type { Router } from "../procedures.js";
@@ -77,6 +78,8 @@ export interface DeviceClient<
  * none unless told to; no option of section 5.5 says how many, so a client keeps this many.
  */
 const UNDO_DEPTH = 32;
+/** The most rows one write of a device may carry: what the server judges in one go beside everybody else's. */
+const MOST_ROWS = 1000;
 
 /** The mesh's own options, assembled field by field from what an app and its wiring said. */
 const meshOptions = <R extends Router, C extends ColumnsMap, PC extends PresenceMap>(
@@ -87,7 +90,12 @@ const meshOptions = <R extends Router, C extends ColumnsMap, PC extends Presence
   >,
   session: SessionProvider | undefined,
 ) => {
-  const given = { schema: options.schema, undoDepth: UNDO_DEPTH, ...handed };
+  const given = {
+    schema: options.schema,
+    undoDepth: UNDO_DEPTH,
+    writeLimit: { rows: MOST_ROWS, bytes: options.limits?.write ?? MB },
+    ...handed,
+  };
   if (options.storage !== undefined) Object.assign(given, { storage: options.storage });
   if (options.documents !== undefined) Object.assign(given, { documents: options.documents });
   if (options.log !== undefined) Object.assign(given, { log: options.log });

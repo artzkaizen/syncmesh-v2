@@ -76,6 +76,7 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
     open: Handle,
     writing?: { readonly db: Handle["db"] },
     acting?: Acting,
+    callId: string = crypto.randomUUID(),
   ) => {
     const about = scope(def, input, acting);
     const session = acting === undefined ? mesh().auth.principal() : undefined;
@@ -92,6 +93,7 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
       // is in the partition the call is about
       principal: acting?.(about) ?? (session && principalWithin(session, about)),
       self: mesh().self,
+      callId,
     };
   };
 
@@ -135,7 +137,7 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
     const run = () => {
       const span = open.span();
       return span.db.transaction(() =>
-        Promise.resolve(def.run(context(def, parsed, open, span, acting))),
+        Promise.resolve(def.run(context(def, parsed, open, span, acting, operationId))),
       );
     };
     const ran = await Result.tryPromise({

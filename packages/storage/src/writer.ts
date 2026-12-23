@@ -10,15 +10,7 @@ import type {
 import type { Change, EventId, PartitionKey, Procedure, SyncEvent } from "@syncmesh/kernel";
 import type { Table } from "@syncmesh/schema";
 
-import {
-  PolicyDenied,
-  belongsTo,
-  can,
-  createPolicyDenied,
-  goesWithParent,
-  readKeys,
-  why,
-} from "@syncmesh/engine";
+import { PolicyDenied, belongsTo, can, createPolicyDenied, readKeys, why } from "@syncmesh/engine";
 import { Result, TaggedError, omitUndefined } from "@syncmesh/result";
 import { RESERVED } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
@@ -29,6 +21,13 @@ import type { OperationStore } from "./operation-store.js";
 import { captureChanges, captureWithin } from "./capture.js";
 import { indexFollowers } from "./followers.js";
 import { inTransaction } from "./sql.js";
+import {
+  type WriteLimit,
+  type WriteTooLarge,
+  localNames,
+  tooLarge,
+  withParent,
+} from "./write-limit.js";
 
 /** One committed transaction: the event it appended, for `delivered` and `revert`. */
 export interface TxReceipt {
@@ -64,7 +63,7 @@ export interface WriteOptions {
   readonly beside?: readonly Change[];
 }
 
-export type WriteError = MutateError | StoreFailure;
+export type WriteError = MutateError | StoreFailure | WriteTooLarge;
 
 export interface WriterDeps {
   /** Recheck a protected session while a refused write can still roll back. */
@@ -105,6 +104,8 @@ export interface WriterDeps {
    */
   readonly operations?: OperationStore;
   readonly now?: () => Temporal.Instant;
+  /** The most one write may carry; absent, there is no limit but the frame it travels in. */
+  readonly limit?: WriteLimit | undefined;
 }
 
 /** The event's procedure label: given, or derived from what the transaction turned out to change. */
@@ -147,25 +148,6 @@ function unnameable(actor: Principal, partition: PartitionKey | undefined): stri
   if (belongsTo(actor, partition)) return undefined;
   return `${actor.account} does not belong to ${String(partition)}`;
 }
-
-/** The tables whose rows never leave the device that wrote them. */
-const localNames = (schema: ValidatorSchema | undefined): ReadonlySet<string> =>
-  new Set(
-    (schema?.entries ?? [])
-      .filter((entry) => entry.partition === "local")
-      .map((entry) => String(entry.table.name)),
-  );
-
-/** Whether a captured change is the delete of a row that goes with one deleted beside it. */
-const withParent = (
-  schema: ValidatorSchema | undefined,
-  change: Change,
-  captured: readonly Change[],
-  row: StateLookup["row"],
-): boolean => {
-  const entry = schema?.entries.find((each) => each.table.name === change.table);
-  return entry !== undefined && goesWithParent(entry, change, captured, row);
-};
 
 export function createWriter(deps: WriterDeps): Write {
   const { engine, validate, driver, tables, actor, schema } = deps;
@@ -227,6 +209,8 @@ export function createWriter(deps: WriterDeps): Write {
   ): Result<void, WriteError> => {
     const [first] = captured;
     if (first === undefined) return Result.ok(undefined);
+    const large = tooLarge(deps, captured, before.row);
+    if (large !== undefined) return Result.err(large);
     // what never leaves this node is no event anybody else reads a name in
     const named = serves && deps.asItself !== true && !captured.every(isLocal) ? actor : undefined;
     const unnamed = named && unnameable(named, options.partition);

@@ -83,6 +83,11 @@ export interface FromDrizzleOptions<D extends DrizzleTableLike> {
   };
   readonly onWarn?: (warning: DrizzleWarning) => void;
   /**
+   * Only the server writes the table, so it may have what two offline devices could not agree on:
+   * a serial key, and `numeric`, which travels as its exact text.
+   */
+  readonly byServer?: boolean;
+  /**
    * Columns to mark retired (D31), as `t.text().nullable().retired()` marks one: still declared
    * and read, still folded from older builds, refused for this device's own writes.
    */
@@ -98,6 +103,9 @@ export interface FromDrizzleOptions<D extends DrizzleTableLike> {
  * — and {@link frozenBase} reads the old base back out of it, so no entry moved in the upgrade.
  */
 const INTEGER_TYPES = new Set([
+  "PgSerial",
+  "PgBigSerial53",
+  "PgSmallSerial",
   "PgInteger",
   "PgSmallInt",
   "PgBigInt53",
@@ -115,11 +123,15 @@ const FLOAT_TYPES = new Set([
 ]);
 const REFUSED = {
   PgSerial:
-    "serial has no value to sync: two offline devices cannot both be given the next number. Use t.uuid()",
-  PgBigSerial53: "bigserial has no value to sync. Use t.uuid()",
-  PgSmallSerial: "smallserial has no value to sync. Use t.uuid()",
-  PgNumeric: "unbounded numeric has no exact JavaScript representation; use integer, real, or text",
-  MySqlDecimal: "decimal has no exact JavaScript representation; use integer, real, or text",
+    'serial has no value to sync: two offline devices cannot both be given the next number. Use t.uuid(), or say writes: "server" where only the server writes the table',
+  PgBigSerial53:
+    'bigserial has no value to sync. Use t.uuid(), or say writes: "server" where only the server writes the table',
+  PgSmallSerial:
+    'smallserial has no value to sync. Use t.uuid(), or say writes: "server" where only the server writes the table',
+  PgNumeric:
+    'unbounded numeric has no exact JavaScript representation; use integer, real, or text, or say writes: "server" where only the server writes the table',
+  MySqlDecimal:
+    'decimal has no exact JavaScript representation; use integer, real, or text, or say writes: "server" where only the server writes the table',
 } satisfies Readonly<Record<string, string>>;
 
 const isRefused = (columnType: string): columnType is keyof typeof REFUSED => columnType in REFUSED;
@@ -146,12 +158,18 @@ function frozenBase(dataType: string): string {
   }
 }
 
-function columnKind(info: DrizzleColumnInfo): ColumnKind {
-  if (isRefused(info.columnType)) panic(`${info.name}: ${REFUSED[info.columnType]}`);
+/** Refuses a column whose value the database alone works out, and one that holds an array. */
+function refuseUnsynced(info: DrizzleColumnInfo): void {
   if (info.generated !== undefined || info.generatedIdentity !== undefined)
     panic(`${info.name}: generated columns have no value to sync`);
   if ((info.dimensions ?? 0) > 0)
     panic(`${info.name}: array (${info.columnType}[]) is not in the frozen mapping`);
+}
+
+function columnKind(info: DrizzleColumnInfo, byServer: boolean): ColumnKind {
+  // one writer: the database gives the number, and an exact number travels as the text it is
+  if (!byServer && isRefused(info.columnType)) panic(`${info.name}: ${REFUSED[info.columnType]}`);
+  refuseUnsynced(info);
   switch (frozenBase(info.dataType)) {
     case "string":
       return info.columnType === "PgUUID" ? "uuid" : "text";
@@ -178,8 +196,9 @@ function drizzleDef(
   info: DrizzleColumnInfo,
   merge: StrategyName | DocumentAdapter | undefined,
   warn: (message: string) => void,
+  byServer: boolean,
 ): ColumnDef {
-  const kind = columnKind(info);
+  const kind = columnKind(info, byServer);
   const def: ColumnDef = {
     kind,
     nullable: !info.primary && !info.notNull,
@@ -217,8 +236,11 @@ export function fromDrizzle<const D extends DrizzleTableLike>(
   for (const [key, info] of Object.entries(runtime.columns)) {
     // the mesh's own column, declared on the table so the app's migrations keep it: not app data
     if (key === PARTITION_COLUMN) continue;
-    const def = drizzleDef(info, rules[key], (message) =>
-      options.onWarn?.({ column: key, message }),
+    const def = drizzleDef(
+      info,
+      rules[key],
+      (message) => options.onWarn?.({ column: key, message }),
+      options.byServer === true,
     );
     mapped[key] = columnFromDef(
       options.retire?.includes(key) === true ? { ...def, retired: true } : def,

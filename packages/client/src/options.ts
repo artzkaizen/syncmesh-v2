@@ -9,6 +9,7 @@ import type {
 import type { PeerId, PartitionKey } from "@syncmesh/kernel";
 import type { ColumnsMap, PresenceMap, Schema } from "@syncmesh/schema";
 import type {
+  WriteLimit,
   BlobStore,
   ScopedStoreSet,
   SqlDialect,
@@ -165,6 +166,8 @@ export interface MeshOptions<
    */
   readonly clockDrift?: Temporal.Duration;
   readonly undoDepth?: number;
+  /** The most one write of this device may carry; absent, there is no limit but the frame it travels in. */
+  readonly writeLimit?: WriteLimit;
   /**
    * This node is a server with nobody at it: where it holds the authority's key, what it writes for
    * itself names nobody and is bound by no table's rules. `createServer` says so. Any other node

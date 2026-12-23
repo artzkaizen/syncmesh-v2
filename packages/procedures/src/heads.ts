@@ -37,6 +37,7 @@ interface Running {
   readonly move: Move;
   readonly principal: Principal | undefined;
   readonly self: PeerId;
+  readonly callId: string;
 }
 
 /** Everything a draft declares beside its body, as the procedure carries it. */
@@ -80,6 +81,7 @@ const fields = (draft: Draft, running: Running) => {
     db: running.db,
     move: running.move,
     device: running.self,
+    callId: running.callId,
     errors: createThrowers(draft.errors),
     get user() {
       // thrown inside the body's own run, which every caller of it turns back into a value
