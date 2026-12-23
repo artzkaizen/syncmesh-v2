@@ -29,7 +29,7 @@ import {
   type MergeFor,
   type Value,
 } from "./column.js";
-import { readRuntime, bindSource, type ImportedRelation } from "./drizzle-source.js";
+import { readRuntime, bindSource, compositeKey, type ImportedRelation } from "./drizzle-source.js";
 
 /**
  * Whether a Drizzle table names its key in its types. SQLite and MySQL columns still carry
@@ -197,12 +197,13 @@ function drizzleDef(
   merge: StrategyName | DocumentAdapter | undefined,
   warn: (message: string) => void,
   byServer: boolean,
+  inKey: boolean,
 ): ColumnDef {
   const kind = columnKind(info, byServer);
   const def: ColumnDef = {
     kind,
-    nullable: !info.primary && !info.notNull,
-    primaryKey: info.primary,
+    nullable: !info.primary && !inKey && !info.notNull,
+    primaryKey: info.primary || inKey,
     unique: info.isUnique,
   };
   if (info.isUnique)
@@ -224,6 +225,23 @@ function drizzleDef(
  */
 export const PARTITION_COLUMN = "_partition";
 
+/** Refuses a key a device could not write a row under, and a table with none. */
+function checkKey(
+  { name, columns }: ReturnType<typeof readRuntime>,
+  several: readonly string[],
+  byServer: boolean,
+): void {
+  if (several.length > 1 && !byServer)
+    panic(
+      `${name}: its key is of several columns (${several.join(", ")}), and a device writes a row under one it makes itself. Use t.uuid(), or say writes: "server" where only the server writes the table`,
+    );
+  const primary = Object.values(columns).filter((column) => column.primary);
+  if (primary.length !== 1 && several.length === 0)
+    panic(
+      `${name}: syncmesh needs one primary-key column, or primaryKey({ columns }) on a table only the server writes; found ${primary.length}`,
+    );
+}
+
 /** One definition: a Drizzle table's columns with the frozen type mapping. Refusals throw; the rest warns. */
 export function fromDrizzle<const D extends DrizzleTableLike>(
   drizzle: D,
@@ -233,6 +251,7 @@ export function fromDrizzle<const D extends DrizzleTableLike>(
   const rules: Readonly<Record<string, StrategyName | DocumentAdapter | undefined>> =
     options.merge ?? {};
   const mapped: Record<string, Column<AppValue, boolean, boolean>> = {};
+  const several = compositeKey(drizzle);
   for (const [key, info] of Object.entries(runtime.columns)) {
     // the mesh's own column, declared on the table so the app's migrations keep it: not app data
     if (key === PARTITION_COLUMN) continue;
@@ -241,6 +260,7 @@ export function fromDrizzle<const D extends DrizzleTableLike>(
       rules[key],
       (message) => options.onWarn?.({ column: key, message }),
       options.byServer === true,
+      several.includes(info.name),
     );
     mapped[key] = columnFromDef(
       options.retire?.includes(key) === true ? { ...def, retired: true } : def,
@@ -252,11 +272,7 @@ export function fromDrizzle<const D extends DrizzleTableLike>(
   for (const key of Object.keys(rules))
     if (!(key in mapped))
       panic(`${runtime.name}.${key}: merge names a column the table does not have`);
-  const primary = Object.values(runtime.columns).filter((c) => c.primary);
-  if (primary.length !== 1)
-    panic(
-      `${runtime.name}: syncmesh needs exactly one primary-key column; found ${primary.length} (composite keys are not supported)`,
-    );
+  checkKey(runtime, several, options.byServer === true);
   bindSource(mapped, runtime.schema, runtime.name);
   // SAFETY: mapped has one entry per Drizzle column, built by the frozen mapping that ColumnsFromDrizzle mirrors
   // oxlint-disable-next-line anti-slop/no-chained-type-assertions, anti-slop/no-known-value-widening -- the runtime record is shaped by the same mapping the type describes; TypeScript cannot relate them

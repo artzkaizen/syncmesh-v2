@@ -6,16 +6,17 @@ import type { InferSelectModel, Table as DrizzleTable } from "drizzle-orm";
 
 import { readWithheld } from "@syncmesh/engine";
 import { parsePartitionKey, partitionKind } from "@syncmesh/kernel";
-import { Result, panic } from "@syncmesh/result";
-import { RESERVED, syncedTables } from "@syncmesh/schema";
+import { Result } from "@syncmesh/result";
+import { RESERVED } from "@syncmesh/schema";
 import { Temporal, durationMs } from "@syncmesh/temporal";
-import { eq, getColumns, getTableUniqueName } from "drizzle-orm";
+import { getTableUniqueName } from "drizzle-orm";
 
 import type { ServerFiles } from "./files/server-files.js";
 
 import { asError } from "./errors.js";
 import { partitionFields } from "./partition-path.js";
 import { type Recovery, organizationIn } from "./recovery/recovery.js";
+import { type ReadsRows, keyIs, schemaTable } from "./watched-row.js";
 
 /** One row the server took a change to, as `server.watch` hands it over. */
 export interface WatchedChange<Row = object> {
@@ -93,25 +94,6 @@ interface Watching {
   readonly watchers: Set<Held>;
 }
 
-/** The part of a Drizzle database that reads one row; a mesh's own handle has it on either dialect. */
-interface ReadsRows {
-  select(): {
-    from(table: DrizzleTable): {
-      where(rule: ReturnType<typeof eq>): PromiseLike<readonly object[]>;
-    };
-  };
-}
-
-/** The schema's own table for a Drizzle table the app watches. */
-const schemaTable = (schema: MeshSchema, table: DrizzleTable) => {
-  // `public.notes`, or `billing.invoices` for a table of a Postgres schema of its own
-  const unique = getTableUniqueName(table);
-  return (
-    syncedTables(schema).find((each) => (each.relation ?? `public.${each.name}`) === unique) ??
-    panic(`server.watch: the table "${unique}" is not one of the schema's tables`)
-  );
-};
-
 const inPartition = (
   schema: MeshSchema,
   event: StoredEvent["event"],
@@ -130,8 +112,8 @@ function followTable(
   { mesh, log, files, recovery }: WatchedServer,
   opened: WatchLog,
 ) {
-  const { name, primaryKey } = schemaTable(mesh.schema, table);
-  const column = getColumns(table)[primaryKey] ?? panic(`"${name}" has no key column`);
+  const synced = schemaTable(mesh.schema, table);
+  const { name } = synced;
   let stopped = false;
   let running = false;
   let again = false;
@@ -143,7 +125,12 @@ function followTable(
   const readRow = async (key: string) => {
     // SAFETY: Drizzle's own handle for this dialect, which selects a declared table on either
     const db = mesh.on(undefined).unwrap().whole as ReadsRows;
-    return (await db.select().from(table).where(eq(column, key)))[0];
+    return (
+      await db
+        .select()
+        .from(table)
+        .where(keyIs(table, synced, key))
+    )[0];
   };
 
   /** Hands one change over to every watcher, and remembers which had it where one of them throws. */

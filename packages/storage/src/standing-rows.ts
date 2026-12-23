@@ -10,8 +10,10 @@ import type { SqlDriver } from "./driver.js";
 
 import { netChange } from "./capture.js";
 import { driverDialect } from "./dialect.js";
-import { columnSql, partitionPlace, pgRelation, quote, tableColumns } from "./identifiers.js";
+import { pgRelation, quote, tableColumns } from "./identifiers.js";
+import { partitionPlace } from "./partition-place.js";
 import { compileField } from "./read-filter.js";
+import { rowKeySql } from "./row-key.js";
 import { attempt } from "./sql.js";
 import { netOfWrites } from "./sweep-net.js";
 
@@ -36,7 +38,7 @@ const filter = (
   { table, userData, partition: kind }: SchemaEntry,
   about: { readonly user: string } | { readonly partition: PartitionKey },
 ) => {
-  const key = partitionPlace(table)?.key();
+  const key = partitionPlace(table, { dialect: driver.dialect ?? "sqlite" })?.key();
   if ("partition" in about) {
     if (key === undefined) return { sql: "1 = 0", params: [] };
     if (partitionKind(about.partition) === kind)
@@ -68,18 +70,19 @@ export function readStanding(
 ): Promise<Result<readonly StandingRow[], StoreFailure>> {
   return attempt("the rows of an export could not be read", async () => {
     const table: Table = entry.table;
-    const named = table.columnNames[table.primaryKey];
-    const pk = named === undefined ? `"id"` : columnSql(table, named);
     const postgres = driver.dialect === "postgres";
     const relation = postgres ? pgRelation(table) : quote(table.name);
     const { sql, params } = filter(driver, entry, about);
     const image = driverDialect(driver).capture.image(tableColumns(table), "t");
-    const place = partitionPlace(table)?.key("t") ?? "NULL";
-    const id = postgres ? `t.${pk}::text` : `t.${pk}`;
+    const place =
+      partitionPlace(table, { dialect: driver.dialect ?? "sqlite" })?.key("t") ?? "NULL";
+    const { text, columns } = rowKeySql(table, postgres ? "postgres" : "sqlite");
+    const id = text("t");
+    const pk = columns.length === 1 ? columns.join("") : `(${columns.join(", ")})`;
     const rows = await driver.all(
       placed(
         driver,
-        `SELECT ${id}, ${place}, ${image} FROM ${relation} t WHERE ${pk} IN (SELECT ${pk} FROM ${relation} WHERE ${sql}) ORDER BY ${pk}`,
+        `SELECT ${id}, ${place}, ${image} FROM ${relation} t WHERE ${pk} IN (SELECT ${columns.join(", ")} FROM ${relation} WHERE ${sql}) ORDER BY ${columns.join(", ")}`,
       ),
       params,
     );

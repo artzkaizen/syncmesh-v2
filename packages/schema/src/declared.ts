@@ -12,6 +12,7 @@ import type {
   PlacedPartition,
   ReservedPartition,
   RolesOf,
+  ThroughPartition,
 } from "./partition.js";
 import type { PresenceBlock, PresenceMap } from "./presence.js";
 import type { GroupedSchema } from "./relations.js";
@@ -30,9 +31,10 @@ import { userData } from "./user-data.js";
 /**
  * The key of the column that holds a table's partition id, where the types can name it:
  * `organizationId` for `organization`, `userId` for `personal`. `never` for `everyone` and
- * `deviceOnly`, which have no id, and for `.column(…)`, whose column Drizzle types without its key.
+ * `deviceOnly`, which have no id, for `.through(…)`, whose table names none, and for `.column(…)`,
+ * whose column Drizzle types without its key.
  */
-export type PartitionKeyOf<P> = P extends PlacedPartition
+export type PartitionKeyOf<P> = P extends PlacedPartition | ThroughPartition
   ? never
   : P extends typeof everyone | typeof deviceOnly
     ? never
@@ -166,9 +168,11 @@ export type DeclaredTable<
   readonly partition: P;
 } & (P extends ReservedPartition
     ? ReservedRules
-    :
-        | DeclaredRules<DeclaredColumns<D, P>, RolesOf<P>, U, A, OuterOf<P>>
-        | ServerWritten<DeclaredColumns<D, P>, RolesOf<P>, U, A, OuterOf<P>>);
+    : P extends ThroughPartition
+      ? ServerWritten<DeclaredColumns<D, P>, RolesOf<P>, U, A, OuterOf<P>>
+      :
+          | DeclaredRules<DeclaredColumns<D, P>, RolesOf<P>, U, A, OuterOf<P>>
+          | ServerWritten<DeclaredColumns<D, P>, RolesOf<P>, U, A, OuterOf<P>>);
 
 export type DrizzleTables = Readonly<Record<string, DrizzleTableLike>>;
 export type TablePartitions = Readonly<Record<string, Partition>>;

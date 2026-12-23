@@ -31,7 +31,21 @@ export interface Table<
    * with no such column, whose partition has one instance (`everyone`, `deviceOnly`). Absent, the
    * table keeps the whole partition key in a hidden `_partition` column.
    */
-  readonly partitionColumn?: PartitionColumn | false;
+  readonly partitionColumn?: PartitionColumn | PartitionThrough | false;
+  /**
+   * The columns of a key of several, in the key's own order; absent for a key of one column. The
+   * key a row syncs under is then their values joined by `/` ({@link keyPart}), and `primaryKey`
+   * names the first of them that syncs.
+   */
+  readonly keyColumns?: readonly KeyColumn[];
+}
+
+/** One column of a key of several. */
+export interface KeyColumn {
+  /** Its name in the database. */
+  readonly name: string;
+  /** The schema's column; for one that holds a partition's id, which the schema leaves out, the kind of that partition instead. */
+  readonly holds: { readonly column: string } | { readonly partition: string };
 }
 
 /** A table's partition column: the kind of partition its rows are in, and the SQL name of the column that holds the id. */
@@ -42,8 +56,19 @@ export interface PartitionColumn {
   readonly outer?: readonly { readonly kind: string; readonly name: string }[];
 }
 
+/** A table whose rows are in the partition the rows they point at are in, and which names none itself. */
+export interface PartitionThrough {
+  readonly kind: string;
+  /** The table whose rows are pointed at, which says its own partition. */
+  readonly through: Table;
+  /** The column of this table that holds the other row's key. */
+  readonly column: ColumnName;
+  /** That column's name in the database. */
+  readonly name: string;
+}
+
 /** Where a table's rows are stored, beside what its columns are: the two facts of {@link Table} only storage reads. */
-export type TableStorage = Pick<Table, "databaseNames" | "partitionColumn">;
+export type TableStorage = Pick<Table, "databaseNames" | "partitionColumn" | "keyColumns">;
 
 type IsPrimaryKey<Col> = Col extends { readonly __primaryKey?: infer P }
   ? unknown extends P
@@ -104,7 +129,11 @@ function checkRetired(table: string, key: string, def: ColumnDef): void {
     );
 }
 
-export function table<const C extends Columns>(name: string, columns: C): Table<C, PrimaryKey<C>> {
+export function table<const C extends Columns>(
+  name: string,
+  columns: C,
+  keyColumns?: readonly KeyColumn[],
+): Table<C, PrimaryKey<C>> {
   const parsedName = parseTableName(name);
   if (parsedName.isErr()) panic(`${name}: ${parsedName.error.message}`);
   const tableName = parsedName.value;
@@ -117,18 +146,26 @@ export function table<const C extends Columns>(name: string, columns: C): Table<
   const primaryKeys = Object.entries(columns)
     .filter(([, c]) => c.def.primaryKey)
     .map(([k]) => k);
-  if (primaryKeys.length !== 1)
+  if (primaryKeys.length === 0 && keyColumns !== undefined)
+    panic(`${name}: its key names nothing but the partition a row is in`);
+  if (primaryKeys.length !== 1 && keyColumns === undefined)
     panic(`${name}: expected exactly one primaryKey column, found ${primaryKeys.length}`);
   for (const [key, c] of Object.entries(columns)) {
     checkMerge(`${name}.${key}`, c.def);
     checkRetired(name, key, c.def);
   }
-  // SAFETY: exactly one primary key was found above and it is a key of C
+  // SAFETY: the key found above, or the first column of one of several; each is a key of C
   const primaryKey = primaryKeys[0] as PrimaryKey<C>;
-  checkPrimaryKey(name, String(primaryKey), columns[primaryKey]?.def);
+  for (const each of primaryKeys) checkPrimaryKey(name, each, columns[each]?.def);
   // SAFETY: columnNames was built from Object.keys(columns), so its keys are exactly keyof C
   const names = columnNames as Table<C>["columnNames"];
-  return { name: tableName, columns, primaryKey, columnNames: names };
+  return {
+    name: tableName,
+    columns,
+    primaryKey,
+    columnNames: names,
+    ...(keyColumns !== undefined && { keyColumns }),
+  };
 }
 
 export class UnknownColumn extends TaggedError("UnknownColumn")<{
@@ -146,28 +183,75 @@ export type RowError = UnknownColumn | ColumnCheckFailed;
 
 export type WireRow = Readonly<Record<string, CellValue | undefined>>;
 
+/** One part of a key of several columns, written so that no value in it can end it early. */
+export const keyPart = (text: string): string => text.replaceAll("%", "%25").replaceAll("/", "%2F");
+
+/** The parts of a key of several columns, as {@link keyPart} wrote them. */
+export const keyParts = (key: string): readonly string[] =>
+  key.split("/").map((part) => part.replaceAll("%2F", "/").replaceAll("%25", "%"));
+
 /**
- * The row key an insert writes under: the primary-key cell's text. `checkValue` proves the cell
+ * The row key an insert writes under: the primary-key cell's text, or each one's of a key of
+ * several, joined. A column of it that holds a partition's id is read from `_partition`, which
+ * is what says where a row is beside its cells. `checkValue` proves the cell
  * matches its keyable kind, so json, bytes, null and absence are all errors here, never keys.
  */
 export function rowKeyText(t: Table, row: WireRow): Result<string, RowError> {
-  const column = t.columns[t.primaryKey];
+  if (t.keyColumns === undefined) return cellKeyText(t, t.primaryKey, row);
+  return Result.all(
+    t.keyColumns.map(({ holds, name }) =>
+      "column" in holds
+        ? cellKeyText(t, holds.column, row)
+        : partitionKeyText(t, holds.partition, name, row),
+    ),
+  ).map((parts) => parts.map(keyPart).join("/"));
+}
+
+/** The id of a row's own partition, as a key that holds it says it. */
+function partitionKeyText(
+  t: Table,
+  kind: string,
+  name: string,
+  row: WireRow,
+): Result<string, RowError> {
+  const said = scalarText(row["_partition"]);
+  const own = t.partitionColumn || undefined;
+  const at =
+    own === undefined || "through" in own
+      ? -1
+      : [...(own.outer ?? []), own].findIndex((each) => each.kind === kind);
+  const ids = said?.slice(said.indexOf(":") + 1).split("/");
+  const id = ids?.length === 1 ? ids[0] : ids?.[at];
+  return id === undefined || at === -1
+    ? Result.err(
+        new ColumnCheckFailed({
+          column: name,
+          cause: new KindMismatch({ expected: "text", message: "the row names no partition" }),
+          message: `${name}: part of the key, and the row does not say which partition it is in`,
+        }),
+      )
+    : Result.ok(id);
+}
+
+/** One key cell's text, checked against its column. */
+function cellKeyText(t: Table, key: string, row: WireRow): Result<string, RowError> {
+  const column = t.columns[key];
   if (column === undefined) {
     return Result.err(
       new UnknownColumn({
-        column: t.primaryKey,
+        column: key,
         message: `${String(t.name)} was not built by table()`,
       }),
     );
   }
-  const value = row[t.primaryKey];
+  const value = row[key];
   return checkValue(column, value)
     .mapError(
       (cause) =>
         new ColumnCheckFailed({
-          column: t.primaryKey,
+          column: key,
           cause,
-          message: `${t.primaryKey}: ${cause.message}`,
+          message: `${key}: ${cause.message}`,
         }),
     )
     .andThen(() => {
@@ -175,9 +259,9 @@ export function rowKeyText(t: Table, row: WireRow): Result<string, RowError> {
       return text === undefined
         ? Result.err(
             new ColumnCheckFailed({
-              column: t.primaryKey,
+              column: key,
               cause: new KindMismatch({ expected: column.def.kind, message: "not a scalar key" }),
-              message: `${t.primaryKey}: a key must be scalar`,
+              message: `${key}: a key must be scalar`,
             }),
           )
         : Result.ok(text);

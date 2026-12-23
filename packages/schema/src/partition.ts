@@ -4,7 +4,7 @@ import { nestedPartition, partitionId } from "@syncmesh/kernel";
 import { NO_ROLES } from "@syncmesh/policy";
 import { panic } from "@syncmesh/result";
 
-import type { DrizzleColumnLike } from "./drizzle-source.js";
+import type { DrizzleColumnLike, DrizzleTableLike } from "./drizzle-source.js";
 
 import { parseTableName } from "./names.js";
 
@@ -86,6 +86,23 @@ export interface PlacedPartition<
 }
 
 /**
+ * A declared partition, for a table with no column for it, whose rows are where the rows they
+ * point at are: what `organization.through(invoices, lines.invoiceId)` returns.
+ */
+export interface ThroughPartition<
+  N extends string = string,
+  R extends string = string,
+  O extends string = string,
+> extends Partition<N, R, O> {
+  /** The partition this is, the table that says which one, and the column that says which of its rows. */
+  readonly pointed: {
+    readonly partition: Partition<N, R, O>;
+    readonly table: DrizzleTableLike;
+    readonly column: DrizzleColumnLike;
+  };
+}
+
+/**
  * One partition somebody belongs to, and the role they hold in it: what a server's `auth` option
  * answers `memberships` with.
  */
@@ -155,6 +172,22 @@ export interface DeclaredPartition<
    * notes: { table: notes, partition: organization.column(notes.org), allow: … }
    */
   readonly column: (column: DrizzleColumnLike) => PlacedPartition<N, R, O>;
+  /**
+   * The same partition, for a table that names none itself: each row is where the row it points
+   * at is. For tables only the server writes, both of them.
+   *
+   * @example
+   * lines: {
+   *   table: lines,
+   *   partition: organization.through(invoices, lines.invoiceId),
+   *   writes: "server",
+   *   allow: ({ user }) => ({ read: user.role("member") }),
+   * }
+   */
+  readonly through: (
+    table: DrizzleTableLike,
+    column: DrizzleColumnLike,
+  ) => ThroughPartition<N, R, O>;
 }
 
 /** The role names a table in this kind may write in `role(...)`. */
@@ -235,7 +268,7 @@ export function partition(
   if (parseTableName(name).isErr())
     panic(`partition kind "${name}": a kind name follows the table grammar`);
   const { within } = options;
-  if (within !== undefined && (isReserved(within) || isPlaced(within)))
+  if (within !== undefined && (isReserved(within) || isPlaced(within) || isThrough(within)))
     panic(`partition kind "${name}": it is within a partition the app declared, by its own value`);
   const roles = options.roles ?? within?.roles ?? NO_ROLES;
   const outer = nestedKinds(within);
@@ -257,6 +290,7 @@ export function partition(
         : { partition: name, id: id(given), role: held },
     of: (given) => ({ partition: name, id: id(given) }),
     column: (column) => ({ ...kind, placed: { partition: declared, column } }),
+    through: (table, column) => ({ ...kind, pointed: { partition: declared, table, column } }),
   };
   return declared;
 }
@@ -281,6 +315,9 @@ const inherited = (
 
 /** Whether a table entry's partition names the column that holds its id. */
 export const isPlaced = (value: Partition): value is PlacedPartition => "placed" in value;
+
+/** Whether a table's partition is said by another table's rows. */
+export const isThrough = (value: Partition): value is ThroughPartition => "pointed" in value;
 
 /** One {@link RoleSet}; a name declared twice would make its position ambiguous, so it throws. */
 const roleSet = <const N extends readonly string[]>(

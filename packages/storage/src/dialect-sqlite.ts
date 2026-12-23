@@ -10,8 +10,6 @@ import { sqliteCell, sqlType } from "./dialect-sqlite-cells.js";
 import {
   columnSql,
   literal,
-  partitionPlace,
-  placedImage,
   quote,
   sqlIdentifier,
   tableColumns,
@@ -20,6 +18,8 @@ import {
 import { JOURNAL_DDL } from "./journal.js";
 import { ladder } from "./ladder.js";
 import { logTable, sqliteLogIndex } from "./namespace.js";
+import { partitionPlace, placedImage } from "./partition-place.js";
+import { rowKeySql } from "./row-key.js";
 
 const CHANGES = "syncmesh_changes";
 
@@ -45,11 +45,14 @@ const image = (columns: TableColumns, alias: string, also: readonly string[] = [
 const capture: CaptureSql = {
   tableDdl: (table) => {
     const columns = tableColumns(table).map(([key, , column, sql]) => {
-      const constraint = key === table.primaryKey ? " PRIMARY KEY" : "";
+      const alone = table.keyColumns === undefined && key === table.primaryKey;
+      const constraint = alone ? " PRIMARY KEY" : "";
       return `${sql} ${sqlType(column.def.kind)}${constraint}`;
     });
-    const place = partitionPlace(table);
+    const place = partitionPlace(table, { dialect: "sqlite" });
     if (place !== undefined) columns.push(...place.columns.map((column) => `${column} TEXT`));
+    if (table.keyColumns !== undefined)
+      columns.push(`PRIMARY KEY (${rowKeySql(table, "sqlite").columns.join(", ")})`);
     return `CREATE TABLE IF NOT EXISTS ${quote(table.name)} (${columns.join(", ")})`;
   },
   captureDdl: (tables) => {
@@ -60,23 +63,21 @@ const capture: CaptureSql = {
     ];
     for (const table of tables) {
       const name = literal(table.name);
-      const pk = table.columnNames[table.primaryKey];
-      if (pk === undefined) continue;
-      const key = (alias: "NEW" | "OLD") => `CAST(${alias}.${columnSql(table, pk)} AS TEXT)`;
+      const { text: key } = rowKeySql(table, "sqlite");
       const trigger = (op: "insert" | "update" | "delete", body: string) =>
         `CREATE TRIGGER IF NOT EXISTS "_syncmesh_${String(table.name)}_${op}" AFTER ${op.toUpperCase()} ON ${quote(table.name)} WHEN ${armed} BEGIN INSERT INTO ${CHANGES} (tbl, key, op, old, new) VALUES (${body}); END`;
       statements.push(
         trigger(
           "insert",
-          `${name}, ${key("NEW")}, 'insert', NULL, ${placedImage(image, table, "NEW")}`,
+          `${name}, ${key("NEW")}, 'insert', NULL, ${placedImage(image, table, "NEW", "sqlite")}`,
         ),
         trigger(
           "update",
-          `${name}, ${key("NEW")}, 'update', ${placedImage(image, table, "OLD")}, ${placedImage(image, table, "NEW")}`,
+          `${name}, ${key("NEW")}, 'update', ${placedImage(image, table, "OLD", "sqlite")}, ${placedImage(image, table, "NEW", "sqlite")}`,
         ),
         trigger(
           "delete",
-          `${name}, ${key("OLD")}, 'delete', ${placedImage(image, table, "OLD")}, NULL`,
+          `${name}, ${key("OLD")}, 'delete', ${placedImage(image, table, "OLD", "sqlite")}, NULL`,
         ),
       );
     }

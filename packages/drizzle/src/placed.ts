@@ -10,6 +10,7 @@ import { Table, and, eq, getColumns, is, sql } from "drizzle-orm";
 import type { ReadSchema } from "./read.js";
 
 import { refuseRawReads } from "./raw-sql.js";
+import { partitionPin } from "./read.js";
 import { createStatusWriter, type StatusPlace } from "./row-status.js";
 import { tableIdentity } from "./tree.js";
 import { twins } from "./twin.js";
@@ -101,9 +102,15 @@ export function placement(deps: PlacedDeps) {
   const filling = (source: unknown): Filling | undefined => {
     if (partition === undefined || !is(source, Table)) return undefined;
     const name = tableIdentity(source);
-    const own = tables.find((table) => databaseName(table, dialect) === name)?.partitionColumn;
+    const table = tables.find((each) => databaseName(each, dialect) === name);
+    const own = table?.partitionColumn;
     if (own === undefined || own === false || own.kind !== partitionKind(partition))
       return undefined;
+    if ("through" in own) {
+      // it has no column to fill: which partition a row is in is said by the row it points at
+      const pin = partitionPin(table, partition, dialect);
+      return pin === undefined ? undefined : { table: name, ids: [], pin };
+    }
     const columns = Object.entries(getColumns(source));
     const held = [...(own.outer ?? []), own].flatMap(({ name }) =>
       columns.filter(([, column]) => column.name === name),

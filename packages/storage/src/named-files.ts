@@ -5,7 +5,9 @@ import { readFileRef } from "@syncmesh/schema";
 
 import type { SqlDriver } from "./driver.js";
 
-import { columnSql, partitionPlace, pgRelation, quote } from "./identifiers.js";
+import { columnSql, pgRelation, quote } from "./identifiers.js";
+import { partitionPlace } from "./partition-place.js";
+import { rowKeySql } from "./row-key.js";
 import { turnTakingDriver } from "./sql.js";
 
 /** One file a live row names: which row and column, what the column takes, and the partition it is in. */
@@ -32,17 +34,17 @@ const columnRows = (
   hash: string | undefined,
 ) => {
   const postgres = connection.dialect === "postgres";
-  const named = table.columnNames[table.primaryKey];
-  const pk = named === undefined ? `"id"` : columnSql(table, named);
+  const key = rowKeySql(table, postgres ? "postgres" : "sqlite").text("t");
   const relation = postgres ? pgRelation(table) : quote(table.name);
-  const place = partitionPlace(table)?.key("t") ?? "NULL";
+  const place =
+    partitionPlace(table, { dialect: postgres ? "postgres" : "sqlite" })?.key("t") ?? "NULL";
   // SAFETY: a declared file column, by the database name the table itself gave it
   const col = columnSql(table, column as Parameters<typeof columnSql>[1]);
   const asked = postgres
     ? ` AND t.${col} ->> 'hash' = $1`
     : ` AND json_extract(t.${col}, '$.hash') = ?`;
   return turnTakingDriver(connection).all(
-    `SELECT ${postgres ? `t.${pk}::text` : `t.${pk}`}, ${place}, ${postgres ? `t.${col}::text` : `t.${col}`} FROM ${relation} t WHERE t.${col} IS NOT NULL${hash === undefined ? "" : asked}`,
+    `SELECT ${key}, ${place}, ${postgres ? `t.${col}::text` : `t.${col}`} FROM ${relation} t WHERE t.${col} IS NOT NULL${hash === undefined ? "" : asked}`,
     hash === undefined ? [] : [hash],
   );
 };

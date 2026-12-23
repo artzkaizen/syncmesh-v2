@@ -50,6 +50,8 @@ export function bindFollows(
     if (own === undefined)
       return panic(`${name}.follows: the column is not one of ${name}'s own synced columns`);
     const other = entries.find((each) => String(each.table.name) === parent);
+    if (other?.table.keyColumns !== undefined)
+      panic(`${name}.follows: the key of ${parent} is of several columns, which one cannot name`);
     if (other?.partition !== entry.partition)
       panic(`${name}.follows: ${parent} is in another kind of partition`);
     // SAFETY: a table's name as the manifest itself keyed it

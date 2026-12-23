@@ -46,6 +46,7 @@ import {
 } from "./relations.js";
 import { reservedTables } from "./reserved.js";
 import { table, type Columns, type PrimaryKey, type Table } from "./table.js";
+import { bindThrough } from "./through.js";
 import {
   declaredFacts,
   droppedTables,
@@ -345,12 +346,13 @@ export function syncSchema<C extends ColumnsMap, PC extends PresenceMap>(
   };
   for (const [name, entry] of Object.entries(tables)) {
     const binding = bindings.get(name) ?? panic("Missing table binding");
-    const written = table(name, entry.columns);
+    const several = stated.storage.get(name)?.keyColumns;
+    const written = table(name, entry.columns, several);
     const documents = docColumnEntries(name, written, entry.derive ?? {});
     const tbl =
       entry.derive === undefined
         ? written
-        : table(name, derivedColumns(entry.columns, entry.derive));
+        : table(name, derivedColumns(entry.columns, entry.derive), several);
     const partition = declarePartition(name, entry, declare);
     if (binding.relation) Object.assign(tbl, { relation: binding.relation });
     // where a declared table's rows are stored: its columns' database names, its partition's column
@@ -366,6 +368,7 @@ export function syncSchema<C extends ColumnsMap, PC extends PresenceMap>(
   const presence = presenceTopics<PC>(manifest.presence, declare);
   const dropped = droppedTables(manifest.dropped ?? [], tables);
   const actions = declaredActions(manifest.actions);
+  bindThrough(manifest.tables, entries);
   const bound = bindFollows(manifest.tables, entries);
   const abilityFacts = writtenAbilities(manifest.tables, entries, Object.keys(actions));
   return {

@@ -71,6 +71,40 @@ const NAME: unique symbol = Symbol.for("drizzle:Name") as never;
 // SAFETY: as above
 const COLUMNS: unique symbol = Symbol.for("drizzle:Columns") as never;
 
+// SAFETY: as above; the table's own callback for its indexes and constraints
+const EXTRA: unique symbol = Symbol.for("drizzle:ExtraConfigBuilder") as never;
+// SAFETY: as above; the columns that callback is handed
+const EXTRA_COLUMNS: unique symbol = Symbol.for("drizzle:ExtraConfigColumns") as never;
+// SAFETY: as above; every class of Drizzle's names itself under this
+const KIND: unique symbol = Symbol.for("drizzle:entityKind") as never;
+
+/** One thing a table's callback answered: only a `primaryKey({ columns })` is read. */
+interface DrizzleConstraint {
+  readonly columns?: readonly { readonly name: string }[];
+  readonly constructor: { readonly [KIND]?: string };
+}
+interface DrizzleExtra {
+  readonly [EXTRA]?: (
+    columns: Readonly<Record<string, DrizzleColumnInfo>>,
+  ) => readonly DrizzleConstraint[] | Readonly<Record<string, DrizzleConstraint>> | undefined;
+  readonly [EXTRA_COLUMNS]?: Readonly<Record<string, DrizzleColumnInfo>>;
+}
+
+/**
+ * The database names of the columns a table's `primaryKey({ columns: […] })` names, in its order;
+ * nothing for a table whose key is a column's own `.primaryKey()`.
+ */
+export function compositeKey(drizzle: DrizzleTableLike): readonly string[] {
+  // SAFETY: a Drizzle table's own symbol-keyed fields, absent on a table with no such callback
+  // oxlint-disable-next-line anti-slop/no-chained-type-assertions, anti-slop/no-known-value-widening -- reading a foreign object's symbol-keyed runtime fields; there is no parser to run
+  const extra = drizzle as unknown as DrizzleExtra;
+  const said = extra[EXTRA]?.(extra[EXTRA_COLUMNS] ?? {}) ?? [];
+  const key = Object.values(said).find((each) =>
+    each.constructor[KIND]?.endsWith("PrimaryKeyBuilder"),
+  );
+  return key?.columns?.map(({ name }) => name) ?? [];
+}
+
 const isDrizzleTable = (value: DrizzleTableLike): boolean =>
   Object.getOwnPropertySymbols(value).includes(NAME);
 

@@ -9,15 +9,10 @@ import type { RowSync } from "./row-sync.js";
 
 import { driverDialect } from "./dialect.js";
 import { folding } from "./guard.js";
-import {
-  columnSql,
-  partitionPlace,
-  pgRelation,
-  tableColumns,
-  quote,
-  valueColumns,
-} from "./identifiers.js";
+import { columnSql, pgRelation, tableColumns, quote, valueColumns } from "./identifiers.js";
 import { insertRows } from "./many-rows.js";
+import { partitionPlace } from "./partition-place.js";
+import { rowKeySql } from "./row-key.js";
 
 /** A cell in the form the column's SQL type holds it on SQLite — what the fold writes and what a compiled rule compares against. */
 
@@ -81,16 +76,16 @@ export function tablesProjection(
       const columns = valueColumns(table);
       const names = columns.map(([, , , sql]) => sql);
       // the partition column is never a schema column: the hidden one, or the app's own for the id
-      const place = partitionPlace(table, hidden);
+      const place = partitionPlace(table, { dialect: dialect.name, hidden });
       if (place !== undefined) names.push(...place.columns);
       const pk = table.columnNames[table.primaryKey];
-      const key = pk === undefined ? '"id"' : columnSql(table, pk);
+      const key = rowKeySql(table, dialect.name);
       const updates = names.map((n) => `${n} = excluded.${n}`).join(", ");
       const marks = names
         .map((_, i) => dialect.placeholder(i + 1, columns[i]?.[2].def.kind))
         .join(", ");
-      const upsert = `INSERT INTO ${relation(table)} (${names.join(", ")}) VALUES (${marks}) ON CONFLICT(${key}) DO UPDATE SET ${updates}`;
-      const remove = `DELETE FROM ${relation(table)} WHERE ${key} = ${dialect.placeholder(1)}`;
+      const upsert = `INSERT INTO ${relation(table)} (${names.join(", ")}) VALUES (${marks}) ON CONFLICT(${key.columns.join(", ")}) DO UPDATE SET ${updates}`;
+      const remove = `DELETE FROM ${relation(table)} WHERE ${key.is(dialect.placeholder(1))}`;
       const derived = new Map(
         tableColumns(table)
           .filter(([, , column]) => column.def.derived !== undefined)
@@ -101,7 +96,7 @@ export function tablesProjection(
           .filter(([, , column]) => column.def.doc !== undefined)
           .map(([, name, column, sql]) => [
             name,
-            `UPDATE ${relation(table)} SET ${sql} = ${dialect.placeholder(1, column.def.kind)} WHERE ${key} = ${dialect.placeholder(2)}`,
+            `UPDATE ${relation(table)} SET ${sql} = ${dialect.placeholder(1, column.def.kind)} WHERE ${key.is(dialect.placeholder(2))}`,
           ]),
       );
       return [
@@ -166,7 +161,7 @@ export function tablesProjection(
           )
           .join(", ");
         await driver.run(
-          `UPDATE ${plan.target} SET ${assignments} WHERE ${plan.key} = ${dialect.placeholder(set.length + 1)}`,
+          `UPDATE ${plan.target} SET ${assignments} WHERE ${plan.key.is(dialect.placeholder(set.length + 1))}`,
           [...set.map(([, column, value]) => dialect.cell(column.def.kind, value)), String(key)],
         );
       }

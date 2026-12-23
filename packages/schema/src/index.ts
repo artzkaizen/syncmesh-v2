@@ -40,6 +40,8 @@ export type {
   Columns,
   InsertRow,
   PartitionColumn,
+  PartitionThrough,
+  KeyColumn,
   PrimaryKey,
   RowError,
   Row,
@@ -52,6 +54,8 @@ export {
   InvalidTableDefinition,
   UnknownColumn,
   checkRow,
+  keyPart,
+  keyParts,
   rowKeyText,
   table,
 } from "./table.js";
@@ -92,6 +96,7 @@ export type {
   WithinOptions,
   Partition,
   PlacedPartition,
+  ThroughPartition,
   ReservedPartition,
   RolesOf,
 } from "./partition.js";

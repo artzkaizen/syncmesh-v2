@@ -8,7 +8,13 @@ import { syncedRules, type Engine } from "@syncmesh/engine";
 import { partitionId, partitionIds, partitionKind } from "@syncmesh/kernel";
 import { omitUndefined } from "@syncmesh/result";
 import { databaseName, type Table as SchemaTable } from "@syncmesh/schema";
-import { compileField, compileRead, sqlIdentifier } from "@syncmesh/storage";
+import {
+  columnSql,
+  compileField,
+  compileRead,
+  relationSql,
+  sqlIdentifier,
+} from "@syncmesh/storage";
 import { getColumns, sql, type Column, type Table } from "drizzle-orm";
 
 /** A compiled predicate as a Drizzle fragment: raw text between the `?`s, each param bound by Drizzle for its dialect. */
@@ -83,16 +89,27 @@ const allOf = (parts: readonly SQL[]): SQL =>
  * A table's rows of one partition: the hidden column holds the whole key, the app's own columns
  * the ids. A partition holds the tables of the ones within it too, so asked about an
  * organization, a table of its workspaces is pinned by its organization alone. A table of any
- * other kind has no row of this one, and a table with no partition column has one instance, so
+ * other kind has no row of this one; a table placed by another's rows has the ones that point at
+ * a row of this partition; and a table with no partition column has one instance, so
  * nothing to pin.
  */
-const partitionPin = (
+export const partitionPin = (
   table: Pick<SchemaTable, "partitionColumn"> | undefined,
   partition: PartitionKey,
+  dialect: SqlDialect,
 ): SQL | undefined => {
   const own = table?.partitionColumn;
   if (own === undefined) return sql`"_partition" = ${String(partition)}`;
   if (own === false) return undefined;
+  if ("through" in own) {
+    // the rows that point at a row of the partition: its own columns are the inner query's to name
+    const { through, column, name } = own;
+    const pin = partitionPin(through, partition, dialect);
+    const key = columnSql(through, through.columnNames[through.primaryKey] ?? column);
+    return pin === undefined
+      ? undefined
+      : sql`${sql.raw(sqlIdentifier(name))} IN (SELECT ${sql.raw(key)} FROM ${sql.raw(relationSql(through, dialect))} WHERE ${pin})`;
+  }
   const { outer = [] } = own;
   const kinds = [...outer, own];
   const depth = kinds.findIndex(({ kind }) => kind === partitionKind(partition));
@@ -108,6 +125,7 @@ const isNested = (
 ): boolean => {
   const own = table?.partitionColumn;
   if (own === undefined || own === false || partition === undefined) return false;
+  if ("through" in own) return isNested(own.through, partition);
   return own.outer?.some(({ kind }) => kind === partitionKind(partition)) === true;
 };
 
@@ -158,12 +176,14 @@ export const readPredicate = (name: string, scope: ReadScope): SQL => {
     };
     filters.push(
       isNested(entry.table, partition)
-        ? readAcross(actor, entry.partition, ruled, (each) => partitionPin(entry.table, each))
+        ? readAcross(actor, entry.partition, ruled, (each) =>
+            partitionPin(entry.table, each, dialect),
+          )
         : ruled(partition, actor),
     );
   }
   if (partition !== undefined) {
-    const pin = partitionPin(entry?.table, partition);
+    const pin = partitionPin(entry?.table, partition, dialect);
     if (pin !== undefined) filters.push(pin);
   }
   if (filters.length === 0) return dialect === "postgres" ? sql`TRUE` : sql`1`;

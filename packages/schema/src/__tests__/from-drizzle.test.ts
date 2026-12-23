@@ -18,6 +18,7 @@ import {
   timestamp,
   uuid,
   varchar,
+  primaryKey,
 } from "drizzle-orm/pg-core";
 import {
   blob,
@@ -162,8 +163,19 @@ describe("fromDrizzle — refusals at module load", () => {
       fromDrizzle(pgTable("g", { id: uuid("id").primaryKey(), tags: integer("tags").array() })),
     ).toThrow("array (PgInteger[]) is not in the frozen mapping");
     expect(() => fromDrizzle(pgTable("e", { a: text("a"), b: text("b") }))).toThrow(
-      "exactly one primary-key column",
+      "needs one primary-key column",
     );
+    const several = pgTable("h", { a: text("a"), b: integer("b") }, (h) => [
+      primaryKey({ columns: [h.a, h.b] }),
+    ]);
+    expect(() => fromDrizzle(several)).toThrow("its key is of several columns (a, b)");
+    // one writer may key a row by several: each is part of the key, and none is empty
+    const kept = fromDrizzle(several, { byServer: true });
+    expect([kept.a.def.primaryKey, kept.b.def.primaryKey, kept.b.def.nullable]).toEqual([
+      true,
+      true,
+      false,
+    ]);
     // SAFETY: deliberately not a Drizzle table, to exercise the runtime guard
     const notATable = {} as never;
     expect(() => fromDrizzle(notATable)).toThrow("not a Drizzle table");

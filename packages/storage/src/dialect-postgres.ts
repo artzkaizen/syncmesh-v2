@@ -9,15 +9,15 @@ import { postgresCell, sqlType } from "./dialect-postgres-cells.js";
 import {
   columnSql,
   literal,
-  partitionPlace,
   pgRelation,
-  placedImage,
   sqlIdentifier,
   tableColumns,
   type TableColumns,
 } from "./identifiers.js";
 import { ladder } from "./ladder.js";
 import { namespaceDdl } from "./namespace.js";
+import { partitionPlace, placedImage } from "./partition-place.js";
+import { rowKeySql } from "./row-key.js";
 
 const CHANGES = "syncmesh.changes";
 const META_DDL = `CREATE TABLE IF NOT EXISTS syncmesh.meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`;
@@ -65,11 +65,14 @@ const ARMED = `${PG_ARMED} = '1'`;
 const capture: CaptureSql = {
   tableDdl: (table) => {
     const columns = tableColumns(table).map(([key, , column, sql]) => {
-      const constraint = key === table.primaryKey ? " PRIMARY KEY" : "";
+      const alone = table.keyColumns === undefined && key === table.primaryKey;
+      const constraint = alone ? " PRIMARY KEY" : "";
       return `${sql} ${sqlType(column.def.kind)}${constraint}`;
     });
-    const place = partitionPlace(table);
+    const place = partitionPlace(table, { dialect: "postgres" });
     if (place !== undefined) columns.push(...place.columns.map((column) => `${column} TEXT`));
+    if (table.keyColumns !== undefined)
+      columns.push(`PRIMARY KEY (${rowKeySql(table, "postgres").columns.join(", ")})`);
     return `CREATE TABLE IF NOT EXISTS ${pgRelation(table)} (${columns.join(", ")})`;
   },
   captureDdl: (tables) => {
@@ -78,9 +81,7 @@ const capture: CaptureSql = {
     ];
     for (const table of tables) {
       const name = literal(table.name);
-      const named = table.columnNames[table.primaryKey];
-      if (named === undefined) continue;
-      const pk = columnSql(table, named);
+      const { text: key } = rowKeySql(table, "postgres");
       const fn = `syncmesh."capture_${String(table.name)}"`;
       const log = (values: string) =>
         `INSERT INTO ${CHANGES} (tbl, key, op, old, new) VALUES (${name}, ${values});`;
@@ -89,11 +90,11 @@ const capture: CaptureSql = {
         BEGIN
           IF ${ARMED} THEN
             IF TG_OP = 'INSERT' THEN
-              ${log(`NEW.${pk}::text, 'insert', NULL, ${placedImage(image, table, "NEW")}`)}
+              ${log(`${key("NEW")}, 'insert', NULL, ${placedImage(image, table, "NEW", "postgres")}`)}
             ELSIF TG_OP = 'UPDATE' THEN
-              ${log(`NEW.${pk}::text, 'update', ${placedImage(image, table, "OLD")}, ${placedImage(image, table, "NEW")}`)}
+              ${log(`${key("NEW")}, 'update', ${placedImage(image, table, "OLD", "postgres")}, ${placedImage(image, table, "NEW", "postgres")}`)}
             ELSE
-              ${log(`OLD.${pk}::text, 'delete', ${placedImage(image, table, "OLD")}, NULL`)}
+              ${log(`${key("OLD")}, 'delete', ${placedImage(image, table, "OLD", "postgres")}, NULL`)}
             END IF;
           END IF;
           RETURN NULL;

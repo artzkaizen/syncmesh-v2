@@ -1,10 +1,11 @@
 import type { ColumnName, PartitionKey, Procedure, Row, RowKey } from "@syncmesh/kernel";
 import type { Result as ResultType } from "@syncmesh/result";
-import type { SchemaEntry, Table } from "@syncmesh/schema";
+import type { SchemaEntry, Table, WireRow } from "@syncmesh/schema";
 
 import { canonicalJson, counterDelta, counterValue, nestedPartition } from "@syncmesh/kernel";
 import { Result, TaggedError } from "@syncmesh/result";
-import { checkValue, toWireRow } from "@syncmesh/schema";
+import { checkValue, rowKeyText, toWireRow } from "@syncmesh/schema";
+import { readPlaces } from "@syncmesh/storage";
 
 import type { OperatedServer } from "../operations/node.js";
 
@@ -58,20 +59,45 @@ interface ReadRow {
   readonly cells: Row;
 }
 
-/** Which partition a row's own columns put it in: the ids beside the ones the schema leaves out. */
+/** Where the rows a batch points at are, for a table whose rows another's place. */
+type Places = ReadonlyMap<string, PartitionKey>;
+
+/**
+ * Which partition a row is in: the one its own columns name, the ids beside the ones the schema
+ * leaves out, or the one the row it points at is in.
+ */
 const placeRow = (
   path: readonly string[],
   { table }: SchemaEntry,
   row: ImportedRow,
+  places: Places,
 ): ResultType<PartitionKey | undefined, string> => {
   const own = table.partitionColumn;
   if (own === false) return Result.ok(undefined);
+  if (own !== undefined && "through" in own) {
+    const place = places.get(String(row[own.column]));
+    return place === undefined
+      ? Result.err(`its ${own.column} names no row of ${own.through.name}, which says where it is`)
+      : Result.ok(place);
+  }
   const ids = path.map((kind) => row[`${kind}Id`] ?? row[own?.name ?? ""]);
   const missing = ids.findIndex((id) => typeof id !== "string" || id === "");
   if (missing !== -1) return Result.err(`it does not say which ${path[missing] ?? ""} it is in`);
   const kind = path.at(-1) ?? "";
   return nestedPartition(kind, ids.map(String)).mapError((error) => error.message);
 };
+
+/** Reads where the rows a batch points at are; nothing for a table that says its own place. */
+const readPointed = async (
+  server: Pick<OperatedServer, "driver">,
+  { partitionColumn: own }: Table,
+  rows: readonly ImportedRow[],
+): Promise<Places> =>
+  own === undefined || own === false || !("through" in own)
+    ? new Map()
+    : readPlaces(server.driver, own.through, [
+        ...new Set(rows.map((row) => String(row[own.column]))),
+      ]);
 
 /** A row whose counters are said as a table holds them, a total, in the form a counter is written in. */
 const counted = (table: Table, row: ImportedRow): ImportedRow =>
@@ -88,11 +114,10 @@ const readRow = (
   path: readonly string[],
   entry: SchemaEntry,
   given: ImportedRow,
+  places: Places,
 ): ResultType<ReadRow, string> => {
   const table: Table = entry.table;
   const row = counted(table, given);
-  const key = row[table.primaryKey];
-  if (typeof key !== "string" || key === "") return Result.err("it has no key");
   for (const [name, column] of Object.entries(table.columns)) {
     if (row[name] === undefined) continue;
     const cell = toWireRow(table, { [name]: row[name] } as never)
@@ -101,11 +126,19 @@ const readRow = (
     const fits = checkValue(column, cell);
     if (fits.isErr()) return Result.err(`${name}: ${fits.error.message}`);
   }
-  return placeRow(path, entry, row).map((partition) => ({
-    key: key as RowKey,
-    partition,
-    cells: toWireRow(table, row as never),
-  }));
+  return placeRow(path, entry, row, places).andThen((partition) =>
+    rowKeyText(table, { ...row, _partition: partition } as WireRow)
+      .mapError((error) => `it has no key: ${error.message}`)
+      .andThen((key) =>
+        key === ""
+          ? Result.err("it has no key")
+          : Result.ok({
+              key: key as RowKey,
+              partition,
+              cells: toWireRow(table, row as never),
+            }),
+      ),
+  );
 };
 /* oxlint-enable anti-slop/no-unknown-type-aliases, anti-slop/no-unsafe-dictionary-type, anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion */
 
@@ -218,8 +251,9 @@ export async function importBatch(
   const path = server.schema.kindPath(entry.partition);
   const skipped: SkippedRow[] = [];
   const groups = new Map<PartitionKey | undefined, ReadRow[]>();
+  const places = await readPointed(server, table, rows);
   for (const row of rows) {
-    const read = readRow(path, entry, row);
+    const read = readRow(path, entry, row, places);
     const given = row[table.primaryKey];
     const key = given === undefined ? undefined : String(given);
     if (read.isErr()) {

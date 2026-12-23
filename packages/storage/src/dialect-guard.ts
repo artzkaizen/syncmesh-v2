@@ -6,15 +6,9 @@ import { bytesToHex } from "@syncmesh/wire";
 
 import type { CaptureSql, StagedSql } from "./dialect.js";
 
-import {
-  columnSql,
-  literal,
-  partitionPlace,
-  pgRelation,
-  quote,
-  tableColumns,
-  type TableColumns,
-} from "./identifiers.js";
+import { literal, pgRelation, quote, tableColumns, type TableColumns } from "./identifiers.js";
+import { partitionPlace } from "./partition-place.js";
+import { rowKeySql } from "./row-key.js";
 
 /*
  * The strict-capture guard in each dialect (gaps U5): triggers that refuse a write to a synced
@@ -80,18 +74,16 @@ const sqliteUnguard = (table: TableName) => [
  * new key.
  */
 const sqliteStaging = (table: Table, image: Image): readonly string[] => {
-  const pk = table.columnNames[table.primaryKey];
-  if (pk === undefined) return [];
   const columns = tableColumns(table);
-  const named = columnSql(table, pk);
-  const key = (alias: "NEW" | "OLD") => `CAST(${alias}.${named} AS TEXT)`;
-  const part = (alias: "NEW" | "OLD") => partitionPlace(table)?.key(alias) ?? "NULL";
+  const { text: key, columns: named } = rowKeySql(table, "sqlite");
+  const part = (alias: "NEW" | "OLD") =>
+    partitionPlace(table, { dialect: "sqlite" })?.key(alias) ?? "NULL";
   const rows = {
     insert: `'insert', ${key("NEW")}, ${part("NEW")}, NULL, ${image(columns, "NEW")}`,
     update: `'update', ${key("NEW")}, ${part("NEW")}, ${image(columns, "OLD")}, ${image(columns, "NEW")}`,
     delete: `'delete', ${key("OLD")}, ${part("OLD")}, ${image(columns, "OLD")}, NULL`,
   };
-  const same = `OLD.${named} IS NEW.${named}`;
+  const same = named.map((each) => `OLD.${each} IS NEW.${each}`).join(" AND ");
   const triggers = {
     INSERT: ["INSERT", AT_REST, [rows.insert]],
     UPDATE: ["UPDATE", `${AT_REST} AND ${same}`, [rows.update]],
@@ -226,12 +218,18 @@ const pgTruncateGuard = (on: string) => [
  * `syncmesh` schema, its queue or the queue's sequence.
  */
 const pgStaging = (table: Table, image: Image): readonly string[] => {
-  const named = table.columnNames[table.primaryKey];
-  if (named === undefined) return [];
-  const pk = columnSql(table, named);
-  const part = (alias: "NEW" | "OLD") => partitionPlace(table)?.key(alias) ?? "NULL";
+  const { text: key, columns: named } = rowKeySql(table, "postgres");
+  const rekeyed = named.map((each) => `NEW.${each} IS DISTINCT FROM OLD.${each}`).join(" OR ");
+  const part = (alias: "NEW" | "OLD") =>
+    partitionPlace(table, { dialect: "postgres" })?.key(alias) ?? "NULL";
   const on = pgRelation(table);
   const columns = tableColumns(table);
+  // a row another table's rows place is looked up beside the table it is in, for this call alone
+  const placing =
+    table.partitionColumn && "through" in table.partitionColumn
+      ? `PERFORM set_config('search_path', format('pg_catalog, %I, pg_temp', TG_TABLE_SCHEMA), TRUE);
+        `
+      : "";
   const file = (values: string) =>
     `INSERT INTO ${PG_STAGED} (tbl, op, key, part, old, new) VALUES (${literal(table.name)}, ${values});`;
   return [
@@ -239,15 +237,15 @@ const pgStaging = (table: Table, image: Image): readonly string[] => {
     SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     BEGIN
       IF ${PG_ARMED} = '0' THEN
-        IF TG_OP = 'INSERT' THEN
-          ${file(`'insert', NEW.${pk}::text, ${part("NEW")}, NULL, ${image(columns, "NEW")}`)}
-        ELSIF TG_OP = 'UPDATE' AND NEW.${pk} IS DISTINCT FROM OLD.${pk} THEN
-          ${file(`'delete', OLD.${pk}::text, ${part("OLD")}, ${image(columns, "OLD")}, NULL`)}
-          ${file(`'insert', NEW.${pk}::text, ${part("NEW")}, NULL, ${image(columns, "NEW")}`)}
+        ${placing}IF TG_OP = 'INSERT' THEN
+          ${file(`'insert', ${key("NEW")}, ${part("NEW")}, NULL, ${image(columns, "NEW")}`)}
+        ELSIF TG_OP = 'UPDATE' AND (${rekeyed}) THEN
+          ${file(`'delete', ${key("OLD")}, ${part("OLD")}, ${image(columns, "OLD")}, NULL`)}
+          ${file(`'insert', ${key("NEW")}, ${part("NEW")}, NULL, ${image(columns, "NEW")}`)}
         ELSIF TG_OP = 'UPDATE' THEN
-          ${file(`'update', NEW.${pk}::text, ${part("NEW")}, ${image(columns, "OLD")}, ${image(columns, "NEW")}`)}
+          ${file(`'update', ${key("NEW")}, ${part("NEW")}, ${image(columns, "OLD")}, ${image(columns, "NEW")}`)}
         ELSE
-          ${file(`'delete', OLD.${pk}::text, ${part("OLD")}, ${image(columns, "OLD")}, NULL`)}
+          ${file(`'delete', ${key("OLD")}, ${part("OLD")}, ${image(columns, "OLD")}, NULL`)}
         END IF;
       END IF;
       RETURN NULL;

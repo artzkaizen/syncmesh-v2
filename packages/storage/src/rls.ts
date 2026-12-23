@@ -10,7 +10,8 @@ import { resolveAllow, scalarKind } from "@syncmesh/policy";
 
 import type { SqlDriver, SqlValue } from "./driver.js";
 
-import { partitionPlace, pgRelation, tableColumns } from "./identifiers.js";
+import { pgRelation, tableColumns } from "./identifiers.js";
+import { partitionPlace } from "./partition-place.js";
 import { PG_KINDS, columnExpr, columnScalarKind, jsonbItems, listColumn } from "./rule-columns.js";
 import { compileRule, type Compiled, type RuleSqlSource, type ValueSql } from "./rule-sql.js";
 import { attempt } from "./sql.js";
@@ -199,7 +200,10 @@ export function rlsDdl(
   options: RlsOptions = {},
 ): readonly string[] {
   const name = pgRelation(table);
-  const place = partitionPlace(table, options.partitionColumn);
+  const place = partitionPlace(table, {
+    dialect: "postgres",
+    hidden: options.partitionColumn,
+  });
   const filters: string[] = [];
   // a table with no rules is readable by anyone who holds it — what can() says for "read"
   if (allow !== undefined) filters.push(policyPredicate(table, roles, allow));

@@ -2,13 +2,16 @@ import type { Change, PartitionKey } from "@syncmesh/kernel";
 import type { Table } from "@syncmesh/schema";
 
 import { WrongPartition } from "@syncmesh/engine";
+import { partitionId, partitionKind } from "@syncmesh/kernel";
 import { PARTITION_COLUMN } from "@syncmesh/schema";
 
 import type { Net } from "./capture.js";
 import type { SqlDriver } from "./driver.js";
 
 import { driverDialect } from "./dialect.js";
-import { PLACED, columnSql, partitionPlace, pgRelation, quote } from "./identifiers.js";
+import { pgRelation, quote } from "./identifiers.js";
+import { PLACED, partitionPlace } from "./partition-place.js";
+import { rowKeySql } from "./row-key.js";
 
 /** Where a write's rows are placed: the partition it is about, and the hidden column's name. */
 export interface PlaceOptions {
@@ -23,8 +26,11 @@ function isMoved({ table, before, after, inserted }: Net, partition: PartitionKe
   const [was, is] = [before?.[PLACED] ?? null, after[PLACED] ?? null];
   // a row the write made, for the first time or again, may leave the id out
   if (before !== undefined && !inserted) return is !== was;
-  const ids = partition === undefined ? [] : (partitionPlace(table)?.held(partition) ?? []);
-  const held = ids.length === 0 || ids.includes(null) ? null : ids.join("/");
+  const own = table.partitionColumn || undefined;
+  const held =
+    partition === undefined || partitionKind(partition) !== own?.kind
+      ? null
+      : partitionId(partition);
   return is !== null && held !== null && is !== held;
 }
 
@@ -80,15 +86,17 @@ async function stampHidden(
 async function fillOwn(driver: SqlDriver, nets: readonly Net[], partition: PartitionKey) {
   const dialect = driverDialect(driver);
   for (const { table, key, after, inserted } of nets) {
-    const pk = table.columnNames[table.primaryKey];
-    const place = table.partitionColumn === undefined ? undefined : partitionPlace(table);
+    const place =
+      table.partitionColumn === undefined
+        ? undefined
+        : partitionPlace(table, { dialect: dialect.name });
     // a write about another kind of partition is the validator's to refuse
     const held = place?.held(partition) ?? [];
-    if (!inserted || after === undefined || pk === undefined) continue;
+    if (!inserted || after === undefined) continue;
     if (place === undefined || held.length === 0 || held.includes(null)) continue;
     const relation = dialect.name === "postgres" ? pgRelation(table) : quote(table.name);
     await driver.run(
-      `UPDATE ${relation} SET ${place.columns.map((column, at) => `${column} = ${dialect.placeholder(at + 1)}`).join(", ")} WHERE ${columnSql(table, pk)} = ${dialect.placeholder(held.length + 1)} AND (${place.columns.map((column) => `${column} IS NULL`).join(" OR ")})`,
+      `UPDATE ${relation} SET ${place.columns.map((column, at) => `${column} = ${dialect.placeholder(at + 1)}`).join(", ")} WHERE ${rowKeySql(table, dialect.name).is(dialect.placeholder(held.length + 1))} AND (${place.columns.map((column) => `${column} IS NULL`).join(" OR ")})`,
       [...held, String(key)],
     );
   }

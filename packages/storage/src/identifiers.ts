@@ -1,12 +1,6 @@
-import type { ColumnName, PartitionKey, TableName } from "@syncmesh/kernel";
+import type { ColumnName, TableName } from "@syncmesh/kernel";
 
-import { partitionId, partitionIds, partitionKind } from "@syncmesh/kernel";
-import {
-  PARTITION_COLUMN,
-  postgresSource,
-  type PartitionColumn,
-  type Table,
-} from "@syncmesh/schema";
+import { postgresSource, type Table } from "@syncmesh/schema";
 
 /*
  * Every identifier below reaches the SQL as a parsed brand — TableName / ColumnName, grammar
@@ -39,64 +33,6 @@ export const tableColumns = (table: Table) =>
     const name = table.columnNames[key];
     return name === undefined ? [] : [[key, name, column, columnSql(table, name)] as const];
   });
-
-/** Where a table keeps each row's partition, and in what form. */
-export interface PartitionPlace {
-  /** The columns, quoted: one, or for a partition within others one for each, outermost first. */
-  readonly columns: readonly string[];
-  /**
-   * What each column holds for a row of `partition`: the ids in the app's own columns, the whole
-   * key in the hidden one, and nothing for a partition of another kind.
-   */
-  readonly held: (partition: PartitionKey | undefined) => readonly (string | null)[];
-  /** The row's whole partition key as SQL, read from `alias` (`NEW`, `OLD`) or from the table itself. */
-  readonly key: (alias?: string) => string;
-  /** The kind of partition the app's own column holds ids of; absent for the hidden column, which holds any key. */
-  readonly kind?: string;
-}
-
-/** The ids a table's own columns hold for a row, as one SQL text in the form a partition's key has. */
-export const placedId = (own: PartitionColumn, alias?: string): string =>
-  // `||` answers NULL where any id is missing: a row half placed is placed nowhere
-  [...(own.outer ?? []), own]
-    .map(({ name }) => `${alias === undefined ? "" : `${alias}.`}${sqlIdentifier(name)}`)
-    .join(` || '/' || `);
-
-/**
- * How a table keeps its rows' partition: the app's own columns holding the ids, or the hidden
- * column holding the whole key. `undefined` for a table with neither.
- *
- * @param hidden the hidden column's name for a table that declares none of its own; `false` for a store that keeps none
- */
-export function partitionPlace(
-  table: Pick<Table, "partitionColumn">,
-  hidden: string | false = PARTITION_COLUMN,
-): PartitionPlace | undefined {
-  const own = table.partitionColumn;
-  if (own === false) return undefined;
-  if (own === undefined) {
-    if (hidden === false) return undefined;
-    const column = sqlIdentifier(hidden);
-    return {
-      columns: [column],
-      held: (partition) => [partition ?? null],
-      key: (alias) => (alias === undefined ? column : `${alias}.${column}`),
-    };
-  }
-  const columns = [...(own.outer ?? []), own].map(({ name }) => sqlIdentifier(name));
-  return {
-    columns,
-    kind: own.kind,
-    held: (partition) => {
-      if (partition === undefined || partitionKind(partition) !== own.kind)
-        return columns.map(() => null);
-      // an id may hold a slash where its kind is within none and holds none
-      return columns.length === 1 ? [partitionId(partition)] : partitionIds(partition);
-    },
-    // a kind follows the table grammar, so it is its own literal
-    key: (alias) => `('${own.kind}:' || ${placedId(own, alias)})`,
-  };
-}
 
 /** What `tableColumns` returns, or any filter of it. */
 export type TableColumns = ReturnType<typeof tableColumns>;
@@ -134,22 +70,3 @@ export function applicationSchemas(tables: readonly Table[]) {
     (name) => 'CREATE SCHEMA IF NOT EXISTS "' + String(name).replaceAll('"', '""') + '"',
   );
 }
-
-/** The key under which a logged row image carries the id in the app's own partition column; no column can be named so. */
-export const PLACED = "_partition";
-
-/**
- * A captured row's logged image. For a table that keeps its partition's id in a column of its
- * own the image carries that id too, under {@link PLACED}, so a write that sets the column is
- * seen even when it changes nothing else. Any other table's image is its columns alone.
- */
-export const placedImage = (
-  image: (columns: TableColumns, alias: string, also?: readonly string[]) => string,
-  table: Table,
-  alias: string,
-): string => {
-  const columns = tableColumns(table);
-  const own = table.partitionColumn;
-  if (own === undefined || own === false) return image(columns, alias);
-  return image(columns, alias, [`'${PLACED}', ${placedId(own, alias)}`]);
-};

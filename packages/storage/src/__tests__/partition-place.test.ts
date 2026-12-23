@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
 
 import { captureChanges, installCapture, tableDdl } from "../capture.js";
 import { guardStatements } from "../guard.js";
-import { partitionPlace } from "../identifiers.js";
+import { partitionPlace } from "../partition-place.js";
 import { tablesProjection } from "../projection.js";
 import { compileRead } from "../read-filter.js";
 import { rlsDdl } from "../rls.js";
@@ -105,7 +105,7 @@ describe("a table declared as the app's own keeps the partition's id in the app'
     );
     // a partition with one instance has no id to keep
     expect(tableDdl(SHARED)).toBe('CREATE TABLE IF NOT EXISTS "countries" ("id" TEXT PRIMARY KEY)');
-    expect(partitionPlace(SHARED)).toBeUndefined();
+    expect(partitionPlace(SHARED, { dialect: "sqlite" })).toBeUndefined();
   });
 
   test("an image is keyed by the column's own name and read from its database name", () => {

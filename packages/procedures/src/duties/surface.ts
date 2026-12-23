@@ -3,8 +3,9 @@ import type { PartitionRef } from "@syncmesh/schema";
 import type { SQL, Table as DrizzleTable } from "drizzle-orm";
 
 import { panic } from "@syncmesh/result";
+import { rowKeySql } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
-import { getColumns, getTableUniqueName, is } from "drizzle-orm";
+import { getColumns, getTableUniqueName, is, sql } from "drizzle-orm";
 import { PgTable, QueryBuilder as PgQuery } from "drizzle-orm/pg-core";
 import { QueryBuilder as SqliteQuery, SQLiteTable } from "drizzle-orm/sqlite-core";
 
@@ -159,7 +160,11 @@ function selectKeys(
     (each) => (each.table.relation ?? `public.${each.table.name}`) === unique,
   );
   if (entry === undefined) return panic(`the table "${unique}" is not one of the schema's tables`);
-  const key = getColumns(table)[entry.table.primaryKey];
+  // one key column is the app's own; a key of several is written as the text its rows sync under
+  const key =
+    entry.table.keyColumns === undefined
+      ? getColumns(table)[entry.table.primaryKey]
+      : sql.raw(rowKeySql(entry.table, is(table, PgTable) ? "postgres" : "sqlite").text());
   // the two dialects' builders have one shape and no type in common
   const query = is(table, PgTable)
     ? // SAFETY: a column of this very table, which the check above says is Postgres's
@@ -174,11 +179,11 @@ function selectKeys(
           .from(table)
           .where(where)
       : panic(`"${unique}" is not a Postgres or an SQLite table`);
-  const { sql, params } = query.toSQL();
+  const { sql: text, params } = query.toSQL();
   return {
     rows: {
       table: String(entry.table.name),
-      sql,
+      sql: text,
       // SAFETY: what a condition over an app's own columns binds: text, numbers, booleans and null
       params: params as (string | number | boolean | null)[],
     },

@@ -9,15 +9,10 @@ import type { SqlDriver } from "./driver.js";
 
 import { netChange } from "./capture.js";
 import { driverDialect } from "./dialect.js";
-import {
-  columnSql,
-  literal,
-  partitionPlace,
-  pgRelation,
-  quote,
-  tableColumns,
-} from "./identifiers.js";
+import { literal, pgRelation, quote, tableColumns } from "./identifiers.js";
 import { stateTable } from "./namespace.js";
+import { partitionPlace } from "./partition-place.js";
+import { rowKeySql } from "./row-key.js";
 import { attempt } from "./sql.js";
 import { netOfWrites } from "./sweep-net.js";
 
@@ -48,13 +43,13 @@ export function openUnadopted(driver: SqlDriver): Unadopted {
   const { capture } = driverDialect(driver);
   const kept = postgres ? "syncmesh.state_rows" : stateTable("state_rows");
   const source = (table: Table) => {
-    const named = table.columnNames[table.primaryKey];
-    // a schema's table always has its key among its columns
-    const pk = named === undefined ? `"id"` : columnSql(table, named);
-    const key = postgres ? `t.${pk}::text` : `t.${pk}`;
-    const placed = partitionPlace(table)?.key("t") ?? "NULL";
+    const { text, columns } = rowKeySql(table, postgres ? "postgres" : "sqlite");
+    const key = text("t");
+    const order = columns.map((column) => `t.${column}`).join(", ");
+    const placed =
+      partitionPlace(table, { dialect: postgres ? "postgres" : "sqlite" })?.key("t") ?? "NULL";
     const from = `${postgres ? pgRelation(table) : quote(table.name)} t WHERE NOT EXISTS (SELECT 1 FROM ${kept} s WHERE s.tbl = ${literal(table.name)} AND s.key = ${key})`;
-    return { pk, key, placed, from };
+    return { order, key, placed, from };
   };
   return {
     count: (table) =>
@@ -68,11 +63,11 @@ export function openUnadopted(driver: SqlDriver): Unadopted {
       }),
     next: (table, limit) =>
       attempt("the rows no event has carried could not be read", async () => {
-        const { from, placed, key, pk } = source(table);
+        const { from, placed, key, order } = source(table);
         const own = table.partitionColumn !== false;
         const image = capture.image(tableColumns(table), "t");
         const rows = await driver.all(
-          `SELECT ${key}, ${placed}, ${image} FROM ${from}${own ? ` AND ${placed} IS NOT NULL` : ""} ORDER BY t.${pk} LIMIT ${limit}`,
+          `SELECT ${key}, ${placed}, ${image} FROM ${from}${own ? ` AND ${placed} IS NOT NULL` : ""} ORDER BY ${order} LIMIT ${limit}`,
         );
         const places = new Map(rows.map(([id, place]) => [String(id), place]));
         const logged = rows.map(([id = null, , after = null]) => [

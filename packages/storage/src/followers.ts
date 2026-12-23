@@ -4,6 +4,7 @@ import type { SqlDriver } from "./driver.js";
 
 import { driverDialect } from "./dialect.js";
 import { columnSql, pgRelation, quote } from "./identifiers.js";
+import { rowKeySql } from "./row-key.js";
 
 /** The tables whose rows belong with rows of another, by the table they follow. */
 export type Followers = ReadonlyMap<
@@ -53,8 +54,7 @@ export async function eachFollower(
     for (let at = 0; at < keys.length; at += MOST) {
       const some = keys.slice(at, at + MOST);
       const marks = some.map((_, i) => placeholder(i + 1)).join(", ");
-      const pk = follower.columnNames[follower.primaryKey];
-      const key = pk === undefined ? '"id"' : columnSql(follower, pk);
+      const key = rowKeySql(follower, driver.dialect ?? "sqlite").text();
       await each({ table: follower, relation, key, where: `${column} IN (${marks})` }, some);
     }
   }

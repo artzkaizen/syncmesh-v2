@@ -1,25 +1,34 @@
 import { panic } from "@syncmesh/result";
 
 import type { DrizzleTableLike } from "./drizzle-source.js";
-import type { Columns, TableStorage } from "./table.js";
+import type { Columns, KeyColumn, TableStorage } from "./table.js";
 
-import { bindSource, readRuntime } from "./drizzle-source.js";
-import { deviceOnly, everyone, isPlaced, personal, type Partition } from "./partition.js";
+import { bindSource, compositeKey, readRuntime } from "./drizzle-source.js";
+import {
+  deviceOnly,
+  everyone,
+  isPlaced,
+  isThrough,
+  personal,
+  type Partition,
+} from "./partition.js";
 
-/** A table entry's partition as the manifest names it, whichever column holds its id. */
-export const entryPartition = (written: Partition): Partition =>
-  isPlaced(written) ? written.placed.partition : written;
+/** A table entry's partition as the manifest names it, whatever says which one a row is in. */
+export const entryPartition = (written: Partition): Partition => {
+  if (isThrough(written)) return written.pointed.partition;
+  return isPlaced(written) ? written.placed.partition : written;
+};
 
 type DrizzleColumns = ReturnType<typeof readRuntime>["columns"];
 
 /**
  * The key of the Drizzle column that holds the partition's id: the one `.column(…)` named, or
  * `<partition>Id`. `undefined` for `everyone` and `deviceOnly`, which have one instance and so
- * no id to hold.
+ * no id to hold, and for a table whose rows are placed by another's.
  */
 function partitionKey(name: string, drizzle: DrizzleColumns, written: Partition) {
   const kind = entryPartition(written);
-  if (kind === everyone || kind === deviceOnly) return undefined;
+  if (kind === everyone || kind === deviceOnly || isThrough(written)) return undefined;
   if (isPlaced(written)) {
     const { column } = written.placed;
     // SAFETY: a Drizzle column is the same object in its table's runtime map; identity is the test
@@ -36,10 +45,10 @@ function partitionKey(name: string, drizzle: DrizzleColumns, written: Partition)
   );
 }
 
-/** The column that holds the partition's id, checked: text, and not the key. */
-function partitionColumn(name: string, key: string, columns: Columns) {
+/** The column that holds the partition's id, checked: text, and not the key by itself. */
+function partitionColumn(name: string, key: string, columns: Columns, several: boolean) {
   const def = columns[key]?.def;
-  if (def?.primaryKey === true)
+  if (def?.primaryKey === true && !several)
     panic(`${name}.${key}: the primary key cannot also hold the partition's id`);
   if (def?.kind !== "text" && def?.kind !== "uuid")
     panic(
@@ -53,6 +62,21 @@ export interface PlacedTable {
   readonly storage: TableStorage;
   /** The keys of the columns that hold the partition's id and those of the ones around it; no rule and no write names one. */
   readonly partitionKeys: readonly string[];
+}
+
+/** Each column of a table's `primaryKey({ columns })`, as storage and the schema name it; absent for a key of one. */
+function keyColumns(
+  drizzle: DrizzleTableLike,
+  columns: DrizzleColumns,
+  own: readonly (readonly [key: string, kind: string])[],
+): readonly KeyColumn[] | undefined {
+  const several = compositeKey(drizzle);
+  if (several.length < 2) return undefined;
+  return several.map((name) => {
+    const key = Object.entries(columns).find(([, info]) => info.name === name)?.[0] ?? name;
+    const kind = own.find(([held]) => held === key)?.[1];
+    return { name, holds: kind === undefined ? { column: key } : { partition: kind } };
+  });
 }
 
 /** The keys of the columns that hold the ids of the partitions around a table's own, outermost first. */
@@ -85,15 +109,23 @@ export function placeTable(
   const outer = own === undefined ? [] : outerKeys(name, runtime.columns, written);
   const keys = own === undefined ? [] : [...outer, own];
   const named = Object.entries(runtime.columns).filter(([at]) => !keys.includes(at));
+  const kinds =
+    own === undefined ? [] : [...entryPartition(written).outer, entryPartition(written).name];
+  const several = keyColumns(
+    drizzle,
+    runtime.columns,
+    keys.map((key, at) => [key, kinds[at] ?? ""] as const),
+  );
   const renamed = named.filter(([at, info]) => info.name !== at);
   const storage = {
     partitionColumn: false,
     ...(renamed.length > 0 && {
       databaseNames: Object.fromEntries(renamed.map(([at, info]) => [at, info.name])),
     }),
+    ...(several !== undefined && { keyColumns: several }),
   } satisfies TableStorage;
   if (own === undefined) return { columns, storage, partitionKeys: keys };
-  for (const key of keys) partitionColumn(name, key, columns);
+  for (const key of keys) partitionColumn(name, key, columns, several !== undefined);
   const synced = Object.fromEntries(Object.entries(columns).filter(([at]) => !keys.includes(at)));
   bindSource(synced, runtime.schema, runtime.name);
   const stored = (key: string): string => runtime.columns[key]?.name ?? key;
