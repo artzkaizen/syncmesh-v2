@@ -159,7 +159,7 @@ for (const kit of KITS)
       const server = await startServer(kit);
       const first = await server.join(41);
       (await first.create("n1")).unwrap();
-      expect(await until(async () => (await server.words("n1")) !== undefined)).toBe(true);
+      expect(await until(async () => server.holds("n1"))).toBe(true);
       (await server.write("n1", "from-the-server")).unwrap();
       expect(await until(async () => (await first.words("n1"))?.length === 1)).toBe(true);
       // past what one event carries: the update travels as a file the server's room keeps
