@@ -2,11 +2,12 @@ import type { Logger } from "@syncmesh/engine";
 import type { AuthAdapter, ServerAccess } from "@syncmesh/procedures";
 import type { Membership, Partition } from "@syncmesh/schema";
 
-import { Result } from "@syncmesh/result";
+import { Result, panic } from "@syncmesh/result";
 
 import type { EndpointHook } from "./ended-sessions.js";
 
 import { endedSessionHooks } from "./ended-sessions.js";
+import { createMemberships } from "./memberships.js";
 
 /**
  * better-auth as a syncmesh server's one `auth` option, and its client plugin. Nothing here
@@ -18,7 +19,7 @@ import { endedSessionHooks } from "./ended-sessions.js";
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- the boundary with another library: a session, a member row and an endpoint's answer are better-auth's own shapes, which depend on its plugins, and each field read here is narrowed first */
 
 /** better-auth's database, as the lookups this adapter makes of it. */
-interface Adapter {
+export interface Adapter {
   findMany<T>(asked: { model: string; where?: { field: string; value: string }[] }): Promise<T[]>;
 }
 
@@ -46,6 +47,15 @@ export interface BetterAuthAdapterOptions<N extends string> {
    */
   readonly organization: Partition<N, string>;
   /**
+   * The partition a better-auth team is, declared `within` the organization's. better-auth's
+   * teams have no role of their own, so neither does it: a member of a team holds the role they
+   * have in the organization, and the session's active team is where a new tab starts.
+   *
+   * @example
+   * betterAuthAdapter(auth, { organization, team: workspace })
+   */
+  readonly team?: Partition;
+  /**
    * What somebody belongs to beside what better-auth says: a level it has no word for, or
    * memberships the app keeps in tables of its own. Where the app changes one of these it calls
    * `server.access.refresh(userId)` itself.
@@ -65,33 +75,11 @@ export interface BetterAuthUser {
   readonly email: string;
 }
 
-const record = (value: unknown): Record<string, unknown> =>
+export const record = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 
-const text = (value: unknown): string | undefined =>
+export const text = (value: unknown): string | undefined =>
   typeof value === "string" && value !== "" ? value : undefined;
-
-/** Every role a member holds: better-auth keeps several as one text, `"admin,billing"`. */
-const heldRoles = (role: unknown): readonly string[] =>
-  (text(role) ?? "").split(",").flatMap((each) => text(each.trim()) ?? []);
-
-/** A role better-auth keeps as data, with its dynamic access control on. */
-interface RoleRow {
-  readonly organizationId: string;
-  readonly role: string;
-  readonly permission: unknown;
-}
-
-/** What such a role may do, as whole names: better-auth keeps `{ "notes": ["read"] }` as text. */
-const roleAbilities = ({ permission }: RoleRow): readonly string[] => {
-  const read =
-    typeof permission === "string"
-      ? Result.try(() => JSON.parse(permission) as unknown).unwrapOr({})
-      : permission;
-  return Object.entries(record(read)).flatMap(([table, own]) =>
-    Array.isArray(own) ? own.map((name) => `${table}.${String(name)}`) : [],
-  );
-};
 
 /** Every user id an endpoint's answer names, however it is nested: a member, or a list of them. */
 const namedUsers = (value: unknown, depth = 0): string[] => {
@@ -138,6 +126,11 @@ export function betterAuthAdapter<N extends string>(
 ): AuthAdapter<BetterAuthUser> {
   const partition = options.organization.name;
   const idField = `${partition}Id`;
+  const { team } = options;
+  if (team !== undefined && team.within?.name !== partition)
+    panic(
+      `betterAuthAdapter: a team is in an organization, so the partition "${team.name}" is declared within "${partition}"`,
+    );
 
   const signedIn = async (headers: Headers) => {
     const read = record(await auth.api.getSession({ headers }));
@@ -147,6 +140,7 @@ export function betterAuthAdapter<N extends string>(
     return {
       user: { id, name: text(user["name"]) ?? "", email: text(user["email"]) ?? "" },
       active: text(record(read["session"])["activeOrganizationId"]),
+      team: text(record(read["session"])["activeTeamId"]),
     };
   };
 
@@ -157,33 +151,6 @@ export function betterAuthAdapter<N extends string>(
       where: [{ field: "organizationId", value: organizationId }],
     });
     return members.map((member) => member.userId);
-  };
-
-  /**
-   * One member as a membership of the partition. A role the partition declares is held by name,
-   * the most senior where there are several; any other is one better-auth keeps as data, and is
-   * held as the abilities its row gives.
-   */
-  const membership = async (id: string, role: unknown): Promise<Membership> => {
-    const held = heldRoles(role);
-    const { names } = options.organization.roles;
-    const declared = names.find((name) => held.includes(name));
-    const kept = held.filter((name) => !names.includes(name));
-    if (kept.length === 0) return { partition, id, role: declared };
-    const { adapter } = await auth.$context;
-    // a better-auth without that feature has no such table, and then no role gives anything
-    const rows = await Result.tryPromise({
-      try: () =>
-        adapter.findMany<RoleRow>({
-          model: "organizationRole",
-          where: [{ field: "organizationId", value: id }],
-        }),
-      catch: (cause) => cause,
-    });
-    const found = rows.unwrapOr([]).filter((row) => kept.includes(row.role));
-    return found.length === 0
-      ? { partition, id, role: declared ?? kept[0] }
-      : { partition, id, role: declared, abilities: found.flatMap(roleAbilities) };
   };
 
   /** The members of one organization, read before it is deleted, to be told after. */
@@ -265,20 +232,14 @@ export function betterAuthAdapter<N extends string>(
 
   return {
     user: async (request) => (await signedIn(request.headers))?.user,
-    memberships: async (user) => {
-      const { adapter } = await auth.$context;
-      const members = await adapter.findMany<{ organizationId: string; role: unknown }>({
-        model: "member",
-        where: [{ field: "userId", value: user.id }],
-      });
-      const own = await Promise.all(
-        members.map((member) => membership(member.organizationId, member.role)),
-      );
-      return [...own, ...((await options.memberships?.(user)) ?? [])];
-    },
+    memberships: createMemberships(auth, options),
     active: async (_user, request) => {
-      const active = (await signedIn(request.headers))?.active;
-      return active === undefined ? {} : { [idField]: active };
+      const session = await signedIn(request.headers);
+      if (session?.active === undefined) return {};
+      const working = { [idField]: session.active };
+      return team === undefined || session.team === undefined
+        ? working
+        : { ...working, [`${team.name}Id`]: session.team };
     },
     "~auth": { listen },
   };
