@@ -29,7 +29,7 @@ export interface OperatedServer {
   readonly signer: Identity;
   /** Every partition the server's own node holds. */
   readonly places: () => readonly PartitionKey[];
-  readonly files: Pick<OpenServerFiles, "release" | "share">;
+  readonly files: Pick<OpenServerFiles, "release" | "share" | "move">;
   /** Calls back with each device's write the server refused for good. */
   readonly onRefused: ServerRooms["onRefused"];
   /** Which organizations the server only listens to, after a restore. */

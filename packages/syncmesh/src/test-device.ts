@@ -1,6 +1,6 @@
 import type { AuthUser, Router, Server, ServerOptions } from "@syncmesh/procedures";
 import type { Carrier, DeviceApi, DeviceClient, InterimWiring } from "@syncmesh/procedures/device";
-import type { ServerOperations, Watch } from "@syncmesh/procedures/internal";
+import type { OutsideStore, ServerOperations, Watch } from "@syncmesh/procedures/internal";
 import type { ColumnsMap, Membership, PresenceMap } from "@syncmesh/schema";
 import type { SqlDriver } from "@syncmesh/storage";
 
@@ -32,6 +32,7 @@ export type TestServerOptions<
 export interface TestWiring {
   readonly driver?: SqlDriver;
   readonly secret?: string;
+  readonly fileStore?: OutsideStore;
 }
 
 /** A server in memory, and what its devices are made from. */

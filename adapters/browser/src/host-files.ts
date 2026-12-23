@@ -3,7 +3,7 @@ import type { Files } from "@syncmesh/procedures/device";
 import type { FileBody, FileReading, MemberPush } from "./member-protocol.js";
 import type { MemberAnswer } from "./protocol.js";
 
-import { errorWire, resultWire } from "./member-protocol.js";
+import { ONLY_HERE, errorWire, resultWire } from "./member-protocol.js";
 import { MeshCallFailed } from "./protocol.js";
 
 /** The device's files, answered for the tabs a host serves, each told how the ones it follows stand. */
@@ -29,6 +29,23 @@ export function hostFiles<Owner>(
     held.set(hash, from["~follow"]({ hash }, tell));
     return reading(from, hash);
   };
+  /** Tells a tab how many files only this device has, now and as that moves. */
+  const count = (from: Files, owner: Owner): number => {
+    unfollow(owner, ONLY_HERE);
+    const { get, subscribe } = from["~onlyHere"];
+    let told = get();
+    const tell = (): void => {
+      const now = get();
+      // it is asked at every move of any file, and most of them move this by nothing
+      if (now === told) return;
+      told = now;
+      send(owner, { kind: "member", member: "file", key: ONLY_HERE, payload: now });
+    };
+    const held = following.get(owner) ?? new Map<string, () => void>();
+    following.set(owner, held);
+    held.set(ONLY_HERE, subscribe(tell));
+    return told;
+  };
   return {
     answer: async (owner: Owner, body: FileBody): Promise<MemberAnswer> => {
       if (files === undefined)
@@ -42,6 +59,8 @@ export function hostFiles<Owner>(
         return { ok: true, value: { blob: await got.value.blob(), type, name } };
       }
       if (body.verb === "follow") return follow(files, owner, hash);
+      if (body.verb === "count") return count(files, owner);
+      if (body.verb === "address") return (await files["~address"]({ hash })) ?? null;
       if (body.verb === "keep") files.keep({ hash });
       else if (body.verb === "release") files.release({ hash });
       else unfollow(owner, hash);

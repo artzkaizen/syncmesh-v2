@@ -402,6 +402,7 @@ describe("a procedure's own failures, and the members beside the api", () => {
     expect(client.status.get()).toEqual({
       state: "opening",
       message: "This device's copy is opening.",
+      filesOnlyHere: 0,
     });
     await new Promise<void>((changed) => client.status.subscribe(changed));
     expect(asked).toEqual(["access"]);

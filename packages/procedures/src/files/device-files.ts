@@ -2,7 +2,7 @@ import type { Mesh } from "@syncmesh/client";
 import type { FoldBatch, Logger } from "@syncmesh/engine";
 import type { FileRef, SchemaEntry } from "@syncmesh/schema";
 import type { FileStore, SqlDriver } from "@syncmesh/storage";
-import type { HeldFile } from "@syncmesh/storage";
+import type { HeldFile, HeldFiles } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
 
 import { belongsTo } from "@syncmesh/engine";
@@ -16,9 +16,10 @@ import type { FileSource, StoredFile } from "./source.js";
 
 import { storedStream } from "./digest.js";
 import { FileUnavailable } from "./errors.js";
+import { createForms, type Forms } from "./forms.js";
 import { createMoving } from "./moving.js";
 import { followNaming } from "./naming.js";
-import { openPeerLine } from "./peer-line.js";
+import { openPeerLine, type PeerLineDeps } from "./peer-line.js";
 import { openRelayLine } from "./relay-line.js";
 import { createRoom } from "./room.js";
 import { openServerLine } from "./server-line.js";
@@ -36,7 +37,10 @@ export interface FileLimits {
 }
 
 export interface DeviceFilesDeps {
-  readonly mesh: Pick<Mesh, "engine" | "direct" | "grants" | "status" | "transports" | "schema">;
+  readonly mesh: Pick<
+    Mesh,
+    "engine" | "direct" | "grants" | "status" | "transports" | "schema" | "internal"
+  >;
   readonly driver: SqlDriver;
   readonly entries: readonly SchemaEntry[];
   readonly bytes: FileStore;
@@ -61,6 +65,23 @@ const openFile = ({ ref }: HeldFile, bytes: FileStore): StoredFile => {
   };
 };
 
+/** What another device may be read out of a file it asks for: it belongs there, and this device had the file there. */
+const findServed =
+  (grants: Pick<Mesh["grants"], "get">, held: HeldFiles, forms: Forms): PeerLineDeps["find"] =>
+  (peer, name, partition) => {
+    const grant = grants.get(peer);
+    if (grant === undefined) return undefined;
+    const { account, partitions, within } = grant;
+    if (!belongsTo({ account, claims: {}, partitions, within }, partition)) return undefined;
+    // a sealed file goes by a name only its key makes, so each this device has there is tried
+    for (const file of forms.isSealed(partition) ? held.all() : [held.get(name)]) {
+      if (file?.whole !== true || !file.homes.has(partition)) continue;
+      const form = forms.of(file.ref, partition).find(({ ref }) => ref.hash === name);
+      if (form !== undefined) return form.read;
+    }
+    return undefined;
+  };
+
 /**
  * The files of one device: what it was given and what its rows name, brought here, handed to the
  * server and to the devices beside it, and dropped when there is no room or no row for them.
@@ -72,16 +93,15 @@ export async function openDeviceFiles(deps: DeviceFilesDeps) {
   const naming = followNaming(driver, entries);
   const standings = createStandings();
   const stopping = new AbortController();
+  const forms = createForms({
+    bytes,
+    isSealed: (partition) =>
+      mesh.schema.sealedKinds.has(partition.slice(0, partition.indexOf(":"))),
+    keys: mesh.internal.contentKeys,
+  });
   const peers = openPeerLine({
     direct: mesh.direct,
-    bytes,
-    may: (peer, hash, partition) => {
-      const file = held.get(hash);
-      const grant = mesh.grants.get(peer);
-      if (file?.whole !== true || !file.homes.has(partition) || grant === undefined) return false;
-      const { account, partitions, within } = grant;
-      return belongsTo({ account, claims: {}, partitions, within }, partition);
-    },
+    find: findServed(mesh.grants, held, forms),
   });
   const server =
     deps.send === undefined ? openRelayLine(mesh.transports.list) : openServerLine(deps.send);
@@ -90,6 +110,7 @@ export async function openDeviceFiles(deps: DeviceFilesDeps) {
     held,
     peers,
     server,
+    forms,
     signal: stopping.signal,
     onProgress: (hash, progress) =>
       standings.stand(hash, { status: "fetching", progress, error: undefined }),
@@ -103,8 +124,7 @@ export async function openDeviceFiles(deps: DeviceFilesDeps) {
     room,
     server,
     fetch: transfers.fetch,
-    isSealed: (partition) =>
-      mesh.schema.sealedKinds.has(partition.slice(0, partition.indexOf(":"))),
+    forms,
     now,
     log,
   });
@@ -186,6 +206,26 @@ export async function openDeviceFiles(deps: DeviceFilesDeps) {
       moving.work();
     },
     standing,
+    /** How many files a row names that were put here and that nobody else has yet. */
+    onlyHere: (): number =>
+      held
+        .all()
+        .filter(
+          ({ ref, whole, mine, homes }) =>
+            whole && mine && naming.of(ref.hash).length > 0 && ![...homes.values()].some(Boolean),
+        ).length,
+    /** Calls `listener` each time how any file stands has moved. */
+    subscribe: standings.subscribe,
+    /** Where a page shows a file from while it is not here; nothing where the server has no such place. */
+    address: async ({ hash }: Pick<FileRef, "hash">): Promise<string | undefined> => {
+      for (const { partition } of naming.of(hash)) {
+        // what a sealed partition's files are at an address is not the file
+        if (partition === undefined || forms.isSealed(partition)) continue;
+        const url = await server.address(partition, { hash });
+        if (url !== undefined) return url;
+      }
+      return undefined;
+    },
     /** Follows one file, and has it fetched for as long as anybody does. */
     follow: (ref: Pick<FileRef, "hash">, listener: () => void): (() => void) => {
       const done = standings.ask(ref.hash);

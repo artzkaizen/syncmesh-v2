@@ -24,16 +24,18 @@ type Got = { readonly bytes: Uint8Array } | "none" | undefined;
 
 export interface PeerLineDeps {
   readonly direct: Direct;
-  readonly bytes: FileStore;
-  /** Whether a device may be handed a file in a partition: it belongs there, and this device had it there. */
-  readonly may: (peer: PeerId, hash: string, partition: string) => boolean;
+  /**
+   * What a device is read out of a file it asks for by the name it travels under in a partition;
+   * nothing where it does not belong there, or this device did not have the file there.
+   */
+  readonly find: (peer: PeerId, name: string, partition: string) => FileStore["read"] | undefined;
 }
 
 /**
  * Files between two devices linked to each other, with no server between: whoever wants one asks
  * for it a part at a time, so a transfer goes on where it stopped and never holds up a row.
  */
-export function openPeerLine({ direct, bytes, may }: PeerLineDeps) {
+export function openPeerLine({ direct, find }: PeerLineDeps) {
   const waiting = new Map<string, (got: Got) => void>();
   const slot = (peer: PeerId, hash: string, at: number): string => `${peer} ${hash} ${at}`;
 
@@ -45,12 +47,12 @@ export function openPeerLine({ direct, bytes, may }: PeerLineDeps) {
     if (typeof hash !== "string") return;
     if (kind === ASK && typeof third === "string" && isSafeNonNegative(fourth)) {
       const length = isSafeNonNegative(fifth) ? Math.min(fifth, FILE_PART) : SLOW_PART;
-      if (!may(from, hash, third)) {
+      const read = find(from, hash, third);
+      if (read === undefined) {
         direct.send(from, encodeCbor([NONE, hash, fourth]));
         return;
       }
-      void bytes
-        .read(hash, fourth, length)
+      void read(hash, fourth, length)
         .then((part) => direct.send(from, encodeCbor([PART, hash, fourth, part])))
         .catch(() => direct.send(from, encodeCbor([NONE, hash, fourth])));
       return;

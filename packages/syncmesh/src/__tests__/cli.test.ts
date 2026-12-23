@@ -1,4 +1,5 @@
 import { run } from "@syncmesh/cli";
+import { Result } from "@syncmesh/result";
 import { SQL } from "bun";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { drizzle } from "drizzle-orm/bun-sql";
@@ -110,4 +111,31 @@ describe.skipIf(ROOT === undefined)("bunx syncmesh", () => {
       /^SYNCMESH_SECRET=syncmesh-1-[\w-]+\n[\s\S]*\n([a-z]+ ){23}[a-z]+$/,
     );
   });
+});
+
+test("files move asks the running server, and says what moved where", async () => {
+  const asked: string[] = [];
+  const parts = {
+    openTokens,
+    purposes: PURPOSES,
+    connectServer: (options: Parameters<typeof connectServer>[0]) => ({
+      ...connectServer(options),
+      files: {
+        move: (to: "database" | "store") => {
+          asked.push(`${options.url} ${to}`);
+          return Promise.resolve(Result.ok({ files: 2, bytes: 3 * 1024 * 1024 }));
+        },
+      },
+    }),
+  };
+  const url = ["--url", "http://localhost:1/sync"];
+  expect(await run(["files", "move", ...url], parts)).toEqual({
+    code: 0,
+    out: "2 files, 3.0 MB, moved to the store.",
+  });
+  expect((await run(["files", "move", "--to", "database", ...url], parts)).out).toContain(
+    "remove `fileStore` before you empty it",
+  );
+  expect(asked).toEqual(["http://localhost:1/sync store", "http://localhost:1/sync database"]);
+  expect(await run(["files", "move", "--to", "mars", ...url], parts)).toMatchObject({ code: 2 });
 });

@@ -6,7 +6,7 @@ import { Result, type Result as ResultType } from "@syncmesh/result";
 import { bytesToHex, hexToBytes, randomBytes } from "@syncmesh/wire";
 
 import type { FileError } from "./errors.js";
-import type { ServedBytes } from "./served-bytes.js";
+import type { ServedBytes, SignedUpload } from "./served-bytes.js";
 
 import { storedStream, streamDigest } from "./digest.js";
 import { FileFailed, FileTooLarge } from "./errors.js";
@@ -23,6 +23,8 @@ export interface FileProgress {
    * has them too, and need not send them.
    */
   readonly challenge?: string;
+  /** Where to send the whole file, in place of sending it here a part at a time. */
+  readonly door?: SignedUpload;
 }
 
 /** The name a server's file is kept under. */
@@ -38,6 +40,11 @@ export interface ArrivalsDeps {
   readonly largest: number;
   readonly perOrganization: number | undefined;
   readonly now: () => Temporal.Instant;
+  /**
+   * Whether a partition's rows are sealed. Its files arrive sealed too, under a name made from a
+   * key this server does not have: only the devices they are for can say whether they are whole.
+   */
+  readonly isSealed: (partition: string) => boolean;
 }
 
 /** One change to a file at a time: two devices may send the same one at once. */
@@ -82,7 +89,7 @@ const createChallenges = () => {
  * A partition has a file only because somebody who holds it sent it there, or proved they hold it.
  */
 export function createArrivals(deps: ArrivalsDeps) {
-  const { kept, bytes, largest, perOrganization, now } = deps;
+  const { kept, bytes, largest, perOrganization, now, isSealed } = deps;
   const inTurn = createTurns();
   const challenges = createChallenges();
 
@@ -102,14 +109,22 @@ export function createArrivals(deps: ArrivalsDeps) {
     return undefined;
   };
 
+  /** Whether what arrived is the file; what is not is dropped, and why is answered. */
+  const judged = async (
+    partition: string,
+    ref: FileRef,
+    arrived: ReadableStream<Uint8Array>,
+  ): Promise<FileFailed | undefined> => {
+    if (isSealed(partition) || (await streamDigest(arrived)) === ref.hash) return undefined;
+    await bytes.remove(keptName(partition, ref.hash));
+    await kept.forget(partition, ref.hash);
+    return new FileFailed({ message: "the bytes that arrived are not the ones the file names" });
+  };
   /** Every byte is here: they hash to the name, or none of them is kept. */
   const finish = async (partition: string, ref: FileRef): Promise<FileFailed | undefined> => {
     const name = keptName(partition, ref.hash);
-    if ((await streamDigest(storedStream(bytes, name, 0, ref.size))) !== ref.hash) {
-      await bytes.remove(name);
-      await kept.forget(partition, ref.hash);
-      return new FileFailed({ message: "the bytes that arrived are not the ones the file names" });
-    }
+    const failed = await judged(partition, ref, storedStream(bytes, name, 0, ref.size));
+    if (failed !== undefined) return failed;
     await bytes.settle(name, ref.size, ref.type);
     await kept.finish(partition, ref.hash);
     return undefined;
@@ -150,6 +165,34 @@ export function createArrivals(deps: ArrivalsDeps) {
         if (end < size) return Result.ok({ held: end, whole: false });
         const failed = await finish(partition, { ...ref, size });
         return failed === undefined ? Result.ok({ held: end, whole: true }) : Result.err(failed);
+      }),
+    /** Where a device may send a whole file itself; no address where the store takes none so. */
+    door: (partition: string, ref: FileRef): Promise<ResultType<FileProgress, FileError>> =>
+      inTurn(keptName(partition, ref.hash), async () => {
+        const name = keptName(partition, ref.hash);
+        const refused = await admit(partition, ref);
+        if (refused !== undefined) return Result.err(refused);
+        const file = await kept.get(partition, ref.hash);
+        if (file?.whole === true) return Result.ok({ held: file.ref.size, whole: true });
+        const door = await bytes.door(name, ref);
+        const held = await bytes.held(name);
+        return Result.ok({ held, whole: false, ...(door !== undefined && { door }) });
+      }),
+    /** Takes in a file a device says it sent to the store itself. */
+    arrived: (partition: string, ref: FileRef): Promise<ResultType<FileProgress, FileError>> =>
+      inTurn(keptName(partition, ref.hash), async () => {
+        const name = keptName(partition, ref.hash);
+        const file = await kept.get(partition, ref.hash);
+        if (file?.whole === true) return Result.ok({ held: file.ref.size, whole: true });
+        if (file === undefined || !(await bytes.admit(name, file.ref)))
+          return Result.ok({ held: await bytes.held(name), whole: false });
+        const sent = await Result.tryPromise(async () =>
+          judged(partition, file.ref, await bytes.stream(name, 0, file.ref.size)),
+        );
+        const failed = sent.unwrapOr(new FileFailed({ message: "the store lost the file" }));
+        if (failed !== undefined) return Result.err(failed);
+        await kept.finish(partition, ref.hash);
+        return Result.ok({ held: file.ref.size, whole: true });
       }),
     /** Takes a file this server has in another partition from somebody who proves they hold it too. */
     claim: (

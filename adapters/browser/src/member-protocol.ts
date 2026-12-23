@@ -23,7 +23,7 @@ export interface PresenceBody {
 
 export interface FileBody {
   readonly kind: "file";
-  readonly verb: "put" | "get" | "keep" | "release" | "follow" | "unfollow";
+  readonly verb: "put" | "get" | "keep" | "release" | "follow" | "unfollow" | "count" | "address";
   readonly hash?: string;
   /** With `put`: a `Blob` crosses as a handle on the same bytes, and is read where the copy is. */
   readonly source?: Uint8Array | Blob;
@@ -104,6 +104,9 @@ export type MemberPush =
 export interface FileReading extends Omit<FileStanding, "error"> {
   readonly error: Record<string, unknown> | undefined;
 }
+
+/** The key under which a tab is told how many files only its device has: no file is named so. */
+export const ONLY_HERE = "";
 
 /** A file as the device hands it to a tab: its bytes as a handle, and what they are. */
 export interface FileHanded {

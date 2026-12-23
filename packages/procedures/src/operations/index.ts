@@ -12,6 +12,7 @@ import type { Exported, Subject } from "../data/export.js";
 import type { ImportBatch, Imported } from "../data/import.js";
 import type { ActAsked, ActReading, ReadRows } from "../duties/act-types.js";
 import type { DutyOperations } from "../duties/surface.js";
+import type { FilesMoved } from "../files/server-files.js";
 import type { ImportOptions, ImportTable } from "./import-run.js";
 import type { OperatedServer } from "./node.js";
 import type { PublishedRules, RuledSchema } from "./rules.js";
@@ -22,6 +23,7 @@ import { exportRows } from "../data/export.js";
 import { openImportJobs } from "../data/import-jobs.js";
 import { importBatch } from "../data/import.js";
 import { dutyOperations } from "../duties/surface.js";
+import { asError } from "../errors.js";
 import { runImport } from "./import-run.js";
 import { partitionRefKey } from "./partition-ref.js";
 import { publishRules, publishedDoc } from "./rules.js";
@@ -69,6 +71,11 @@ export interface Operations {
     };
     readonly answer: void;
   };
+  /** Moves the files the server keeps into the store it was given, or back into its database. */
+  readonly "files.move": {
+    readonly given: { readonly to: "database" | "store" };
+    readonly answer: FilesMoved;
+  };
   readonly "acts.read": {
     readonly given: { readonly id: string; readonly reason: string };
     readonly answer: ReadRows;
@@ -99,8 +106,10 @@ const ANSWERS: Answers = {
   "recovery.steer": async ({ recovery }, { how, organization }) =>
     Result.tryPromise({
       try: async () => recovery?.[how](organization),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      catch: asError,
     }),
+  "files.move": ({ files }, { to }) =>
+    Result.tryPromise({ try: async () => files.move(to), catch: asError }),
   "acts.read": ({ duties }, { id, reason }) => duties().read(id, reason),
 };
 
@@ -118,6 +127,7 @@ export const REPEATABLE: ReadonlySet<Operation> = new Set<Operation>([
   "acts.end",
   "acts.read",
   "recovery.steer",
+  "files.move",
 ]);
 
 /** Asks one operation of wherever the server runs. */

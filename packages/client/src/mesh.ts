@@ -153,7 +153,7 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
   const swept = createMeshSweep({ self: identity.peerId, grants, over: deps.sweep });
   const rescue = recoveryDeps(engine, identity.peerId, snapshots, () => links.list());
   const recovery = openRecovery(engine, { ...rescue, ...omitUndefined({ stores: swept.stores }) });
-  const internal = openInternal({ engine, self: identity.peerId });
+  const internal = openInternal({ engine, self, keys });
 
   // the watermark behind the `rowSyncState` column: one update per acknowledgement, however many rows
   // it settles. It answers nothing directly any more — the column is the read — but it is what

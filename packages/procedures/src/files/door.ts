@@ -11,7 +11,7 @@ import type { StoredFile } from "./source.js";
 
 import { callerPrincipal } from "../caller.js";
 import { partitionFields } from "../partition-path.js";
-import { HELD, filesPath } from "./address.js";
+import { ADDRESS, ARRIVED, DIRECT, HELD, filesPath } from "./address.js";
 
 export interface FilesDoorDeps {
   readonly path: string;
@@ -113,6 +113,10 @@ export function createFilesDoor(deps: FilesDoorDeps) {
       const claimed = await files.claim(partition, ref, challenge, proof);
       return claimed.isErr() ? failed(claimed.error) : Response.json(claimed.value);
     }
+    if (url.searchParams.has(DIRECT) || url.searchParams.has(ARRIVED)) {
+      const direct = await files[url.searchParams.has(DIRECT) ? "door" : "arrived"](partition, ref);
+      return direct.isErr() ? failed(direct.error) : Response.json(direct.value);
+    }
     const part = new Uint8Array(await request.arrayBuffer());
     const taken = await files.take(partition, ref, Number(said("at") ?? 0), part);
     return taken.isErr() ? failed(taken.error) : Response.json(taken.value);
@@ -147,6 +151,7 @@ export function createFilesDoor(deps: FilesDoorDeps) {
     if (request.method === "PUT") return put(request, url, partition, hash);
     if (request.method !== "GET") return refused(405, "InputInvalid", "a file is read with GET");
     if (url.searchParams.has(HELD)) return Response.json(await files.progress(partition, hash));
+    if (url.searchParams.has(ADDRESS)) return Response.json(await files.address(partition, hash));
     const file = await files.read(partition, hash);
     return file.isErr() ? failed(file.error) : sent(file.value, request.headers.get("range"));
   };

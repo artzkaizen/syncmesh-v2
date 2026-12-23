@@ -339,6 +339,7 @@ export type MemberAnswer =
   | Uint8Array
   | FileReading
   | boolean
+  | number
   | string
   | null
   | undefined;

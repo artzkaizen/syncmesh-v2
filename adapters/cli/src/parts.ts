@@ -1,4 +1,9 @@
-import type { OperatedSchema, ServerOperations, ServerStatus } from "@syncmesh/procedures/internal";
+import type {
+  FilesMoved,
+  OperatedSchema,
+  ServerOperations,
+  ServerStatus,
+} from "@syncmesh/procedures/internal";
 import type { Result } from "@syncmesh/result";
 import type { SqlDriver } from "@syncmesh/storage";
 
@@ -34,6 +39,9 @@ export interface CliParts {
   }) => {
     readonly status: () => Promise<Result<ServerStatus, Error>>;
     readonly recovery: ServerOperations<never, unknown>["recovery"];
+    readonly files: {
+      readonly move: (to: "database" | "store") => Promise<Result<FilesMoved, Error>>;
+    };
   };
 }
 

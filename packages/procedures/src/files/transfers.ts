@@ -3,12 +3,14 @@ import type { FileRef } from "@syncmesh/schema";
 import type { FileStore } from "@syncmesh/storage";
 import type { HeldFiles } from "@syncmesh/storage";
 
-import { FILE_PART } from "@syncmesh/storage";
+import { Result } from "@syncmesh/result";
 
+import type { FileForm, Forms } from "./forms.js";
 import type { PeerLine } from "./peer-line.js";
 import type { ServerLine } from "./server-line.js";
 
-import { inParts, storedStream, streamDigest } from "./digest.js";
+import { asError } from "../errors.js";
+import { storedStream, streamDigest } from "./digest.js";
 
 /** What became of a file this device went for. */
 export type Fetched = "here" | "nobody" | "slow" | "stopped";
@@ -18,29 +20,31 @@ export interface TransferDeps {
   readonly held: HeldFiles;
   readonly server: ServerLine;
   readonly peers: PeerLine;
+  readonly forms: Forms;
   readonly onProgress: (hash: string, share: number) => void;
   readonly signal: AbortSignal;
 }
+
+/** Who a file comes from. */
+type Sender = PeerId | "server";
 
 /**
  * One file brought to this device, from the server where it is reached and from a device beside
  * this one where it is not. Whatever was brought before is kept, and the rest is asked for.
  */
 export function createTransfers(deps: TransferDeps) {
-  const { bytes, held, peers, signal } = deps;
+  const { bytes, held, peers, forms, signal } = deps;
   /** Devices that handed over bytes that were not the file's: not asked for it again. */
-  const wrong = new Map<string, Set<PeerId | "server">>();
+  const wrong = new Map<string, Set<Sender>>();
+  const distrust = (hash: string, from: Sender): void =>
+    void wrong.set(hash, (wrong.get(hash) ?? new Set()).add(from));
 
   /** Whether what is here is the file; what is not is dropped, and whoever sent it is remembered. */
-  const settled = async (
-    ref: FileRef,
-    partition: string,
-    from: PeerId | "server",
-  ): Promise<boolean> => {
+  const settled = async (ref: FileRef, partition: string, from: Sender): Promise<boolean> => {
     if ((await bytes.held(ref.hash)) < ref.size) return false;
     if ((await streamDigest(storedStream(bytes, ref.hash, 0, ref.size))) !== ref.hash) {
       await bytes.remove(ref.hash);
-      wrong.set(ref.hash, (wrong.get(ref.hash) ?? new Set()).add(from));
+      distrust(ref.hash, from);
       return false;
     }
     await held.note(ref.hash, { whole: true });
@@ -48,32 +52,66 @@ export function createTransfers(deps: TransferDeps) {
     return true;
   };
 
-  const fromServer = async (ref: FileRef, partition: string): Promise<boolean> => {
-    const { server } = deps;
-    if (wrong.get(ref.hash)?.has("server") === true) return false;
-    let at = await bytes.held(ref.hash);
-    if (at >= ref.size && ref.size > 0) return settled(ref, partition, "server");
-    const stream = await server.take(partition, ref, at, signal);
-    if (stream === undefined) return false;
-    for await (const part of inParts(stream)) {
-      if (at + part.byteLength > ref.size)
-        throw new Error("the server sent more than the file has");
-      await bytes.append(ref.hash, at, part);
+  /** Writes down what a sender hands over, from where this device's own part of the file ends. */
+  const receive = async (
+    { hash, size }: FileRef,
+    form: FileForm,
+    travelled: ReadableStream<Uint8Array>,
+  ): Promise<void> => {
+    let at = await bytes.held(hash);
+    for await (const part of form.open(travelled, at)) {
+      if (at + part.byteLength > size) throw new Error("more was sent than the file has");
+      await bytes.append(hash, at, part);
       at += part.byteLength;
-      deps.onProgress(ref.hash, at / ref.size);
+      deps.onProgress(hash, size === 0 ? 1 : at / size);
+    }
+  };
+
+  const fromServer = async (ref: FileRef, partition: string): Promise<boolean> => {
+    if (wrong.get(ref.hash)?.has("server") === true) return false;
+    for (const form of forms.of(ref, partition)) {
+      const at = await bytes.held(ref.hash);
+      if (at >= ref.size && ref.size > 0) break;
+      const sent = await deps.server.take(partition, form.ref, form.from(at), signal);
+      if (sent === undefined) continue;
+      await receive(ref, form, sent);
+      break;
     }
     return settled(ref, partition, "server");
   };
 
+  /** What a device beside this one hands over of a file, a part at a time; it fails where the device does. */
+  const peerStream = (
+    peer: PeerId,
+    { ref }: FileForm,
+    partition: string,
+    from: number,
+  ): ReadableStream<Uint8Array> => {
+    let at = from;
+    return new ReadableStream<Uint8Array>({
+      pull: async (controller) => {
+        if (at >= ref.size) return controller.close();
+        const got = signal.aborted ? undefined : await peers.ask(peer, ref.hash, partition, at);
+        if (got === "none" || got === undefined || got.bytes.byteLength === 0)
+          return controller.error(new Error("the device has no more of this file"));
+        const part = got.bytes.subarray(0, ref.size - at);
+        at += part.byteLength;
+        controller.enqueue(part);
+      },
+    });
+  };
+
   const fromPeer = async (peer: PeerId, ref: FileRef, partition: string): Promise<boolean> => {
-    let at = await bytes.held(ref.hash);
-    while (at < ref.size && !signal.aborted) {
-      const got = await peers.ask(peer, ref.hash, partition, at);
-      if (got === "none" || got === undefined || got.bytes.byteLength === 0) return false;
-      const part = got.bytes.subarray(0, Math.min(FILE_PART, ref.size - at));
-      await bytes.append(ref.hash, at, part);
-      at += part.byteLength;
-      deps.onProgress(ref.hash, at / ref.size);
+    for (const form of forms.of(ref, partition)) {
+      const at = await bytes.held(ref.hash);
+      if (at >= ref.size && ref.size > 0) break;
+      const travelled = peerStream(peer, form, partition, form.from(at));
+      const came = await Result.tryPromise({
+        try: () => receive(ref, form, travelled),
+        catch: asError,
+      });
+      // what came before a device went away is kept, and is where the next one goes on from
+      if (came.isOk()) break;
     }
     return settled(ref, partition, peer);
   };
@@ -85,7 +123,7 @@ export function createTransfers(deps: TransferDeps) {
       let failure: Error | undefined;
       for (const partition of partitions) {
         const reached = await fromServer(ref, partition).catch((cause: unknown) => {
-          failure = cause instanceof Error ? cause : new Error(String(cause));
+          failure = asError(cause);
           return false;
         });
         if (reached) return "here";

@@ -15,6 +15,7 @@ const FLAGS = {
   name: { type: "string" },
   allow: { type: "string", multiple: true },
   out: { type: "string" },
+  to: { type: "string" },
   json: { type: "boolean" },
   "dry-run": { type: "boolean" },
   stolen: { type: "boolean" },

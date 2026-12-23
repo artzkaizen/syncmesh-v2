@@ -88,6 +88,7 @@ export async function createTestServer<
     const driver = { ...database, close: () => Promise.resolve() };
     const server = await createServer({
       ...options,
+      files: { fileStore: wiring.fileStore },
       // as a server an app runs: its database is its only store, here one in memory
       storage: sqlite({
         driver,

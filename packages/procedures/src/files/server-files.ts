@@ -34,6 +34,22 @@ export interface ServerFilesDeps extends ServerFilesOptions {
   readonly entries: readonly SchemaEntry[];
   readonly now: () => Temporal.Instant;
   readonly log: Logger;
+  /** Whether a partition's rows are sealed, and so its files and what names them. */
+  readonly isSealed: (partition: string) => boolean;
+}
+
+/** Where a file is fetched from the store itself, as its server says it. */
+export interface FileAddress {
+  /** Whether the server's store hands any file out. */
+  readonly direct: boolean;
+  /** This one's address, for a while; absent where the server hands it over itself. */
+  readonly url?: string;
+}
+
+/** What moving a server's files did. */
+export interface FilesMoved {
+  readonly files: number;
+  readonly bytes: number;
 }
 
 const LARGEST = 100 * MB;
@@ -46,11 +62,11 @@ const nowhere = (message: string): ResultType<never, FileUnavailable> =>
 
 /** The files a server keeps, each under the partition a row that names it is in. */
 export async function openServerFiles(deps: ServerFilesDeps) {
-  const { driver, entries, now, log, perOrganization, file: largest = LARGEST } = deps;
+  const { driver, entries, now, log, isSealed, perOrganization, file: largest = LARGEST } = deps;
   const kept = await openKeptFiles(driver);
   const parts = await sqlFileStore(driver);
   const bytes = servedBytes(parts, deps.fileStore);
-  const arrivals = createArrivals({ kept, bytes, largest, perOrganization, now });
+  const arrivals = createArrivals({ kept, bytes, largest, perOrganization, now, isSealed });
   const reviews = entries.some(({ files }) => [...(files?.values() ?? [])].some((r) => r.review));
 
   /** Whether a file waits for the server's own code before other devices may fetch it. */
@@ -71,7 +87,9 @@ export async function openServerFiles(deps: ServerFilesDeps) {
         keptName(partition, ref.hash),
       ),
     );
-    for (const { partition, ref, looseSince } of await kept.all()) {
+    for (const { partition, ref, looseSince, whole } of await kept.all()) {
+      // which rows name a sealed file is not this server's to read: one that arrived is kept
+      if (whole && isSealed(partition)) continue;
       const name = keptName(partition, ref.hash);
       const isNamed = named.has(name);
       if (isNamed !== (looseSince === undefined))
@@ -102,6 +120,31 @@ export async function openServerFiles(deps: ServerFilesDeps) {
       return (await waits(file))
         ? nowhere("this file waits to be looked at before others may have it")
         : Result.ok(open(file));
+    },
+    /** Where a caller who may see that partition fetches a whole file from the store itself. */
+    address: async (partition: string, hash: string): Promise<FileAddress> => {
+      const file = await kept.get(partition, hash);
+      const direct = deps.fileStore?.url !== undefined;
+      if (file?.whole !== true || (await waits(file))) return { direct };
+      const url = await bytes.address(keptName(partition, hash));
+      return { direct, ...(url !== undefined && { url }) };
+    },
+    /**
+     * Moves every whole file this server keeps between its database and the store it was given,
+     * one at a time, while it goes on answering. A file is read from where it is.
+     */
+    move: async (to: "database" | "store"): Promise<FilesMoved> => {
+      if (deps.fileStore === undefined)
+        throw new TypeError(
+          "this server was given no `fileStore`, so there is nowhere but its database for a file to be",
+        );
+      let [files, moved] = [0, 0];
+      for (const { partition, ref, whole } of await kept.all()) {
+        if (!whole || !(await bytes.move(keptName(partition, ref.hash), ref, to))) continue;
+        files += 1;
+        moved += ref.size;
+      }
+      return { files, bytes: moved };
     },
     /** A file this server keeps, in whichever partition. */
     get: async ({

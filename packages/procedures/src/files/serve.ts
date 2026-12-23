@@ -27,6 +27,7 @@ export const NO_FILES: ServerFiles = {
 export interface ServeFilesDeps extends ServerFilesOptions, Pick<FilesDoorDeps, "caller" | "path"> {
   readonly storage: { readonly driver?: SqlDriver } | undefined;
   readonly schema: {
+    readonly sealedKinds: ReadonlySet<string>;
     readonly entries: readonly SchemaEntry[];
     readonly kindPath?: (kind: string) => readonly string[];
   };
@@ -45,10 +46,16 @@ export async function serveFiles(deps: ServeFilesDeps) {
       files: NO_FILES,
       release: () => Promise.resolve(false),
       share: () => Promise.resolve(false),
+      move: refuse,
       answer: () => Promise.resolve(undefined),
       close: () => undefined,
     };
-  const files = await openServerFiles({ ...rest, driver, entries });
+  const files = await openServerFiles({
+    ...rest,
+    driver,
+    entries,
+    isSealed: (partition) => schema.sealedKinds.has(partition.slice(0, partition.indexOf(":"))),
+  });
   const answer = createFilesDoor({
     path,
     files,
@@ -60,6 +67,7 @@ export async function serveFiles(deps: ServeFilesDeps) {
     files,
     release: files.release,
     share: files.share,
+    move: files.move,
     answer,
     close: files.close,
   };

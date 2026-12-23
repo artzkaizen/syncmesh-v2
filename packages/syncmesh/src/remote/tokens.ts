@@ -15,6 +15,7 @@ export const PURPOSES = [
   "data",
   "erase",
   "recovery",
+  "files",
 ] as const;
 export type Purpose = (typeof PURPOSES)[number];
 

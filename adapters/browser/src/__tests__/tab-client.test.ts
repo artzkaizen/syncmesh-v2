@@ -502,7 +502,7 @@ describe("createClient in a tab: the whole client, across the worker link", () =
     say(null);
     say(waitingOn);
     expect(await until(() => heard.includes(waitingOn))).toBe(true);
-    expect(client.status.get()).toEqual({ state: "opening", message: waitingOn });
+    expect(client.status.get()).toMatchObject({ state: "opening", message: waitingOn });
     await client.close();
   });
 

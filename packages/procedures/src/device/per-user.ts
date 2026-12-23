@@ -240,6 +240,12 @@ export function perUserClient<
         followingSubscription(seat, (client: K, heard) => client.files["~follow"](ref, heard))(
           listener,
         ),
+      "~onlyHere": {
+        get: () => now().files["~onlyHere"].get(),
+        subscribe: followingSubscription(seat, (client, listener) =>
+          client.files["~onlyHere"].subscribe(listener),
+        ),
+      },
     },
     documents: followingCalls(seat, (client) => client.documents),
     recovery: followingCalls(seat, (client) => client.recovery),

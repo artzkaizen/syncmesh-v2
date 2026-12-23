@@ -10,6 +10,7 @@ import type { DeviceFiles } from "../files/device-files.js";
 import type { FileError } from "../files/errors.js";
 import type { FileSource, StoredFile } from "../files/source.js";
 import type { FileStanding } from "../files/standing.js";
+import type { Watched } from "./client.js";
 import type { WriteFiles } from "./write.js";
 
 import { asError } from "../errors.js";
@@ -42,6 +43,10 @@ export interface Files {
   readonly "~standing": (ref: Pick<FileRef, "hash">) => FileStanding;
   /** Adapter surface: follows one file, which is fetched for as long as anybody does. */
   readonly "~follow": (ref: Pick<FileRef, "hash">, listener: () => void) => () => void;
+  /** Adapter surface: how many files put here nobody else has yet, though a row names them. */
+  readonly "~onlyHere": Watched<number>;
+  /** Adapter surface: where a page shows a file from while it is not on this device, where the server has such a place. */
+  readonly "~address": (ref: Pick<FileRef, "hash">) => Promise<string | undefined>;
 }
 
 /** Whether a column of this schema takes a file, by what the file says of itself. */
@@ -94,6 +99,26 @@ export function deviceFiles(opened: Promise<DeviceFiles>, entries: readonly Sche
     const reached = await Result.tryPromise({ try: async () => use(await opened), catch: failed });
     return reached.andThen((inner) => inner);
   };
+  /** A subscription to the files, begun now or once they are open. */
+  const attached = (
+    attach: (files: DeviceFiles) => () => void,
+    listener: () => void,
+  ): (() => void) => {
+    if (ready !== undefined) return attach(ready);
+    let off = (): void => undefined;
+    let over = false;
+    void opened
+      .then((files) => {
+        if (over) return;
+        off = attach(files);
+        listener();
+      })
+      .catch(() => undefined);
+    return () => {
+      over = true;
+      off();
+    };
+  };
   const keep = ({ hash }: Pick<FileRef, "hash">, kept: boolean): void =>
     void opened.then((files) => files.keep({ hash }, kept)).catch(() => undefined);
   const surface: Files = {
@@ -103,22 +128,12 @@ export function deviceFiles(opened: Promise<DeviceFiles>, entries: readonly Sche
     keep: (ref) => keep(ref, true),
     release: (ref) => keep(ref, false),
     "~standing": (ref) => ready?.standing(ref) ?? WAITING,
-    "~follow": (ref, listener) => {
-      if (ready !== undefined) return ready.follow(ref, listener);
-      let off = (): void => undefined;
-      let over = false;
-      void opened
-        .then((files) => {
-          if (over) return;
-          off = files.follow(ref, listener);
-          listener();
-        })
-        .catch(() => undefined);
-      return () => {
-        over = true;
-        off();
-      };
+    "~follow": (ref, listener) => attached((files) => files.follow(ref, listener), listener),
+    "~onlyHere": {
+      get: () => ready?.onlyHere() ?? 0,
+      subscribe: (listener) => attached((files) => files.subscribe(listener), listener),
     },
+    "~address": (ref) => opened.then((files) => files.address(ref)).catch(() => undefined),
   };
   return { surface, close: async (): Promise<void> => ready?.close() };
 }

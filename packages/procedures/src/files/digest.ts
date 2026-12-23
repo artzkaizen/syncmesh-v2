@@ -37,8 +37,11 @@ export const storedStream = (
   });
 };
 
-/** A source's bytes in parts of at most {@link FILE_PART}, whatever it hands over at once. */
-export async function* inParts(source: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
+/** A source's bytes in parts of one size, the last one shorter, whatever it hands over at once. */
+export async function* inParts(
+  source: ReadableStream<Uint8Array>,
+  most = FILE_PART,
+): AsyncGenerator<Uint8Array> {
   const reader = source.getReader();
   let waiting: Uint8Array[] = [];
   let size = 0;
@@ -57,11 +60,11 @@ export async function* inParts(source: ReadableStream<Uint8Array>): AsyncGenerat
     const { done, value } = await reader.read();
     if (done) break;
     for (let at = 0; at < value.byteLength;) {
-      const piece = value.subarray(at, at + FILE_PART - size);
+      const piece = value.subarray(at, at + most - size);
       waiting.push(piece);
       size += piece.byteLength;
       at += piece.byteLength;
-      if (size === FILE_PART) yield joined();
+      if (size === most) yield joined();
     }
   }
   if (size > 0) yield joined();

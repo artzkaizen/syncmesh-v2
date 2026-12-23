@@ -21,7 +21,12 @@ export interface ClientStatus {
     | "fork"
     | "group-moved";
   readonly message: string;
+  /** How many files put on this device no other one has yet, though a row names them. */
+  readonly filesOnlyHere: number;
 }
+
+/** A state and its sentence, before anything is said of files. */
+type Said = Pick<ClientStatus, "state" | "message">;
 
 const READINGS = {
   opening: { state: "opening", message: "This device's copy is opening." },
@@ -50,7 +55,7 @@ const READINGS = {
     message:
       "The server speaks a newer version of the sync protocol than this build. Reads and writes go on here; update the app to sync them.",
   },
-} as const satisfies Readonly<Record<string, ClientStatus>>;
+} as const satisfies Readonly<Record<string, Said>>;
 
 /** What the server's answer about this device says, where it says more than the connection does. */
 const ACCESS = {
@@ -64,7 +69,7 @@ const ACCESS = {
     message:
       "The server signs with another key than the one this device recorded, and nobody this device trusts has vouched for the new one, so it takes nothing from it. If you know the server's key was replaced, `client.auth.acceptKeys()` believes the new one.",
   },
-} as const satisfies Partial<Record<AccessReading["state"], ClientStatus>>;
+} as const satisfies Partial<Record<AccessReading["state"], Said>>;
 
 /**
  * Somebody is signed in, and this copy is not theirs. A device that keeps a copy per person opens
@@ -74,26 +79,26 @@ const SOMEBODY_ELSE = {
   state: "signed-out",
   message:
     "Somebody is signed in whose copy this is not. A copy and its key are one person's, so nothing in this one is signed or synced as them.",
-} as const satisfies ClientStatus;
+} as const satisfies Said;
 
 /** The copy is open, and the server has not yet said who this device is. */
 const ASKING = {
   state: "opening",
   message: "This device's copy is open; it is asking the server who is signed in.",
-} as const satisfies ClientStatus;
+} as const satisfies Said;
 
 /** The server's keys were replaced, as this device was told by a word it can check: its copy opens again under them. */
 const REOPENING = {
   state: "opening",
   message:
     "The server's keys were replaced, and this device's copy is opening again under the new ones.",
-} as const satisfies ClientStatus;
+} as const satisfies Said;
 
 /** Signed in, and a member of nothing yet: there is no connection to be behind on. */
 const NOTHING_TO_SYNC = {
   state: "up-to-date",
   message: "Signed in, with access to nothing that syncs yet.",
-} as const satisfies ClientStatus;
+} as const satisfies Said;
 
 const STATES = {
   opening: "opening",
@@ -104,7 +109,7 @@ const STATES = {
 } as const satisfies Readonly<Record<MeshHealth, keyof typeof READINGS>>;
 
 /** What the keeper of access says of an open copy, where it says more than the connection does. */
-const accessStatus = (access: AccessReading): ClientStatus | undefined => {
+const accessStatus = (access: AccessReading): Said | undefined => {
   // the copy is open and the server has not been heard yet: not signed out, and not offline
   if (access.state === "unasked") return ASKING;
   if (access.state === "signed-out" && access.user !== undefined) return SOMEBODY_ELSE;
@@ -116,7 +121,7 @@ const accessStatus = (access: AccessReading): ClientStatus | undefined => {
 };
 
 /** A copy that is not open yet: with what it waits on, where that is known. */
-const unopened = (waitingOn: string | undefined): ClientStatus =>
+const unopened = (waitingOn: string | undefined): Said =>
   waitingOn === undefined ? READINGS.opening : { state: "opening", message: waitingOn };
 
 /** Said beside a connection that carries, where it is not the usual one. */
@@ -124,11 +129,27 @@ const OVER_HTTP =
   "It runs over an HTTP stream, because a WebSocket could not be opened from here; that is slower.";
 
 /** What the engine's health and the session say together, in the client's words. */
-export const clientStatus = (...said: Parameters<typeof readStatus>): ClientStatus => {
+const connectionStatus = (...said: Parameters<typeof readStatus>): Said => {
   const status = readStatus(...said);
   const carries = status.state === "catching-up" || status.state === "up-to-date";
   if (!carries || said[1].access?.over !== "stream" || status === NOTHING_TO_SYNC) return status;
   return { state: status.state, message: `${status.message} ${OVER_HTTP}` };
+};
+
+/** A warning before a sign-out, or before the browser's data is cleared. */
+const onlyHere = (count: number): string =>
+  count === 0
+    ? ""
+    : ` ${count === 1 ? "One file" : `${count} files`} put here ${count === 1 ? "is" : "are"} on no other device yet.`;
+
+/** How the client stands, with the files that would be lost with it. */
+export const clientStatus = (
+  health: MeshHealth | undefined,
+  facts: Parameters<typeof readStatus>[1] & { readonly filesOnlyHere?: number },
+): ClientStatus => {
+  const { state, message } = connectionStatus(health, facts);
+  const { filesOnlyHere = 0 } = facts;
+  return { state, message: `${message}${onlyHere(filesOnlyHere)}`, filesOnlyHere };
 };
 
 const readStatus = (
@@ -144,7 +165,7 @@ const readStatus = (
     /** A connection was refused for this build's protocol version by a server that speaks newer ones. */
     readonly outdated?: boolean | undefined;
   },
-): ClientStatus => {
+): Said => {
   if (facts.refused !== undefined)
     return {
       state: "blocked",

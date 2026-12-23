@@ -6,6 +6,7 @@ import type { HeldFile, HeldFiles } from "@syncmesh/storage";
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
+import type { Forms } from "./forms.js";
 import type { Naming } from "./naming.js";
 import type { Room } from "./room.js";
 import type { ServerLine } from "./server-line.js";
@@ -16,7 +17,7 @@ import { asError } from "../errors.js";
 import { FileUnavailable } from "./errors.js";
 import { NOT_FETCHED } from "./standing.js";
 
-const FIRST_RETRY = Temporal.Duration.from({ seconds: 2 });
+const FIRST_RETRY = Temporal.Duration.from({ milliseconds: 500 });
 const LAST_RETRY = Temporal.Duration.from({ minutes: 5 });
 
 export interface MovingDeps {
@@ -27,8 +28,8 @@ export interface MovingDeps {
   readonly room: Room;
   readonly server: ServerLine;
   readonly fetch: (ref: FileRef, partitions: readonly string[]) => Promise<Fetched>;
-  /** Whether a partition's rows are sealed: its files would travel in the clear, so they stay here. */
-  readonly isSealed: (partition: string) => boolean;
+  /** How files travel in each partition. */
+  readonly forms: Forms;
   readonly now: () => Temporal.Instant;
   readonly log: Logger;
 }
@@ -44,7 +45,7 @@ const MISSED = {
 
 /** Moves a device's files: what the server lacks to it, and what the rows name to this device. */
 export function createMoving(deps: MovingDeps) {
-  const { bytes, held, naming, standings, room, server, isSealed, now, log } = deps;
+  const { bytes, held, naming, standings, room, server, forms, now, log } = deps;
   /** Files the server turned away for good, by partition and hash. */
   const turnedAway = new Set<string>();
   let stopped = false;
@@ -56,8 +57,11 @@ export function createMoving(deps: MovingDeps) {
 
   /** Hands one file to the server in one partition; whether there is nothing left to do about it. */
   const give = async (file: HeldFile, partition: string, line: ServerLine): Promise<boolean> => {
+    // sealed under the newest key there is; with none yet it stays here until one comes
+    const [form] = forms.of(file.ref, partition);
+    if (form === undefined) return false;
     const given = await Result.tryPromise({
-      try: () => line.give(partition, file.ref, bytes),
+      try: () => line.give(partition, form.ref, form),
       catch: asError,
     });
     if (given.isErr()) return false;
@@ -80,7 +84,6 @@ export function createMoving(deps: MovingDeps) {
         ([partition, onServer]) =>
           !onServer &&
           named.includes(partition) &&
-          !isSealed(partition) &&
           !turnedAway.has(`${partition} ${file.ref.hash}`),
       );
       for (const [partition] of owed) if (!(await give(file, partition, server))) done = false;
@@ -91,7 +94,7 @@ export function createMoving(deps: MovingDeps) {
   /** Brings one file here, and says how it stands; whether there is nothing left to do about it. */
   const bring = async (ref: FileRef): Promise<boolean> => {
     const { hash } = ref;
-    const partitions = partitionsOf(hash).filter((partition) => !isSealed(partition));
+    const partitions = partitionsOf(hash);
     const known = held.get(hash);
     if (partitions.length === 0 || known?.whole === true) return true;
     const asked = standings.asked(hash) || known?.kept === true;

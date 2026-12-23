@@ -1,4 +1,5 @@
 import type {
+  FilesMoved,
   Operate,
   OperatedSchema,
   ServerOperations,
@@ -30,6 +31,13 @@ export interface ConnectOptions<C extends ColumnsMap, S extends StandardSchemaV1
 export type ConnectedServer<C extends ColumnsMap, F> = ServerOperations<C, F> & {
   /** What the server is doing, and what is stuck, read now. */
   readonly status: () => Promise<ResultType<ServerStatus, Error>>;
+  readonly files: {
+    /**
+     * Moves the files the server keeps from its database to the `fileStore` it was given, or back,
+     * one at a time while it goes on answering.
+     */
+    readonly move: (to: "database" | "store") => Promise<ResultType<FilesMoved, Error>>;
+  };
 };
 
 /** The server could not be reached, or did not answer as one. */
@@ -79,5 +87,6 @@ export function connectServer<
   return {
     ...serverOperations<C, UserFields<S>>(schema, operate),
     status: () => ask({ operation: "status", given: {} }),
+    files: { move: (to) => operate("files.move", { to }) },
   };
 }

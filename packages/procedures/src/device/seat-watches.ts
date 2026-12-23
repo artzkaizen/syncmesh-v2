@@ -19,11 +19,11 @@ const NO_MOVES: readonly MoveRequest[] = [];
 
 /** How the client itself stands: its copy, its access and its server, as one state and a sentence. */
 export function watchClientStatus<R extends Router, PC extends PresenceMap>(
-  deps: Pick<ClientDeps<R, PC>, "seat" | "access" | "expectsServer">,
+  deps: Pick<ClientDeps<R, PC>, "seat" | "access" | "expectsServer" | "files">,
   whenOpen: WhenOpen,
   signedIn: () => boolean,
 ): Watched<ClientStatus> {
-  const { seat, access } = deps;
+  const { seat, access, files } = deps;
   let reading = clientStatus(undefined, { signedIn: false, expectsServer: deps.expectsServer });
   return {
     get: () => {
@@ -35,6 +35,7 @@ export function watchClientStatus<R extends Router, PC extends PresenceMap>(
         refused: seat.refused(),
         waitingOn: seat.waitingOn?.(),
         access: access?.get(),
+        filesOnlyHere: files?.["~onlyHere"].get() ?? 0,
         outdated: [...(mesh?.sources.values() ?? [])].some(
           (source) => source.condition === "update-needed",
         ),
@@ -45,6 +46,7 @@ export function watchClientStatus<R extends Router, PC extends PresenceMap>(
     subscribe: (listener) => {
       const offAccess = access?.subscribe(listener);
       const offMoved = seat.onMoved?.(listener);
+      const offFiles = files?.["~onlyHere"].subscribe(listener);
       const offOpen = whenOpen((facts, changed) => {
         const offStatus = facts.status.subscribe(changed);
         const offSession = facts.auth.subscribe(changed);
@@ -59,6 +61,7 @@ export function watchClientStatus<R extends Router, PC extends PresenceMap>(
       return () => {
         offAccess?.();
         offMoved?.();
+        offFiles?.();
         offOpen();
       };
     },

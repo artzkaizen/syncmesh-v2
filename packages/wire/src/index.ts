@@ -182,6 +182,8 @@ export {
   unwrapKey,
   wrapKey,
 } from "./sealing.js";
+export type { FileSeal } from "./sealed-file.js";
+export { FILE_SEAL_BYTES, sealFile } from "./sealed-file.js";
 export type { KeyRing } from "./keyring.js";
 export { createKeyRing } from "./keyring.js";
 export type { HeldKey, PartitionKeys, PartitionKeysOptions } from "./partition-keys.js";

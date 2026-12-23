@@ -6,7 +6,7 @@ import type { Recovery } from "../recovery/recovery.js";
 
 /** What only the server itself has, that its operations are made with. */
 export interface OperatedLends {
-  readonly files: Pick<OpenServerFiles, "release" | "share">;
+  readonly files: Pick<OpenServerFiles, "release" | "share" | "move">;
   readonly onRefused: OneCopy["onRefused"];
   /** Which organizations the server only listens to; absent on one with no database of its own. */
   readonly recovery: Recovery | undefined;

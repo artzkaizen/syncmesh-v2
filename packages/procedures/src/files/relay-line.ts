@@ -34,6 +34,7 @@ export function openRelayLine(transports: () => readonly Transport[]): ServerLin
       }
       return undefined;
     },
+    address: () => Promise.resolve(undefined),
   };
 }
 

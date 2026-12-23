@@ -12,7 +12,8 @@ import {
 } from "react";
 
 /**
- * A file, as a component draws it. `url` is set once its bytes are on this device.
+ * A file, as a component draws it. `url` is set once its bytes are on this device, and before
+ * that where the server's store shows the file itself, so a video plays while it is fetched.
  *
  * `status` is `here` once the device holds the file, and before that says why it does not:
  * `fetching` while it arrives, `not-fetched` while it waits its turn or there is no reference,
@@ -85,8 +86,17 @@ export function useFile(ref: Pick<FileRef, "hash"> | null | undefined): FileRead
   const [url, setUrl] = useState<string>();
   const here = status === "here";
   useEffect(() => {
-    if (hash === undefined || files === undefined || !here) return setUrl(undefined);
+    if (hash === undefined || files === undefined) return setUrl(undefined);
     let live = true;
+    if (!here) {
+      setUrl(undefined);
+      void files["~address"]({ hash }).then((address) => {
+        if (live) setUrl(address);
+      });
+      return () => {
+        live = false;
+      };
+    }
     let made: string | undefined;
     void files.get({ hash }).then(async (got) => {
       if (got.isErr()) return;

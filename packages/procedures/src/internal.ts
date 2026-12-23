@@ -27,7 +27,7 @@ export { declareRestored } from "./keys/server-keys.js";
 export { openRequestDoor } from "./origin.js";
 export { mounted } from "./mount.js";
 export type { OutsideStore } from "./files/served-bytes.js";
-export type { ServerFiles } from "./files/server-files.js";
+export type { FilesMoved, ServerFiles } from "./files/server-files.js";
 export { operatedServer } from "./operations/operated.js";
 export { dutyOperations } from "./duties/surface.js";
 export type { ActDevices, Erasure, Restriction } from "./duties/surface.js";

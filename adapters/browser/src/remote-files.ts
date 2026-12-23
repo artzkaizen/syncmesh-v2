@@ -14,6 +14,7 @@ import {
 import type { FileHanded, FileReading, MemberBody } from "./member-protocol.js";
 import type { MeshWire } from "./wire.js";
 
+import { ONLY_HERE } from "./member-protocol.js";
 import { askResult, reviveFailure } from "./remote-members.js";
 
 const WAITING: FileStanding = {
@@ -66,14 +67,28 @@ export function remoteFiles(
       .ask<FileReading>({ kind: "file", verb: "follow", hash })
       .then((reading) => heard(hash, reading))
       .catch(() => undefined);
+  const counting = new Set<() => void>();
+  let onlyHere = 0;
+  const counted = (count: number): void => {
+    if (count === onlyHere) return;
+    onlyHere = count;
+    for (const listener of counting) listener();
+  };
+  const count = (): void =>
+    void wire
+      .ask<number>({ kind: "file", verb: "count" })
+      .then(counted)
+      .catch(() => undefined);
   wire.onMember((push) => {
     if (push.member !== "file") return;
+    if (push.key === ONLY_HERE) return counted(Number(push.payload));
     // SAFETY: the host posts a file push with its own reading of that file
     heard(push.key, push.payload as FileReading);
   });
   // another host holds the copy now, and has not been told what this tab follows
   onLinked?.(() => {
     for (const hash of followed.keys()) follow(hash);
+    if (counting.size > 0) count();
   });
   const say = (verb: "keep" | "release" | "unfollow", hash: string): void =>
     void wire.ask({ kind: "file", verb, hash }).catch(() => undefined);
@@ -94,6 +109,19 @@ export function remoteFiles(
     keep: ({ hash }) => say("keep", hash),
     release: ({ hash }) => say("release", hash),
     "~standing": ({ hash }) => followed.get(hash)?.standing ?? WAITING,
+    "~onlyHere": {
+      get: () => onlyHere,
+      subscribe: (listener) => {
+        counting.add(listener);
+        if (counting.size === 1) count();
+        return () => void counting.delete(listener);
+      },
+    },
+    "~address": ({ hash }) =>
+      wire
+        .ask<string | null>({ kind: "file", verb: "address", hash })
+        .then((address) => address ?? undefined)
+        .catch(() => undefined),
     "~follow": ({ hash }, listener) => {
       const file = followed.get(hash) ?? { standing: WAITING, listeners: new Set() };
       followed.set(hash, file);
