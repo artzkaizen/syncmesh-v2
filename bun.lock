@@ -73,6 +73,25 @@
         "drizzle-orm": "^1.0.0-rc.4",
       },
     },
+    "adapters/cli": {
+      "name": "@syncmesh/cli",
+      "version": "0.0.0",
+      "dependencies": {
+        "@syncmesh/postgres": "workspace:*",
+        "@syncmesh/procedures": "workspace:*",
+        "@syncmesh/result": "workspace:*",
+        "@syncmesh/sqlite-bun": "workspace:*",
+        "@syncmesh/storage": "workspace:*",
+        "@syncmesh/temporal": "workspace:*",
+      },
+      "devDependencies": {
+        "@syncmesh/config": "workspace:*",
+        "@types/bun": "catalog:",
+        "@types/node": "catalog:",
+        "typescript": "catalog:",
+        "vite-plus": "catalog:",
+      },
+    },
     "adapters/cloudflare-do": {
       "name": "@syncmesh/cloudflare-do",
       "version": "0.0.0",
@@ -942,6 +961,7 @@
       "name": "@syncmesh/procedures",
       "version": "0.0.0",
       "dependencies": {
+        "@syncmesh/cdc": "workspace:*",
         "@syncmesh/client": "workspace:*",
         "@syncmesh/drizzle": "workspace:*",
         "@syncmesh/engine": "workspace:*",
@@ -1136,9 +1156,14 @@
     "packages/syncmesh": {
       "name": "syncmesh",
       "version": "0.0.0",
+      "bin": {
+        "syncmesh": "./dist/cli.js",
+      },
       "dependencies": {
+        "@noble/hashes": "^2.3.0",
         "@syncmesh/better-auth": "workspace:*",
         "@syncmesh/browser": "workspace:*",
+        "@syncmesh/cli": "workspace:*",
         "@syncmesh/client": "workspace:*",
         "@syncmesh/devtools": "workspace:*",
         "@syncmesh/drizzle": "workspace:*",
@@ -2105,6 +2130,8 @@
     "@syncmesh/cdc": ["@syncmesh/cdc@workspace:packages/cdc"],
 
     "@syncmesh/chaos": ["@syncmesh/chaos@workspace:chaos"],
+
+    "@syncmesh/cli": ["@syncmesh/cli@workspace:adapters/cli"],
 
     "@syncmesh/client": ["@syncmesh/client@workspace:packages/client"],
 

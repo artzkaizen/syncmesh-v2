@@ -90,6 +90,7 @@ const capture: CaptureSql = {
   stampPartition: (table, pk, partitionColumn) =>
     `UPDATE ${quote(table.name)} SET ${sqlIdentifier(partitionColumn)} = ? WHERE ${columnSql(table, pk)} = ?`,
   selectDefaults: "SELECT name, dflt_value FROM pragma_table_info(?) WHERE dflt_value IS NOT NULL",
+  image,
   defaultImage: (columns, defaults) =>
     `SELECT ${image(columns, "d")} FROM (SELECT ${columns
       .map(([, name, , sql]) => `${defaults.get(name) ?? "NULL"} AS ${sql}`)

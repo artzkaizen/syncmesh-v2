@@ -5,6 +5,7 @@ export default library({
   testEnv: ["SYNCMESH_PG_URL"],
   entries: [
     "src/server.ts",
+    "src/cli.ts",
     "src/react.ts",
     "src/elysia.ts",
     "src/bun.ts",

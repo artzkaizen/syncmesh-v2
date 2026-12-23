@@ -3,6 +3,9 @@
   "version": "0.0.0",
   "description": "A local-first sync engine under one name: an entry point per role",
   "license": "MIT",
+  "bin": {
+    "syncmesh": "./dist/cli.js"
+  },
   "files": [
     "dist"
   ],
@@ -91,8 +94,10 @@
     }
   },
   "dependencies": {
+    "@noble/hashes": "^2.3.0",
     "@syncmesh/better-auth": "workspace:*",
     "@syncmesh/browser": "workspace:*",
+    "@syncmesh/cli": "workspace:*",
     "@syncmesh/client": "workspace:*",
     "@syncmesh/devtools": "workspace:*",
     "@syncmesh/drizzle": "workspace:*",

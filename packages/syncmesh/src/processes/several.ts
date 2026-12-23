@@ -10,6 +10,7 @@ import { Result } from "@syncmesh/result";
 import type { Opened, RunsDeps } from "./runs.js";
 import type { OwnerLock, TurnTiming } from "./tenure.js";
 
+import { operatePath } from "../remote/door.js";
 import { passedAccess } from "./access.js";
 import { createAsker, createReceiver, passedPath } from "./asking.js";
 import { createDoor, runningServer } from "./door.js";
@@ -117,10 +118,12 @@ export async function openSeveral<R extends Router, B extends Opened>(deps: Seve
       ...mount,
       served: [
         ...mount.served,
-        ...[passedPath(path), streamPath(path), `${streamPath(path)}/*`].map((address) => ({
-          method: "POST" as const,
-          path: address,
-        })),
+        ...[passedPath(path), operatePath(path), streamPath(path), `${streamPath(path)}/*`].map(
+          (address) => ({
+            method: "POST" as const,
+            path: address,
+          }),
+        ),
       ],
     },
     $ready: Promise.resolve(),

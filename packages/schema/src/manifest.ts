@@ -21,6 +21,7 @@ import type {
 } from "./declared.js";
 import type { DeriveBlock, DocColumnEntry } from "./documents.js";
 import type { StandardSchemaV1 } from "./standard-schema.js";
+import type { UserDataRule } from "./user-data.js";
 
 import { schemaAbilities } from "./abilities.js";
 import { declaredActions } from "./actions.js";
@@ -80,6 +81,10 @@ export type TableEntry<C extends Columns = Columns> =
       readonly retired?: true;
       /** What is true of every row, whoever writes it, as the data every device judges. */
       readonly check?: PolicyNode;
+      /** A write other code makes with plain SQL is synced; absent, it is refused. */
+      readonly sqlWrites?: "sync";
+      /** Which rows are one user's, as data. */
+      readonly userData?: UserDataRule;
     }
   | {
       readonly columns: C;
@@ -101,6 +106,10 @@ export type TableEntry<C extends Columns = Columns> =
       readonly retired?: true;
       /** What is true of every row, whoever writes it, as the data every device judges. */
       readonly check?: PolicyNode;
+      /** A write other code makes with plain SQL is synced; absent, it is refused. */
+      readonly sqlWrites?: "sync";
+      /** Which rows are one user's, as data. */
+      readonly userData?: UserDataRule;
     }
   | {
       readonly columns: C;
@@ -117,6 +126,10 @@ export type TableEntry<C extends Columns = Columns> =
       readonly retired?: true;
       /** What is true of every row, whoever writes it, as the data every device judges. */
       readonly check?: PolicyNode;
+      /** A write other code makes with plain SQL is synced; absent, it is refused. */
+      readonly sqlWrites?: "sync";
+      /** Which rows are one user's, as data. */
+      readonly userData?: UserDataRule;
     };
 
 export type ColumnsMap = Readonly<Record<string, Columns>>;
@@ -156,6 +169,10 @@ export interface SchemaEntry {
   readonly sync?: "window";
   /** What is true of every row, whoever writes it; absent when the table says nothing. */
   readonly check?: PolicyNode;
+  /** A write other code makes with plain SQL is synced; absent, it is refused. */
+  readonly sqlWrites?: "sync";
+  /** Which rows are one user's, and what becomes of a row that stays; absent when none are. */
+  readonly userData?: UserDataRule;
   /** Present on a retired table (D31): read and folded from peers, refused for local writes. */
   readonly retired?: true;
 }

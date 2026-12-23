@@ -4,6 +4,7 @@ import type { Grant } from "@syncmesh/wire";
 
 import { MAX_TIMER_MS, Temporal, backoff } from "@syncmesh/temporal";
 
+import type { workingKeys } from "../access/choice.js";
 import type { ActivePartitions } from "../acting.js";
 import type { DeviceMemory } from "../install-memory.js";
 import type { SignedAnswer } from "./access-answer.js";
@@ -11,7 +12,6 @@ import type { Carrier } from "./carrier.js";
 import type { DeviceKey } from "./proving.js";
 import type { DeviceId } from "./status.js";
 
-import { workingKeys } from "../access/choice.js";
 import { readAnswer } from "./access-answer.js";
 import { rememberAccess } from "./access-kept.js";
 import { createLiveAccess } from "./access-live.js";
@@ -163,12 +163,7 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
     deps.owner === undefined ? (kept.user() ?? mesh.grants.latest(self)?.account) : deps.owner;
   const prove = createProver({ carrier, key: deps.key, server: deps.server, person });
   const live = createLiveAccess(mesh, deps.server);
-  const { hold, openWorking } = createOpened({
-    grants: mesh.grants,
-    self,
-    kept,
-    kinds: deps.kinds,
-  });
+  const opened = createOpened({ mesh, live, self, kept, kinds: deps.kinds });
   const later = (after: Temporal.Duration): void => {
     cancel();
     // after whatever question is out, never joined to it: that one planned this very timer, and
@@ -276,12 +271,6 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
     if (!ended) void ask();
   });
 
-  const covers = (active: ActivePartitions): boolean => {
-    const own = mesh.grants.latest(self);
-    const held = own === undefined ? [] : live.partitions(own);
-    return workingKeys(active, deps.kinds).every((key) => held.some((each) => each === key));
-  };
-
   const restored = (async (): Promise<void> => {
     const last = await kept.restore();
     mesh.grants.open(last.held);
@@ -321,13 +310,9 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
       working = active;
       await kept.work(active);
       await started;
-      await openWorking(active);
-      if (!ended && !covers(active)) await ask();
+      if (!(await opened.work(active)) && !ended) await ask();
     },
-    hold: async (partition, held) => {
-      await restored;
-      await hold(partition, held);
-    },
+    hold: (partition, held) => restored.then(() => opened.hold(partition, held)),
     signOut: async () => {
       await started;
       await leave();

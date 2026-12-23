@@ -198,3 +198,4 @@ export {
   toWireValue,
   withNulls,
 } from "./convert.js";
+export type { UserData, UserDataHandles, UserDataRule } from "./user-data.js";

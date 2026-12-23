@@ -26,6 +26,7 @@
     }
   },
   "dependencies": {
+    "@syncmesh/cdc": "workspace:*",
     "@syncmesh/client": "workspace:*",
     "@syncmesh/drizzle": "workspace:*",
     "@syncmesh/engine": "workspace:*",

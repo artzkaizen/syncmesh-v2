@@ -1,11 +1,25 @@
-import type { PartitionKey } from "@syncmesh/kernel";
+import type { PartitionKey, PeerId } from "@syncmesh/kernel";
 import type { PolicyDoc } from "@syncmesh/policy";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { ColumnsMap, PartitionRef } from "@syncmesh/schema";
+import type { InferInsertModel } from "drizzle-orm";
 
+import { Result } from "@syncmesh/result";
+
+import type { AdoptionCount } from "../data/adopt.js";
+import type { KnownDevice } from "../data/devices.js";
+import type { Exported, Subject } from "../data/export.js";
+import type { ImportBatch, Imported } from "../data/import.js";
+import type { ImportOptions, ImportTable } from "./import-run.js";
 import type { OperatedServer } from "./node.js";
 import type { PublishedRules, RuledSchema } from "./rules.js";
 
+import { countUnadopted } from "../data/adopt.js";
+import { forgetDevice, listDevices } from "../data/devices.js";
+import { exportRows } from "../data/export.js";
+import { openImportJobs } from "../data/import-jobs.js";
+import { importBatch } from "../data/import.js";
+import { runImport } from "./import-run.js";
 import { partitionRefKey } from "./partition-ref.js";
 import { publishRules, publishedDoc } from "./rules.js";
 
@@ -19,6 +33,19 @@ export interface Operations {
     readonly given: { readonly partition: PartitionKey; readonly doc: PolicyDoc };
     readonly answer: void;
   };
+  readonly "rows.import": { readonly given: ImportBatch; readonly answer: Imported };
+  /** How many rows a named import had come through when it stopped; 0 for one nobody began. */
+  readonly "rows.progress": { readonly given: { readonly job: string }; readonly answer: number };
+  readonly "rows.export": { readonly given: Subject; readonly answer: Exported };
+  readonly "rows.adoption": {
+    readonly given: Readonly<Record<string, never>>;
+    readonly answer: readonly AdoptionCount[];
+  };
+  readonly "devices.list": {
+    readonly given: { readonly user?: string | undefined; readonly partition?: string | undefined };
+    readonly answer: readonly KnownDevice[];
+  };
+  readonly "devices.forget": { readonly given: { readonly device: PeerId }; readonly answer: void };
 }
 
 export type Operation = keyof Operations;
@@ -32,10 +59,24 @@ type Answers = {
 
 const ANSWERS: Answers = {
   "rules.set": (server, { partition, doc }) => publishRules(server, partition, doc),
+  "rows.import": importBatch,
+  "rows.export": exportRows,
+  "rows.progress": ({ driver }, { job }) => openImportJobs(driver).at(job),
+  "rows.adoption": countUnadopted,
+  "devices.list": (server, only) => Promise.resolve(Result.ok(listDevices(server, only))),
+  "devices.forget": (server, { device }) => forgetDevice(server, device),
 };
 
 /** The operations that, done twice, come to what doing them once came to: asked again after a lost answer. */
-export const REPEATABLE: ReadonlySet<Operation> = new Set<Operation>(["rules.set"]);
+export const REPEATABLE: ReadonlySet<Operation> = new Set<Operation>([
+  "rules.set",
+  "rows.import",
+  "rows.export",
+  "rows.progress",
+  "rows.adoption",
+  "devices.list",
+  "devices.forget",
+]);
 
 /** Asks one operation of wherever the server runs. */
 export type Operate = <O extends Operation>(
@@ -71,6 +112,43 @@ export interface ServerOperations<C extends ColumnsMap, U> {
       rules: PublishedRules<C, U> | PolicyDoc,
     ) => Promise<ResultType<void, Error>>;
   };
+  /**
+   * Writes many rows as the server's own, in events of up to 1,000 rows each, and sends them to
+   * every device that holds their partition. The file wins: a key that exists takes every column
+   * a row names and that differs, so running a file again also undoes what was edited since. Rows
+   * that are not in the file are left as they are. Each row is held to the table's `check`.
+   *
+   * With `job`, an import that stopped goes on from the last batch that went in.
+   *
+   * @param rows An array, or anything read a row at a time.
+   *
+   * @example
+   * const imported = await server.import(products, rows, { job: "catalogue-2026-12" });
+   */
+  readonly import: <T extends ImportTable>(
+    table: T,
+    rows: Iterable<InferInsertModel<T>> | AsyncIterable<InferInsertModel<T>>,
+    options?: ImportOptions,
+  ) => Promise<ResultType<Imported, Error>>;
+  /**
+   * The rows that are one user's, by each table's `userData` and their own `personal` rows, or
+   * every row of one partition and of the ones within it.
+   *
+   * @example
+   * const theirs = await server.export({ user: userId });
+   */
+  readonly export: (
+    about: { readonly user: string } | { readonly partition: PartitionRef },
+  ) => Promise<ResultType<Exported, Error>>;
+  /** The devices the server has signed access for. */
+  readonly devices: {
+    readonly list: (only?: {
+      readonly user?: string;
+      readonly partition?: PartitionRef;
+    }) => Promise<ResultType<readonly KnownDevice[], Error>>;
+    /** Ends one device's access and takes its record away: a phone that was lost or replaced. */
+    readonly forget: (device: PeerId) => Promise<ResultType<void, Error>>;
+  };
 }
 
 /** The members over any way of asking, so the server and a script's connection to it are one shape. */
@@ -85,6 +163,20 @@ export function serverOperations<C extends ColumnsMap, U>(
           partition: partitionRefKey(partition),
           doc: publishedDoc(schema, rules),
         }),
+    },
+    import: (table, rows, options) => runImport(schema, operate, table, rows, options),
+    export: (about) =>
+      operate(
+        "rows.export",
+        "user" in about ? about : { partition: partitionRefKey(about.partition) },
+      ),
+    devices: {
+      list: ({ user, partition } = {}) =>
+        operate("devices.list", {
+          user,
+          partition: partition === undefined ? undefined : partitionRefKey(partition),
+        }),
+      forget: (device) => operate("devices.forget", { device }),
     },
   };
 }

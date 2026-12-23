@@ -157,3 +157,8 @@ export { createBlankLog } from "./blank-log.js";
 // the log seam is the engine's; a driver package that depends on storage alone reports through it
 export type { Log, LogEntry } from "@syncmesh/engine";
 export { consoleLog, consoleWarning } from "@syncmesh/engine";
+export type { Unadopted, UnadoptedRow } from "./unadopted.js";
+export { openUnadopted } from "./unadopted.js";
+export type { StandingRow } from "./standing-rows.js";
+export { readStanding } from "./standing-rows.js";
+export { attempt } from "./sql.js";

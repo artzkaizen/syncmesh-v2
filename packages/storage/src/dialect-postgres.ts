@@ -112,6 +112,7 @@ const capture: CaptureSql = {
     `UPDATE ${pgRelation(table)} SET ${sqlIdentifier(partitionColumn)} = $1 WHERE ${columnSql(table, pk)} = $2`,
   selectDefaults:
     "SELECT a.attname, pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = to_regclass($1) AND a.attgenerated = ''",
+  image,
   defaultImage: (columns, defaults) =>
     `SELECT ${image(columns, "d")} FROM (SELECT ${columns
       .map(([, name, , sql]) => `${defaults.get(name) ?? "NULL"} AS ${sql}`)

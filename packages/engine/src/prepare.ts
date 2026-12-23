@@ -39,12 +39,13 @@ const probeEvent = (
   changes: ProbeEvent["changes"],
   options: MutateOptions,
 ): ProbeEvent => {
-  const { local, partition, user } = options;
+  const { local, partition, user, recorded } = options;
   return omitUndefined({
     peerId,
     changes,
     partition,
     user,
+    recorded,
     local: local === true ? local : undefined,
   });
 };

@@ -176,6 +176,12 @@ export interface MutateOptions extends Pick<SyncEvent, "action" | "undoOf" | "us
    */
   readonly server?: true;
   /**
+   * The write records what the database already holds: a row that was there before syncmesh, or one
+   * other code wrote with plain SQL. It is not held to its table's `check`, which the row may have
+   * been written before. Only the server's own writes may say so.
+   */
+  readonly recorded?: true;
+  /**
    * A stamp this write must be stamped after. A correction names the stamp of the write it
    * overrules: that write was refused, so this engine's clock never took its stamp, and an
    * overwrite stamped at or before it would lose to the very value it corrects.

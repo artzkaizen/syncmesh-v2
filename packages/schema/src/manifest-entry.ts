@@ -21,7 +21,12 @@ export function schemaEntry(
 ): SchemaEntry {
   const base: SchemaEntry = { table: tbl, partition, visibility: entry.visibility ?? "partition" };
   const allow = allowBlock(name, tbl, entry);
-  const checked = entry.check === undefined ? base : { ...base, check: entry.check };
+  const checked = {
+    ...base,
+    ...(entry.check !== undefined && { check: entry.check }),
+    ...(entry.sqlWrites !== undefined && { sqlWrites: entry.sqlWrites }),
+    ...(entry.userData !== undefined && { userData: entry.userData }),
+  };
   const ruled = allow === undefined ? checked : { ...checked, allow };
   const fields = entry.allow === undefined ? undefined : fieldRules(name, tbl, entry.fields);
   const fielded = fields === undefined ? ruled : { ...ruled, fields };

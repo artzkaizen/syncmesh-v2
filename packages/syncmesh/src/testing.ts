@@ -16,7 +16,12 @@ import type {
 
 import { createLogger } from "@syncmesh/engine";
 import { createServer, sqlite } from "@syncmesh/procedures";
-import { operator, serverApiAs, serverOperations } from "@syncmesh/procedures/internal";
+import {
+  operator,
+  serverApiAs,
+  serverOperations,
+  sqlWriteGuard,
+} from "@syncmesh/procedures/internal";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 import { bytesToHex, randomBytes } from "@syncmesh/wire";
 
@@ -75,7 +80,7 @@ export async function createTestServer<
   const server = await createServer({
     ...options,
     // as a server an app runs: its database is its only store, here one in memory
-    storage: sqlite({ driver, oneCopy: true }),
+    storage: sqlite({ driver, oneCopy: true, strict: sqlWriteGuard(options.schema) }),
     secret: bytesToHex(randomBytes(32)),
     auth: {
       user: (request) => members.get(token(request))?.user,
@@ -116,6 +121,7 @@ export async function createTestServer<
     driver,
     log: createLogger(options.log),
     now: options.now ?? (() => Temporal.Now.instant()),
+    access: server.access,
     serve: server["~serve"],
   });
   return Object.assign(server, serverOperations<C, UserFields<S>>(options.schema, operate), {

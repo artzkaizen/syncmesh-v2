@@ -5,11 +5,13 @@ import { isWithin, parsePartitionKey } from "@syncmesh/kernel";
 
 import type { ActivePartitions } from "../acting.js";
 import type { rememberAccess } from "./access-kept.js";
+import type { createLiveAccess } from "./access-live.js";
 
 import { workingKeys } from "../access/choice.js";
 
 interface OpenedDeps {
-  readonly grants: Mesh["grants"];
+  readonly mesh: Pick<Mesh, "grants">;
+  readonly live: Pick<ReturnType<typeof createLiveAccess>, "partitions">;
   readonly self: PeerId;
   readonly kept: Pick<ReturnType<typeof rememberAccess>, "hold">;
   readonly kinds: Parameters<typeof workingKeys>[1];
@@ -19,7 +21,7 @@ interface OpenedDeps {
  * The partitions a device holds by a role held around them. Such access covers every one there
  * is, and a device holds only the ones its person opened.
  */
-export function createOpened({ grants, self, kept, kinds }: OpenedDeps) {
+export function createOpened({ mesh: { grants }, live, self, kept, kinds }: OpenedDeps) {
   const isCovered = (partition: PartitionKey): boolean =>
     grants
       .latest(self)
@@ -37,9 +39,13 @@ export function createOpened({ grants, self, kept, kinds }: OpenedDeps) {
   };
   return {
     hold,
-    /** Opens the ones somebody is working in. */
-    openWorking: async (active: ActivePartitions): Promise<void> => {
-      for (const key of workingKeys(active, kinds)) await hold(key, true);
+    /** Opens the ones somebody is working in, and says whether this device's access covers them all. */
+    work: async (active: ActivePartitions): Promise<boolean> => {
+      const working = workingKeys(active, kinds);
+      for (const key of working) await hold(key, true);
+      const own = grants.latest(self);
+      const held = own === undefined ? [] : live.partitions(own);
+      return working.every((key) => held.some((each) => each === key));
     },
   };
 }

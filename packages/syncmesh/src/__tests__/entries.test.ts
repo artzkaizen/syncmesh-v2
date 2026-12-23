@@ -22,7 +22,7 @@ const ENTRIES = {
     "unranked",
     "writeStatus",
   ],
-  "syncmesh/server": ["createServer", "devAuth"],
+  "syncmesh/server": ["connectServer", "createServer", "devAuth"],
   "syncmesh/react": [
     "SyncProvider",
     "useCan",

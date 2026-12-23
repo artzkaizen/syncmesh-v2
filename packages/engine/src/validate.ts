@@ -71,6 +71,8 @@ export interface ValidatorSchema {
  */
 export type ProbeEvent = Pick<SyncEvent, "peerId" | "partition" | "changes" | "local" | "user"> & {
   readonly hlc?: Hlc;
+  /** On a probe: the write records what the database already holds, which no `check` is asked of. */
+  readonly recorded?: true;
   /** Absent on a probe, which is not numbered yet; what a genesis's lineage is derived from. */
   readonly seqNum?: SyncEvent["seqNum"];
 };
@@ -232,9 +234,13 @@ export function createValidator(options: ValidatorOptions): Validator {
     // what the server writes for itself, and its overwrite of a row it corrects, is no member's
     const corrected = correctedRows(event, authority);
     // a row put back as it stood may have been written before the table said what is true of it
-    const checked = ({ table, key }: Change): boolean =>
-      !corrected.has(correctedRow(table, String(key)));
-    const ruled = (change: Change): boolean => !server && checked(change);
+    const put = ({ table, key }: Change): boolean =>
+      corrected.has(correctedRow(table, String(key)));
+    // what the server writes for itself is held to a check where it is made, and by nobody after:
+    // a row it recorded may have been there before the check was
+    const own = server && (event.seqNum !== undefined || event.recorded === true);
+    const checked = (change: Change): boolean => !own && !put(change);
+    const ruled = (change: Change): boolean => !server && !put(change);
     const [first, ...since] = standings;
     const verdict = judge(event, before, { author: first, authority, ruled, checked });
     if (verdict.isOk() || since.length === 0) return verdict;

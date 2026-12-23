@@ -21,14 +21,17 @@ import { createLogger } from "@syncmesh/engine";
 import { SILENT_AFTER } from "@syncmesh/postgres";
 import { createServer as buildServer, postgres, sqlite } from "@syncmesh/procedures";
 import {
+  adoptRows,
   announceAuth,
   createWatches,
+  followSqlWrites,
   operator,
   resolveFace,
   serverApi,
   serverApiAs,
   serverOperations,
   serverStatus,
+  sqlWriteGuard,
 } from "@syncmesh/procedures/internal";
 import { Temporal } from "@syncmesh/temporal";
 
@@ -39,9 +42,13 @@ import { locateDatabase, resolveDatabase } from "./database.js";
 import { createLock, parseAddress } from "./processes/locks.js";
 import { assertLongLived } from "./processes/long-lived.js";
 import { openSeveral } from "./processes/several.js";
+import { createOperateDoor } from "./remote/door.js";
+import { openTokens } from "./remote/tokens.js";
 
 export type { Database } from "./database.js";
 
+export { connectServer } from "./remote/connect.js";
+export type { ConnectOptions, ConnectedServer } from "./remote/connect.js";
 export { devAuth } from "@syncmesh/procedures";
 export type {
   AccessOptions,
@@ -213,22 +220,46 @@ export async function createServer<
   /** The server itself, opened from the database as one run of its owner. */
   const open = async (run: OwnedRun, runAuth: Auth) => {
     const driver = await resolveDatabase(database, run);
+    const strict = sqlWriteGuard(options.schema);
     // the one store: the log by room and in arrival order, rows read as a batch needs them
     const storage =
       driver.dialect === "postgres"
         ? // SAFETY: the dialect was just read off the driver
-          postgres({ driver: driver as PostgresDriver, oneCopy: true })
-        : sqlite({ driver, oneCopy: true });
+          postgres({ driver: driver as PostgresDriver, oneCopy: true, strict })
+        : sqlite({ driver, oneCopy: true, strict });
     const built = await buildServer<R, C, PC, S>({
       ...given,
       // SAFETY: the app's own sign-in, which answers with the schema's user, as one run is given it
       auth: runAuth as Auth<UserFields<S>>,
       storage,
     });
+    const operated = {
+      mesh: built.$mesh,
+      schema: options.schema,
+      driver,
+      log,
+      now: clock?.now ?? (() => Temporal.Now.instant()),
+      access: built.access,
+      serve: built["~serve"],
+    };
+    const operate = operator(operated);
+    const status = serverStatus(built.$mesh);
+    // before anybody is answered: a write to a row nothing has a record of would lose the rest of it
+    await adoptRows(operated);
+    const stopFollowing = await followSqlWrites(operated);
     const letGo = await watches.attach({ mesh: built.$mesh, driver, log });
+    const asked = createOperateDoor({
+      path: built.path,
+      tokens: openTokens(driver),
+      operate,
+      status: status.get,
+      log,
+    });
+    const { handler, fetch } = built;
     const stop = built.close;
     const close = async (): Promise<void> => {
       letGo();
+      stopFollowing();
       await stop();
     };
     // assigned onto the server it built: its members are the same objects a mount already holds
@@ -236,15 +267,11 @@ export async function createServer<
       close,
       api: serverApi(built.$mesh, procedures, built),
       as: (user: AuthUser) => serverApiAs(built.$mesh, procedures, built, user),
-      status: serverStatus(built.$mesh),
-      operate: operator({
-        mesh: built.$mesh,
-        schema: options.schema,
-        driver,
-        log,
-        now: clock?.now ?? (() => Temporal.Now.instant()),
-        serve: built["~serve"],
-      }),
+      status,
+      operate,
+      handler: async (request: Request) => (await asked(request)) ?? handler(request),
+      fetch: async (...given: Parameters<typeof fetch>) =>
+        (await asked(given[0])) ?? fetch(...given),
     });
   };
   const where = await locateDatabase(database, connection);

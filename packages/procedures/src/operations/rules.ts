@@ -30,7 +30,7 @@ export type PublishedRules<C extends ColumnsMap, U> = {
 
 /** What publishing reads off a schema. */
 export interface RuledSchema {
-  readonly entries: readonly Pick<SchemaEntry, "table" | "allow">[];
+  readonly entries: readonly SchemaEntry[];
   readonly abilityFacts: AbilityFacts;
 }
 

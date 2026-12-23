@@ -276,6 +276,8 @@ export interface CaptureSql {
    * a caller's; a column missing from `defaults` reads as `NULL`.
    */
   readonly defaultImage: (columns: TableColumns, defaults: ReadonlyMap<string, string>) => string;
+  /** The image the triggers log of a row, read from `alias`: what a row that was never logged is read by. */
+  readonly image: (columns: TableColumns, alias: string) => string;
 }
 
 /**
