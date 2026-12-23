@@ -29,6 +29,8 @@ interface Manifest {
   readonly version?: string;
   /** The entry points a consumer may import, keyed `.` and `./<subpath>`. */
   readonly exports?: Readonly<Record<string, EntryPoint>>;
+  /** The commands it installs, by name. */
+  readonly bin?: Readonly<Record<string, string>>;
   readonly private?: boolean;
   readonly engines?: { readonly bun?: string; readonly node?: string };
   readonly peerDependencies?: Readonly<Record<string, string>>;
@@ -48,6 +50,8 @@ interface Publishable {
    * Native runtime, whose own entry points are Flow source that plain `node` cannot parse.
    */
   readonly nativeOnly: boolean;
+  /** The command it is, for a package that has one and nothing to import. */
+  readonly command: string | undefined;
 }
 
 const bunOnly = (manifest: Manifest): boolean =>
@@ -60,7 +64,7 @@ const nativeOnly = (manifest: Manifest): boolean =>
   NATIVE_PEERS.some((peer) => manifest.peerDependencies?.[peer] !== undefined);
 
 const publishable = (): readonly Publishable[] =>
-  ["packages", "adapters"].flatMap((group) =>
+  ["packages", "adapters", "native"].flatMap((group) =>
     readdirSync(join(root, group), { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => join(root, group, entry.name))
@@ -83,6 +87,8 @@ const publishable = (): readonly Publishable[] =>
             ),
             bunOnly: bunOnly(manifest),
             nativeOnly: nativeOnly(manifest),
+            command:
+              manifest.exports === undefined ? Object.keys(manifest.bin ?? {})[0] : undefined,
           },
         ];
       }),
@@ -181,6 +187,20 @@ const durableRoundTrip = (
   }
 };
 
+/** What a new app is written into, by the command that writes one. */
+const WRITTEN = "written";
+
+/** Runs an installed command as a person would: it writes an app, and the app has a manifest. */
+const writes = (command: string, project: string): string | undefined => {
+  try {
+    run(join(project, "node_modules/.bin", command), [WRITTEN], project);
+    readFileSync(join(project, WRITTEN, "package.json"));
+    return undefined;
+  } catch (cause) {
+    return String(cause);
+  }
+};
+
 /** The package whose every entry point is imported, not only its root (plan/api-redesign.md 5.1). */
 const ONE_PACKAGE = "syncmesh";
 
@@ -219,10 +239,11 @@ function main(): number {
           private: true,
           type: "module",
           // the peers an app supplies: drizzle-orm for the client, react for the hooks, Loro for
-          // the loro@1 adapter
+          // the loro@1 adapter, hono for `syncmesh/hono`
           dependencies: {
             ...specs,
             "drizzle-orm": "1.0.0-rc.4",
+            hono: "^4.10.0",
             "loro-crdt": "1.17.1",
             react: "^19",
             "react-dom": "^19",
@@ -238,7 +259,13 @@ function main(): number {
       `installed ${packages.length} tarballs with npm ${run("npm", ["--version"], project).trim()} under node ${process.version}\n`,
     );
 
-    for (const { name, entries, bunOnly: onBun, nativeOnly: onNative } of packages) {
+    for (const { name, entries, bunOnly: onBun, nativeOnly: onNative, command } of packages) {
+      if (command !== undefined) {
+        const failure = writes(command, project);
+        process.stdout.write(`${failure === undefined ? "runs    " : "FAILS   "} ${command}\n`);
+        if (failure !== undefined) failures.push(`${command}\n${failure}`);
+        continue;
+      }
       if (onNative) {
         process.stdout.write(`rn-only  ${name} (installed, not imported: a React Native peer)\n`);
         continue;

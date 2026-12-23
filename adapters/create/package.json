@@ -12,13 +12,6 @@
   ],
   "type": "module",
   "sideEffects": true,
-  "exports": {
-    ".": {
-      "@syncmesh/source": "./src/index.ts",
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    }
-  },
   "scripts": {
     "prepack": "bun scripts/template.ts"
   },

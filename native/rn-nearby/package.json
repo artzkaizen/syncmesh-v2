@@ -1,7 +1,6 @@
 {
   "name": "@syncmesh/rn-nearby",
   "version": "0.1.0",
-  "private": true,
   "description": "Nearby devices for React Native: AWDL and Wi-Fi Aware behind one Expo module",
   "license": "Apache-2.0",
   "files": [
