@@ -20,6 +20,7 @@ import type {
   TablePartitions,
 } from "./declared.js";
 import type { DeriveBlock, DocColumnEntry } from "./documents.js";
+import type { TableFiles } from "./files.js";
 import type { StandardSchemaV1 } from "./standard-schema.js";
 import type { UserDataRule } from "./user-data.js";
 
@@ -85,6 +86,8 @@ export type TableEntry<C extends Columns = Columns> =
       readonly sqlWrites?: "sync";
       /** Which rows are one user's, as data. */
       readonly userData?: UserDataRule;
+      /** Which columns hold a file, and what each takes. */
+      readonly files?: TableFiles;
     }
   | {
       readonly columns: C;
@@ -110,6 +113,8 @@ export type TableEntry<C extends Columns = Columns> =
       readonly sqlWrites?: "sync";
       /** Which rows are one user's, as data. */
       readonly userData?: UserDataRule;
+      /** Which columns hold a file, and what each takes. */
+      readonly files?: TableFiles;
     }
   | {
       readonly columns: C;
@@ -130,6 +135,8 @@ export type TableEntry<C extends Columns = Columns> =
       readonly sqlWrites?: "sync";
       /** Which rows are one user's, as data. */
       readonly userData?: UserDataRule;
+      /** Which columns hold a file, and what each takes. */
+      readonly files?: TableFiles;
     };
 
 export type ColumnsMap = Readonly<Record<string, Columns>>;
@@ -173,6 +180,8 @@ export interface SchemaEntry {
   readonly sqlWrites?: "sync";
   /** Which rows are one user's, and what becomes of a row that stays; absent when none are. */
   readonly userData?: UserDataRule;
+  /** Which columns hold a file, by their database names, and what each takes; absent when none do. */
+  readonly files?: TableFiles;
   /** Present on a retired table (D31): read and folded from peers, refused for local writes. */
   readonly retired?: true;
 }

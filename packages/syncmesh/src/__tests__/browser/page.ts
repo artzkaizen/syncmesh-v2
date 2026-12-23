@@ -1,5 +1,3 @@
-import type { BlobHash } from "@syncmesh/storage";
-
 import { append, values, type OpLog } from "@syncmesh/docs/testing";
 import { createElement, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
@@ -10,7 +8,7 @@ import { api, client } from "./sync.js";
 
 /** What the test asks this page to draw: a file by its hash, and the document once its row exists. */
 interface Shown {
-  readonly file?: BlobHash;
+  readonly file?: string;
   readonly doc?: true;
 }
 let shown: Shown = {};
@@ -84,13 +82,16 @@ const tab = {
   },
   point: (x: number, y: number) => client.presence.cursor().set({ x, y }),
   leave: () => client.presence.cursor().clear(),
+  /** Takes a file and names it in a row, as a screen does. */
   put: async (text: string) => {
-    const put = await client.files.put(new TextEncoder().encode(text));
-    return put.isOk() ? put.value.hash : said(put.error);
+    const put = await client.files.put(new File([text], "a.txt", { type: "text/plain" }));
+    if (put.isErr()) return said(put.error);
+    const named = await api.attachments.add({ id: crypto.randomUUID(), file: put.value });
+    return named.isOk() ? put.value.hash : said(named.error);
   },
-  get: async (hash: BlobHash) => {
+  get: async (hash: string) => {
     const got = await client.files.get({ hash });
-    return got.isOk() ? new TextDecoder().decode(got.value) : said(got.error);
+    return got.isOk() ? got.value.text() : said(got.error);
   },
   /** One edit of the document, sent when the handle closes. */
   write: async (text: string) => {

@@ -3,7 +3,13 @@ import type { AuthUser, CallOptions, CallOutcome, Router } from "@syncmesh/proce
 import type { ServerFace } from "@syncmesh/procedures/internal";
 
 import { accessPath } from "@syncmesh/procedures";
-import { MESH_SURFACES, authHooks, mounted, openRequestDoor } from "@syncmesh/procedures/internal";
+import {
+  MESH_SURFACES,
+  authHooks,
+  mounted,
+  openRequestDoor,
+  filesPath,
+} from "@syncmesh/procedures/internal";
 import { bunWebSocket, streamPath } from "@syncmesh/relay";
 import { Result } from "@syncmesh/result";
 
@@ -25,6 +31,8 @@ export interface SeveralDeps<R extends Router, B extends Opened> extends RunsDep
   readonly face: ServerFace;
   readonly procedures: R;
   readonly address: string | undefined;
+  /** Whether any table holds files, which are then sent and asked for under the sync path. */
+  readonly files: boolean;
   /** Opens the lock on the server's database, on a connection of its own. */
   readonly lock: () => Promise<OwnerLock>;
   /** Gives back what the lock was opened with, once this process is done. */
@@ -57,12 +65,18 @@ export async function openSeveral<R extends Router, B extends Opened>(deps: Seve
     const routed = { turn, ask, procedures };
     return routedApi<R>(as === undefined ? routed : { ...routed, as });
   };
-  const door = await openRequestDoor({ custody: undefined, guarded: true, log });
+  const door = await openRequestDoor({
+    custody: undefined,
+    guarded: true,
+    files: filesPath(path),
+    log,
+  });
   const mount = mounted({
     path,
     access: accessPath(path),
     inline: true,
     documents: [...face.documents.served.keys()],
+    files: deps.files,
     door,
   });
   const status = passedStatus(turn, ask, timing.beat);
@@ -134,7 +148,7 @@ export async function openSeveral<R extends Router, B extends Opened>(deps: Seve
   // what only the running server has is read off it when it is asked for, and refused elsewhere
   const surfaces: PropertyDescriptorMap = {};
   const names = MESH_SURFACES.map((surface) => `$${surface}`).concat(
-    ["$status", "$schema", "$flush", "$start", "$mesh", "mesh", "~serve", "~callerNamed"],
+    ["$status", "$schema", "$flush", "$start", "$mesh", "mesh", "files", "~serve", "~callerNamed"],
     Object.keys(procedures),
   );
   for (const name of names)

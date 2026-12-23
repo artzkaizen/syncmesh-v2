@@ -1,6 +1,7 @@
 import type { SessionProvider, Storage } from "@syncmesh/client";
 import type { Log } from "@syncmesh/engine";
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
+import type { FileStore } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
 
 import type { ClientOptions as MeshClientOptions } from "../options.js";
@@ -13,11 +14,17 @@ import type { CopyOpening } from "./per-user.js";
 import type { SharedAccess } from "./shared-key.js";
 import type { DeviceId } from "./status.js";
 
-/**
- * What a client is made from (plan/api-redesign.md, 5.5).
- *
- * `files` and `limits` are in that table and are not options yet.
- */
+/** What a device takes and keeps, in bytes. */
+export interface ClientLimits {
+  /** The largest file `client.files.put` takes. 100 MB where nothing is said. */
+  readonly file?: number;
+  readonly files?: {
+    /** How much of the files its rows name this device keeps, the newest first. 2 GB where nothing is said. */
+    readonly onDevice?: number;
+  };
+}
+
+/** What a client is made from (plan/api-redesign.md, 5.5). */
 export interface ClientOptions<R extends Router, C extends ColumnsMap, PC extends PresenceMap> {
   readonly schema: MeshClientOptions<R, C, PC>["schema"];
   readonly procedures?: R;
@@ -59,6 +66,7 @@ export interface ClientOptions<R extends Router, C extends ColumnsMap, PC extend
    */
   readonly name?: string;
   readonly documents?: MeshClientOptions<R, C, PC>["documents"];
+  readonly limits?: ClientLimits;
   readonly log?: Log;
   readonly clock?: () => Temporal.Instant;
 }
@@ -90,6 +98,8 @@ export interface InterimWiring<
    * client's status says it, and every call answers with it.
    */
   readonly refusal?: Error;
+  /** Where this runtime keeps the bytes of files; absent, in the device's own database. */
+  readonly fileStore?: FileStore;
   /** The radios this runtime has: a phone's own. */
   readonly radios?: OpenRadios;
   /** Which person's copy this storage is, on a device that keeps one copy per person. */

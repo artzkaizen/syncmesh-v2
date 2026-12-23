@@ -36,7 +36,8 @@ import { followerMeshOver } from "./client.js";
 import { HostWorkerUnavailable, NoRendezvous } from "./errors.js";
 import { openLastingWire } from "./lasting-wire.js";
 import { remoteDocuments } from "./remote-docs.js";
-import { remoteFiles, remoteRecovery } from "./remote-members.js";
+import { remoteFiles } from "./remote-files.js";
+import { remoteRecovery } from "./remote-members.js";
 import { remotePresence } from "./remote-presence.js";
 import { scopedRendezvous } from "./scoped-rendezvous.js";
 import { joinMesh, rendezvousAvailable } from "./tabs.js";
@@ -241,6 +242,7 @@ function tabCopyOver<
   // same options, and what it acts as is this tab's to read
   const grouped = options.access !== undefined || options.relay !== undefined;
   const access: AccessDesk | undefined = url === undefined && !grouped ? undefined : mesh.access();
+  const files = remoteFiles(wire, schema.entries, wire.onLinked);
   const core = assembleClient<R, Record<string, never>, M>({
     seat: {
       lazy: {
@@ -273,9 +275,9 @@ function tabCopyOver<
     // which partitions the server has finished sending is the device's to say
     caught: url === undefined ? undefined : mesh.caught,
     log: options.log,
+    files,
   });
   const nearby = openNearby(options.nearby ?? false, undefined);
-  const files = remoteFiles(wire);
   const forget = rememberFiles(files);
   const client = {
     ...core,

@@ -28,8 +28,6 @@ export type {
   DocumentAddress,
   DocumentRef,
   Documents,
-  FileRef,
-  FileSource,
   Files,
   Members,
   OpenDocument,
@@ -37,7 +35,15 @@ export type {
   PresenceDeps,
   Recovery,
 } from "./members.js";
-export { createPresence, readSource, rememberFiles, soleFiles } from "./members.js";
+export { createPresence, fitsColumn, rememberFiles, soleFiles } from "./members.js";
+export { FileFailed, FileNotAccepted, FileTooLarge, FileUnavailable } from "../files/errors.js";
+export type { FileError } from "../files/errors.js";
+export type { FileSource, StoredFile } from "../files/source.js";
+export { storedFile } from "../files/source.js";
+export { fileRef } from "../files/schema.js";
+export { GB, MB } from "@syncmesh/schema";
+export type { FileStanding } from "../files/standing.js";
+export type { FileRef } from "@syncmesh/schema";
 export type { CallError, Declared, DeclaredFailure, ReadError, WriteError } from "./errors.js";
 export {
   InputInvalid,

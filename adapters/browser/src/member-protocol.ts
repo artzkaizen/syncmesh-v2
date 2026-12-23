@@ -1,7 +1,7 @@
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type -- the thread boundary, as in protocol.ts: a `postMessage` hands over `unknown` and the `kind` is the parse */
 
 import type { CellValue, PeerId } from "@syncmesh/kernel";
-import type { DocumentAddress } from "@syncmesh/procedures/device";
+import type { DocumentAddress, FileStanding } from "@syncmesh/procedures/device";
 import type { AnyTaggedError, Result as ResultType } from "@syncmesh/result";
 
 import { Result, serializeTagged } from "@syncmesh/result";
@@ -23,9 +23,10 @@ export interface PresenceBody {
 
 export interface FileBody {
   readonly kind: "file";
-  readonly verb: "put" | "get" | "keep" | "release";
+  readonly verb: "put" | "get" | "keep" | "release" | "follow" | "unfollow";
   readonly hash?: string;
-  readonly bytes?: Uint8Array;
+  /** With `put`: a `Blob` crosses as a handle on the same bytes, and is read where the copy is. */
+  readonly source?: Uint8Array | Blob;
 }
 
 /**
@@ -86,7 +87,7 @@ export interface DocMoved {
 export type MemberPush =
   | {
       readonly kind: "member";
-      readonly member: "presence" | "doc" | "busy";
+      readonly member: "presence" | "doc" | "busy" | "file";
       /** Which topic and partition, or which document. */
       readonly key: string;
       readonly payload: unknown;
@@ -98,6 +99,18 @@ export type MemberPush =
       /** The sentence, in the device's own words. */
       readonly payload: string | null;
     };
+
+/** How a file stands on the device, as it crosses a port. */
+export interface FileReading extends Omit<FileStanding, "error"> {
+  readonly error: Record<string, unknown> | undefined;
+}
+
+/** A file as the device hands it to a tab: its bytes as a handle, and what they are. */
+export interface FileHanded {
+  readonly blob: Blob;
+  readonly type: string;
+  readonly name?: string | undefined;
+}
 
 /** A `Result` as it crosses a port, where a class instance would arrive as a bare object. */
 export type ResultWire =

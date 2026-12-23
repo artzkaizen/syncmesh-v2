@@ -14,14 +14,16 @@ import { omitUndefined } from "@syncmesh/result";
 import {
   createAnswerCarrier,
   createAdmissionGate,
-  createPeerSessions,
   createReadGate,
   createRouteTable,
   oneSeatPerPeer,
 } from "@syncmesh/transport";
 import { createKeyRing } from "@syncmesh/wire";
 
+import type { Direct } from "./direct.js";
 import type { MeshShaping } from "./transports.js";
+
+import { openDirect } from "./direct.js";
 
 /**
  * The sealed partitions a device can read (book ch. 14). Keys arrive the one way they can —
@@ -112,7 +114,7 @@ export function createTransportContext(base: {
   readonly certificate?: TransportContext["certificate"];
   /** The documents behind the rows of a snapshot, as checkpoints in its pages (E30 P5). */
   readonly snapshotDocs?: TransportContext["snapshotDocs"];
-}): TransportContext & { readonly routes: RouteTable } {
+}): TransportContext & { readonly routes: RouteTable; readonly direct: Direct } {
   const routes = createRouteTable({ self: base.identity.peerId, now: base.now });
   if (base.servesAuthority) routes.serve("authority");
   /**
@@ -125,7 +127,7 @@ export function createTransportContext(base: {
     partitions: base.partitions,
     ...omitUndefined({ group: base.shaping?.group, handler: base.shaping?.admit }),
   });
-  const sessions = createPeerSessions();
+  const { sessions, direct } = openDirect();
   const revoked = (peer: PeerId, partition: PartitionKey) =>
     isWithdrawn(base.engine, base.grants.get(peer), partition, peer);
   const context = {
@@ -133,6 +135,7 @@ export function createTransportContext(base: {
     identity: base.identity,
     grants: base.grants,
     routes,
+    direct,
     sessions,
     requiresSealedEvents: !!base.sealedKinds?.size,
     crypto: {

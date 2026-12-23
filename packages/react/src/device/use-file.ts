@@ -1,50 +1,77 @@
-import type { FileRef, Files } from "@syncmesh/procedures/device";
+import type { FileRef, FileStanding, Files } from "@syncmesh/procedures/device";
 
 import { soleFiles } from "@syncmesh/procedures/device";
-import { createContext, useContext, useEffect, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 /**
  * A file, as a component draws it. `url` is set once its bytes are on this device.
  *
- * `status` is `not-fetched` with no reference, `fetching` while the device asks for the bytes,
- * `here` once it holds them, and `unavailable` when nobody in reach has them; `error` then says
- * which. `progress` is the share of the bytes on this device, from 0 to 1: a file arrives whole
- * today, so it reads 0 and then 1. The other statuses of plan/api-redesign.md 15.4 (`slow-link`,
- * `removed`, `awaiting-review`) are not reported yet.
+ * `status` is `here` once the device holds the file, and before that says why it does not:
+ * `fetching` while it arrives, `not-fetched` while it waits its turn or there is no reference,
+ * `slow-link` where a device in reach has it over a link too slow for one this large,
+ * `unavailable` when nobody in reach has it, and `removed` when no row names it any longer.
+ * `progress` is the share of the bytes on this device, from 0 to 1, and `error` says what is wrong.
  */
-export interface FileReading {
+export interface FileReading extends Omit<FileStanding, "onServer"> {
   readonly url: string | undefined;
-  readonly status: "not-fetched" | "fetching" | "here" | "unavailable";
-  readonly progress: number;
-  readonly error: Error | undefined;
 }
 
 /** The files of the client a `<SyncProvider>` was given, for the references drawn under it. */
 export const FilesContext = createContext<Files | undefined>(undefined);
 
-const NOT_FETCHED: FileReading = {
-  url: undefined,
+const NO_REFERENCE: FileStanding = {
   status: "not-fetched",
   progress: 0,
   error: undefined,
+  onServer: false,
 };
-const FETCHING: FileReading = { ...NOT_FETCHED, status: "fetching" };
 
-const WHICH_CLIENT =
-  "this page has no client, or more than one: draw this under <SyncProvider client={client}> so the file is fetched through that one";
-
-const unavailable = (error: Error): FileReading => ({
-  url: undefined,
+const WHICH_CLIENT: FileStanding = {
+  ...NO_REFERENCE,
   status: "unavailable",
-  progress: 0,
-  error,
-});
+  error: new Error(
+    "this page has no client, or more than one: draw this under <SyncProvider client={client}> so the file is fetched through that one",
+  ),
+};
+
+/** How one file stands, read again only when it moved: a store has to answer the same object twice. */
+const useStanding = (files: Files | undefined, hash: string | undefined): FileStanding => {
+  const last = useRef(NO_REFERENCE);
+  const read = useCallback((): FileStanding => {
+    const next =
+      hash === undefined
+        ? NO_REFERENCE
+        : files === undefined
+          ? WHICH_CLIENT
+          : files["~standing"]({ hash });
+    const { status, progress, error } = last.current;
+    const same = status === next.status && progress === next.progress && error === next.error;
+    if (!same) last.current = next;
+    return last.current;
+  }, [files, hash]);
+  const follow = useCallback(
+    (listener: () => void) =>
+      hash === undefined || files === undefined
+        ? () => undefined
+        : files["~follow"]({ hash }, listener),
+    [files, hash],
+  );
+  return useSyncExternalStore(follow, read, read);
+};
 
 /**
- * A file reference from a row, as something to draw. The bytes are asked for once per reference,
- * through the client of the nearest `<SyncProvider>`, or the page's own client when it has one.
+ * A file reference from a row, as something to draw. The device fetches the file while it is on
+ * screen, through the client of the nearest `<SyncProvider>`, or the page's own when it has one.
  *
- * @param ref - A file reference, or `undefined` for a row that names no file.
+ * @param ref - A file reference, or nothing for a row that names no file.
  *
  * @example
  * const { url, status } = useFile(note.photo);
@@ -52,26 +79,28 @@ const unavailable = (error: Error): FileReading => ({
  */
 export function useFile(ref: Pick<FileRef, "hash"> | null | undefined): FileReading {
   const provided = useContext(FilesContext);
+  const files = provided ?? soleFiles();
   const hash = ref?.hash;
-  const [reading, setReading] = useState(NOT_FETCHED);
+  const { status, progress, error } = useStanding(files, hash);
+  const [url, setUrl] = useState<string>();
+  const here = status === "here";
   useEffect(() => {
-    if (hash === undefined) return setReading(NOT_FETCHED);
-    const files = provided ?? soleFiles();
-    if (files === undefined) return setReading(unavailable(new Error(WHICH_CLIENT)));
+    if (hash === undefined || files === undefined || !here) return setUrl(undefined);
     let live = true;
-    let url: string | undefined;
-    setReading(FETCHING);
-    void files.get({ hash }).then((fetched) => {
-      if (!live) return;
-      if (fetched.isErr()) return setReading(unavailable(fetched.error));
-      // a copy the page owns: the bytes handed over may sit on a buffer a `Blob` will not take
-      url = URL.createObjectURL(new Blob([new Uint8Array(fetched.value)]));
-      setReading({ url, status: "here", progress: 1, error: undefined });
+    let made: string | undefined;
+    void files.get({ hash }).then(async (got) => {
+      if (got.isErr()) return;
+      const { url: placed, blob } = got.value;
+      // a phone shows a file from where it is; a browser is handed an address for the bytes
+      const address = placed === undefined ? undefined : await placed();
+      if (address === undefined) made = URL.createObjectURL(await blob());
+      if (live) setUrl(address ?? made);
+      else if (made !== undefined) URL.revokeObjectURL(made);
     });
     return () => {
       live = false;
-      if (url !== undefined) URL.revokeObjectURL(url);
+      if (made !== undefined) URL.revokeObjectURL(made);
     };
-  }, [provided, hash]);
-  return reading;
+  }, [files, hash, here]);
+  return { url, status, progress, error };
 }

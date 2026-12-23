@@ -5,6 +5,7 @@ import type { Transport } from "@syncmesh/transport";
 import { Result } from "@syncmesh/result";
 
 import type { AccessQuestion } from "../access/http.js";
+import type { SendUnder } from "../files/server-line.js";
 
 import { accessPath } from "../access/http.js";
 import { asError } from "../errors.js";
@@ -31,6 +32,8 @@ export interface Carrier {
    * Absent on a carrier that has no such choice.
    */
   readonly using?: () => "websocket" | "stream";
+  /** Sends a request to an address under the server's sync path: how files travel. */
+  readonly send?: SendUnder;
 }
 
 export interface HttpCarrierOptions {
@@ -82,6 +85,15 @@ export function httpCarrier(url: string, options: HttpCarrierOptions = {}): Carr
   };
   return {
     using: () => using?.() ?? "websocket",
+    send: (under, init = {}) => {
+      const headers = new Headers(options.headers?.());
+      new Headers(init.headers).forEach((value, name) => headers.set(name, value));
+      return send(`${url.replace(/\/+$/, "")}${under}`, {
+        ...init,
+        headers,
+        credentials: "include",
+      });
+    },
     ask: (question) =>
       Result.tryPromise({
         try: async () => {

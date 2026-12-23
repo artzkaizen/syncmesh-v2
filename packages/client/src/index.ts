@@ -4,6 +4,7 @@ export type { Booted, MeshOpenError } from "./boot.js";
 export { openMeshEngine } from "./boot.js";
 export { MeshStopped, NoDefaultStore } from "./errors.js";
 export type { Revision } from "./history.js";
+export type { Direct, DirectMessage } from "./direct.js";
 export type { Blobs, FetchBlobOptions, PutBlobOptions } from "./blobs.js";
 export type { MeshVisibility } from "./visibility.js";
 export { BlobNotGranted, BlobQuotaExceeded, NoSuchCapability } from "./blobs.js";

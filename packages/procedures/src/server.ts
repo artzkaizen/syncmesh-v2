@@ -1,10 +1,7 @@
-import type { Mesh, Trust } from "@syncmesh/client";
-import type { Logger } from "@syncmesh/engine";
+import type { Mesh } from "@syncmesh/client";
 import type { PeerId } from "@syncmesh/kernel";
 import type { BunWebSocketHandlers, RelayHost } from "@syncmesh/relay";
 import type { ColumnsMap, PresenceMap, StandardSchemaV1, UserFields } from "@syncmesh/schema";
-import type { SqlDriver } from "@syncmesh/storage";
-import type { Identity } from "@syncmesh/wire";
 
 import { createLogger } from "@syncmesh/engine";
 import { omitUndefined, panic } from "@syncmesh/result";
@@ -16,6 +13,7 @@ import type { CallerOptions, ProcedureCall } from "./call.js";
 import type { Client } from "./client.js";
 import type { ContractJsonOptions, OpenApiDocument, OpenApiInfo } from "./contract.js";
 import type { Custody, Serving, Upgrading } from "./custody.js";
+import type { ServerFiles, ServerFilesOptions } from "./files/server-files.js";
 import type { HandlerOptions } from "./http.js";
 import type { IdempotencyStore } from "./idempotency.js";
 import type { Mounted } from "./mount.js";
@@ -27,11 +25,14 @@ import { noteRemoteAddress } from "./auth.js";
 import { createCaller, rememberAnswers } from "./call.js";
 import { createClient } from "./client.js";
 import { openCustody } from "./custody.js";
+import { filesPath } from "./files/address.js";
+import { serveFiles } from "./files/serve.js";
 import { createHandler } from "./http.js";
+import { keyed } from "./keyed.js";
 import { mounted } from "./mount.js";
 import { keptAnswers, oneCopyRooms, withRoomOptions, withoutOwnLinks } from "./one-copy.js";
 import { openRequestDoor } from "./origin.js";
-import { announceAuth, openServerAuth, signingTrust } from "./server-auth.js";
+import { announceAuth, openServerAuth } from "./server-auth.js";
 import { resolveFace } from "./server-face.js";
 
 /**
@@ -112,6 +113,8 @@ export interface ServerOptions<
    * `custody.retention` says where this is absent.
    */
   readonly retention?: Custody["retention"];
+  /** Where files are kept and how many there may be, on a server whose tables name any. */
+  readonly files?: ServerFilesOptions;
 }
 
 /**
@@ -169,6 +172,8 @@ export type Server<R extends Router, PC extends PresenceMap = Record<string, nev
   readonly path: string;
   /** Re-issues, narrows or ends what this server signed for a user's devices, at once. */
   readonly access: ServerAccess;
+  /** The files the server keeps, for its own code. */
+  readonly files: ServerFiles;
   /** Adapter surface. What {@link Server.handler} answers beside {@link Server.routes}. */
   readonly "~mount": Mounted;
   /** Adapter surface. Has the server's own node hold one partition before its own code works in it. */
@@ -217,24 +222,6 @@ const callerOptions = <R extends Router, C extends ColumnsMap, PC extends Presen
 const clock = (now: (() => Temporal.Instant) | undefined): (() => Temporal.Instant) =>
   now ?? (() => Temporal.Now.instant());
 
-/** A server's mesh options: with the one key it signs with settled, on a server given `auth`. */
-const keyed = async <O extends { readonly identity?: Identity; readonly trust?: Trust }>(
-  options: O & { readonly storage?: { readonly driver?: SqlDriver } },
-  found: { readonly secret: string | undefined; readonly log: Logger; readonly signs: boolean },
-) => {
-  if (!found.signs) return options;
-  const { identity, trust } = options;
-  const driver = options.storage?.driver;
-  const signed = await signingTrust({
-    identity,
-    trust,
-    driver,
-    secret: found.secret,
-    log: found.log,
-  });
-  return { ...options, ...signed };
-};
-
 export async function createServer<
   // no procedures and no handlers is the relay: custody alone (book ch. 19)
   R extends Router = Record<never, never>,
@@ -257,6 +244,7 @@ export async function createServer<
     secret,
     limits,
     retention,
+    files: filesAsked,
     ...given
   } = options;
   // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
@@ -308,8 +296,20 @@ export async function createServer<
   // a server whose database is its only store: its rooms keep no log, and what it remembers of
   // answered calls is in that database too (plan/api-redesign.md, 15.1)
   const oneCopy = await oneCopyRooms(clientOptions, custody, client.$mesh, clock(options.now), log);
+  const files = await serveFiles({
+    ...filesAsked,
+    storage: clientOptions.storage,
+    schema: options.schema,
+    caller: signing.caller,
+    path,
+    now: clock(options.now),
+    log,
+  });
   const call = rememberAnswers(
-    createCaller(callerOptions(options, procedures, client.$mesh)),
+    createCaller({
+      ...callerOptions(options, procedures, client.$mesh),
+      files: files.files,
+    }),
     idempotency ?? keptAnswers(clientOptions.storage),
   );
   /** Who a request is from, where this server says: its own `authenticate`, or its `auth`. */
@@ -324,9 +324,17 @@ export async function createServer<
     }),
   );
   // asked before anybody reads who the request is from: a page of another site is turned away
-  const door = await openRequestDoor({ custody, guarded: auth !== undefined, log });
+  const door = await openRequestDoor({
+    custody,
+    guarded: auth !== undefined,
+    files: filesPath(path),
+    log,
+  });
   const handler = async (request: Request): Promise<Response> =>
-    door(request) ?? signing.take(request) ?? procedureHandler(request);
+    door(request) ??
+    signing.take(request) ??
+    (await files.answer(request)) ??
+    procedureHandler(request);
 
   const stops = (watchdogs ?? []).map((start) => start(client));
   // a device reads a receipt signed by this server's key as "the server judged and stored this
@@ -356,6 +364,7 @@ export async function createServer<
     await client.$close();
     await inline?.stop();
     oneCopy?.close();
+    files.close();
   };
   // assigned onto the client rather than spread: the client is a walked tree of callables, and
   // spreading one would copy the leaves off their own group objects
@@ -373,8 +382,10 @@ export async function createServer<
       access: signing.address,
       inline: inline !== undefined,
       documents: [...documents.served.keys()],
+      files: files.any,
       door,
     }),
+    files: files.files,
     "~serve": signing.serve,
     "~callerNamed": signing.callerNamed,
     openapi,

@@ -11,10 +11,13 @@ import manifest from "../../package.json" with { type: "json" };
  */
 const ENTRIES = {
   syncmesh: [
+    "GB",
+    "MB",
     "columns",
     "createClient",
     "deviceOnly",
     "everyone",
+    "fileRef",
     "partition",
     "personal",
     "ranked",
@@ -131,7 +134,7 @@ describe("the one package", () => {
       );
       expect(await settled(client.api.notes.remove.can({ ...about, id: "n" }))).toBe("StoreFailed");
       expect(await settled(client.writes.unsent())).toBe("StoreFailed");
-      expect(await settled(client.files.put(new Uint8Array([1])))).toBe("Error");
+      expect(await settled(client.files.put(new Uint8Array([1])))).toBe("FileFailed");
       expect(client.status.get().state).toBe("blocked");
       expect(client.status.get().message).toContain("outside a browser tab");
       expect(client.auth.user).toBeUndefined();

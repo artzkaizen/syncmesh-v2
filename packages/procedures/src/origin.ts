@@ -18,6 +18,8 @@ export interface RequestDoorDeps {
    * earlier way reads no sign-in of its own, and its requests pass as they always did.
    */
   readonly guarded: boolean;
+  /** Where files are sent, whose bodies are bytes and say what they are: the origin rule holds there alone. */
+  readonly files?: string;
   readonly log: Logger;
 }
 
@@ -74,6 +76,8 @@ export async function openRequestDoor(deps: RequestDoorDeps): Promise<RequestDoo
         "OriginNotAllowed",
         "this request was made by a page of another origin: list that origin in the server's allowed origins if its pages are yours",
       );
+    const { pathname } = new URL(request.url);
+    if (deps.files !== undefined && pathname.startsWith(`${deps.files}/`)) return undefined;
     if (!saysJson(request))
       return refused(415, "InputInvalid", "the request body must be sent as application/json");
     return undefined;

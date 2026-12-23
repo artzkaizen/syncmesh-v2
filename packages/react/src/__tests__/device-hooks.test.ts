@@ -268,13 +268,10 @@ describe("hooks over a device's client, with no provider", () => {
   });
   test("useFile draws a file from its reference: through the page's one client, or the provider's", async () => {
     const client = await device();
-    const mesh = await client["~mesh"].opened;
     // the bytes are on this device already, as they are once a file was put or fetched here
-    const bytes = new TextEncoder().encode("a photo");
-    const hash = blobHash(bytes);
-    (await mesh.blobs.put(bytes)).mapError(() => undefined);
+    const { hash } = (await client.files.put(new TextEncoder().encode("a photo"))).unwrap();
     const drawn: string[] = [];
-    function Photo({ named }: { readonly named: typeof hash | undefined }) {
+    function Photo({ named }: { readonly named: string | undefined }) {
       const file = useFile(named === undefined ? undefined : { hash: named });
       drawn.push(`${file.status}:${file.progress}:${file.url === undefined ? "" : "url"}`);
       return createElement("a", { href: file.url }, file.error?.message ?? file.status);
@@ -282,8 +279,7 @@ describe("hooks over a device's client, with no provider", () => {
     // one client on the page: no provider is needed to know which
     const { container, settle, root } = await mount(createElement(Photo, { named: hash }));
     await settle();
-    expect(drawn[0]).toBe("not-fetched:0:");
-    expect(drawn).toContain("fetching:0:");
+    expect(drawn[0]).toBe("here:1:");
     expect(drawn.at(-1)).toBe("here:1:url");
     // an object URL over the bytes; `packages/syncmesh`'s browser test reads them back through it
     expect(container.querySelector("a")?.getAttribute("href")).toStartWith("blob:");
@@ -295,8 +291,7 @@ describe("hooks over a device's client, with no provider", () => {
       root.render(createElement(Photo, { named: blobHash(new Uint8Array([7])) })),
     );
     await settle();
-    expect(drawn.at(-1)).toBe("unavailable:0:");
-    expect(container.textContent).toContain("no transport here can fetch");
+    expect(drawn.at(-1)).toBe("not-fetched:0:");
 
     // a second client on the page: a reference alone no longer says which, and the hook says so
     const other = await device();

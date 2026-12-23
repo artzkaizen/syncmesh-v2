@@ -96,9 +96,9 @@ const compileValue = (
       return typed(source.column(operand.column));
     case "coalesce": {
       const parts = operand.values.flatMap((value) => compileValue(value, kind, source) ?? []);
-      return parts.length === 0
-        ? undefined
-        : { ...joined(parts, `COALESCE(${parts.map((part) => part.sql).join(", ")})`), kind };
+      // SQLite takes no `COALESCE` of one value, which is what is left when the others have no SQL here
+      if (parts.length <= 1) return typed(parts[0]);
+      return { ...joined(parts, `COALESCE(${parts.map((part) => part.sql).join(", ")})`), kind };
     }
     default:
       return undefined;

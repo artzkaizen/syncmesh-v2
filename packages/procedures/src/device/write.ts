@@ -1,5 +1,6 @@
 import type { CellValue, Change as EventChange, EventId, PeerId, SeqNum } from "@syncmesh/kernel";
 import type { Result as ResultType } from "@syncmesh/result";
+import type { FileRef } from "@syncmesh/schema";
 import type { OperationRow, VouchRow } from "@syncmesh/storage";
 
 import { createLatestRead } from "@syncmesh/client";
@@ -7,6 +8,7 @@ import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 import { decodeEventCore } from "@syncmesh/wire";
 
+import type { Files } from "./files.js";
 import type { DeviceId, WriteRecord, WriteStatus } from "./status.js";
 
 import { NotYet, Refused } from "./errors.js";
@@ -48,7 +50,7 @@ export interface Write<T> {
   readonly status: () => WriteStatus;
   /** Calls `listener` each time the status changes. Returns the way to stop. */
   readonly subscribe: (listener: (status: WriteStatus) => void) => () => void;
-  /** Waits, for at most `within`, for the server's answer. */
+  /** Waits, for at most `within`, for the server's answer, and for the files the write names. */
   readonly accepted: (wait: Wait) => Promise<ResultType<void, Refused | NotYet>>;
   /** Waits, for at most `within`, for one named device to sign for holding it. */
   readonly heldBy: (device: DeviceId, wait: Wait) => Promise<ResultType<void, NotYet>>;
@@ -65,6 +67,13 @@ export interface StatusLedger {
 export interface StatusSource {
   readonly ledger: () => StatusLedger | undefined;
   readonly server: () => DeviceId | undefined;
+  /** The files a write names, and how each of them stands; absent where a client has none. */
+  readonly files?: WriteFiles | undefined;
+}
+
+/** What a write's status is told of its files. */
+export interface WriteFiles extends Pick<Files, "~standing" | "~follow"> {
+  readonly named: (changes: readonly Change[]) => readonly FileRef[];
 }
 
 /** One record with its vouches; `undefined` when no row carries the id. */
@@ -77,7 +86,7 @@ const readRecord = (ledger: StatusLedger, id: string) =>
   });
 
 /** A status that is read now, watched, or waited on; shared by a write and by the ledger's own list. */
-export function watchStatus(source: StatusSource, id: string) {
+export function watchStatus(source: StatusSource, id: string, files: readonly FileRef[] = []) {
   const listeners = new Set<(status: WriteStatus) => void>();
   let held = NOT_REACHED;
   let off: (() => void) | undefined;
@@ -87,20 +96,35 @@ export function watchStatus(source: StatusSource, id: string) {
     const record = await readRecord(ledger, id);
     // a read that failed says nothing of the write: what was read last stands
     if (record.isErr()) return;
-    const read = readStatus(record.value, source.server());
+    const read = counted(readStatus(record.value, source.server()));
     if (sameStatus(held, read)) return;
     held = read;
     for (const listener of listeners) listener(held);
   };
+  const counted = (status: WriteStatus): WriteStatus => {
+    if (files.length === 0) return status;
+    const onServer = files.filter((ref) => source.files?.["~standing"](ref).onServer === true);
+    return { ...status, files: { total: files.length, onServer: onServer.length } };
+  };
   const refresh = createLatestRead(() => reread().catch(() => undefined));
   const subscribe = (listener: (status: WriteStatus) => void): (() => void) => {
     listeners.add(listener);
-    off ??= source.ledger()?.onChange(refresh);
+    off ??= followed();
     refresh();
     return () => {
       if (!listeners.delete(listener) || listeners.size > 0) return;
       off?.();
       off = undefined;
+    };
+  };
+  /** Hears the ledger, and each file the write names. */
+  const followed = (): (() => void) | undefined => {
+    const ledger = source.ledger()?.onChange(refresh);
+    if (ledger === undefined) return undefined;
+    const offs = files.map((ref) => source.files?.["~follow"](ref, refresh));
+    return () => {
+      ledger();
+      for (const each of offs) each?.();
     };
   };
   /** Settles with the first status `done` answers for, or with `NotYet` once `within` has passed. */
@@ -179,10 +203,14 @@ export function createWrite<T>(
   partition: Readonly<Record<string, string>>,
 ): Write<T> {
   const id = committed.operationId ?? committed.eventId;
-  const watched = watchStatus(source, id);
+  const changes = (committed.changes ?? []).flatMap((change) => rowChange(change) ?? []);
+  const watched = watchStatus(source, id, source.files?.named(changes));
+  /** Every file the write names is where the row is. */
+  const filesThere = ({ files }: WriteStatus): boolean =>
+    files === undefined || files.onServer === files.total;
   return {
     data: committed.data,
-    changes: (committed.changes ?? []).flatMap((change) => rowChange(change) ?? []),
+    changes,
     id,
     partition,
     at:
@@ -194,7 +222,7 @@ export function createWrite<T>(
     accepted: (wait) =>
       watched.until(wait, "the server's answer", (status) => {
         if (status.server === "accepted" || status.server === "corrected")
-          return Result.ok(undefined);
+          return filesThere(status) ? Result.ok(undefined) : undefined;
         if (status.server !== "refused" || status.reason === undefined) return undefined;
         return Result.err(new Refused({ reason: status.reason, message: status.reason.message }));
       }),
@@ -203,7 +231,7 @@ export function createWrite<T>(
         // the server is told apart from the devices, and has stored what it accepted
         const holds =
           device === source.server()
-            ? status.server === "accepted" || status.server === "corrected"
+            ? (status.server === "accepted" || status.server === "corrected") && filesThere(status)
             : status.heldBy.some((holder) => holder.device === device);
         return holds ? Result.ok(undefined) : undefined;
       }),

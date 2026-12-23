@@ -1,8 +1,9 @@
 import type { OpLog } from "@syncmesh/docs/testing";
 import type { DocumentAdapter } from "@syncmesh/schema";
+import type { FileRef } from "syncmesh";
 
 import { blob, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { partition, ranked, syncSchema } from "syncmesh";
+import { fileRef, partition, ranked, syncSchema } from "syncmesh";
 import { z } from "zod";
 
 /** A page: a row, a file it may name, and a document several people edit at once. */
@@ -11,6 +12,13 @@ export const pages = sqliteTable("pages", {
   organizationId: text().notNull(),
   title: text().notNull(),
   content: blob({ mode: "buffer" }),
+});
+
+/** Something somebody attached: a row that names a file. */
+export const attachments = sqliteTable("attachments", {
+  id: text().primaryKey(),
+  organizationId: text().notNull(),
+  file: text({ mode: "json" }).$type<FileRef>(),
 });
 
 export const organization = partition("organization", { roles: ranked("admin", "member") });
@@ -29,6 +37,17 @@ export const schema = syncSchema({
         insert: user.role("member"),
         update: user.role("member"),
         delete: user.role("admin"),
+      }),
+    },
+    attachments: {
+      table: attachments,
+      partition: organization,
+      files: { file: {} },
+      allow: ({ user }) => ({
+        read: user.role("member"),
+        insert: user.role("member"),
+        update: user.role("member"),
+        delete: user.role("member"),
       }),
     },
   },
@@ -54,6 +73,14 @@ export const procedures = {
       .input(z.object({ id: z.string(), title: z.string() }))
       .handler(async ({ db, input }) => {
         await db.insert(pages).values({ id: input.id, title: input.title });
+      }),
+  },
+  attachments: {
+    add: mutation
+      .partition(organization)
+      .input(z.object({ id: z.string(), file: fileRef() }))
+      .handler(async ({ db, input }) => {
+        await db.insert(attachments).values({ id: input.id, file: input.file });
       }),
   },
 };

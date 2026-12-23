@@ -49,7 +49,9 @@ const notAllowed = (denied: PolicyDenied): NotAllowed => {
 };
 
 /** A table's check, in the words it was written in: there `row` is the row as the write leaves it. */
-const invalid = ({ table, because }: CheckRefused): Invalid => {
+const invalid = ({ table, because, message }: CheckRefused): Invalid => {
+  // a file its column does not take: a rule of the declaration, and the engine says which
+  if (because.length === 0) return new Invalid({ rule: "files", message });
   const rule = because
     .map((step) => ruleWords(step.node).replaceAll(/\bnext\./g, "row."))
     .join(", ");

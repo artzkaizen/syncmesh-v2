@@ -4,6 +4,7 @@ import type { AllowBlock, PolicyNode } from "@syncmesh/policy";
 import { panic } from "@syncmesh/result";
 
 import type { FieldsFn } from "./bind.js";
+import type { TableFiles } from "./files.js";
 import type { TableEntry, SchemaEntry } from "./manifest.js";
 import type { Columns, Table } from "./table.js";
 
@@ -26,6 +27,7 @@ export function schemaEntry(
     ...(entry.check !== undefined && { check: entry.check }),
     ...(entry.sqlWrites !== undefined && { sqlWrites: entry.sqlWrites }),
     ...(entry.userData !== undefined && { userData: entry.userData }),
+    ...(entry.files !== undefined && { files: storedNames(tbl, entry.files) }),
   };
   const ruled = allow === undefined ? checked : { ...checked, allow };
   const fields = entry.allow === undefined ? undefined : fieldRules(name, tbl, entry.fields);
@@ -34,6 +36,10 @@ export function schemaEntry(
   const served = entry.sync === undefined ? derived : { ...derived, sync: entry.sync };
   return entry.retired === true ? { ...served, retired: true } : served;
 }
+
+/** The columns that hold files, under the names their cells are kept by. */
+const storedNames = (tbl: Table, files: TableFiles): TableFiles =>
+  new Map([...files].map(([column, rules]) => [tbl.columnNames[column] ?? column, rules]));
 
 /**
  * A table's `allow` rules as data, refusing a write rule that reads a derived column.

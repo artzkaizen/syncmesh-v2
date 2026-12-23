@@ -10,6 +10,7 @@ import type { MeshAccounts } from "./accounts.js";
 import type { Auth } from "./auth.js";
 import type { Blobs } from "./blobs.js";
 import type { DeliveredOptions, ReceivedOptions } from "./delivered.js";
+import type { Direct } from "./direct.js";
 import type { Drafts } from "./drafts.js";
 import type { MeshStopped, NoSuchCapability, PartitionSealed } from "./errors.js";
 import type { MeshGrants } from "./grants.js";
@@ -111,6 +112,8 @@ export interface Mesh<
   readonly corrections: MeshInternal["corrections"];
   /** Bytes that never enter the log: content-addressed, verified at both ends (D18). */
   readonly blobs: Blobs;
+  /** The devices linked to this one with nobody between, for bytes that are no event. */
+  readonly direct: Direct;
   /**
    * Reading back what was just written (RFC-0020 §3.2): `token()` names how far this device has
    * been told the log runs, and `visibleAt(token)` waits to fold that far — `NoSuchCapability` on

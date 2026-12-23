@@ -1,4 +1,3 @@
-import type { BlobHash } from "@syncmesh/storage";
 import type { Browser, BrowserContext, Page } from "playwright";
 
 import { syncmesh as plugin } from "@syncmesh/vite";
@@ -175,9 +174,9 @@ describe("createClient in a real browser, with no worker file", () => {
     // a file, put in a tab, fetched by the other device: by the call, and by `useFile`
     const hash = await second.evaluate(() => tab.put("bytes from a tab"));
     expect(hash).toMatch(/^[0-9a-f]{64}$/);
-    // SAFETY: the page answered with a hash, as the pattern above just checked
-    const named = hash as BlobHash;
-    expect(await phone.evaluate((asked) => tab.get(asked), named)).toBe("bytes from a tab");
+    const named = hash;
+    const fetched = () => phone.evaluate((asked) => tab.get(asked), named);
+    expect(await until(async () => (await fetched()) === "bytes from a tab")).toBe(true);
     await phone.evaluate((asked) => tab.show({ file: asked }), named);
     const drawn = phone.locator("#file");
     expect(await until(async () => (await drawn.getAttribute("data-status")) === "here")).toBe(

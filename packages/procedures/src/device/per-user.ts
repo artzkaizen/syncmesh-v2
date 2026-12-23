@@ -1,4 +1,4 @@
-import type { PresenceMap } from "@syncmesh/schema";
+import type { FileRef, PresenceMap } from "@syncmesh/schema";
 
 import type { Router } from "../procedures.js";
 import type { AccessDesk, AccessReading } from "./access.js";
@@ -204,7 +204,13 @@ export function perUserClient<
     },
     writes: followingCalls(seat, (client) => client.writes),
     presence: followingPresence(seat, (client) => client.presence),
-    files: followingCalls(seat, (client) => client.files),
+    files: {
+      ...followingCalls(seat, (client) => client.files),
+      "~follow": (ref: Pick<FileRef, "hash">, listener: () => void) =>
+        followingSubscription(seat, (client: K, heard) => client.files["~follow"](ref, heard))(
+          listener,
+        ),
+    },
     documents: followingCalls(seat, (client) => client.documents),
     recovery: followingCalls(seat, (client) => client.recovery),
     close: copies.close,

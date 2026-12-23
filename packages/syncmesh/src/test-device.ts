@@ -99,6 +99,12 @@ export function openTestDevice<R extends Router, C extends ColumnsMap, PC extend
   const wired = {
     ...interim,
     carrier: {
+      send: (under, init) => {
+        if (!reachable()) return Promise.reject(new TypeError("the test took this device offline"));
+        const asked = new Request(`${SYNC}${under}`, init);
+        asked.headers.set("authorization", `Bearer ${token}`);
+        return server.handler(asked);
+      },
       ask: (question) =>
         Result.tryPromise({
           try: async () => {

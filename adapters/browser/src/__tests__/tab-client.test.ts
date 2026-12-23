@@ -1,11 +1,11 @@
 import type { DocumentAdapter } from "@syncmesh/schema";
 import type { WirePort } from "@syncmesh/sqlite-wasm";
 
-import { NoSuchCapability, createPlaintextVault } from "@syncmesh/client";
+import { createPlaintextVault } from "@syncmesh/client";
 import { append, oplog, values, type OpLog } from "@syncmesh/docs/testing";
 import { parseSeqNum } from "@syncmesh/kernel";
 import { partition, ranked, sqlite, syncSchema } from "@syncmesh/procedures";
-import { openClient } from "@syncmesh/procedures/device";
+import { FileUnavailable, openClient } from "@syncmesh/procedures/device";
 import { Result } from "@syncmesh/result";
 import { t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
@@ -125,7 +125,11 @@ const copy = () => {
       .unwrap();
     mesh.auth.update({ principal: grant, expiresAt: grant.expiresAt });
     const host = serveMesh(mesh, {
-      members: { mesh, adapterAt: createAdapterLookup(schema, documents.adapters) },
+      members: {
+        mesh,
+        files: device.files,
+        adapterAt: createAdapterLookup(schema, documents.adapters),
+      },
     });
     return { device, host, driver };
   };
@@ -259,17 +263,17 @@ describe("createClient in a tab: the whole client, across the worker link", () =
     expect(await until(() => cursor.peers().length === 0)).toBe(true);
     off();
 
-    // a file: the bytes are kept by the device, so the other tab reads them back; with nothing to
-    // carry them further the engine says so by name, and the name survives the port
+    // a file: the bytes are kept by the device, so the other tab reads them back
     const bytes = new Uint8Array([1, 2, 3, 4]);
     const put = await one.client.files.put(bytes);
-    expect(put.isErr() && put.error).toBeInstanceOf(NoSuchCapability);
+    expect(put.unwrap()).toMatchObject({ hash: blobHash(bytes), size: 4 });
     const got = await two.client.files.get({ hash: blobHash(bytes) });
-    expect(Array.from(got.unwrap())).toEqual([1, 2, 3, 4]);
+    expect(Array.from(new Uint8Array(await got.unwrap().arrayBuffer()))).toEqual([1, 2, 3, 4]);
     two.client.files.keep({ hash: blobHash(bytes) });
     two.client.files.release({ hash: blobHash(bytes) });
     const missing = await two.client.files.get({ hash: blobHash(new Uint8Array([9])) });
-    expect(missing.isErr() && missing.error.message).toContain("no transport here can fetch");
+    // the failure crosses as the class it was
+    expect(missing.isErr() && missing.error).toBeInstanceOf(FileUnavailable);
 
     // a document: each tab edits a replica of its own, and the device writes the log
     const mine = (await one.client.documents.open<OpLog>(DOC)).unwrap();

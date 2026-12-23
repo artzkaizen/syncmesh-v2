@@ -7,6 +7,7 @@ import { Result, createTaggedCatalog, isTaggedError } from "@syncmesh/result";
 
 import type { Acting } from "./binding.js";
 import type { Caller } from "./caller.js";
+import type { ServerFiles } from "./files/server-files.js";
 import type { IdempotencyStore } from "./idempotency.js";
 import type { ProcedureDef, Router, ServerHandlers } from "./procedures.js";
 import type { CallOutcome } from "./wire.js";
@@ -15,6 +16,7 @@ import { parseCall, resolveUser } from "./acting.js";
 import { bindMesh } from "./binding.js";
 import { callerPrincipal, outsiderRefusal } from "./caller.js";
 import { InputInvalid, NoBodyBound, SignedOut, asError, createThrowers } from "./errors.js";
+import { NO_FILES } from "./files/serve.js";
 import { ended } from "./outcome.js";
 import { actionRefusal } from "./performs.js";
 import { findProcedure } from "./routes.js";
@@ -49,6 +51,8 @@ export interface CallerOptions<R extends Router, PC extends PresenceMap> {
   readonly mesh: Mesh<"sqlite", PC>;
   /** The bodies of the router's `.server()` procedures, in the router's own shape. */
   readonly handlers?: ServerHandlers<R>;
+  /** The files the server keeps, for the bodies that read or add one. */
+  readonly files?: ServerFiles;
   /** Where each call is reported: its name, how it ended and how long it took. Absent, `consoleLog`. */
   readonly log?: Log;
   /** The trace of the work in progress, for a call that was handed none of its own. */
@@ -132,6 +136,7 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
       user: user.value,
       device: mesh.engine.peerId,
       errors: createThrowers(def.errors),
+      files: options.files ?? NO_FILES,
       get db() {
         const replica = open(def, sent, acting);
         // thrown inside the body's own run, which turns it back into the call's refusal
@@ -149,6 +154,7 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
     input: parsed,
     caller,
     errors: createThrowers(def.errors),
+    files: options.files ?? NO_FILES,
     get db() {
       return open(def, parsed).unwrap().db;
     },

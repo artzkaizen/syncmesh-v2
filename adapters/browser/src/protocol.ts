@@ -32,6 +32,7 @@ import type {
   MemberPush,
   PeerReading,
   ResultWire,
+  FileReading,
 } from "./member-protocol.js";
 import type { RecoveryReading } from "./recovery-reading.js";
 
@@ -331,6 +332,7 @@ export type MemberAnswer =
   | DocOpened
   | RecoveryReading
   | Uint8Array
+  | FileReading
   | boolean
   | string
   | null

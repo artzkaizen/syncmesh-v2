@@ -1,10 +1,11 @@
 import type { RequestDoor } from "./origin.js";
 
+import { filesPath } from "./files/address.js";
 import { serverCallPath } from "./http.js";
 
 /** One address a server answers that is not a procedure's route. */
 export interface ServedAddress {
-  readonly method: "GET" | "POST";
+  readonly method: "GET" | "POST" | "PUT";
   readonly path: string;
 }
 
@@ -32,8 +33,20 @@ export interface MountedDeps {
   /** Whether the rooms ride the server's own port. */
   readonly inline: boolean;
   readonly documents: readonly string[];
+  /** Whether the server keeps files. */
+  readonly files?: boolean;
   readonly door: RequestDoor;
 }
+
+/** Where a file is asked for, sent in parts and sent whole. */
+const servedFiles = (path: string): readonly ServedAddress[] => {
+  const base = `${filesPath(path)}/{partition}`;
+  return [
+    { method: "GET", path: `${base}/{hash}` },
+    { method: "PUT", path: `${base}/{hash}` },
+    { method: "POST", path: base },
+  ];
+};
 
 /** What a mount registers: the addresses, and the sync path itself where the server keeps the door. */
 export const mounted = (deps: MountedDeps): Mounted => {
@@ -42,6 +55,7 @@ export const mounted = (deps: MountedDeps): Mounted => {
     { method: "POST" as const, path: serverCallPath(path, "*") },
     ...(access === undefined ? [] : [{ method: "POST" as const, path: access }]),
     ...deps.documents.map((address) => ({ method: "GET" as const, path: address })),
+    ...(deps.files === true ? servedFiles(path) : []),
   ];
   // only a server given `auth` has a door of its own on its rooms, for a mount to serve them by
   return access !== undefined && deps.inline ? { served, rooms: path, door } : { served, door };

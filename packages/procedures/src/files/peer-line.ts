@@ -1,0 +1,97 @@
+import type { Direct } from "@syncmesh/client";
+import type { PeerId } from "@syncmesh/kernel";
+import type { FileStore } from "@syncmesh/storage";
+
+import { FILE_PART } from "@syncmesh/storage";
+import { Temporal } from "@syncmesh/temporal";
+import { decodeCbor, encodeCbor, isSafeNonNegative } from "@syncmesh/wire";
+
+/** The three things two devices say about a file: asking for a part, a part, and having none. */
+const ASK = 0;
+const PART = 1;
+const NONE = 2;
+
+/** Past this a link is too slow for a large file: Bluetooth is, and every network is not. */
+const FAST = 1_000_000;
+/** The largest file sent over a slow link. */
+const SMALL = 1024 * 1024;
+const SLOW_PART = 16 * 1024;
+
+const PATIENCE = Temporal.Duration.from({ seconds: 20 });
+
+/** What one device got from another: the next part, that it has none, or nothing at all. */
+type Got = { readonly bytes: Uint8Array } | "none" | undefined;
+
+export interface PeerLineDeps {
+  readonly direct: Direct;
+  readonly bytes: FileStore;
+  /** Whether a device may be handed a file in a partition: it belongs there, and this device had it there. */
+  readonly may: (peer: PeerId, hash: string, partition: string) => boolean;
+}
+
+/**
+ * Files between two devices linked to each other, with no server between: whoever wants one asks
+ * for it a part at a time, so a transfer goes on where it stopped and never holds up a row.
+ */
+export function openPeerLine({ direct, bytes, may }: PeerLineDeps) {
+  const waiting = new Map<string, (got: Got) => void>();
+  const slot = (peer: PeerId, hash: string, at: number): string => `${peer} ${hash} ${at}`;
+
+  const off = direct.onMessage(({ from, wire }) => {
+    const said = decodeCbor(wire).unwrapOr(undefined);
+    if (!Array.isArray(said)) return;
+    const [kind, hash, third, fourth, fifth] = said;
+    /* oxlint-disable anti-slop/no-runtime-typeof -- another device's message, read field by field */
+    if (typeof hash !== "string") return;
+    if (kind === ASK && typeof third === "string" && isSafeNonNegative(fourth)) {
+      const length = isSafeNonNegative(fifth) ? Math.min(fifth, FILE_PART) : SLOW_PART;
+      if (!may(from, hash, third)) {
+        direct.send(from, encodeCbor([NONE, hash, fourth]));
+        return;
+      }
+      void bytes
+        .read(hash, fourth, length)
+        .then((part) => direct.send(from, encodeCbor([PART, hash, fourth, part])))
+        .catch(() => direct.send(from, encodeCbor([NONE, hash, fourth])));
+      return;
+    }
+    if (!isSafeNonNegative(third)) return;
+    /* oxlint-enable anti-slop/no-runtime-typeof */
+    const settle = waiting.get(slot(from, hash, third));
+    if (kind === NONE) settle?.("none");
+    else if (kind === PART && fourth instanceof Uint8Array) settle?.({ bytes: fourth });
+  });
+
+  const ask = (peer: PeerId, hash: string, partition: string, at: number): Promise<Got> =>
+    new Promise((resolve) => {
+      const name = slot(peer, hash, at);
+      const timer = setTimeout(() => settle(undefined), PATIENCE.total("milliseconds"));
+      const settle = (got: Got): void => {
+        clearTimeout(timer);
+        waiting.delete(name);
+        resolve(got);
+      };
+      waiting.set(name, settle);
+      const length = (direct.bandwidth(peer) ?? 0) >= FAST ? FILE_PART : SLOW_PART;
+      if (!direct.send(peer, encodeCbor([ASK, hash, partition, at, length]))) settle(undefined);
+    });
+
+  return {
+    /** The devices in reach a file of this size may come from, the fastest link first. */
+    near: (size: number) => {
+      const reached = direct
+        .peers()
+        .map((peer) => ({ peer, bandwidth: direct.bandwidth(peer) ?? 0 }))
+        .sort((a, b) => b.bandwidth - a.bandwidth);
+      const able = reached.filter(({ bandwidth }) => bandwidth >= FAST || size <= SMALL);
+      return { peers: able.map(({ peer }) => peer), slow: able.length < reached.length };
+    },
+    ask,
+    close: (): void => {
+      off();
+      for (const settle of [...waiting.values()]) settle(undefined);
+    },
+  };
+}
+
+export type PeerLine = ReturnType<typeof openPeerLine>;

@@ -2,6 +2,7 @@ import { panic } from "@syncmesh/result";
 
 import type { OwnOf, SchemaAbilities, TableAbilities } from "./abilities.js";
 import type { ActionInputs, ActionPartitions, ActionsOf, DeclaredActions } from "./actions.js";
+import type { FileRules } from "./files.js";
 import type { ColumnsFromDrizzle, DrizzleTableLike, FromDrizzleOptions } from "./from-drizzle.js";
 import type { TableEntry } from "./manifest.js";
 import type {
@@ -18,6 +19,7 @@ import type { Output, StandardSchemaV1 } from "./standard-schema.js";
 import type { Columns, TableStorage } from "./table.js";
 import type { UserData, WrittenUserData } from "./user-data.js";
 
+import { tableFiles } from "./files.js";
 import { fromDrizzle } from "./from-drizzle.js";
 import { everyone, isReserved, type deviceOnly } from "./partition.js";
 import { entryPartition, placeTable } from "./placement.js";
@@ -83,6 +85,14 @@ interface DeclaredBase<D extends DrizzleTableLike, P> {
    * userData: ({ row, subject, eq }) => ({ where: eq(row.authorId, subject.id) })
    */
   readonly userData?: UserData<DeclaredColumns<D, P>>;
+  /**
+   * Which columns hold a file, and what each takes. The column itself is plain JSON holding a
+   * `FileRef`; the bytes are sent and fetched beside the row.
+   *
+   * @example
+   * files: { photo: { maxBytes: 20 * MB, accept: ["image/*"] } }
+   */
+  readonly files?: { readonly [K in keyof DeclaredColumns<D, P> & string]?: FileRules };
 }
 
 /** The rules of a table in a declared partition: required, and typed to its roles and columns. */
@@ -229,6 +239,7 @@ export interface AnyDeclaredTable {
   readonly writes?: "server" | undefined;
   readonly sqlWrites?: "sync" | "refuse" | undefined;
   readonly userData?: ((handles: never) => WrittenUserData) | undefined;
+  readonly files?: Readonly<Record<string, FileRules | undefined>> | undefined;
   readonly visibility?: "server" | undefined;
   readonly window?: true | undefined;
   readonly retired?: true | undefined;
@@ -248,12 +259,16 @@ export interface ManifestTable {
 const entryOptions = (name: string, columns: readonly string[], declared: AnyDeclaredTable) => {
   const sql = declared.sqlWrites ?? (declared.writes === "server" ? "sync" : "refuse");
   const owned = userData(name, columns, declared.userData);
+  const files = tableFiles(name, columns, declared.files);
+  if (files !== undefined && declared.visibility === "server")
+    panic(`${name}.files: a table whose rows the server hands out one by one holds no files yet`);
   return {
     ...checkRule(name, columns, declared.check),
     ...(declared.window === true && ({ sync: "window" } as const)),
     ...(declared.retired === true && ({ retired: true } as const)),
     ...(sql === "sync" && ({ sqlWrites: "sync" } as const)),
     ...(owned !== undefined && { userData: owned }),
+    ...(files !== undefined && { files }),
   };
 };
 

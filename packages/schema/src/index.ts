@@ -198,4 +198,6 @@ export {
   toWireValue,
   withNulls,
 } from "./convert.js";
+export type { FileRef, FileRules, TableFiles } from "./files.js";
+export { GB, MB, acceptsType, fileProblem, readFileRef } from "./files.js";
 export type { UserData, UserDataHandles, UserDataRule } from "./user-data.js";

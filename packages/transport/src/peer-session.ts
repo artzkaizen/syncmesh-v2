@@ -2,11 +2,13 @@ import type { Unsubscribe } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 
 import { createHub } from "@syncmesh/engine";
+import { Result } from "@syncmesh/result";
 
 import type { Bridge } from "./bridge.js";
 import type { FrameLink } from "./link.js";
 import type { RouteCandidate, RouteProfile } from "./route-scorer.js";
 
+import { fileFrame, readFileFrame } from "./file-frame.js";
 import { frameClass, KIND } from "./frame-parts.js";
 import { ORDINARY_LINK, pickRoutes } from "./route-scorer.js";
 
@@ -41,6 +43,10 @@ export interface PeerSession {
   readonly peer: PeerId;
   /** The one bridge for this peer, whichever link its frames go down. */
   readonly bridge: Bridge;
+  /** Sends one message about a file's bytes, over the same links; answers whether it left. */
+  readonly sendFile: (wire: Uint8Array) => boolean;
+  /** What the fastest link to this peer carries, in bits a second. */
+  readonly bandwidth: () => number;
   /** The transports currently carrying this peer, for `$status` and for a person reading a log. */
   readonly carriers: () => readonly string[];
   readonly close: () => void;
@@ -81,7 +87,13 @@ interface Held {
   readonly frames: ReturnType<typeof createHub<Uint8Array>>;
 }
 
-export function createPeerSessions(): PeerSessions {
+/**
+ * @param onFile Hears each message a proven peer sends about a file's bytes, which is the files
+ *   layer's and no part of the sync session beside it.
+ */
+export function createPeerSessions(
+  onFile?: (peer: PeerId, wire: Uint8Array) => void,
+): PeerSessions {
   const sessions = new Map<PeerId, Held>();
 
   const open = (peer: PeerId, build: (link: FrameLink) => Bridge): Held => {
@@ -138,10 +150,21 @@ export function createPeerSessions(): PeerSessions {
     };
 
     const bridge = build(mux);
+    if (onFile !== undefined)
+      frames.subscribe((frame) => {
+        const wire = readFileFrame(frame);
+        if (wire !== undefined) onFile(peer, wire);
+      });
     const session: PeerSession = {
       peer,
       bridge,
       carriers: () => [...members.keys()].map((member) => member.id),
+      sendFile: (wire) => Result.try(() => put(fileFrame(wire))).isOk(),
+      bandwidth: () =>
+        Math.max(
+          0,
+          ...[...members.keys()].map((member) => candidateFor(member, peer).bandwidthBps),
+        ),
       close: () => {
         for (const off of members.values()) off();
         members.clear();

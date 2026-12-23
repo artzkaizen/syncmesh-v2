@@ -18,6 +18,7 @@ import type { WorkerSeat } from "./worker-seat.js";
 import { createAdapterLookup } from "./adapter-lookup.js";
 import { clientScope, copyOwner } from "./client-scope.js";
 import { serveMesh } from "./host.js";
+import { opfsFileStore } from "./opfs-files.js";
 import { createTabPhases } from "./phases.js";
 
 /** How often a tab waiting for the copy to open is told its host is still there. */
@@ -62,7 +63,12 @@ export function hostClient<
   const phases = createTabPhases();
   const client = openClient<R, C, PC, M>(
     { ...options, storage: sqlite({ driver: laterDriver(database) }) },
-    { knocks: [phases.knock], copy: { owner: owner ?? null } },
+    {
+      knocks: [phases.knock],
+      copy: { owner: owner ?? null },
+      // beside the database's own directory, which no other file may be in
+      fileStore: opfsFileStore(`${where.directory}-files`),
+    },
   );
 
   const waiting = new Set<WirePort>();
@@ -93,6 +99,7 @@ export function hostClient<
         access: client["~mesh"].access,
         members: {
           mesh,
+          files: client.files,
           adapterAt: createAdapterLookup(options.schema, options.documents?.adapters),
         },
       });

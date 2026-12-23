@@ -46,6 +46,11 @@ export const KIND = {
    * frame of a proven link, read before the door and never handed to the session.
    */
   version: 12,
+  /**
+   * One message of two devices about a file's bytes (plan/api-redesign.md, 15.4). Last of all, so
+   * a file never holds up a row; additive, so an older peer ignores it.
+   */
+  file: 13,
 } as const;
 
 /**

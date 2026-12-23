@@ -214,7 +214,7 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
       authority: trust?.authority,
     }),
   });
-  const { routes } = transportContext;
+  const { routes, direct } = transportContext;
   // the log's session follows the app into the background and back (D39)
   const phases = followPhases(booted.session);
   const links = runTransports(
@@ -253,6 +253,7 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
       return presence.at<PC>(partition.value);
     },
     blobs,
+    direct,
     visibility: createMeshVisibility(() => links.list()),
     accounts,
     corrections: internal.corrections,

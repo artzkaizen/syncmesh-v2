@@ -142,12 +142,13 @@ export function syncmesh(server: MountedServer, options: MountOptions = {}): Ely
   }
 
   const { handler } = server;
+  // syncmesh writes a path parameter as `{id}`, Elysia as `:id`
+  const routed = (path: string): string => path.replaceAll(/\{(\w+)\}/g, ":$1");
   for (const route of server.routes) {
     const method =
-      METHODS.find((routed) => routed === route.method) ??
+      METHODS.find((known) => known === route.method) ??
       panic(`${route.name} is declared ${route.method}, which Elysia does not route`);
-    // syncmesh writes a path parameter as `{id}`, Elysia as `:id`
-    const path = route.path.replaceAll(/\{(\w+)\}/g, ":$1");
+    const path = routed(route.path);
     if (options.caller === undefined && handler !== undefined) {
       // the server reads the request itself: its body is left unparsed for it
       app.route(method, path, { parse: "none" }, ({ request, server: bun }) =>
@@ -170,8 +171,11 @@ export function syncmesh(server: MountedServer, options: MountOptions = {}): Ely
   }
   if (handler !== undefined)
     for (const address of server["~mount"]?.served ?? [])
-      app.route(address.method, address.path, { parse: "none" }, ({ request, server: bun }) =>
-        handler(located(request, bun)),
+      app.route(
+        address.method,
+        routed(address.path),
+        { parse: "none" },
+        ({ request, server: bun }) => handler(located(request, bun)),
       );
   return app;
 }

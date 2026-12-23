@@ -136,3 +136,4 @@ export { createReadGate } from "./read-gate.js";
 
 export type { Withheld } from "./withheld.js";
 export { openDigests, servable, withholds } from "./withheld.js";
+export { fileFrame } from "./file-frame.js";

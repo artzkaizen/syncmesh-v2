@@ -1,9 +1,6 @@
 /**
  * What a shared file and a client import: the words a schema is written in, and `createClient`.
  *
- * `sharedKey` (a group with no server) and the file sizes `MB` and `GB` are in the plan's list
- * and are not built.
- *
  * @module
  */
 export {
@@ -16,7 +13,7 @@ export {
   unranked,
 } from "@syncmesh/procedures";
 export { createClient } from "./client.js";
-export { columns, sharedKey, writeStatus } from "@syncmesh/procedures/device";
+export { GB, MB, columns, fileRef, sharedKey, writeStatus } from "@syncmesh/procedures/device";
 export type {
   AccessReading,
   Active,
@@ -32,8 +29,10 @@ export type {
   DocumentAddress,
   DocumentRef,
   Documents,
+  FileError,
   FileRef,
   FileSource,
+  FileStanding,
   Files,
   Group,
   GroupAccess,
@@ -47,6 +46,7 @@ export type {
   Recovery,
   Rehearsal,
   RowWriteStatus,
+  StoredFile,
   Wait,
   Write,
   WriteError,

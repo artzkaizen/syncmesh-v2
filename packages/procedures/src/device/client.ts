@@ -14,6 +14,7 @@ import type { AuthorityLink, Router } from "../procedures.js";
 import type { AccessDesk } from "./access.js";
 import type { Active, ActiveKeep, KeptActive } from "./active.js";
 import type { ActiveMode, DeviceApi } from "./api.js";
+import type { Files } from "./files.js";
 import type { Holding } from "./holding.js";
 import type { CaughtUp } from "./settling.js";
 import type { ClientStatus } from "./status-reading.js";
@@ -24,6 +25,7 @@ import type { Writes } from "./writes.js";
 import { workedIn } from "../scope.js";
 import { createActive, memoryKeep, workingUser } from "./active.js";
 import { deviceApi } from "./api.js";
+import { writeFiles } from "./files.js";
 import { createHolding } from "./holding.js";
 import { createListeners } from "./listeners.js";
 import { createSettling } from "./settling.js";
@@ -138,6 +140,8 @@ export interface ClientDeps<R extends Router, PC extends PresenceMap> {
    * Absent, on a client with no server: every source there is has then answered.
    */
   readonly caught?: CaughtUp | undefined;
+  /** The client's files, for what a write's status says of the ones it names. */
+  readonly files?: Files | undefined;
 }
 
 /** What a call reads in place of the active partitions when every call must name its own. */
@@ -226,7 +230,8 @@ export function assembleClient<
   };
 
   const ledger = () => seat.facts()?.operations;
-  const source = { ledger, server: () => deps.server() ?? access?.get().server };
+  const files = writeFiles(deps.files, seat.lazy.schema.entries);
+  const source = { ledger, server: () => deps.server() ?? access?.get().server, files };
   const everySource = async (): Promise<void> => {
     await seat.lazy.ready;
     await seat.lazy.current()?.settled();

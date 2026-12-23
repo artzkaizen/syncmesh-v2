@@ -1,7 +1,7 @@
-import type { NearbyStatus } from "@syncmesh/procedures/device";
+import type { FileRef, NearbyStatus } from "@syncmesh/procedures/device";
 
 import { syncSchema } from "@syncmesh/procedures";
-import { sharedKey } from "@syncmesh/procedures/device";
+import { fileRef, sharedKey } from "@syncmesh/procedures/device";
 import { partition, ranked } from "@syncmesh/schema";
 import { virtualLan } from "@syncmesh/transports/testing";
 import { describe, expect, test } from "bun:test";
@@ -15,13 +15,18 @@ standInPhone(virtualLan());
 const { createClient } = await import("../create.js");
 const { meshName } = await import("../radios.js");
 
-const notes = sqliteTable("notes", { id: text().primaryKey(), siteId: text().notNull() });
+const notes = sqliteTable("notes", {
+  id: text().primaryKey(),
+  siteId: text().notNull(),
+  photo: text({ mode: "json" }).$type<FileRef>(),
+});
 const site = partition("site", { roles: ranked("owner", "member") });
 const schema = syncSchema({
   tables: {
     notes: {
       table: notes,
       partition: site,
+      files: { photo: {} },
       allow: ({ user }) => ({
         read: user.role("member"),
         insert: user.role("member"),
@@ -35,9 +40,9 @@ const procedures = {
   list: schema.query.partition(site).handler(({ db }) => db.select().from(notes)),
   add: schema.mutation
     .partition(site)
-    .input(z.object({ id: z.string() }))
+    .input(z.object({ id: z.string(), photo: fileRef().optional() }))
     .handler(async ({ db, input }) => {
-      await db.insert(notes).values({ id: input.id });
+      await db.insert(notes).values({ id: input.id, photo: input.photo });
     }),
 };
 const phone = (name: string) =>
@@ -75,6 +80,16 @@ describe("createClient on a phone", () => {
     await Promise.all([one.close(), two.close()]);
     // two phones announce themselves every two seconds, as they do on a real network
   }, 20_000);
+
+  test("shows a photo from where it lies in the app's own files", async () => {
+    const client = phone("camera");
+    const photo = (await client.files.put(new Uint8Array(300_000).fill(7))).unwrap();
+    (await client.api.add({ id: "n1", photo })).unwrap();
+    const url = await (await client.files.get(photo)).unwrap().url?.();
+    expect(url).toStartWith(`file://${directory}/syncmesh-files/syncmesh-camera/`);
+    expect((await Bun.file(new URL(url ?? "")).bytes()).byteLength).toBe(300_000);
+    await client.close();
+  });
 
   test("keeps its copy in the app's files, and finds it there after a restart", async () => {
     const again = phone("one");

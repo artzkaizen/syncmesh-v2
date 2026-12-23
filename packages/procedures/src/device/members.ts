@@ -7,8 +7,8 @@ import { Result } from "@syncmesh/result";
 import type { Active } from "./active.js";
 import type { Files } from "./files.js";
 
-export type { FileRef, FileSource, Files } from "./files.js";
-export { deviceFiles, readSource } from "./files.js";
+export type { Files } from "./files.js";
+export { deviceFiles, fitsColumn } from "./files.js";
 
 import { asError } from "../errors.js";
 import { keyFrom } from "../partition-path.js";

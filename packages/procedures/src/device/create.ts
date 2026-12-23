@@ -16,6 +16,7 @@ import type { ClientOptions, InterimWiring } from "./options.js";
 
 import { createClient as openMesh } from "../client.js";
 import { asError } from "../errors.js";
+import { openFiles } from "../files/open.js";
 import { serverLink } from "../link.js";
 import { named } from "../options.js";
 import { tabKeep } from "./active.js";
@@ -78,7 +79,7 @@ const meshOptions = <R extends Router, C extends ColumnsMap, PC extends Presence
   options: ClientOptions<R, C, PC>,
   handed: Omit<
     InterimWiring<R, C, PC>,
-    "session" | "server" | "carrier" | "schedule" | "keep" | "refusal" | "copy"
+    "session" | "server" | "carrier" | "schedule" | "keep" | "refusal" | "copy" | "fileStore"
   >,
   session: SessionProvider | undefined,
 ) => {
@@ -168,7 +169,8 @@ export function openClient<
   interim: InterimWiring<R, C, PC> = {},
 ): DeviceClient<R, PC, M> {
   const { session, server, link, windows, keep, refusal, ...rest } = interim;
-  const { carrier: _carrier, schedule: _schedule, copy: _copy, radios: _radios, ...handed } = rest;
+  const { carrier: _carrier, schedule: _schedule, copy: _copy, ...more } = rest;
+  const { radios: _radios, fileStore: _fileStore, ...handed } = more;
   const { url } = options;
   const headers = bearer(options.auth?.token);
   const group = createGroup(options, interim);
@@ -186,6 +188,9 @@ export function openClient<
   };
   // which partitions the server has finished sending, read off the connection each one has
   const caught = laterCaughtUp(opened.then(watchCaughtUp));
+  const kept = openFiles(opened, options, interim, headers);
+  const files = deviceFiles(kept, options.schema.entries);
+  const forget = rememberFiles(files.surface);
   const core = assembleClient<R, PC, M>({
     seat: {
       lazy: { current: self, ready: opened.then(() => undefined), schema: options.schema },
@@ -193,8 +198,13 @@ export function openClient<
       refused: copy.refused,
       waitingOn: () => enrolment?.waitingOn(),
       stalled: () => enrolment?.waitingOn(),
-      close: copy.close,
+      close: async () => {
+        // before the copy they are read from; one that never opened has none, and is not waited for
+        await files.close();
+        await copy.close();
+      },
     },
+    files: files.surface,
     caught: enrolment === undefined ? undefined : caught,
     log: options.log,
     // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
@@ -212,8 +222,6 @@ export function openClient<
   const acting = reached.then(() => enrolment?.acting());
   // a copy that never opens is said by `status`: unread here, it must not be an unhandled rejection
   acting.catch(() => undefined);
-  const files = deviceFiles(opened);
-  const forget = rememberFiles(files);
   return {
     ...core,
     close: () => {
@@ -240,7 +248,7 @@ export function openClient<
         };
       },
     }),
-    files,
+    files: files.surface,
     documents: deviceDocuments(opened),
     recovery: deviceRecovery(mesh, opened),
     "~mesh": { opened, acting, access: enrolment?.desk },

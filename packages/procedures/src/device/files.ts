@@ -1,68 +1,138 @@
-import type { Blobs } from "@syncmesh/client";
 import type { Result as ResultType } from "@syncmesh/result";
-import type { BlobHash } from "@syncmesh/storage";
+import type { FileRef, SchemaEntry } from "@syncmesh/schema";
+import type { Column } from "drizzle-orm";
 
 import { Result } from "@syncmesh/result";
+import { fileProblem, readFileRef } from "@syncmesh/schema";
+import { getColumnTable, getTableUniqueName } from "drizzle-orm";
+
+import type { DeviceFiles } from "../files/device-files.js";
+import type { FileError } from "../files/errors.js";
+import type { FileSource, StoredFile } from "../files/source.js";
+import type { FileStanding } from "../files/standing.js";
+import type { WriteFiles } from "./write.js";
 
 import { asError } from "../errors.js";
+import { FileFailed, FileNotAccepted, FileTooLarge } from "../files/errors.js";
+import { readSource } from "../files/source.js";
 
-/**
- * A file's bytes as this device names them: by their hash, with their size, and with the type
- * and the name the source said it had, where it said.
- */
-export interface FileRef {
-  readonly hash: BlobHash;
-  readonly size: number;
-  /** The media type a `File` or `Blob` carried; absent for bare bytes, and for one that named none. */
-  readonly type?: string;
-  /** The name a `File` carried. */
-  readonly name?: string;
-}
-
-/** What `client.files.put` takes: a `File` or `Blob` as a form or a drop hands it over, or bare bytes. */
-export type FileSource = Uint8Array | Blob;
-
-/** A source's bytes, and what it says of itself beside them. */
-export async function readSource(source: FileSource) {
-  if (source instanceof Uint8Array) return { bytes: source, said: {} };
-  const said = {};
-  if (source.type !== "") Object.assign(said, { type: source.type });
-  // SAFETY: a `File` is a `Blob` with a name, read as the one member it adds
-  const { name } = source as Partial<Pick<File, "name">>;
-  if (name !== undefined && name !== "") Object.assign(said, { name });
-  return { bytes: new Uint8Array(await source.arrayBuffer()), said };
-}
-
-/** Bytes too large for a row. `fits` and the rest of section 15.4 are not built. */
+/** `client.files`: the bytes a row names, taken on this device and moved beside the rows. */
 export interface Files {
-  readonly put: (source: FileSource) => Promise<ResultType<FileRef, Error>>;
-  readonly get: (ref: Pick<FileRef, "hash">) => Promise<ResultType<Uint8Array, Error>>;
-  /** Exempts a file from being dropped to make room. */
+  /**
+   * Copies a file into this device's own store, and answers what to write into the row. Nothing is
+   * sent yet: the bytes follow the write that names them.
+   *
+   * @example
+   * const photo = (await client.files.put(file)).unwrap();
+   * await api.notes.add({ id, body, photo });
+   */
+  readonly put: (source: FileSource) => Promise<ResultType<FileRef, FileError>>;
+  /**
+   * Whether a column would take a file, before any of it is copied.
+   *
+   * @param column The Drizzle column a row would name it in: `notes.photo`.
+   */
+  readonly fits: (source: FileSource, column: Column) => Promise<ResultType<void, FileError>>;
+  /** The file, fetched first where it is not on this device. */
+  readonly get: (ref: Pick<FileRef, "hash">) => Promise<ResultType<StoredFile, FileError>>;
+  /** Keeps a file on this device whatever the budget says. */
   readonly keep: (ref: Pick<FileRef, "hash">) => void;
   readonly release: (ref: Pick<FileRef, "hash">) => void;
+  /** Adapter surface: how a file stands here now. */
+  readonly "~standing": (ref: Pick<FileRef, "hash">) => FileStanding;
+  /** Adapter surface: follows one file, which is fetched for as long as anybody does. */
+  readonly "~follow": (ref: Pick<FileRef, "hash">, listener: () => void) => () => void;
 }
 
-/** `client.files` on the device that holds the copy: today's blobs, under the names files have. */
-export const deviceFiles = (opened: Promise<{ readonly blobs: Blobs }>): Files => ({
-  put: async (source) => {
-    const read = await Result.tryPromise({ try: () => readSource(source), catch: asError });
-    if (read.isErr()) return Result.err(read.error);
-    const { bytes, said } = read.value;
-    const kept = await Result.tryPromise({
-      try: async () => (await opened).blobs.put(bytes),
-      catch: asError,
-    });
-    return kept
-      .andThen((inner) => inner.mapError(asError))
-      .map((hash) => ({ hash, size: bytes.byteLength, ...said }));
-  },
-  get: async (ref) => {
-    const fetched = await Result.tryPromise({
-      try: async () => (await opened).blobs.fetch(ref.hash),
-      catch: asError,
-    });
-    return fetched.andThen((inner) => inner.mapError(asError));
-  },
-  keep: (ref) => void opened.then((mesh) => mesh.blobs.retain(ref.hash)).catch(() => undefined),
-  release: (ref) => void opened.then((mesh) => mesh.blobs.release(ref.hash)).catch(() => undefined),
-});
+/** Whether a column of this schema takes a file, by what the file says of itself. */
+export function fitsColumn(
+  entries: readonly SchemaEntry[],
+  source: FileSource,
+  column: Column,
+): ResultType<void, FileError> {
+  const table = getTableUniqueName(getColumnTable(column));
+  const entry = entries.find(
+    (each) => `${each.table.relation ?? `public.${each.table.name}`}` === table,
+  );
+  const rules = entry?.files?.get(column.name);
+  if (rules === undefined)
+    return Result.err(
+      new FileNotAccepted({ message: `${table}.${column.name} is not declared to hold a file` }),
+    );
+  const { size = 0, type } = readSource(source);
+  const why = fileProblem(rules, { size, type });
+  if (why === undefined) return Result.ok(undefined);
+  const tooLarge = rules.maxBytes !== undefined && size > rules.maxBytes;
+  return Result.err(
+    tooLarge ? new FileTooLarge({ message: why }) : new FileNotAccepted({ message: why }),
+  );
+}
+
+const WAITING: FileStanding = {
+  status: "not-fetched",
+  progress: 0,
+  error: undefined,
+  onServer: false,
+};
+
+const failed = (cause: unknown): FileFailed =>
+  new FileFailed({
+    message: `this device's files could not be reached: ${asError(cause).message}`,
+    cause,
+  });
+
+/** `client.files` on the device that holds the copy, whose store opens with it. */
+export function deviceFiles(opened: Promise<DeviceFiles>, entries: readonly SchemaEntry[]) {
+  let ready: DeviceFiles | undefined;
+  opened.then(
+    (files) => (ready = files),
+    () => undefined,
+  );
+  const reach = async <T>(
+    use: (files: DeviceFiles) => Promise<ResultType<T, FileError>>,
+  ): Promise<ResultType<T, FileError>> => {
+    const reached = await Result.tryPromise({ try: async () => use(await opened), catch: failed });
+    return reached.andThen((inner) => inner);
+  };
+  const keep = ({ hash }: Pick<FileRef, "hash">, kept: boolean): void =>
+    void opened.then((files) => files.keep({ hash }, kept)).catch(() => undefined);
+  const surface: Files = {
+    put: (source) => reach((files) => files.put(source)),
+    fits: (source, column) => Promise.resolve(fitsColumn(entries, source, column)),
+    get: (ref) => reach((files) => files.get(ref)),
+    keep: (ref) => keep(ref, true),
+    release: (ref) => keep(ref, false),
+    "~standing": (ref) => ready?.standing(ref) ?? WAITING,
+    "~follow": (ref, listener) => {
+      if (ready !== undefined) return ready.follow(ref, listener);
+      let off = (): void => undefined;
+      let over = false;
+      void opened
+        .then((files) => {
+          if (over) return;
+          off = files.follow(ref, listener);
+          listener();
+        })
+        .catch(() => undefined);
+      return () => {
+        over = true;
+        off();
+      };
+    },
+  };
+  return { surface, close: async (): Promise<void> => ready?.close() };
+}
+
+/** A client's files as a write's status reads them: which ones it names, and how each stands. */
+export const writeFiles = (
+  files: Files | undefined,
+  entries: readonly SchemaEntry[],
+): WriteFiles | undefined =>
+  files && {
+    ...files,
+    named: (changes) =>
+      changes.flatMap(({ table, row }) => {
+        const held = entries.find((entry) => String(entry.table.name) === table)?.files;
+        return [...(held?.keys() ?? [])].flatMap((column) => readFileRef(row?.[column]) ?? []);
+      }),
+  };

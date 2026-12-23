@@ -10,7 +10,8 @@ import { installNativeCrypto } from "@syncmesh/react-native/crypto";
 import { createSecureStoreVault } from "@syncmesh/react-native/keystore";
 import { reachability } from "@syncmesh/react-native/network";
 
-import { lastUser, phoneStorage } from "./copies.js";
+import { copyName, lastUser, phoneStorage } from "./copies.js";
+import { phoneFileStore } from "./files.js";
 import { createRadioTurns, openPhoneRadios } from "./radios.js";
 
 /** A server's address, where it is one a phone can reach. */
@@ -59,6 +60,7 @@ export function createClient<
           copy: { ...known, owner: user ?? null },
           knocks: [foreground(), reachability()],
           vault: createSecureStoreVault(),
+          fileStore: phoneFileStore(copyName(options.name, user)),
           radios: async (choice, mesh, use) => {
             // the copy before this one lets go of the radio first: a phone has one of each
             await turn.come;

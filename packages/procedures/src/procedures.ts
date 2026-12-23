@@ -8,6 +8,7 @@ import type { Action, StandardSchemaV1 } from "@syncmesh/schema";
 import type { ActingFacts } from "./acting.js";
 import type { CallError } from "./api.js";
 import type { Caller } from "./caller.js";
+import type { ServerFiles } from "./files/server-files.js";
 
 /**
  * The grammar (book ch. 7): kind first, then the terminal. `query` and `mutation` say what a
@@ -225,6 +226,8 @@ export interface AuthorityContext<I> {
   readonly db: Handle["db"];
   /** A table as the caller may read it, on the server's own replica. */
   readonly read: Handle["read"];
+  /** The files the server keeps. */
+  readonly files: ServerFiles;
   /** One thrower per declared error name; the thrown tag crosses the wire and revives typed. */
   readonly errors: Readonly<Record<string, (over?: { readonly message?: string }) => Error>>;
 }

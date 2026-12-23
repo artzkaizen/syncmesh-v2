@@ -12,7 +12,12 @@ import type {
   ServerOptions as BuiltOptions,
 } from "@syncmesh/procedures";
 import type { DeviceApi, Watched } from "@syncmesh/procedures/device";
-import type { ServerOperations, ServerStatus, Watch } from "@syncmesh/procedures/internal";
+import type {
+  OutsideStore,
+  ServerOperations,
+  ServerStatus,
+  Watch,
+} from "@syncmesh/procedures/internal";
 import type { BunWebSocketHandlers, RelayLimits, RelayRetention } from "@syncmesh/relay";
 import type { ColumnsMap, PresenceMap, StandardSchemaV1, UserFields } from "@syncmesh/schema";
 import type { PostgresDriver } from "@syncmesh/storage";
@@ -68,7 +73,14 @@ export interface ServerClock {
 }
 
 /** What one connection may send and hold, and how many there may be (plan/api-redesign.md, 5.12). */
-export type ServerLimits = Partial<RelayLimits>;
+export interface ServerLimits extends Partial<RelayLimits> {
+  /** The largest file taken, in bytes, whatever its column says. 100 MB where nothing is said. */
+  readonly file?: number;
+  readonly files?: {
+    /** How many bytes of files one organization may keep, everything within it included. */
+    readonly perOrganization?: number;
+  };
+}
 
 /**
  * How long the server keeps what it has taken in (plan/api-redesign.md, 5.12, 15.1 part 8).
@@ -113,8 +125,6 @@ const roomRetention = ({ history, ...rest }: ServerRetention = {}): RelayRetenti
  * the files it keeps are all there, and it writes no file of its own. The engine's own options
  * are under the names of section 5.12: `clock`, `limits`, `retention`. When given a database,
  * the server accepts device connections through its rooms and rejects direct `transports`.
- *
- * `fileStore` is in that table and is not an option yet.
  */
 export type ServerOptions<
   R extends Router,
@@ -123,7 +133,15 @@ export type ServerOptions<
   F = unknown,
 > = Omit<
   BuiltOptions<R, C, PC, F>,
-  "auth" | "now" | "clockDrift" | "storage" | "idempotency" | "custody" | "limits" | "retention"
+  | "auth"
+  | "now"
+  | "clockDrift"
+  | "storage"
+  | "idempotency"
+  | "custody"
+  | "limits"
+  | "retention"
+  | "files"
 > & {
   /** The Drizzle database the app already has: the server's only store. */
   readonly database: Database;
@@ -135,6 +153,14 @@ export type ServerOptions<
   readonly clock?: ServerClock;
   readonly limits?: ServerLimits;
   readonly retention?: ServerRetention;
+  /**
+   * Where the files that rows name are kept: any files-sdk adapter. Absent, they are in
+   * `database`, beside the rows.
+   *
+   * @example
+   * fileStore: s3({ bucket: "files" }) // files-sdk/s3
+   */
+  readonly fileStore?: OutsideStore;
   /**
    * Where the other processes of this server can reach this one, as a URL. Needed with more than
    * one process on one Postgres database: every one is started with the same code and its own
@@ -199,7 +225,8 @@ export async function createServer<
 >(
   options: ServerOptions<R, C, PC, UserFields<S>> & { readonly schema: { readonly user?: S } },
 ): Promise<Server<R, PC, UserFields<S>, C>> {
-  const { address, auth, clock, connection, database, retention, ...rest } = options;
+  const { address, auth, clock, connection, database, fileStore, limits, retention, ...rest } =
+    options;
   assertLongLived();
   // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
   const procedures = options.procedures ?? ({} as R);
@@ -211,7 +238,13 @@ export async function createServer<
   // SAFETY: the hooks read nothing of a user, whatever fields the schema gives one
   const signIn = auth as Auth;
   announceAuth(signIn, log, options.schema.user);
-  const given = { ...rest, retention: roomRetention(retention) };
+  const { file, files, ...connections } = limits ?? {};
+  const given = {
+    ...rest,
+    limits: connections,
+    retention: roomRetention(retention),
+    files: { fileStore, file, perOrganization: files?.perOrganization },
+  };
   if (clock?.now !== undefined) Object.assign(given, { now: clock.now });
   if (clock?.drift !== undefined) Object.assign(given, { clockDrift: clock.drift });
 
@@ -246,7 +279,7 @@ export async function createServer<
     // before anybody is answered: a write to a row nothing has a record of would lose the rest of it
     await adoptRows(operated);
     const stopFollowing = await followSqlWrites(operated);
-    const letGo = await watches.attach({ mesh: built.$mesh, driver, log });
+    const letGo = await watches.attach({ mesh: built.$mesh, driver, log, files: built.files });
     const asked = createOperateDoor({
       path: built.path,
       tokens: openTokens(driver),
@@ -284,6 +317,7 @@ export async function createServer<
     procedures,
     auth: signIn,
     address: reached,
+    files: options.schema.entries.some((entry) => entry.files !== undefined),
     lock: createLock(where, { connection: connection !== undefined, data, log }),
     release: "postgres" in where ? where.postgres.close : () => Promise.resolve(),
     open,

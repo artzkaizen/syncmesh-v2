@@ -1,16 +1,16 @@
 import type { Mesh } from "@syncmesh/client";
-import type { BlobHash } from "@syncmesh/storage";
+import type { Files } from "@syncmesh/procedures/device";
 
 import { Temporal, durationMs } from "@syncmesh/temporal";
 
 import type { HostDocsDeps } from "./host-docs.js";
 import type { ServedPresence } from "./host-presence.js";
-import type { FileBody, MemberBody, MemberPush } from "./member-protocol.js";
+import type { MemberBody, MemberPush } from "./member-protocol.js";
 import type { MemberAnswer } from "./protocol.js";
 
 import { hostDocs } from "./host-docs.js";
+import { hostFiles } from "./host-files.js";
 import { hostPresence } from "./host-presence.js";
-import { resultWire } from "./member-protocol.js";
 import { MeshCallFailed } from "./protocol.js";
 import { answerRecovery } from "./recovery-reading.js";
 
@@ -20,27 +20,16 @@ import { answerRecovery } from "./recovery-reading.js";
  */
 export interface ServedMembers extends Pick<HostDocsDeps, "adapterAt"> {
   /** The device's own mesh, or the part of one these four are read from. */
-  readonly mesh: Pick<Mesh, "blobs" | "docs" | "recovery" | "status"> & {
+  readonly mesh: Pick<Mesh, "docs" | "recovery" | "status"> & {
     readonly presence: ServedPresence;
     readonly engine: Pick<Mesh["engine"], "peerId">;
   };
+  /** The device's own `client.files`; absent, a tab's are refused. */
+  readonly files?: Files;
 }
 
 /** How often a tab waiting on something slow is told its host is still there. */
 const PULSE = Temporal.Duration.from({ seconds: 2 });
-
-const answerFile = async (blobs: Mesh["blobs"], body: FileBody): Promise<MemberAnswer> => {
-  if (body.verb === "put") {
-    const bytes = body.bytes ?? new Uint8Array();
-    return resultWire((await blobs.put(bytes)).map((hash) => ({ hash, size: bytes.byteLength })));
-  }
-  // SAFETY: the hash a tab's own typed `client.files` call took, which names bytes or nothing
-  const hash = (body.hash ?? "") as BlobHash;
-  if (body.verb === "get") return resultWire(await blobs.fetch(hash));
-  if (body.verb === "keep") blobs.retain(hash);
-  else blobs.release(hash);
-  return null;
-};
 
 /** The device's presence, files, documents and recovery, answered for the tabs a host serves. */
 export function hostMembers<Owner>(
@@ -60,6 +49,7 @@ export function hostMembers<Owner>(
     };
   const { mesh } = served;
   const presence = hostPresence<Owner>(mesh.presence, send);
+  const files = hostFiles<Owner>(served.files, send);
   const docs = hostDocs<Owner>(
     { docs: mesh.docs, adapterAt: served.adapterAt, peerId: mesh.engine.peerId },
     send,
@@ -67,7 +57,7 @@ export function hostMembers<Owner>(
 
   const dispatch = async (owner: Owner, body: MemberBody): Promise<MemberAnswer> => {
     if (body.kind === "presence") return presence.answer(owner, body);
-    if (body.kind === "file") return answerFile(mesh.blobs, body);
+    if (body.kind === "file") return files.answer(owner, body);
     if (body.kind === "doc") return docs.answer(owner, body);
     return answerRecovery(mesh.recovery, body.verb, body.args);
   };
@@ -88,6 +78,7 @@ export function hostMembers<Owner>(
     leave: (owner: Owner): void => {
       presence.leave(owner);
       docs.leave(owner);
+      files.leave(owner);
     },
   };
 }

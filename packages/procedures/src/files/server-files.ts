@@ -1,0 +1,152 @@
+import type { Logger } from "@syncmesh/engine";
+import type { FileRef, SchemaEntry } from "@syncmesh/schema";
+import type { SqlDriver } from "@syncmesh/storage";
+import type { KeptFile } from "@syncmesh/storage";
+
+import { Result, type Result as ResultType } from "@syncmesh/result";
+import { MB } from "@syncmesh/schema";
+import { FILE_PART, readNamedFiles, sqlFileStore } from "@syncmesh/storage";
+import { openKeptFiles } from "@syncmesh/storage";
+import { Temporal } from "@syncmesh/temporal";
+
+import type { FileError } from "./errors.js";
+import type { OutsideStore } from "./served-bytes.js";
+import type { FileSource, StoredFile } from "./source.js";
+
+import { createArrivals, keptName } from "./arrivals.js";
+import { FileUnavailable } from "./errors.js";
+import { servedBytes } from "./served-bytes.js";
+import { storedFile } from "./source.js";
+import { takeSource } from "./taking.js";
+
+/** What a server is told about files. */
+export interface ServerFilesOptions {
+  /** Where whole files are kept, when not in the server's database: any files-sdk adapter. */
+  readonly fileStore?: OutsideStore | undefined;
+  /** The largest file taken, whatever its column says. 100 MB where nothing is said. */
+  readonly file?: number | undefined;
+  /** How many bytes one organization may keep, everything within it included. */
+  readonly perOrganization?: number | undefined;
+}
+
+export interface ServerFilesDeps extends ServerFilesOptions {
+  readonly driver: SqlDriver;
+  readonly entries: readonly SchemaEntry[];
+  readonly now: () => Temporal.Instant;
+  readonly log: Logger;
+}
+
+const LARGEST = 100 * MB;
+/** How long a file no live row names is kept, so an undo finds it. */
+const KEEP_LOOSE = Temporal.Duration.from({ hours: 24 * 30 });
+const SWEEP_EVERY = Temporal.Duration.from({ hours: 1 });
+
+const nowhere = (message: string): ResultType<never, FileUnavailable> =>
+  Result.err(new FileUnavailable({ message }));
+
+/** The files a server keeps, each under the partition a row that names it is in. */
+export async function openServerFiles(deps: ServerFilesDeps) {
+  const { driver, entries, now, log, perOrganization, file: largest = LARGEST } = deps;
+  const kept = await openKeptFiles(driver);
+  const parts = await sqlFileStore(driver);
+  const bytes = servedBytes(parts, deps.fileStore);
+  const arrivals = createArrivals({ kept, bytes, largest, perOrganization, now });
+  const reviews = entries.some(({ files }) => [...(files?.values() ?? [])].some((r) => r.review));
+
+  /** Whether a file waits for the server's own code before other devices may fetch it. */
+  const waits = async ({ approved, partition, ref }: KeptFile): Promise<boolean> => {
+    if (approved || !reviews) return false;
+    const naming = await readNamedFiles(driver, entries, { hash: ref.hash });
+    const here = naming.filter((each) => each.partition === partition);
+    return here.length > 0 && here.every((each) => each.rules.review === true);
+  };
+  const open = ({ partition, ref }: KeptFile): StoredFile =>
+    storedFile(ref, (from, end) => bytes.stream(keptName(partition, ref.hash), from, end));
+
+  /** Marks each file by whether a live row still names it, and removes what none has for 30 days. */
+  const sweep = async (): Promise<void> => {
+    const at = now().epochMilliseconds;
+    const named = new Set(
+      (await readNamedFiles(driver, entries)).map(({ partition = "", ref }) =>
+        keptName(partition, ref.hash),
+      ),
+    );
+    for (const { partition, ref, looseSince } of await kept.all()) {
+      const name = keptName(partition, ref.hash);
+      const isNamed = named.has(name);
+      if (isNamed !== (looseSince === undefined))
+        await kept.loosen(partition, ref.hash, isNamed ? null : at);
+      else if (looseSince !== undefined && at - looseSince >= KEEP_LOOSE.total("milliseconds")) {
+        await bytes.remove(name);
+        await kept.forget(partition, ref.hash);
+      }
+    }
+  };
+  const timer = setInterval(
+    () =>
+      void sweep().catch((cause: unknown) =>
+        log.warn("storage.notice", "files no row names could not be swept", { cause }),
+      ),
+    SWEEP_EVERY.total("milliseconds"),
+  );
+
+  return {
+    ...arrivals,
+    /** A whole file in one partition, for a caller who may see that partition. */
+    read: async (
+      partition: string,
+      hash: string,
+    ): Promise<ResultType<StoredFile, FileUnavailable>> => {
+      const file = await kept.get(partition, hash);
+      if (file?.whole !== true) return nowhere("the server does not have this file here");
+      return (await waits(file))
+        ? nowhere("this file waits to be looked at before others may have it")
+        : Result.ok(open(file));
+    },
+    /** A file this server keeps, in whichever partition. */
+    get: async ({
+      hash,
+    }: Pick<FileRef, "hash">): Promise<ResultType<StoredFile, FileUnavailable>> => {
+      const file = (await kept.homes(hash)).find((each) => each.whole);
+      return file === undefined
+        ? nowhere("the server does not have this file")
+        : Result.ok(open(file));
+    },
+    /** Keeps a file in one partition, for a row that is to name it there. */
+    put: async (
+      source: FileSource,
+      { partition }: { readonly partition: string },
+    ): Promise<ResultType<FileRef, FileError>> => {
+      const taken = await takeSource(source, parts, largest);
+      if (taken.isErr()) return taken;
+      const ref = taken.value;
+      const put = await Result.gen(async function* () {
+        for (let at = 0, whole = false; !whole;) {
+          const part = await parts.read(ref.hash, at, FILE_PART);
+          const now_ = yield* Result.await(arrivals.take(partition, ref, at, part));
+          at = now_.held;
+          ({ whole } = now_);
+        }
+        return Result.ok(ref);
+      });
+      await parts.remove(ref.hash);
+      return put;
+    },
+    /** Takes a file away from every partition at once. A row that names it reads as unavailable. */
+    remove: async ({ hash }: Pick<FileRef, "hash">): Promise<void> => {
+      for (const { partition } of await kept.homes(hash)) {
+        await bytes.remove(keptName(partition, hash));
+        await kept.forget(partition, hash);
+      }
+    },
+    /** Lets other devices fetch a file whose column asks for a review first. */
+    approve: ({ hash }: Pick<FileRef, "hash">): Promise<void> => kept.approve(hash),
+    sweep,
+    close: (): void => clearInterval(timer),
+  };
+}
+
+export type OpenServerFiles = Awaited<ReturnType<typeof openServerFiles>>;
+
+/** `server.files`: the files the server keeps, for its own code. */
+export type ServerFiles = Pick<OpenServerFiles, "get" | "put" | "remove" | "approve">;

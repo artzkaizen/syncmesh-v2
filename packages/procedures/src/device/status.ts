@@ -190,6 +190,8 @@ export const readStatus = (
 export const sameStatus = (held: WriteStatus, read: WriteStatus): boolean =>
   held.server === read.server &&
   held.reason?.tag === read.reason?.tag &&
+  held.files?.onServer === read.files?.onServer &&
+  held.files?.total === read.files?.total &&
   held.heldBy.length === read.heldBy.length &&
   held.heldBy.every((holder, at) => holder.device === read.heldBy[at]?.device) &&
   held.refusedBy.length === read.refusedBy.length &&

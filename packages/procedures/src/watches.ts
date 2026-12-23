@@ -9,6 +9,8 @@ import { syncedTables } from "@syncmesh/schema";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 import { eq, getColumns, getTableUniqueName } from "drizzle-orm";
 
+import type { ServerFiles } from "./files/server-files.js";
+
 import { asError } from "./errors.js";
 import { partitionFields } from "./partition-path.js";
 
@@ -35,7 +37,14 @@ export interface WatchedChange<Row = object> {
 /** What `server.watch` runs for each change. */
 export type Watcher<T extends DrizzleTable = DrizzleTable> = (
   change: WatchedChange<InferSelectModel<T>>,
+  beside: WatchedBeside,
 ) => Promise<void> | void;
+
+/** What a watcher is handed beside the change. */
+export interface WatchedBeside {
+  /** The files the server keeps: to scan one a row names, approve it, or add another. */
+  readonly files: ServerFiles;
+}
 
 /**
  * Runs `fn` for each row change the server takes in, in every partition, one at a time and in the
@@ -64,10 +73,11 @@ export interface WatchedServer {
   readonly mesh: Pick<Mesh, "engine" | "schema" | "on">;
   readonly driver: SqlDriver;
   readonly log: Logger;
+  readonly files: ServerFiles;
 }
 
 /** A watcher as it is held beside others: handed the changes of the table it was registered with. */
-type Held = (change: WatchedChange<never>) => Promise<void> | void;
+type Held = (change: WatchedChange<never>, beside: WatchedBeside) => Promise<void> | void;
 
 interface Watching {
   readonly table: DrizzleTable;
@@ -108,7 +118,7 @@ const inPartition = (
 /** One table's watchers over a running server: reads the log from where they stopped. */
 function followTable(
   { table, watchers }: Watching,
-  { mesh, log }: WatchedServer,
+  { mesh, log, files }: WatchedServer,
   opened: WatchLog,
 ) {
   const { name, primaryKey } = schemaTable(mesh.schema, table);
@@ -146,7 +156,7 @@ function followTable(
       } satisfies WatchedChange<never>;
       for (const watcher of watchers) {
         if (done.has(watcher)) continue;
-        await watcher(said);
+        await watcher(said, { files });
         done.add(watcher);
       }
       done.clear();

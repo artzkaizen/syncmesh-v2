@@ -1,0 +1,57 @@
+import type { Logger } from "@syncmesh/engine";
+import type { SchemaEntry } from "@syncmesh/schema";
+import type { SqlDriver } from "@syncmesh/storage";
+import type { Temporal } from "@syncmesh/temporal";
+
+import { panic } from "@syncmesh/result";
+
+import type { FilesDoorDeps } from "./door.js";
+import type { ServerFiles, ServerFilesOptions } from "./server-files.js";
+
+import { createFilesDoor } from "./door.js";
+import { openServerFiles } from "./server-files.js";
+
+const UNSAID =
+  "this server keeps no files: none of its tables says which of its columns hold one. Add `files: { photo: {} }` to the table that does";
+
+const refuse = (): never => panic(UNSAID);
+
+/** `server.files` on a server none of whose tables names a file. */
+export const NO_FILES: ServerFiles = {
+  get: refuse,
+  put: refuse,
+  remove: refuse,
+  approve: refuse,
+};
+
+export interface ServeFilesDeps extends ServerFilesOptions, Pick<FilesDoorDeps, "caller" | "path"> {
+  readonly storage: { readonly driver?: SqlDriver } | undefined;
+  readonly schema: {
+    readonly entries: readonly SchemaEntry[];
+    readonly kindPath?: (kind: string) => readonly string[];
+  };
+  readonly now: () => Temporal.Instant;
+  readonly log: Logger;
+}
+
+/** A server's files and the address they are reached at, where a table of its schema names any. */
+export async function serveFiles(deps: ServeFilesDeps) {
+  const { storage, schema, caller, path, ...rest } = deps;
+  const { entries, kindPath } = schema;
+  const driver = storage?.driver;
+  if (driver === undefined || entries.every(({ files }) => files === undefined))
+    return {
+      any: false,
+      files: NO_FILES,
+      answer: () => Promise.resolve(undefined),
+      close: () => undefined,
+    };
+  const files = await openServerFiles({ ...rest, driver, entries });
+  const answer = createFilesDoor({
+    path,
+    files,
+    caller,
+    kindPath: (kind) => kindPath?.(kind) ?? [kind],
+  });
+  return { any: true, files, answer, close: files.close };
+}
