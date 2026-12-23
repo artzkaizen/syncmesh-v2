@@ -8,19 +8,20 @@ import type { Identity } from "@syncmesh/wire";
 import { panic } from "@syncmesh/result";
 
 import type { ServerAccess } from "../auth.js";
-import type { OpenServerFiles } from "../files/server-files.js";
+import type { OperatedLends } from "./lends.js";
 import type { OperatedServer } from "./node.js";
 
 import { openDuties, type Duties } from "../duties/acts.js";
 import { followParents } from "../duties/orphans.js";
+import { openMover } from "../moves/mover.js";
 
 /** What a built server lends its operations. */
 interface Lends {
-  readonly $mesh: Pick<Mesh, "engine" | "grants" | "operations">;
+  readonly $mesh: Pick<Mesh, "engine" | "grants" | "operations" | "docs">;
   readonly access: ServerAccess;
   readonly "~serve": (partition: PartitionKey) => Promise<void>;
   readonly "~signer": Identity | undefined;
-  readonly "~release": OpenServerFiles["release"];
+  readonly "~lent": OperatedLends;
 }
 
 /** What an operator's calls are made on, over a server that is built, and what is opened over it. */
@@ -43,7 +44,7 @@ export function operatedServer(
     signer:
       built["~signer"] ?? panic("a server signs with a key of its own, and this one has none"),
     places: () => built.$mesh.grants.latest(built.$mesh.engine.peerId)?.partitions ?? [],
-    files: { release: built["~release"] },
+    ...built["~lent"],
     duties: () => duties ?? panic("the server's erasures were asked for before it was open"),
   };
   return {
@@ -51,7 +52,12 @@ export function operatedServer(
     /** Opens its erasures and restrictions, and carries out what came due while it was away. */
     open: async (): Promise<void> => {
       duties = await openDuties(server);
-      stop = followParents(server);
+      const offParents = followParents(server);
+      const offMoves = await openMover(server);
+      stop = () => {
+        offParents();
+        offMoves();
+      };
     },
     close: (): void => {
       stop();

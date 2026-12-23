@@ -28,7 +28,7 @@ export interface Withheld {
   readonly kind: WithheldKind;
   /** When it was made, in milliseconds. */
   readonly at: number;
-  readonly rows: ReadonlyMap<TableName, ReadonlySet<RowKey>>;
+  readonly rows: RowKeys;
   /** The whole partition is out of use, and takes no write at all. */
   readonly whole: boolean;
   /** It was taken back: the rows are in use again. */
@@ -40,8 +40,11 @@ export interface Withheld {
 }
 
 /* oxlint-disable anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- a reserved row's cells, whose kinds the schema check proved when it was written; a table and a key are their own text */
-/** The rows an act names, as its cell holds them: keys by table. */
-const readKeys = (cell: ReturnType<Row["get"]>): Withheld["rows"] => {
+/** Rows by table and key. */
+export type RowKeys = ReadonlyMap<TableName, ReadonlySet<RowKey>>;
+
+/** The rows a reserved row names, as its cell holds them: keys by table. */
+export const readKeys = (cell: ReturnType<Row["get"]>): RowKeys => {
   if (typeof cell !== "object" || cell === null || cell instanceof Uint8Array) return new Map();
   return new Map(
     Object.entries(cell).map(([table, keys]) => [

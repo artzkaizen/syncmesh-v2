@@ -9,6 +9,7 @@ import type { ActingFacts } from "./acting.js";
 import type { CallError } from "./api.js";
 import type { Caller } from "./caller.js";
 import type { ServerFiles } from "./files/server-files.js";
+import type { Move } from "./moves/ask.js";
 
 /**
  * The grammar (book ch. 7): kind first, then the terminal. `query` and `mutation` say what a
@@ -51,6 +52,8 @@ interface BaseContext<I> {
  */
 export interface MutationContext<I> extends BaseContext<I> {
   readonly db: Handle["db"];
+  /** Asks for a row to be moved to another partition of its kind. */
+  readonly move: Move;
 }
 
 /**

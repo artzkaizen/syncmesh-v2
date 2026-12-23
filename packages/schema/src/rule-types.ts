@@ -12,9 +12,9 @@ declare const NEEDS: unique symbol;
  * What a rule needs beside the stored row and the user, which decides where it may be used:
  * `next` is there in an `update` alone, `write` (when it was made, what it changes) in a rule
  * about a write, and `value` (numbers, texts, lists) everywhere but `read` and `fields`, which
- * are also run as SQL.
+ * are also run as SQL. `to` is where a row is being moved, which only a `move` has.
  */
-export type Need = "next" | "write" | "value";
+export type Need = "next" | "write" | "value" | "to";
 
 /** One condition, as the data every device and the server evaluate. `N` is what it needs. */
 export type Rule<N extends Need = Need> = PolicyNode & { readonly [NEEDS]?: N };
@@ -57,8 +57,12 @@ export type UserHandle<U, R extends string, O extends string = never> = {
   readonly [K in Exclude<keyof U, "id" | "role"> & string]: UserRef<U[K]>;
 } & {
   readonly id: UserRef<string>;
-  /** The user's role in the row's partition is this one, or a more senior one where roles are ranked. */
+  /**
+   * The user's role in the row's partition is this one, or a more senior one where roles are
+   * ranked. In a `move`, `user.role(to, "admin")` asks the same where the row is going.
+   */
   readonly role: RoleQuestion<R> &
+    ((to: Destination, name: R) => Rule<"to">) &
     ([O] extends [never]
       ? unknown
       : {
@@ -71,6 +75,12 @@ export type UserHandle<U, R extends string, O extends string = never> = {
           ): Rule<never>;
         });
 };
+
+declare const DESTINATION: unique symbol;
+/** Where a row is being moved to, as a `move` rule names it. */
+export interface Destination {
+  readonly [DESTINATION]: true;
+}
 
 type RoleQuestion<R extends string> = (name: R) => Rule<never>;
 
@@ -185,6 +195,8 @@ export interface RuleHandles<
   extends RuleOperators, WriteOperators<C> {
   readonly user: UserHandle<U, R, O>;
   readonly row: RowHandle<C>;
+  /** Where the row is going, in `move`: `user.role(to, "admin")`. */
+  readonly to: Destination;
   /** The user's role was given this operation on this table. */
   readonly granted: Rule<never>;
   readonly can: CanHandle<A>;
@@ -199,12 +211,13 @@ export interface CheckHandles<C extends Columns>
 /**
  * Who may do what, with every operation named: the four of them, or `read` and a `write` that
  * covers insert, update and delete. An operation left out is a type error, never a default.
+ * `move` is the exception: a table that does not name it has rows that stay where they are.
  */
-export type Rules =
+export type Rules = { readonly move?: Rule<"write" | "value" | "to"> } & (
   | {
       readonly read: Rule<never>;
       readonly insert: Rule<"write" | "value">;
-      readonly update: Rule;
+      readonly update: Rule<Exclude<Need, "to">>;
       readonly delete: Rule<"write" | "value">;
       readonly write?: undefined;
     }
@@ -214,7 +227,8 @@ export type Rules =
       readonly insert?: undefined;
       readonly update?: undefined;
       readonly delete?: undefined;
-    };
+    }
+);
 
 /** A table's `allow`: `({ user, row, and, eq, … }) => ({ read, insert, update, delete })`. */
 export type AllowRules<

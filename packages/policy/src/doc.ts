@@ -109,6 +109,10 @@ const parsers = {
     isString(j.partition) && Array.isArray(j.admits) && j.admits.every(isString)
       ? Result.ok({ kind: "outerRole", partition: j.partition, admits: j.admits })
       : malformed(p, "outerRole needs a partition and the roles that will do"),
+  roleAt: (j: Json, p: string) =>
+    isString(j.role)
+      ? Result.ok({ kind: "roleAt", role: j.role })
+      : malformed(p, "roleAt needs a name"),
   granted: (j: Json, p: string) =>
     isString(j.ability)
       ? Result.ok({ kind: "granted", ability: j.ability })

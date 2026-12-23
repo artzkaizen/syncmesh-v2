@@ -21,6 +21,7 @@ import { heedActs } from "../duties/heed.js";
 import { asError } from "../errors.js";
 import { openFiles } from "../files/open.js";
 import { serverLink } from "../link.js";
+import { watchMoves } from "../moves/watch.js";
 import { named } from "../options.js";
 import { tabKeep } from "./active.js";
 import { assembleClient } from "./client.js";
@@ -189,7 +190,10 @@ export function openClient<
     })
     .catch(() => undefined);
   const mesh = copy.current;
-  const facts = (): SeatFacts | undefined => mesh();
+  const facts = (): SeatFacts | undefined => {
+    const open = mesh();
+    return open === undefined ? undefined : { ...open, moves: watchMoves(open) };
+  };
   const self = () => {
     const open = mesh();
     return open === undefined ? undefined : { ...open, self: open.engine.peerId };

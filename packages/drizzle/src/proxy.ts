@@ -13,6 +13,9 @@ import type {
 import { Result as R } from "@syncmesh/result";
 import { inTransaction, onConnection } from "@syncmesh/storage";
 
+import { type Asking, askBeside, movesAsked } from "./move-statement.js";
+import { turnstile } from "./turnstile.js";
+
 /**
  * What a Drizzle proxy callback does over a mesh: `begin`/`commit`/`rollback` from Drizzle's own
  * `db.transaction()` open and settle one capture, a write statement on its own is its own
@@ -141,32 +144,11 @@ interface OpenTx {
   readonly author: ProxySink;
   /** Set when this transaction is a rehearsal: judged, then rolled back, and no receipt reported. */
   readonly rehearsal: Rehearsal | undefined;
+  /** What it is written under, and what it asks beside its rows, taken up with them at its commit. */
+  readonly options: Asking;
   /** Hands the handle on to whoever queued behind this transaction. */
   readonly release: () => void;
 }
-
-/**
- * The handle's turn, taken for the whole of one transaction — its BEGIN through its settle, and a
- * rehearsal's first statement through its rollback. Awaiting the returned promise is the wait;
- * calling what it resolves to is handing the turn on.
- *
- * The queue is extended synchronously, before the wait, rather than after it: two callers arriving
- * in the same tick would otherwise both read the same tail, both believe the handle is theirs, and
- * overwrite each other's open transaction. That is how a rehearsal came to have its `DELETE`
- * committed by an ordinary write's COMMIT — one connection, one transaction, and no way to tell
- * whose statement is whose once the slot has been taken twice.
- */
-const turnstile = () => {
-  let tail: Promise<void> = Promise.resolve();
-  return (): Promise<() => void> => {
-    const ahead = tail;
-    let release!: () => void;
-    tail = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    return ahead.then(() => release);
-  };
-};
 
 /** One statement on the connection, shaped the way the method Drizzle asked for wants it. */
 const executorFor =
@@ -230,7 +212,7 @@ export function createProxy(deps: ProxyDeps) {
   const begin = async (author: ProxySink, staged?: Rehearsal): Promise<OpenTx> => {
     // read before the wait: the id and the name belong to the call that asked for the
     // transaction, not to whatever `under` happens to be running by the time its turn comes round
-    const options = writeOptions();
+    const options = { ...writeOptions(), beside: new Array<Change>() };
     const label = labelling();
     const release = await takeTurn();
     let began!: () => void;
@@ -255,7 +237,15 @@ export function createProxy(deps: ProxyDeps) {
             // the rehearsal's own rollback is not a failure to report: the verdict is the answer
             return R.ok(REHEARSED);
           });
-    const tx: OpenTx = { done, fail, settled, author, rehearsal: staged, release };
+    const tx: OpenTx = {
+      done,
+      fail,
+      settled,
+      author,
+      rehearsal: staged,
+      options,
+      release,
+    };
     openTx = tx;
     // a writer that dies before it opens — a broken connection — settles without ever calling
     // `run`, and waiting on `started` alone would hold the handle's turn for ever
@@ -325,6 +315,8 @@ export function createProxy(deps: ProxyDeps) {
     if (control === "commit") return commit(author).then(() => NO_ROWS);
     if (control === "rollback") return rollback(author).then(() => NO_ROWS);
     const bound = bind(params, driver.dialect);
+    const asked = movesAsked(statement, bound);
+    if (asked !== undefined) return askBeside(held(author), asked).then(() => NO_ROWS);
     if (held(author) !== undefined) return execute(statement, bound, method);
     if (!isWrite(statement)) return readOutside(statement, bound, method);
     return writeAlone(statement, bound, method);

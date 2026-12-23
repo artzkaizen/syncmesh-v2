@@ -29,6 +29,8 @@ export interface OneCopy {
   readonly openRoomStore: RelayHostOptions["openRoomStore"];
   /** Per author who writes in one room, how far the server holds that author's whole run. */
   readonly runs: (room: string) => Cursors;
+  /** Calls `listener` with each write the server refused for good. Returns the way to stop. */
+  readonly onRefused: ServerRooms["onRefused"];
   /** How many arriving events are waiting for their organization's turn. */
   readonly waiting: () => number;
   /** The writes kept unjudged in the database: what each organization has against its budget. */
@@ -153,6 +155,7 @@ export async function openOneCopy(deps: OneCopyDeps): Promise<OneCopy> {
       return Promise.resolve({ store, epoch, durable: true, ...files, release: store.release });
     },
     runs: rooms.runs,
+    onRefused: rooms.onRefused,
     waiting: rooms.waiting,
     kept: rooms.kept,
     close: () => {

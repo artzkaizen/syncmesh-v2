@@ -25,7 +25,7 @@ export type TestServerOptions<
   F,
 > = Pick<
   ServerOptions<R, C, PC, F>,
-  "schema" | "procedures" | "handlers" | "access" | "now" | "log"
+  "schema" | "procedures" | "handlers" | "access" | "now" | "log" | "documents"
 >;
 
 /** A server in memory, and what its devices are made from. */
@@ -84,6 +84,7 @@ export function openTestDevice<R extends Router, C extends ColumnsMap, PC extend
   if (options.procedures !== undefined) Object.assign(given, { procedures: options.procedures });
   if (options.now !== undefined) Object.assign(given, { clock: options.now });
   if (options.log !== undefined) Object.assign(given, { log: options.log });
+  if (options.documents !== undefined) Object.assign(given, { documents: options.documents });
   const interim = {
     vault: createPlaintextVault(),
     // a `.server()` call goes to the server's own handler, in this process, as this device's user

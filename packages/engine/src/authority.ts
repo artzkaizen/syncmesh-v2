@@ -42,6 +42,7 @@ export const rowKey = (key: string) => key as RowKey;
 /**
  * Whose signature a reserved row carries: the authority's, or the row's own subject's (D21).
  *
+ * `member` is anybody in the partition, held to a rule of the schema: a request to move a row.
  * A lookup and never a name check, so a fifth reserved table has to *choose* rather than inherit
  * whichever rule happened to be written at the dispatch. Exactly one table takes `subject`
  * today — `_links`, where the account signs the row's core and the device signs the event
@@ -64,9 +65,11 @@ export const RESERVED_AUTHOR_CLASS: ReadonlyMap<string, ReservedAuthorClass> = n
   [RESERVED.links, "subject"],
   [RESERVED.cdc, "authority"],
   [RESERVED.withheld, "authority"],
+  [RESERVED.moves, "member"],
+  [RESERVED.placed, "authority"],
 ] satisfies readonly (readonly [string, ReservedAuthorClass])[]);
 
-export type ReservedAuthorClass = "authority" | "subject";
+export type ReservedAuthorClass = "authority" | "subject" | "member";
 
 /** Names the reserved tables so a validator can hold each to the rule its author class names. */
 export const RESERVED_TABLE_NAMES: ReadonlySet<string> = new Set(RESERVED_AUTHOR_CLASS.keys());

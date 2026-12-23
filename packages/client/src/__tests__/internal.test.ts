@@ -74,6 +74,8 @@ describe("mesh.internal — the machinery, kept out of your namespace", () => {
       "_cdc",
       "_corrections",
       "_links",
+      "_moves",
+      "_placed",
       "_policy",
       "_revocations",
       "_withheld",

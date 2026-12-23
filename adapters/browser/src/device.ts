@@ -1,8 +1,11 @@
 /* oxlint-disable anti-slop/no-unknown-parameters -- the tab's end of a `postMessage`: a pushed reading arrives as `unknown` and is the host's own `DeviceReading`, revived here */
 
 import type { AuthStatus, Mesh, MeshStatus } from "@syncmesh/client";
+import type { MoveRequest } from "@syncmesh/engine";
+import type { Watched } from "@syncmesh/procedures/device";
 import type { LinkEvent, Route, Transport } from "@syncmesh/transport";
 
+import { watchMoves } from "@syncmesh/procedures/internal";
 import { omitUndefined } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
@@ -29,7 +32,7 @@ import { MeshCallFailed } from "./protocol.js";
  */
 
 /** What the host reads off its mesh to build one {@link DeviceReading}. */
-export type DeviceSource = Pick<Mesh, "status" | "peers" | "routes"> & {
+export type DeviceSource = Pick<Mesh, "status" | "peers" | "routes" | "engine"> & {
   readonly transports: Pick<Mesh["transports"], "list" | "onLinkEvent" | "forced">;
   readonly auth: Pick<Mesh["auth"], "status" | "subscribe">;
 };
@@ -46,6 +49,7 @@ export const deviceReading = (mesh: DeviceSource): DeviceReading => {
     })),
     forced: mesh.transports.forced(),
     peers: mesh.peers.graph(),
+    moves: watchMoves(mesh).get(),
     routes: mesh.routes
       .all()
       .map((route) => ({ ...route, expiresAt: route.expiresAt.epochNanoseconds })),
@@ -66,6 +70,7 @@ const watchDevice = (mesh: DeviceSource, tell: () => void): (() => void) => {
     mesh.transports.onLinkEvent(tell),
     mesh.routes.onChange(tell),
     mesh.auth.subscribe(tell),
+    watchMoves(mesh).subscribe(tell),
   ];
   return () => {
     for (const off of offs) off();
@@ -95,6 +100,7 @@ export interface RemoteDevice {
   readonly status: Mesh["status"];
   readonly transports: Pick<Mesh["transports"], "list" | "onLinkEvent" | "forced">;
   readonly peers: Pick<Mesh["peers"], "graph">;
+  readonly moves: Watched<readonly MoveRequest[]>;
   readonly routes: Pick<Mesh["routes"], "all" | "onChange">;
   readonly session: Pick<Mesh["auth"], "status" | "subscribe">;
   /** The first reading has landed. */
@@ -218,6 +224,7 @@ export function remoteDevice(wire: MeshWire): RemoteDevice {
       forced: () => heard().reading.forced,
     },
     peers: { graph: () => heard().reading.peers },
+    moves: { get: () => heard().reading.moves, subscribe: watch },
     routes: { all: () => heard().routes, onChange: watch },
     session: { status: () => heard().session, subscribe: watch },
     heard: () => first,

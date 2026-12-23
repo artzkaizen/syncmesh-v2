@@ -14,10 +14,11 @@ import type { CallerOptions, ProcedureCall } from "./call.js";
 import type { Client } from "./client.js";
 import type { ContractJsonOptions, OpenApiDocument, OpenApiInfo } from "./contract.js";
 import type { Custody, Serving, Upgrading } from "./custody.js";
-import type { OpenServerFiles, ServerFiles, ServerFilesOptions } from "./files/server-files.js";
+import type { ServerFiles, ServerFilesOptions } from "./files/server-files.js";
 import type { HandlerOptions } from "./http.js";
 import type { IdempotencyStore } from "./idempotency.js";
 import type { Mounted } from "./mount.js";
+import type { OperatedLends } from "./operations/lends.js";
 import type { ClientOptions } from "./options.js";
 import type { HttpFace, ProcedureRoute } from "./routes.js";
 import type { ServerAuth } from "./server-auth.js";
@@ -32,6 +33,7 @@ import { createHandler } from "./http.js";
 import { keyed } from "./keyed.js";
 import { mounted } from "./mount.js";
 import { keptAnswers, oneCopyRooms, withRoomOptions, withoutOwnLinks } from "./one-copy.js";
+import { lends } from "./operations/lends.js";
 import { openRequestDoor } from "./origin.js";
 import { announceAuth, openServerAuth } from "./server-auth.js";
 import { resolveFace } from "./server-face.js";
@@ -177,7 +179,7 @@ export type Server<R extends Router, PC extends PresenceMap = Record<string, nev
   readonly files: ServerFiles;
   /** Adapter surface. The key it signs with, and what takes a file no row names from a partition. */
   readonly "~signer": Identity | undefined;
-  readonly "~release": OpenServerFiles["release"];
+  readonly "~lent": OperatedLends;
   /** Adapter surface. What {@link Server.handler} answers beside {@link Server.routes}. */
   readonly "~mount": Mounted;
   /** Adapter surface. Has the server's own node hold one partition before its own code works in it. */
@@ -388,7 +390,7 @@ export async function createServer<
     files: files.files,
     "~serve": signing.serve,
     "~signer": clientOptions.identity,
-    "~release": files.release,
+    "~lent": lends(files, oneCopy),
     "~callerNamed": signing.callerNamed,
     openapi,
     close,

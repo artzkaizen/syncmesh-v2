@@ -13,8 +13,8 @@ import { Result, TaggedError } from "@syncmesh/result";
 import type { StoreFailure } from "./store.js";
 import type { Coverage } from "./sync.js";
 
+import { namedBy } from "./named-rows.js";
 import { EMPTY_COVERAGE } from "./sync.js";
-import { withheldBy } from "./withheld.js";
 
 /** A persisted row failed to decode; the cache is rebuilt from the log. */
 export class StateCorrupt extends TaggedError("StateCorrupt")<{ message: string }> {}
@@ -109,8 +109,8 @@ export function eventWriteKeys(events: readonly SyncEvent[]): WriteKeys {
     for (const change of event.changes) {
       if (change.kind === "doc" && change.genesis !== true) continue;
       add(change.table, change.key);
-      // an act of the key holder that hides rows, or brings them back, moves those rows too
-      for (const [table, hidden] of withheldBy(change)) for (const key of hidden) add(table, key);
+      // an act of the key holder that hides rows, brings them back or says where they are moves them too
+      for (const [table, named] of namedBy(change)) for (const key of named) add(table, key);
     }
   }
   return keys;

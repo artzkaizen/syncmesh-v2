@@ -142,6 +142,7 @@ export { sqlEpochStore } from "./epoch-store.js";
 export { sqlNoticeArchive } from "./notice-store.js";
 
 export { OldLogLayout, eventRoom, installServerLog, readLogEpoch } from "./server-log.js";
+export type { RefusedWrite } from "./room-judge.js";
 export type { OpenedRoomLog, ServerRooms, ServerRoomsOptions } from "./room-store.js";
 export { openServerRooms } from "./room-store.js";
 export type { StandingDocs } from "./room-docs.js";
@@ -173,6 +174,7 @@ export type { HeldFile, HeldFiles } from "./held-files.js";
 export { openHeldFiles } from "./held-files.js";
 export type { Act, ActAbout, ActStore } from "./acts.js";
 export { forgetRows, openActs } from "./acts.js";
+export { openMovedRows, type MovedRows } from "./moved-rows.js";
 export type { Followers } from "./followers.js";
 export { eachFollower, indexFollowers } from "./followers.js";
-export { loadRows } from "./server-log.js";
+export { loadRows, loadTables } from "./server-log.js";

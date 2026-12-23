@@ -80,6 +80,8 @@ export interface FollowerMesh extends Pick<
   readonly transports: RemoteDevice["transports"];
   /** Who the device can reach, over what (ch. 17). */
   readonly peers: RemoteDevice["peers"];
+  /** The requests to move a row the device knows of, live. */
+  readonly moves: RemoteDevice["moves"];
   /** Every destination the device knows a way to, and how far (ch. 17). */
   readonly routes: RemoteDevice["routes"];
   /** The device's first reading has landed; what `$ready` waits on beside {@link selfId}. */
@@ -284,6 +286,7 @@ export function followerMeshOver(seat: FollowerSeat): FollowerMesh {
     status: device.status,
     transports: device.transports,
     peers: device.peers,
+    moves: device.moves,
     routes: device.routes,
     heard: device.heard,
     /**

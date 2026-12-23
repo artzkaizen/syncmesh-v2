@@ -19,6 +19,7 @@ import {
   owner,
   patchOnly,
   role,
+  roleAt,
   rowIs,
   rules as rulesInside,
   some,
@@ -170,9 +171,13 @@ export const OPERATORS = {
 /** `granted`, before the operation it is written in is known. */
 const GRANTED = granted("");
 
+/** Where a row is being moved to: `to`, which only `user.role(to, …)` reads. */
+const TO = { going: true } as const;
+
 /** `user.role("admin")`, or `user.role(organization, "admin")` for the partition around the row's. */
-const askedRole = (partition: string | Partition, name?: string): PolicyNode => {
+const askedRole = (partition: string | Partition | typeof TO, name?: string): PolicyNode => {
   if (!(partition instanceof Object)) return role(partition);
+  if ("going" in partition) return roleAt(name ?? "");
   const { names, ordered } = partition.roles;
   const at = names.indexOf(name ?? "");
   // the roles that will do are written into the rule: a device judges it with no other partition's
@@ -212,6 +217,7 @@ export const ruleHandles = ({ table, columns, abilities = [] }: TableHandles) =>
   user: userHandle(),
   row: refs(columns, "row"),
   next: refs(columns, "next"),
+  to: TO,
   granted: GRANTED,
   can: Object.fromEntries(abilities.map((name) => [name, granted(`${table}.${name}`)])),
 });
@@ -252,7 +258,11 @@ export const boundRule = (where: string, rule: PolicyNode): PolicyNode =>
 export const allowBlock = (table: string, rules: Rules): AllowBlock => {
   const ruled = (op: string, rule: Rule): PolicyNode =>
     boundRule(`${table}.allow.${op}`, grantedAs(rule, `${table}.${op}`));
-  const block = { $default: deny, read: ruled("read", rules.read) };
+  const block = {
+    $default: deny,
+    read: ruled("read", rules.read),
+    ...(rules.move !== undefined && { move: ruled("move", rules.move) }),
+  };
   if (rules.write === undefined)
     return {
       ...block,

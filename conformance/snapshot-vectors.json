@@ -274,6 +274,68 @@
             "unique": false
           }
         }
+      },
+      "_moves": {
+        "columns": {
+          "id": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": true,
+            "unique": false
+          },
+          "table": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": false,
+            "unique": false
+          },
+          "key": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": false,
+            "unique": false
+          },
+          "to": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": false,
+            "unique": false
+          },
+          "role": {
+            "kind": "text",
+            "nullable": true,
+            "primaryKey": false,
+            "unique": false
+          },
+          "ended": {
+            "kind": "text",
+            "nullable": true,
+            "primaryKey": false,
+            "unique": false
+          }
+        }
+      },
+      "_placed": {
+        "columns": {
+          "id": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": true,
+            "unique": false
+          },
+          "to": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": false,
+            "unique": false
+          },
+          "rows": {
+            "kind": "json",
+            "nullable": false,
+            "primaryKey": false,
+            "unique": false
+          }
+        }
       }
     },
     "roles": {

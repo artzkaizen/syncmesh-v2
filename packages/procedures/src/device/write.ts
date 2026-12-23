@@ -8,11 +8,12 @@ import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 import { decodeEventCore } from "@syncmesh/wire";
 
+import type { MovesAsked } from "../moves/pending.js";
 import type { Files } from "./files.js";
 import type { DeviceId, WriteRecord, WriteStatus } from "./status.js";
 
 import { NotYet, Refused } from "./errors.js";
-import { NOT_REACHED, sameStatus, readStatus } from "./status.js";
+import { NOT_REACHED, sameStatus, readStatus, withMove } from "./status.js";
 
 /** One row a write inserted, updated or deleted, as this device wrote it. */
 export interface Change {
@@ -69,6 +70,8 @@ export interface StatusSource {
   readonly server: () => DeviceId | undefined;
   /** The files a write names, and how each of them stands; absent where a client has none. */
   readonly files?: WriteFiles | undefined;
+  /** The moves this device knows were asked for. */
+  readonly moves?: MovesAsked | undefined;
 }
 
 /** What a write's status is told of its files. */
@@ -96,7 +99,9 @@ export function watchStatus(source: StatusSource, id: string, files: readonly Fi
     const record = await readRecord(ledger, id);
     // a read that failed says nothing of the write: what was read last stands
     if (record.isErr()) return;
-    const read = counted(readStatus(record.value, source.server()));
+    const read = counted(
+      withMove(readStatus(record.value, source.server()), source.moves?.get(id)),
+    );
     if (sameStatus(held, read)) return;
     held = read;
     for (const listener of listeners) listener(held);
@@ -121,9 +126,11 @@ export function watchStatus(source: StatusSource, id: string, files: readonly Fi
   const followed = (): (() => void) | undefined => {
     const ledger = source.ledger()?.onChange(refresh);
     if (ledger === undefined) return undefined;
+    const moves = source.moves?.subscribe(refresh);
     const offs = files.map((ref) => source.files?.["~follow"](ref, refresh));
     return () => {
       ledger();
+      moves?.();
       for (const each of offs) each?.();
     };
   };

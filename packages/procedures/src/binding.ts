@@ -17,6 +17,7 @@ import { parseCall } from "./acting.js";
 import { outsiderRefusal } from "./caller.js";
 import { createLazyApiMesh, notOpen } from "./deferred.js";
 import { NothingWritten, asError } from "./errors.js";
+import { createMove } from "./moves/ask.js";
 import { procedureScope, scopeKinds } from "./scope.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters -- every `input` below is the call's own argument on its way to `validate`, which is the parser: the surface above (`Api<R>`) is typed per procedure, and the server's `call` takes what a host parsed out of a request */
@@ -80,6 +81,12 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
     const session = acting === undefined ? mesh().auth.principal() : undefined;
     return {
       input,
+      move: createMove({
+        schema: lazy.schema,
+        db: writing?.db ?? open.db,
+        about,
+        there: acting,
+      }),
       db: scopeReads(writing?.db ?? open.db, open.read),
       // the caller a host named for this call, and otherwise the device's own session: as either
       // is in the partition the call is about

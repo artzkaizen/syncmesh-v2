@@ -10,6 +10,7 @@
  * `createClient` in this package, and `connectMesh` in `@syncmesh/browser`.
  */
 export { meshApi } from "./api.js";
+export { watchMoves } from "./moves/watch.js";
 export type { ServerStatus, StuckEvent } from "./server-api.js";
 export { serverApi, serverApiAs, serverStatus } from "./server-api.js";
 export type { OneCopy, OneCopyDeps } from "./one-copy.js";

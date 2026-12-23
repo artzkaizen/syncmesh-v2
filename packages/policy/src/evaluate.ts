@@ -44,6 +44,8 @@ export interface PolicyContext {
   readonly patch?: Row;
   /** When the write was made, in epoch milliseconds; absent where nothing is being written. */
   readonly at?: number;
+  /** Of a move: the role held where the row is going; absent where nothing here says who the user is there. */
+  readonly to?: { readonly role: string | undefined };
   /** What the caller of an action passed. */
   readonly input?: Readonly<Record<string, JsonValue>>;
 }
@@ -122,6 +124,7 @@ const handlers: Handlers = {
   changed: (node, ctx) => node.columns.some((column) => changes(ctx, column)),
   outerRole: ({ partition, admits }, { grant }) =>
     admits.includes(outerRoles(grant.claims)[partition] ?? ""),
+  roleAt: (node, ctx) => ctx.to && roleAtLeast(ctx.roles, ctx.to.role, node.role),
   granted: (node, ctx) => heldAbilities(ctx.grant.claims).includes(node.ability),
   any: (node, ctx, items) => someTruth(node.of.map((n) => truth(n, ctx, items))),
   all: (node, ctx, items) => everyTruth(node.of.map((n) => truth(n, ctx, items))),

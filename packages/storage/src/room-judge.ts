@@ -55,6 +55,14 @@ export interface JudgeDeps {
   readonly position: () => number;
   /** Hands writes that waited back to the turns, to be judged again in batches with the rest. */
   readonly requeue: (entries: readonly StoredEvent[]) => void;
+  /** Told each write refused for good, whole, with the tag it was refused under. */
+  readonly refusals: Hub<RefusedWrite>;
+}
+
+/** A write a server refused for good: what its author wrote, which the log keeps no longer. */
+export interface RefusedWrite {
+  readonly entry: StoredEvent;
+  readonly tag: string;
 }
 
 type Row = readonly [TableName, RowKey];
@@ -224,6 +232,7 @@ export function createJudge(deps: JudgeDeps) {
         cause: forgotten.error,
       });
     for (const one of [...accepted(batch.landed), ...batch.said]) answers.emit(one);
+    for (const [entry, tag] of blanked) deps.refusals.emit({ entry, tag });
     await again(batch.landed, blanked);
     return outcomes;
   };
@@ -258,11 +267,5 @@ export function createJudge(deps: JudgeDeps) {
   const owed = async (carrier: PeerId): Promise<readonly LogAnswer[]> =>
     derived((await deps.carriers.owed(carrier)).unwrapOr([]));
 
-  return {
-    judge,
-    answered,
-    failed,
-    owed,
-    interrupted: references.interrupted,
-  };
+  return { judge, answered, failed, owed, interrupted: references.interrupted };
 }

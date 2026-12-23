@@ -28,6 +28,7 @@ export {
   patchOnly,
   resolveAllow,
   role,
+  roleAt,
   rowIs,
   ruleClaimNames,
   rules,
@@ -37,7 +38,7 @@ export type { TestOp } from "./compare.js";
 export type { ArithmeticOp, Operand, ScalarKind } from "./value.js";
 export { claimAt, operandParts, scalarKind } from "./value.js";
 export type { PolicyContext, PolicyGrant, RoleSet } from "./evaluate.js";
-export { NO_ROLES, evaluate, roleAtLeast } from "./evaluate.js";
+export { NO_ROLES, evaluate, roleAtLeast, truth } from "./evaluate.js";
 export type { PolicyStep, PolicyVerdict } from "./explain.js";
 export { explain, storedColumns } from "./explain.js";
 export type { PolicyDoc } from "./doc.js";

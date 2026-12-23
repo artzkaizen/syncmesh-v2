@@ -20,6 +20,7 @@ import {
   why,
 } from "@syncmesh/engine";
 import { Result, TaggedError, omitUndefined } from "@syncmesh/result";
+import { RESERVED } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { SqlDriver } from "./driver.js";
@@ -56,6 +57,11 @@ export interface WriteOptions {
    * what it started, and an id it never saw is one it cannot ask about.
    */
   readonly operationId?: string;
+  /**
+   * What the write asks beside its own rows: requests to move a row, each a change to a reserved
+   * table no statement can write. Read once the statements have run, so it may grow until then.
+   */
+  readonly beside?: readonly Change[];
 }
 
 export type WriteError = MutateError | StoreFailure;
@@ -174,10 +180,7 @@ export function createWriter(deps: WriterDeps): Write {
   const localTables = localNames(schema);
   const followers = indexFollowers(schema?.entries ?? []);
   const isLocal = ({ table }: Change) => localTables.has(String(table));
-  const before: StateLookup = {
-    row: engine.row,
-    partition: engine.rowPartition,
-  };
+  const before: StateLookup = { row: engine.row, partition: engine.rowPartition };
   /**
    * The actor's verdict on one change — the same AST the device's own validator runs, for another
    * principal, read from the same place: the instance's synced `_policy` doc when the transaction
@@ -234,6 +237,8 @@ export function createWriter(deps: WriterDeps): Write {
       );
     }
     const denied = captured
+      // a request to move a row is judged by the ladder, with where it goes in hand
+      .filter(({ table }) => table !== RESERVED.moves)
       .filter((change) => !withParent(schema, change, captured, before.row))
       .map((change) => actorDenies(change, options.partition))
       .find((d) => d !== undefined);
@@ -249,8 +254,9 @@ export function createWriter(deps: WriterDeps): Write {
    */
   const judge =
     (options: WriteOptions) =>
-    (captured: readonly Change[]): Promise<Result<void, WriteError>> => {
+    (rows: readonly Change[]): Promise<Result<void, WriteError>> => {
       deps.check?.();
+      const captured = rows.concat(options.beside ?? []);
       const event = omitUndefined({
         peerId: engine.peerId,
         changes: captured,
@@ -316,7 +322,7 @@ export function createWriter(deps: WriterDeps): Write {
             async () => {
               const captured = await captureWithin(driver, tables, fn, captureOptions);
               if (captured.isErr()) return Result.err(captured.error);
-              const changes = captured.value;
+              const changes = [...captured.value, ...(options.beside ?? [])];
               const name = label instanceof Function ? label(changes) : label;
               const mutateOptions = mutateSettings(options, changes);
               if (deps.check) Object.assign(mutateOptions, { beforeAppend: deps.check });

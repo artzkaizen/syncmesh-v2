@@ -7,6 +7,7 @@ import { panic } from "@syncmesh/result";
 import { isReserved } from "@syncmesh/schema";
 
 import type { ProcedureHeads } from "./lines.js";
+import type { Move } from "./moves/ask.js";
 import type { DeclaredErrors, HttpRoute } from "./procedures.js";
 
 import { resolveUser, type ActingFacts } from "./acting.js";
@@ -32,6 +33,7 @@ interface Draft {
 interface Running {
   readonly input: never;
   readonly db: object;
+  readonly move: Move;
   readonly principal: Principal | undefined;
   readonly self: PeerId;
 }
@@ -73,6 +75,7 @@ const fields = (draft: Draft, running: Running) => {
   return {
     input: running.input,
     db: running.db,
+    move: running.move,
     device: running.self,
     errors: createThrowers(draft.errors),
     get user() {

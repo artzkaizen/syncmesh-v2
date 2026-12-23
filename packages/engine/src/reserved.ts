@@ -32,10 +32,13 @@ export function checkReserved(
       new WrongPartition({ table, expected: "", message: `${table} is about no instance` }),
     );
   }
+  const authorClass = RESERVED_AUTHOR_CLASS.get(table);
   const authored =
-    RESERVED_AUTHOR_CLASS.get(table) === "subject"
+    authorClass === "subject"
       ? checkLink(change, event)
-      : checkAuthored(table, event, authority);
+      : authorClass === "member"
+        ? Result.ok(undefined)
+        : checkAuthored(table, event, authority);
   if (authored.isErr()) return authored;
   if (change.kind === "doc") return refuseReservedDoc(table, change);
   return checkColumns(definition, change);

@@ -173,6 +173,8 @@ export {
   reservedTable,
   reservedTables,
   withheldTable,
+  movesTable,
+  placedTable,
   revocationsTable,
 } from "./reserved.js";
 export type {

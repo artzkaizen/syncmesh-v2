@@ -24,6 +24,7 @@ import { docColumnWrites, docsReseated } from "./doc-column.js";
 import { docAppends, recordDocs } from "./doc-log.js";
 import { relabelMoved } from "./lineage-moves.js";
 import { packState } from "./packed-rows.js";
+import { placeMoved } from "./placed.js";
 import { rowWrites, eventWriteKeys } from "./state-store.js";
 import { timed } from "./telemetry.js";
 
@@ -224,7 +225,7 @@ export function createFoldPath(deps: FoldDeps): FoldPath {
         entries.map((entry) => entry.event),
         hasAdapter,
       );
-      state = packState(state);
+      state = packState(placeMoved(state, writeKeys));
       noteTombstones(writeKeys);
       const appeared = hiddenKeys(state, hidden, true);
       return {
@@ -247,7 +248,7 @@ export function createFoldPath(deps: FoldDeps): FoldPath {
   return {
     getState: () => state,
     setState: (next) => {
-      state = packState(next);
+      state = packState(placeMoved(next));
       if (!onDemand) tombstones = undefined;
     },
     fold,

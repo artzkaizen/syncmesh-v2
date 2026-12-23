@@ -2,6 +2,7 @@ import { Column, SQL, Table, is, isSQLWrapper } from "drizzle-orm";
 
 import type { Piece } from "./raw-pieces.js";
 
+import { isMoveStatement } from "./move-statement.js";
 import { built, flatten } from "./raw-pieces.js";
 import { FUNCTIONS, KEYWORDS, TYPES } from "./raw-words.js";
 
@@ -85,6 +86,7 @@ const refusedIn = (value: unknown): string | undefined => {
  */
 export function refuseRawReads(method: string | symbol, args: readonly unknown[]): void {
   const [first] = args;
+  if (args.length === 1 && is(first, SQL) && isMoveStatement(first)) return;
   if (NAMED_SOURCES.has(method) && first !== undefined && !is(first, Table) && !built(first))
     throw refusal("something other than a table or a subquery to read from");
   const refused = refusedIn(args);

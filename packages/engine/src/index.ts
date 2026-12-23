@@ -247,3 +247,4 @@ export {
   type NoticeTarget,
 } from "./notices.js";
 export * from "./withheld.js";
+export * from "./move-exports.js";

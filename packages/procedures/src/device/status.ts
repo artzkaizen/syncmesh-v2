@@ -51,6 +51,20 @@ export interface WriteRecord {
   readonly vouches: readonly VouchRow[];
 }
 
+/** What became of a move a write asked for, where it asked for one. */
+export interface AskedMoveState {
+  /** `moved`, or why it was not; absent while it waits for the server. */
+  readonly ended: string | undefined;
+}
+
+/** A write's status where it asked for a row to be moved: it waits until the row has gone, or was not let go. */
+export const withMove = (status: WriteStatus, move: AskedMoveState | undefined): WriteStatus => {
+  if (move === undefined || status.server !== "accepted" || move.ended === "moved") return status;
+  return move.ended === undefined
+    ? { ...status, server: "waiting", reason: because("move-pending") }
+    : { ...status, server: "refused", reason: because(move.ended) };
+};
+
 /** The status of a write nobody but this device has said anything about. */
 export const NOT_REACHED: WriteStatus = { server: "not-reached", heldBy: [], refusedBy: [] };
 
@@ -68,6 +82,10 @@ const SENTENCES = new Map([
   ["WrongPartition", "it writes a row that belongs to another partition"],
   ["UserForged", "it names a user it was made for, which only the server may say"],
   ["RowWithheld", "it changes a row that was erased or is restricted"],
+  ["move-pending", "the row has not been moved yet"],
+  ["replaced", "a later request moves the same row"],
+  ["row-gone", "the row was no longer there to move"],
+  ["sealed", "a row the server cannot read stays where it is"],
   ["TableDropped", "it writes a table that device no longer has"],
 ]);
 

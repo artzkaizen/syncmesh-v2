@@ -34,7 +34,10 @@ export const writeKeys = (keys: Iterable<readonly [string, Iterable<string>]>): 
 /* oxlint-enable anti-slop/require-safety-comment-for-type-assertion */
 
 /** The rows that belong with some rows, and with those, added to them. */
-async function withFollowers({ schema, driver }: OperatedServer, keys: Keys): Promise<void> {
+export async function withFollowers(
+  { schema, driver }: Pick<OperatedServer, "schema" | "driver">,
+  keys: Keys,
+): Promise<void> {
   const followers = indexFollowers(schema.entries);
   const queue = [...keys].map(([table, set]) => [table, [...set]] as const);
   for (let next = queue.pop(); next !== undefined; next = queue.pop()) {

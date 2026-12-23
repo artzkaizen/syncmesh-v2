@@ -48,6 +48,8 @@ export type PolicyNode =
   | { readonly kind: "changed"; readonly columns: readonly string[] }
   /** The user's role in the partition of this kind around the row's is one of these. */
   | { readonly kind: "outerRole"; readonly partition: string; readonly admits: readonly string[] }
+  /** The user's role where the row is being moved to is this one, or more senior. Asked of a move alone. */
+  | { readonly kind: "roleAt"; readonly role: string }
   /** The user holds this ability in the row's partition: `notes.delete`, `actions.exportReports`. */
   | { readonly kind: "granted"; readonly ability: string }
   | { readonly kind: "any"; readonly of: readonly PolicyNode[] }
@@ -57,7 +59,14 @@ export type PolicyNode =
 /** How a column stands to a constant. Ordered comparisons hold only between two scalars of one kind. */
 export type CompareOp = "ne" | "lt" | "lte" | "gt" | "gte";
 
-export type Operation = "read" | "insert" | "update" | "delete" | "replace" | (string & {});
+export type Operation =
+  | "read"
+  | "insert"
+  | "update"
+  | "delete"
+  | "replace"
+  | "move"
+  | (string & {});
 
 /** Rules per operation. `write` covers insert, update and delete; `$default` covers everything else. */
 export interface AllowBlock {
@@ -73,6 +82,8 @@ export interface AllowBlock {
    * judged as the `update` it otherwise is.
    */
   readonly replace?: PolicyNode;
+  /** Who may move the row to another partition of its kind. Absent, nobody may: no other rule answers for it. */
+  readonly move?: PolicyNode;
   readonly [custom: string]: PolicyNode | undefined;
 }
 
@@ -101,6 +112,7 @@ export function allowEntry(block: AllowBlock, op: Operation): AllowEntry {
       : { key: "replace", node: block.replace };
   }
   const own = block[op];
+  if (op === "move") return { key: "move", node: own ?? deny };
   if (own !== undefined) return { key: op, node: own };
   if (WRITES.has(op) && block.write !== undefined) return { key: "write", node: block.write };
   return { key: "$default", node: block.$default };
@@ -163,6 +175,7 @@ export const outerRole = (partition: string, admits: readonly string[]): PolicyN
   partition,
   admits,
 });
+export const roleAt = (name: string): PolicyNode => ({ kind: "roleAt", role: name });
 export const granted = (ability: string): PolicyNode => ({ kind: "granted", ability });
 
 /** The rules directly inside one. */

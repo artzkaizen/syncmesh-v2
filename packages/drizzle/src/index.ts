@@ -21,6 +21,7 @@ export type { LiveWindow } from "./window.js";
 export { driverValues, keyOfRows, limitOfRows, windowPlan } from "./window.js";
 export { compareCells } from "./order.js";
 export { queryIdentity, readFrom, tableIdentity, queryTables } from "./tree.js";
+export { moveStatement, type AskedMove } from "./move-statement.js";
 export type { ProxyMethod, ProxyResult, ProxySink, WriteNaming } from "./proxy.js";
 export type { ReadSchema, ReadScope } from "./read.js";
 export { readColumns, readPredicate, readScope } from "./read.js";

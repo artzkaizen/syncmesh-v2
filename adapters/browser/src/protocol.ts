@@ -2,6 +2,7 @@
 
 import type { AppPhase, ForcedMedium, MeshStatus, PeerGraph } from "@syncmesh/client";
 import type { ProxyMethod, ProxyResult } from "@syncmesh/drizzle";
+import type { MoveRequest } from "@syncmesh/engine";
 import type { Principal } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 import type { AccessReading } from "@syncmesh/procedures/device";
@@ -273,6 +274,8 @@ export interface DeviceReading {
   readonly media: readonly MediumReading[];
   readonly forced: readonly ForcedMedium[];
   readonly peers: PeerGraph;
+  /** The requests to move a row the device knows of. */
+  readonly moves: readonly MoveRequest[];
   readonly routes: readonly RouteReading[];
   readonly auth: { readonly principal: Principal | null; readonly expiresAt: bigint | null };
 }

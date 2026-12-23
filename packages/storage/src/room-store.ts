@@ -24,8 +24,9 @@ import type { WaitingBudget, WaitingStore } from "./waiting-store.js";
 import { createBlankLog } from "./blank-log.js";
 import { openCarrierLog } from "./carrier-log.js";
 import { roomCounts } from "./room-counts.js";
-import { type Arriving, createJudge } from "./room-judge.js";
+import { type Arriving, type RefusedWrite, createJudge } from "./room-judge.js";
 import { createStanding } from "./room-rows.js";
+import { runsIn, waitingIn } from "./room-runs.js";
 import { createRoomSlice, sliceRuns } from "./room-slice.js";
 import { serverLogSql } from "./server-log-sql.js";
 import { eventRoom, readRoomAuthors } from "./server-log.js";
@@ -91,30 +92,6 @@ export interface ServerRoomsOptions {
   readonly sealed?: ((room: string) => boolean) | undefined;
 }
 
-/** The authors with a write waiting in `room`. */
-const waitingIn = (
-  waiting: ReadonlyMap<PeerId, ReadonlyMap<SeqNum, string>>,
-  room: string,
-): readonly PeerId[] =>
-  [...waiting].flatMap(([author, seqs]) => ([...seqs.values()].includes(room) ? [author] : []));
-
-/**
- * Per author who writes or has a write waiting in one room, how far that author's whole run goes
- * for a reader of that room alone: what the statement over that room's rows stands for.
- */
-const runsIn = (
-  room: string,
-  authors: readonly PeerId[],
-  run: (readers: ReadonlySet<string>, author: PeerId) => SeqNum | undefined,
-): Cursors => {
-  const found = new Map<PeerId, SeqNum>();
-  for (const author of authors) {
-    const at = run(new Set([room]), author);
-    if (at !== undefined) found.set(author, at);
-  }
-  return found;
-};
-
 /** The logs of a server's rooms, each a slice of the server's one log. */
 export interface ServerRooms {
   /**
@@ -137,6 +114,8 @@ export interface ServerRooms {
    * room says it holds.
    */
   readonly runs: (room: string | undefined) => Cursors;
+  /** Calls `listener` with each write the server refused for good. Returns the way to stop. */
+  readonly onRefused: (listener: (refused: RefusedWrite) => void) => () => void;
   /** How many arriving events are waiting for their room's turn. */
   readonly waiting: () => number;
   /** The writes kept unjudged in the database, and what each organization has of them. */
@@ -221,6 +200,7 @@ export async function openServerRooms(
   };
 
   const answers = createHub<LogAnswer>();
+  const refusals = createHub<RefusedWrite>();
   const blanks = createBlankLog(driver);
   // a write a stop left listed as waiting though the log took it: it waits for nothing
   const reconciled = await kept.reconcile((id) => events.has(id));
@@ -234,6 +214,7 @@ export async function openServerRooms(
     blanks,
     carriers: carriers.value,
     answers,
+    refusals,
     waits,
     position: () => position,
     requeue,
@@ -333,6 +314,7 @@ export async function openServerRooms(
     open: (room) => createRoomSlice(hub, room),
     take: (lane, entry, turn) => inTurns(lane, entry, turn),
     runs: (room) => sliceRuns(hub, room),
+    onRefused: refusals.subscribe,
     waiting: turns.waiting,
     kept: kept,
     retry,

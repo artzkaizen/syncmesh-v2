@@ -4,7 +4,7 @@ import type { Table } from "@syncmesh/schema";
 
 import { sha256 } from "@noble/hashes/sha2.js";
 import { StoreFailure, createLogger } from "@syncmesh/engine";
-import { Result } from "@syncmesh/result";
+import { Result, omitUndefined } from "@syncmesh/result";
 import { bytesToHex } from "@syncmesh/wire";
 
 import type { SqlDialect, SqlDriver } from "./driver.js";
@@ -228,17 +228,16 @@ export function openStores(
     if (options.tables !== undefined) {
       yield* Result.await(installSchema(driver, options.tables, events, options.strict));
       rowSync = rowSyncTable(driver);
-      const projectionOptions = { rowSync };
-      if (options.partitionColumn !== undefined)
-        Object.assign(projectionOptions, { partitionColumn: options.partitionColumn });
       // the capture installed above already made what the fold's guard state needs
       const { prepare: _prepared, ...projection } = tablesProjection(
         driver,
         options.tables,
-        projectionOptions,
+        omitUndefined({ rowSync, partitionColumn: options.partitionColumn }),
       );
       // one for both stores below: what one commit learns of a hidden row, the next one knows
-      Object.assign(stateOptions, { projection: maskedProjection(projection, driver) });
+      Object.assign(stateOptions, {
+        projection: maskedProjection(projection, driver, { keepsMoved: placed }),
+      });
     }
     const state = yield* Result.await(sqlStateStore(driver, stateOptions));
     const docs = yield* Result.await(sqlDocStore(driver));

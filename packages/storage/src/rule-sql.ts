@@ -211,6 +211,8 @@ const compileLeaf = (node: PolicyNode, source: RuleSqlSource): Compiled => {
     // a read rule is typed to what SQL answers alike everywhere; a published one that is not hides
     case "some":
     case "every":
+    // nothing is being moved by a read
+    case "roleAt":
       return FAILS;
     default:
       return source.never;

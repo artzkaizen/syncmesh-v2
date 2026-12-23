@@ -132,6 +132,21 @@ export async function openServerFiles(deps: ServerFilesDeps) {
       await parts.remove(ref.hash);
       return put;
     },
+    /** Keeps a file one partition has in another too, for a row that is moved there; whether it does. */
+    share: async (hash: string, from: string, to: string): Promise<boolean> => {
+      const file = await kept.get(from, hash);
+      if (file?.whole !== true) return false;
+      if ((await kept.get(to, hash))?.whole === true) return true;
+      for (let at = 0, whole = false; !whole;) {
+        const end = Math.min(at + FILE_PART, file.ref.size);
+        const part = await new Response(await open(file)["~part"](at, end)).arrayBuffer();
+        const taken = await arrivals.take(to, file.ref, at, new Uint8Array(part));
+        if (taken.isErr()) return false;
+        ({ held: at, whole } = taken.value);
+      }
+      if (file.approved) await kept.approve(hash);
+      return true;
+    },
     /** Takes a file away from every partition at once. A row that names it reads as unavailable. */
     remove: async ({ hash }: Pick<FileRef, "hash">): Promise<void> => {
       for (const { partition } of await kept.homes(hash)) {

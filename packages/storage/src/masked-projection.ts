@@ -1,7 +1,7 @@
 import type { RowWrite, Withheld } from "@syncmesh/engine";
 
-import { readWithheld } from "@syncmesh/engine";
-import { recordRow } from "@syncmesh/kernel";
+import { readPlacedRows, readWithheld } from "@syncmesh/engine";
+import { isVisible, recordRow } from "@syncmesh/kernel";
 import { RESERVED } from "@syncmesh/schema";
 
 import type { SqlDriver } from "./driver.js";
@@ -11,13 +11,38 @@ import { loadTables } from "./server-log.js";
 
 const slot = (table: string, key: string): string => `${table}\u0000${key}`;
 
+/** The rows of one commit without the ones a move beside them takes out of a partition. */
+const withoutLeaving = (rows: readonly RowWrite[]): readonly RowWrite[] => {
+  const moved = new Set(
+    rows.flatMap(({ table, record }) =>
+      table === RESERVED.placed
+        ? [...readPlacedRows(recordRow(record))].flatMap(([name, keys]) =>
+            [...keys].map((key) => slot(name, key)),
+          )
+        : [],
+    ),
+  );
+  return moved.size === 0
+    ? rows
+    : rows.filter(
+        ({ table, key, record }) => isVisible(record) || !moved.has(slot(String(table), key)),
+      );
+};
+
 /**
  * A projection that leaves out the rows the key holder put out of use
  * (plan/api-redesign.md, 15.5 and 15.14): the store keeps what it knows of them, and no table the
  * app reads has them. An act that arrives takes its rows out in its own commit, and one that is
  * taken back puts them in again, because the engine names those rows as moved beside it.
+ *
+ * With `keepsMoved`, for a store that holds every partition, a row that leaves one stays in the
+ * app's table until it arrives in the other: deleting it there would take what other tables hang on it.
  */
-export function maskedProjection(projection: Projection, driver: SqlDriver): Projection {
+export function maskedProjection(
+  projection: Projection,
+  driver: SqlDriver,
+  { keepsMoved = false }: { readonly keepsMoved?: boolean } = {},
+): Projection {
   const acts = new Map<string, Withheld>();
   let hidden = new Set<string>();
   let reading: Promise<void> | undefined;
@@ -46,8 +71,9 @@ export function maskedProjection(projection: Projection, driver: SqlDriver): Pro
     ));
   return {
     ...projection,
-    apply: async (rows) => {
+    apply: async (written) => {
       await ready();
+      const rows = keepsMoved ? withoutLeaving(written) : written;
       const learned = learn(rows);
       if (hidden.size === 0) return projection.apply(rows);
       await projection.apply(

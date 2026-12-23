@@ -84,6 +84,7 @@ describe("the one package", () => {
         "documents",
         "files",
         "keep",
+        "moves",
         "nearby",
         "presence",
         "recovery",

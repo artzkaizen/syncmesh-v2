@@ -1,5 +1,5 @@
 import type { MeshStatus, PeerGraph } from "@syncmesh/client";
-import type { Log, Principal } from "@syncmesh/engine";
+import type { Log, MoveRequest, Principal } from "@syncmesh/engine";
 import type { EventId, PeerId, SeqNum } from "@syncmesh/kernel";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { PresenceMap } from "@syncmesh/schema";
@@ -10,6 +10,7 @@ import { createLogger } from "@syncmesh/engine";
 
 import type { ActivePartitions, ActingUser } from "../acting.js";
 import type { LazyApiMesh } from "../deferred.js";
+import type { Moves } from "../moves/pending.js";
 import type { AuthorityLink, Router } from "../procedures.js";
 import type { AccessDesk } from "./access.js";
 import type { Active, ActiveKeep, KeptActive } from "./active.js";
@@ -22,14 +23,15 @@ import type { DeviceId } from "./status.js";
 import type { StatusLedger } from "./write.js";
 import type { Writes } from "./writes.js";
 
+import { createMoves } from "../moves/pending.js";
 import { workedIn } from "../scope.js";
 import { createActive, memoryKeep, workingUser } from "./active.js";
 import { deviceApi } from "./api.js";
 import { writeFiles } from "./files.js";
 import { createHolding } from "./holding.js";
 import { createListeners } from "./listeners.js";
+import { watchAsked, watchClientStatus, watchReached } from "./seat-watches.js";
 import { createSettling } from "./settling.js";
-import { clientStatus } from "./status-reading.js";
 import { createUsable } from "./usable.js";
 import { createWrites } from "./writes.js";
 
@@ -64,6 +66,8 @@ export interface ClientCore<R extends Router, M extends ActiveMode = "ambient"> 
     readonly signOut: () => Promise<void>;
   };
   readonly writes: Writes;
+  /** The rows on their way to another partition. */
+  readonly moves: Moves;
   /** Which devices this one reaches right now, and over what. */
   readonly devices: Watched<readonly ReachedDevice[]>;
   readonly close: () => Promise<void>;
@@ -94,6 +98,8 @@ export interface SeatFacts {
   // oxlint-disable-next-line anti-slop/no-unknown-returns -- the engine's own answer to a revert, read by `client.writes.undo`
   readonly revert?: (event: EventId) => Promise<ResultType<unknown, unknown>>;
   readonly transports: { readonly onLinkEvent: (listener: () => void) => () => void };
+  /** The requests to move a row this device knows of; absent where nothing is told of them. */
+  readonly moves?: Watched<readonly MoveRequest[]> | undefined;
 }
 
 /** Where a client sits: this device's copy as it may not be open yet. */
@@ -150,8 +156,6 @@ const noActive = () => ({
   subscribe: () => (): void => undefined,
 });
 
-const NOBODY: readonly ReachedDevice[] = [];
-
 /** The client's members over one seat (plan/api-redesign.md, 5.5). */
 export function assembleClient<
   R extends Router,
@@ -189,49 +193,17 @@ export function assembleClient<
     return principal === undefined || principal.account === "" ? undefined : principal;
   };
 
-  let reading = clientStatus(undefined, { signedIn: false, expectsServer: deps.expectsServer });
-  const status: Watched<ClientStatus> = {
-    get: () => {
-      const facts = seat.facts();
-      const mesh = facts?.status.get();
-      const next = clientStatus(mesh?.health, {
-        signedIn: acting() !== undefined,
-        expectsServer: deps.expectsServer,
-        refused: seat.refused(),
-        waitingOn: seat.waitingOn?.(),
-        access: access?.get(),
-        outdated: [...(mesh?.sources.values() ?? [])].some(
-          (source) => source.condition === "update-needed",
-        ),
-      });
-      if (next.state !== reading.state || next.message !== reading.message) reading = next;
-      return reading;
-    },
-    subscribe: (listener) => {
-      const offAccess = access?.subscribe(listener);
-      const offMoved = seat.onMoved?.(listener);
-      const offOpen = whenOpen((facts, changed) => {
-        const offStatus = facts.status.subscribe(changed);
-        const offSession = facts.auth.subscribe(changed);
-        // a connection added after this began watching says so here, and nowhere else
-        const offLinks = facts.transports.onLinkEvent(changed);
-        return () => {
-          offStatus();
-          offSession();
-          offLinks();
-        };
-      })(listener);
-      return () => {
-        offAccess?.();
-        offMoved?.();
-        offOpen();
-      };
-    },
-  };
+  const status = watchClientStatus(deps, whenOpen, () => acting() !== undefined);
 
   const ledger = () => seat.facts()?.operations;
   const files = writeFiles(deps.files, seat.lazy.schema.entries);
-  const source = { ledger, server: () => deps.server() ?? access?.get().server, files };
+  const asked = watchAsked(seat, whenOpen);
+  const source = {
+    ledger,
+    server: () => deps.server() ?? access?.get().server,
+    files,
+    moves: asked,
+  };
   const everySource = async (): Promise<void> => {
     await seat.lazy.ready;
     await seat.lazy.current()?.settled();
@@ -266,29 +238,7 @@ export function assembleClient<
     }),
   });
 
-  let reached = NOBODY;
-  const devices: Watched<readonly ReachedDevice[]> = {
-    get: () => {
-      const edges = seat.facts()?.peers.graph().edges ?? [];
-      const same =
-        edges.length === reached.length &&
-        edges.every(
-          (edge, at) =>
-            edge.peer === reached[at]?.device && edge.over.join() === reached[at]?.over.join(),
-        );
-      if (!same) reached = edges.map((edge) => ({ device: edge.peer, over: edge.over }));
-      return reached;
-    },
-    subscribe: whenOpen((facts, listener) => {
-      const offLinks = facts.transports.onLinkEvent(listener);
-      // a connection going down takes what it reached with it, and says so as a status
-      const offStatus = facts.status.subscribe(listener);
-      return () => {
-        offLinks();
-        offStatus();
-      };
-    }),
-  };
+  const devices = watchReached(seat, whenOpen);
 
   const writes = createWrites({
     ...source,
@@ -310,6 +260,7 @@ export function assembleClient<
       signOut: () => access?.signOut() ?? deps.signOut?.() ?? Promise.resolve(),
     },
     writes,
+    moves: createMoves(asked, seat.lazy.schema.entries),
     ...holding,
     devices,
     close: seat.close,

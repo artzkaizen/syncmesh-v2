@@ -4,6 +4,7 @@ import type { PeerId } from "@syncmesh/kernel";
 import type { Action, Output, Partition, RolesOf, StandardSchemaV1 } from "@syncmesh/schema";
 
 import type { Throwers } from "./errors.js";
+import type { Move } from "./moves/ask.js";
 import type {
   AuthorityDef,
   DeclaredErrors,
@@ -105,13 +106,16 @@ type ReadFields<U, P, I, E extends DeclaredErrors, Db> = HandlerFields<
   P,
   E
 >;
-type WriteFields<U, P, I, E extends DeclaredErrors, Db> = HandlerFields<
+interface WriteFields<U, P, I, E extends DeclaredErrors, Db> extends HandlerFields<
   BodyInput<P, I>,
   Db,
   U,
   P,
   E
->;
+> {
+  /** Asks for a row to be moved to another partition of its kind, with everything that `follows` it. */
+  readonly move: Move;
+}
 
 /** `.handler(fn)`: a read returns its Drizzle query un-run; a write returns what `.output` declared. */
 type HandlerEnding<V, U, P, A, I, O, E extends DeclaredErrors, Db> = V extends "query"

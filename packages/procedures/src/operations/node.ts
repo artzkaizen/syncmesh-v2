@@ -2,7 +2,7 @@ import type { Mesh } from "@syncmesh/client";
 import type { Logger } from "@syncmesh/engine";
 import type { PartitionKey } from "@syncmesh/kernel";
 import type { ColumnsMap, Schema } from "@syncmesh/schema";
-import type { SqlDriver } from "@syncmesh/storage";
+import type { ServerRooms, SqlDriver } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
 import type { Identity } from "@syncmesh/wire";
 
@@ -13,9 +13,9 @@ import type { RuledSchema } from "./rules.js";
 
 /** What an operator's calls are made on: the server's own node, where sync runs. */
 export interface OperatedServer {
-  readonly mesh: Pick<Mesh, "engine" | "grants" | "operations">;
+  readonly mesh: Pick<Mesh, "engine" | "grants" | "operations" | "docs">;
   readonly schema: RuledSchema &
-    Pick<Schema<ColumnsMap>, "kindPath" | "kindRoles" | "kinds" | "sealedKinds">;
+    Pick<Schema<ColumnsMap>, "docs" | "kindPath" | "kindRoles" | "kinds" | "sealedKinds">;
   /** The app's database, on the server's own connection. */
   readonly driver: SqlDriver;
   readonly log: Logger;
@@ -28,7 +28,9 @@ export interface OperatedServer {
   readonly signer: Identity;
   /** Every partition the server's own node holds. */
   readonly places: () => readonly PartitionKey[];
-  readonly files: Pick<OpenServerFiles, "release">;
+  readonly files: Pick<OpenServerFiles, "release" | "share">;
+  /** Calls back with each device's write the server refused for good. */
+  readonly onRefused: ServerRooms["onRefused"];
   /** The server's erasures and restrictions, once they are open. */
   readonly duties: () => Duties;
 }

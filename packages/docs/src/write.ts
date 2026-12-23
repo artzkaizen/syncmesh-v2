@@ -24,6 +24,7 @@ import { burstChanges, exportBurst, invalidate } from "./entry.js";
 import { DocWriteConflict, FlushRefused, LineageIncomplete } from "./errors.js";
 import { rowPartition } from "./held-row.js";
 import { listLineages, readLineage } from "./lineages.js";
+import { snapshotNow } from "./snapshot-now.js";
 
 /**
  * The documents a write edits or replaces, beside its row changes (RFC-0023 §4.3): everything the
@@ -306,6 +307,8 @@ export function createWrites(deps: WritesDeps) {
           ),
         );
       }),
+    /** The document at `address` as it stands, as the bytes a `replace` starts one from. */
+    snapshot: (address: DocAddress) => snapshotNow(deps, address),
     /**
      * Brings a lineage that lost back as the document's winner (RFC-0023 §5.3, "recover the other
      * version"): a `replace()` with its snapshot, written on top of the lineage winning here, so

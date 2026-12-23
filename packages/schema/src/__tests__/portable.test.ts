@@ -87,6 +87,8 @@ describe("the manifest as a port reads it (gap U3)", () => {
       "_links",
       "_cdc",
       "_withheld",
+      "_moves",
+      "_placed",
     ]);
     expect(portable.reserved["_policy"]?.columns["grace"]?.nullable).toBe(true);
     // JSON is the format: what is written reads back as itself

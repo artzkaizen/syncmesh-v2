@@ -15,7 +15,7 @@ import type { Grant } from "@syncmesh/wire";
 
 import { type AllowBlock, type Operation, type PolicyNode, type RoleSet } from "@syncmesh/policy";
 import { Result, omitUndefined } from "@syncmesh/result";
-import { type SchemaEntry, type Table } from "@syncmesh/schema";
+import { RESERVED, type SchemaEntry, type Table } from "@syncmesh/schema";
 
 import type { Author } from "./principal.js";
 
@@ -23,9 +23,11 @@ import { checkAuthor } from "./author.js";
 import { RESERVED_TABLE_NAMES, correctedRow, correctedRows } from "./authority.js";
 import { checkClock } from "./clock-check.js";
 import { checkCells, policyPatch } from "./doc-rules.js";
-import { RulesUnreadable, WrongPartition, type ValidationError } from "./errors.js";
+import { RulesUnreadable, type ValidationError } from "./errors.js";
 import { goesWithParent } from "./follows.js";
+import { checkMove } from "./moves.js";
 import { checkPartition } from "./partition-check.js";
+import { checkPlace, withoutCounts } from "./placed.js";
 import {
   type PolicyQuestion,
   createRuleDenied,
@@ -198,13 +200,10 @@ export function createValidator(options: ValidatorOptions): Validator {
       schema.kindPath?.(entry.partition),
     );
     if (partition.isErr()) return partition;
-    const held = before.partition(change.table, change.key);
-    if (held !== undefined && held !== event.partition) {
-      return Result.err(
-        new WrongPartition({ table, expected: held, message: `the row belongs to ${held}` }),
-      );
-    }
-    const cells = checkCells(entry.table, options.docs, change, event, index, before.row);
+    const elsewhere = checkPlace(change, event, authority, before);
+    if (elsewhere !== undefined) return Result.err(elsewhere);
+    const said = event.peerId === authority ? withoutCounts(change, event) : change;
+    const cells = checkCells(entry.table, options.docs, said, event, index, before.row);
     if (cells.isErr()) return cells;
     if (cells.value === "settled") return Result.ok(undefined);
     const at = writtenAt(event);
@@ -222,7 +221,12 @@ export function createValidator(options: ValidatorOptions): Validator {
     for (const [index, change] of event.changes.entries()) {
       const table = String(change.table);
       if (RESERVED_TABLE_NAMES.has(table)) {
-        const verdict = checkReserved(table, change, event, reserved, judged.authority);
+        const verdict = checkReserved(table, change, event, reserved, judged.authority).andThen(
+          () =>
+            table === RESERVED.moves
+              ? checkMove(change, { ...judged, event, before, at: writtenAt(event) }, options)
+              : Result.ok(undefined),
+        );
         if (verdict.isErr()) return verdict;
         continue;
       }

@@ -44,6 +44,7 @@ export async function serveFiles(deps: ServeFilesDeps) {
       any: false,
       files: NO_FILES,
       release: () => Promise.resolve(false),
+      share: () => Promise.resolve(false),
       answer: () => Promise.resolve(undefined),
       close: () => undefined,
     };
@@ -54,5 +55,12 @@ export async function serveFiles(deps: ServeFilesDeps) {
     caller,
     kindPath: (kind) => kindPath?.(kind) ?? [kind],
   });
-  return { any: true, files, release: files.release, answer, close: files.close };
+  return {
+    any: true,
+    files,
+    release: files.release,
+    share: files.share,
+    answer,
+    close: files.close,
+  };
 }
