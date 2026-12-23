@@ -111,7 +111,7 @@ export type CallPath =
   | "deleted"
   /**
    * The device's keeper of access: `["reading"]` for what the server last said, and `["refresh"]`,
-   * `["work", active]` and `["signOut"]` to steer it. A host that keeps no access answers `null`.
+   * `["work", active]` `["signOut"]` and `["acceptKeys"]` to steer it. A host that keeps no access answers `null`.
    */
   | "access";
 

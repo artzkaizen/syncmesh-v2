@@ -1,12 +1,14 @@
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
 import type { SqlDialect } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
-import type { GrantRegistry } from "@syncmesh/wire";
+import type { GrantRegistry, GrantRegistryOptions } from "@syncmesh/wire";
 
 import { omitUndefined, panic } from "@syncmesh/result";
 
 import type { BootOptions } from "./boot.js";
 import type { MeshOptions, Storage, Trust } from "./options.js";
+
+import { createUnreadReport } from "./grants.js";
 
 /**
  * `storage` as its two answers: the device's SQLite (a directory, a bare log, a store set and its
@@ -33,6 +35,19 @@ export function checkTrust(trust: Trust): void {
       "trust.accountKey does not match trust.accounts: links are only read where `trust.accounts: true` is set",
     );
 }
+
+/** What this mesh believes access by, as its registry of it reads that. */
+export const registrySettings = (
+  { identity, log, trust = {} }: Pick<MeshOptions<ColumnsMap>, "identity" | "log" | "trust">,
+  now: () => Temporal.Instant,
+): GrantRegistryOptions => ({
+  issuer: trust.issuer ?? identity.peerId,
+  now,
+  onUnread: createUnreadReport(log),
+  earlier: trust.earlier,
+  keys: trust.keys,
+  onKeys: trust.onKeys,
+});
 
 /** The grouped options, read into what boot takes: the one place a group meets the engine's names. */
 export function bootSettings<C extends ColumnsMap, D extends SqlDialect, PC extends PresenceMap>(

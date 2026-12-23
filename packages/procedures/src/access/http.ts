@@ -11,6 +11,7 @@ import { Result } from "@syncmesh/result";
 import type { ActivePartitions } from "../acting.js";
 import type { Auth, AuthUser } from "../auth.js";
 import type { Caller } from "../caller.js";
+import type { ToldKeys } from "../keys/server-keys.js";
 import type { AccessSchema } from "./choice.js";
 import type { Challenge, DeviceProof } from "./proof.js";
 import type { OpenedAccess } from "./server.js";
@@ -63,6 +64,8 @@ export interface AccessAnswer {
   readonly user: AuthUser;
   /** The server's own device: the key that signs access, and whose receipt reads `accepted`. */
   readonly server: PeerId;
+  /** Which keys the server has had; absent on one that has had the one key. */
+  readonly keys?: AnsweredKeys;
   /** Which partition of each kind the sign-in session has active. */
   readonly active: ActivePartitions;
   /** The signed access, base64; absent when the device did not name itself. */
@@ -79,6 +82,25 @@ export interface AccessAnswer {
   readonly challenge: Challenge;
 }
 
+/** The server's keys in an answer: who may replace the signing key, and the records that say which it is. */
+export interface AnsweredKeys {
+  readonly recovery?: PeerId;
+  readonly signing: PeerId;
+  /** Each record as its core and its signature, base64. */
+  readonly records: readonly (readonly [core: string, sig: string])[];
+}
+
+const answeredKeys = (told: ToldKeys | undefined) =>
+  told === undefined
+    ? {}
+    : {
+        keys: {
+          ...(told.recovery !== undefined && { recovery: told.recovery }),
+          signing: told.signing,
+          records: told.records.map(({ core, sig }) => [toBase64(core), toBase64(sig)] as const),
+        } satisfies AnsweredKeys,
+      };
+
 export interface ServedAccessDeps {
   readonly auth: Auth;
   readonly opened: OpenedAccess;
@@ -90,6 +112,8 @@ export interface ServedAccessDeps {
   /** Joins the server's own node to a partition's room. */
   readonly join: (room: string) => Promise<void>;
   readonly log: Logger;
+  /** What a device is told of the server's keys, on one that has more than the one. */
+  readonly told?: ToldKeys | undefined;
 }
 
 const refused = (status: number, code: string, message: string): Response =>
@@ -116,6 +140,7 @@ const readWorking = (sent: unknown): ActivePartitions => {
 export function serveAccess(deps: ServedAccessDeps) {
   const { auth, opened, schema, self } = deps;
   const hooks = authHooks(auth);
+  const keys = answeredKeys(deps.told);
 
   /** Who a request is from, or nobody. A sign-in that throws is nobody, and is said in the log. */
   const signedIn = async (request: Request): Promise<AuthUser | undefined> => {
@@ -141,6 +166,7 @@ export function serveAccess(deps: ServedAccessDeps) {
           code: "SignedOut",
           message: "nobody is signed in, so there is no access to sign",
           server: self,
+          ...keys,
         },
         { status: 401 },
       );
@@ -154,7 +180,13 @@ export function serveAccess(deps: ServedAccessDeps) {
       );
     const active = (await auth.active?.(user, request)) ?? {};
     const challenge = createChallenge(deps.key, user.id, deps.now());
-    const known = { user: { ...claims.value, id: user.id }, server: self, active, challenge };
+    const known = {
+      user: { ...claims.value, id: user.id },
+      server: self,
+      ...keys,
+      active,
+      challenge,
+    };
     if (sent["device"] === undefined)
       return Response.json({ ...known, withdrawn: false } satisfies AccessAnswer);
     const device = parsePeerId(typeof sent["device"] === "string" ? sent["device"] : "");
@@ -168,6 +200,7 @@ export function serveAccess(deps: ServedAccessDeps) {
           message:
             "a device is signed access only when it proves the key its id names: sign the challenge and ask again",
           server: self,
+          ...keys,
           // whose session the challenge is sealed for: a copy that is somebody else's does not sign it
           user: { id: user.id },
           challenge,

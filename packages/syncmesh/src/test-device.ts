@@ -28,6 +28,12 @@ export type TestServerOptions<
   "schema" | "procedures" | "handlers" | "access" | "now" | "log" | "documents"
 >;
 
+/** What a test of the library itself starts a server with: a database, and a secret. */
+export interface TestWiring {
+  readonly driver?: SqlDriver;
+  readonly secret?: string;
+}
+
 /** A server in memory, and what its devices are made from. */
 export type TestServer<
   R extends Router,
@@ -49,6 +55,8 @@ export type TestServer<
       readonly memory: () => SqlDriver;
       /** Says a user's sessions changed, as an auth adapter that heard it would. */
       readonly recheck: (userId: string) => Promise<void>;
+      /** Stops the server and starts it again over its database, or over another. */
+      readonly restart: (next?: TestWiring) => Promise<void>;
     };
   };
 
@@ -76,8 +84,11 @@ export function openTestDevice<R extends Router, C extends ColumnsMap, PC extend
   const { members, devices, options, memory } = server["~testing"];
   const token = crypto.randomUUID();
   if (member !== undefined) members.set(token, member);
-  const { custody } = server;
-  if (custody === undefined) throw new Error("the test server has no rooms to connect to");
+  // read at each connection: a server that was started again has other rooms
+  const rooms = () => {
+    if (server.custody === undefined) throw new Error("the test server has no rooms to connect to");
+    return server.custody;
+  };
   const reachable = wiring.reachable ?? (() => true);
   const connects = wiring.connects ?? (() => true);
   const given = { schema: options.schema, url: SYNC };
@@ -125,14 +136,13 @@ export function openTestDevice<R extends Router, C extends ColumnsMap, PC extend
         }),
       connect: async (partition) => {
         const relay = await import("@syncmesh/relay");
-        const dial = relay.hostDial(custody, partition);
         return relay.relayTransport({
           dial: async () => {
             if (!reachable()) throw new Error("the test took this device offline");
             if (!connects()) throw new Error("the test opens no connection to this server");
             // what the real door does for a socket it lets in: the node takes the partition up first
             await server["~serve"](partition);
-            return dial();
+            return relay.hostDial(rooms(), partition)();
           },
           name: `server:${partition}`,
           reconnectMs: 20,

@@ -326,6 +326,8 @@ describe.if(PG !== "")("an owner that is paused", () => {
         const { done, written } = writing(world, devices);
         const gap = watchGap(devices);
         await some(devices, 10 + ((run * 29) % 100));
+        // the app's own code has been answered too: one asked first may still be behind the devices
+        expect(await until(() => written.own.taken.size > 0, 10_000)).toBe(true);
         const first = await owning(world);
         const at = performance.now();
         first.running.kill("SIGSTOP");

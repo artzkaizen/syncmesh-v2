@@ -1,4 +1,3 @@
-import type { Mesh } from "@syncmesh/client";
 import type { PeerId } from "@syncmesh/kernel";
 import type { BunWebSocketHandlers, RelayHost } from "@syncmesh/relay";
 import type { ColumnsMap, PresenceMap, StandardSchemaV1, UserFields } from "@syncmesh/schema";
@@ -10,7 +9,7 @@ import { Temporal } from "@syncmesh/temporal";
 
 import type { Api, Router, ServerHandlers } from "./api.js";
 import type { AccessOptions, Auth, ServerAccess } from "./auth.js";
-import type { CallerOptions, ProcedureCall } from "./call.js";
+import type { ProcedureCall } from "./call.js";
 import type { Client } from "./client.js";
 import type { ContractJsonOptions, OpenApiDocument, OpenApiInfo } from "./contract.js";
 import type { Custody, Serving, Upgrading } from "./custody.js";
@@ -23,20 +22,20 @@ import type { ClientOptions } from "./options.js";
 import type { HttpFace, ProcedureRoute } from "./routes.js";
 import type { ServerAuth } from "./server-auth.js";
 
+import { answerCalls } from "./answering.js";
 import { noteRemoteAddress } from "./auth.js";
-import { createCaller, rememberAnswers } from "./call.js";
 import { createClient } from "./client.js";
 import { openCustody } from "./custody.js";
 import { filesPath } from "./files/address.js";
 import { serveFiles } from "./files/serve.js";
-import { createHandler } from "./http.js";
 import { keyed } from "./keyed.js";
 import { mounted } from "./mount.js";
 import { keptAnswers, oneCopyRooms, withRoomOptions, withoutOwnLinks } from "./one-copy.js";
 import { lends } from "./operations/lends.js";
 import { openRequestDoor } from "./origin.js";
+import { startRecovery } from "./recovery/recovery.js";
 import { announceAuth, openServerAuth } from "./server-auth.js";
-import { resolveFace } from "./server-face.js";
+import { resolveFace, sayUnserved } from "./server-face.js";
 
 /**
  * A server is a node with extra duties, not a different world (book ch. 19): it folds events and
@@ -213,18 +212,6 @@ export interface ServerOpenApi {
 }
 
 /** What `call` is built from: the server's own mesh, with the bodies, log and trace hook it was given. */
-const callerOptions = <R extends Router, C extends ColumnsMap, PC extends PresenceMap, F>(
-  options: ServerOptions<R, C, PC, F>,
-  procedures: R,
-  mesh: Mesh<"sqlite", PC>,
-): CallerOptions<R, PC> => {
-  const built = { procedures, mesh };
-  if (options.handlers !== undefined) Object.assign(built, { handlers: options.handlers });
-  if (options.log !== undefined) Object.assign(built, { log: options.log });
-  if (options.traceparent !== undefined) Object.assign(built, { traceparent: options.traceparent });
-  return built;
-};
-
 const clock = (now: (() => Temporal.Instant) | undefined): (() => Temporal.Instant) =>
   now ?? (() => Temporal.Now.instant());
 
@@ -263,20 +250,25 @@ export async function createServer<
   announceAuth(auth as Auth | undefined, log, options.schema.user);
   const { custody: _custody, ...meshOptions } = given;
   // a server given `auth` signs with one key it finds itself; any other is built as it was
-  const clientOptions = await keyed(meshOptions, { secret, log, signs: auth !== undefined });
+  const now = clock(options.now);
+  const signs = { secret, log, now, signs: auth !== undefined };
+  const { options: clientOptions, keys } = await keyed(withoutOwnLinks(meshOptions), signs);
   // the same construction a device makes: a server is a node with extra duties (ch. 19)
-  const client = createClient({ ...withoutOwnLinks(clientOptions), server: true });
+  const client = createClient({ ...clientOptions, server: true });
   await client.$ready;
-  for (const name of unserved) {
-    const said = `${name} is in no version this server serves, and can be deleted`;
-    log.warn("procedure.unserved", said, { fields: { name } });
-  }
+  sayUnserved(unserved, log);
 
   /** What is asked of the rooms before they are open: assigned once they are. */
   const rooms = {
     join: (_room: string): Promise<void> => Promise.resolve(),
     hangUp: (_device: PeerId, _rooms: readonly string[]): Promise<void> => Promise.resolve(),
   };
+  const recovery = await startRecovery(clientOptions.storage, {
+    mesh: client.$mesh,
+    now,
+    log,
+    restored: keys?.restored,
+  });
   const signing = openServerAuth({
     // SAFETY: the user handed back to `memberships` and `active` is the one `user` answered with, fields and all
     auth: auth as Auth | undefined,
@@ -284,8 +276,10 @@ export async function createServer<
     schema: options.schema,
     mesh: client.$mesh,
     identity: clientOptions.identity,
+    keys,
+    recovery,
     storage: clientOptions.storage,
-    now: clock(options.now),
+    now,
     log,
     path,
     join: (room) => rooms.join(room),
@@ -297,34 +291,27 @@ export async function createServer<
 
   // a server whose database is its only store: its rooms keep no log, and what it remembers of
   // answered calls is in that database too (plan/api-redesign.md, 15.1)
-  const oneCopy = await oneCopyRooms(clientOptions, custody, client.$mesh, clock(options.now), log);
+  const oneCopy = await oneCopyRooms(clientOptions, custody, client.$mesh, now, log);
   const files = await serveFiles({
     ...filesAsked,
     storage: clientOptions.storage,
     schema: options.schema,
     caller: signing.caller,
     path,
-    now: clock(options.now),
+    now,
     log,
   });
-  const call = rememberAnswers(
-    createCaller({
-      ...callerOptions(options, procedures, client.$mesh),
-      files: files.files,
-    }),
-    idempotency ?? keptAnswers(clientOptions.storage),
-  );
-  /** Who a request is from, where this server says: its own `authenticate`, or its `auth`. */
-  const whoCalls = authenticate ?? signing.caller;
-  const procedureHandler = createHandler(
-    omitUndefined({
-      routes,
-      call,
-      authenticate: whoCalls,
-      server: { path, names },
-      documents: documents.served,
-    }),
-  );
+  const { call, procedureHandler } = answerCalls({
+    options,
+    procedures,
+    mesh: client.$mesh,
+    files: files.files,
+    recovery,
+    kept: idempotency ?? keptAnswers(clientOptions.storage),
+    // who a request is from, where this server says: its own `authenticate`, or its `auth`
+    authenticate: authenticate ?? signing.caller,
+    face: { path, routes, names, documents },
+  });
   // asked before anybody reads who the request is from: a page of another site is turned away
   const door = await openRequestDoor({
     custody,
@@ -367,6 +354,7 @@ export async function createServer<
     await inline?.stop();
     oneCopy?.close();
     files.close();
+    recovery?.close();
   };
   // assigned onto the client rather than spread: the client is a walked tree of callables, and
   // spreading one would copy the leaves off their own group objects
@@ -390,7 +378,7 @@ export async function createServer<
     files: files.files,
     "~serve": signing.serve,
     "~signer": clientOptions.identity,
-    "~lent": lends(files, oneCopy),
+    "~lent": lends(files, oneCopy, recovery, keys?.stolen?.since),
     "~callerNamed": signing.callerNamed,
     openapi,
     close,

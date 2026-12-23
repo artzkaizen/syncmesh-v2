@@ -96,6 +96,8 @@ export {
   sliceGrant,
   splitGrant,
 } from "./grant-bundle.js";
+export type { BelievedKeys, RetiredKey, ServerKeyRecord, SigningKeyRecord } from "./key-chain.js";
+export { followKeys, isKeyRecord, signServerKey, signSigningKey } from "./key-chain.js";
 export type { GrantRequest } from "./grant-issue.js";
 export { issueGrant } from "./grant-issue.js";
 export type { GrantRecord, GrantScope, PastStanding, Standing } from "./grant-record.js";

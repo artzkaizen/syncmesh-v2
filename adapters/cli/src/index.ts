@@ -3,19 +3,26 @@
  *
  * @module
  */
-import { randomBytes } from "node:crypto";
-
 import type { Flags } from "./options.js";
 import type { CliParts, Command } from "./parts.js";
 
 import { generate } from "./generate.js";
 import { adopt, status } from "./look.js";
 import { Misused, parseCommand } from "./options.js";
+import { pause, restored, resume } from "./restored.js";
+import { secret } from "./secret.js";
 import { token } from "./token.js";
 
 const HELP = `syncmesh <command>
 
-  secret                         a new signing key, for SYNCMESH_SECRET
+  secret                         a new SYNCMESH_SECRET, and the 24 words that can replace its key
+  secret rotate                  a new key in the secret the server runs with; asks for the words
+        [--stolen [--since <time>]]
+  secret reset                   a new secret with no word of the old one: every device must accept it
+  restored --backup-time <time>  says the database went back to a backup, before the server starts
+  restored --release [<id>]      answers an organization again before all its devices are back
+  pause [<id>]                   has the server only listen to an organization, or to every one
+  resume [<id>]                  ends that
   token --allow <what>           a token for a script; "token list" and "token revoke <id>"
         [--name <name>]
   status [--url <address>]       what the running server is doing, and what is stuck
@@ -26,13 +33,8 @@ const HELP = `syncmesh <command>
   --token <token>                SYNCMESH_TOKEN when absent
   --json                         the answer as JSON`;
 
-const secret: Command<Flags> = () =>
-  Promise.resolve(
-    `SYNCMESH_SECRET=${randomBytes(32).toString("hex")}\n\nKeep it where the server's environment is kept, and nowhere else: whoever has it is the server.`,
-  );
-
 const COMMANDS = new Map<string, Command<Flags>>(
-  Object.entries({ secret, token, status, adopt, generate }),
+  Object.entries({ secret, restored, pause, resume, token, status, adopt, generate }),
 );
 
 /** Runs one command, and answers with what to print and how the process ends. */

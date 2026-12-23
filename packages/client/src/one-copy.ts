@@ -52,9 +52,16 @@ export const oneCopyEngine = (
 
 /** Whose blanks an engine believes: the key holder its node's trust names, when it names one. */
 export const keyHolding = (
-  options: Pick<BootOptions, "authority">,
-): Pick<EngineOptions, "keyHolder"> =>
-  options.authority === undefined ? {} : { keyHolder: options.authority };
+  options: Pick<BootOptions, "authority" | "retired">,
+): Pick<EngineOptions, "keyHolder" | "retiredHolders"> =>
+  options.authority === undefined
+    ? {}
+    : {
+        keyHolder: options.authority,
+        ...(options.retired !== undefined && {
+          retiredHolders: new Set(options.retired.map(({ peer }) => peer)),
+        }),
+      };
 
 /**
  * The device that corrects what it refuses for good, as `createRefusalCorrections` is told it.

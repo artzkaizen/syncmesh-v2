@@ -1,4 +1,5 @@
 import type { Mesh } from "@syncmesh/client";
+import type { Grant } from "@syncmesh/wire";
 
 import { Temporal, durationMs } from "@syncmesh/temporal";
 import { createBackoff } from "@syncmesh/transport";
@@ -19,6 +20,7 @@ const sameReading = (a: AccessReading, b: AccessReading): boolean =>
   a.state === b.state &&
   a.user === b.user &&
   a.partitions === b.partitions &&
+  a.reopen === b.reopen &&
   JSON.stringify(a.active) === JSON.stringify(b.active);
 
 /** What the server last said, kept: told to whoever watches when it says something else. */
@@ -61,4 +63,28 @@ export const watchRefusals = (
     pacing.failed(event.transport);
     refused();
   });
+};
+
+/**
+ * Follows this device's own access for as long as its copy is open: newer access that arrives over
+ * a connection, its end somewhere, and a connection that was refused, which may mean either.
+ */
+export const watchOwnAccess = (
+  mesh: Pick<Mesh, "grants" | "engine" | "transports">,
+  live: { readonly onEnded: (listener: () => void) => () => void },
+  clock: () => Temporal.Instant,
+  told: { readonly follow: (grant: Grant) => void; readonly refused: () => void },
+): (() => void) => {
+  const offs = [
+    mesh.grants.onRegistered(told.follow),
+    // the end of this device's access somewhere is followed the same, the moment it is folded
+    live.onEnded(() => {
+      const own = mesh.grants.latest(mesh.engine.peerId);
+      if (own !== undefined) told.follow(own);
+    }),
+    watchRefusals(mesh, clock, told.refused),
+  ];
+  return () => {
+    for (const off of offs) off();
+  };
 };

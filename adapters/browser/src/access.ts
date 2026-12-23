@@ -47,5 +47,6 @@ export function remoteAccess(
     work: (active) => ask("work", active),
     hold: (partition, held) => ask(held ? "hold" : "release", partition),
     signOut: () => ask("signOut"),
+    acceptKeys: () => ask("acceptKeys"),
   };
 }

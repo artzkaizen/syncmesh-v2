@@ -1,11 +1,12 @@
 import type { PartitionKey, PeerId } from "@syncmesh/kernel";
 import type { Result as ResultType } from "@syncmesh/result";
-import type { Temporal } from "@syncmesh/temporal";
 
 import { isWithin } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
+import { Temporal } from "@syncmesh/temporal";
 
 import type { GrantRecord } from "./grant-record.js";
+import type { BelievedKeys } from "./key-chain.js";
 
 import { decodeCbor } from "./cbor-decode.js";
 import {
@@ -27,6 +28,7 @@ import {
   type GrantError,
 } from "./grant.js";
 import { bytesToHex } from "./hex.js";
+import { isKeyRecord } from "./key-chain.js";
 
 /** What an engine holds about other peers' grants, so it can answer "who is this author?" offline. */
 export interface GrantRegistry {
@@ -81,6 +83,12 @@ export interface GrantRegistry {
 
 export interface GrantRegistryOptions {
   readonly issuer: PeerId;
+  /** Keys that signed access before it, each believed for what it signed by a time. */
+  readonly earlier?: BelievedKeys["earlier"] | undefined;
+  /** The records of the server's keys this device holds, which every grant it hands on carries. */
+  readonly keys?: (() => readonly SignedRecord[]) | undefined;
+  /** Told of the records of the server's keys a grant arrived with. */
+  readonly onKeys?: ((records: readonly SignedRecord[]) => void) | undefined;
   readonly now: () => Temporal.Instant;
   /**
    * Told of a record the issuer signed and this build cannot read, once for each. It is left out,
@@ -116,6 +124,20 @@ function mergeRecords(
   };
 }
 
+/** One record, by the key that signs access now or, for what one before it signed in its time, by that one. */
+const verifyBy = (
+  signed: SignedRecord,
+  { issuer, earlier = [] }: Pick<GrantRegistryOptions, "issuer" | "earlier">,
+): ResultType<GrantRecord, GrantError> => {
+  const now = verifyRecord(signed, [issuer]);
+  if (now.isOk()) return now;
+  for (const { key, until } of earlier) {
+    const before = verifyRecord(signed, [key]);
+    if (before.isOk() && Temporal.Instant.compare(before.value.issuedAt, until) <= 0) return before;
+  }
+  return now;
+};
+
 /** Records already found signed, as the one grant they are, with what this device has opened. */
 const readRecords = (records: readonly HeldRecord[], opened: ReadonlySet<PartitionKey>): Grant =>
   keepVerified(records.map(({ record }) => Result.ok(record)))
@@ -146,11 +168,14 @@ export function createGrantRegistry(options: GrantRegistryOptions): GrantRegistr
   };
 
   const register: GrantRegistry["register"] = (wire) =>
-    splitGrant(wire).andThen((signed): ResultType<Grant, GrantError> => {
+    splitGrant(wire).andThen((all): ResultType<Grant, GrantError> => {
+      const about = all.filter(isKeyRecord);
+      if (about.length > 0) options.onKeys?.(about);
+      const signed = about.length === 0 ? all : all.filter((each) => !isKeyRecord(each));
       const read = signed.map((each): ResultType<HeldRecord, GrantError> => {
         const back = known(each);
         if (back !== undefined) return Result.ok(back);
-        const verified = verifyRecord(each, [options.issuer]);
+        const verified = verifyBy(each, options);
         if (verified.isErr()) report(each, verified.error);
         return verified.map((record) => ({ ...each, record }));
       });
@@ -189,12 +214,20 @@ export function createGrantRegistry(options: GrantRegistryOptions): GrantRegistr
     return entry === undefined ? undefined : grantAt(entry.grant, options.now());
   };
 
+  /** A grant as it leaves this device: with what it takes to believe who signed it. */
+  const handed = <W extends Uint8Array | undefined>(wire: W): W => {
+    const keys = options.keys?.() ?? [];
+    if (wire === undefined || keys.length === 0) return wire;
+    // SAFETY: bytes in, bytes out
+    return joinGrant([...splitGrant(wire).unwrapOr([]), ...keys]) as W;
+  };
+
   return {
     register,
     get: live,
     latest: (device) => held.get(device)?.grant,
-    wire: (device) => (live(device) === undefined ? undefined : held.get(device)?.wire),
-    allWires: () => [...held.values()].map((e) => e.wire),
+    wire: (device) => (live(device) === undefined ? undefined : handed(held.get(device)?.wire)),
+    allWires: () => [...held.values()].map((e) => handed(e.wire)),
     all: () => [...held.values()].map((e) => e.grant),
     open: (partitions) => {
       const fresh = [...partitions].filter((partition) => !opened.has(partition));

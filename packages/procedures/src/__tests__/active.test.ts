@@ -13,6 +13,7 @@ const desk = (first: AccessReading = { state: "unasked" }) => {
   const worked: ActivePartitions[] = [];
   const access: AccessDesk = {
     get: () => reading,
+    acceptKeys: () => Promise.resolve(),
     subscribe: (listener) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);
@@ -160,12 +161,9 @@ describe("client.status, from what the server said about the device", () => {
     expect(nobody.message).toContain("Nobody is signed in");
   });
 
-  test("a server that signs with another key says what to clear, where that is the way out", () => {
-    // a development server whose database was reset made itself a new key: nothing accepts one
-    // yet, so the sentence says the one thing that gets a developer going again
+  test("a server that signs with another key says what takes the new one", () => {
     const reading = clientStatus("offline", { ...facts, access: { state: "keys-changed" } });
     expect(reading.state).toBe("keys-changed");
-    expect(reading.message).toContain("development server whose database was reset");
-    expect(reading.message).toContain("clear this site's data");
+    expect(reading.message).toContain("client.auth.acceptKeys()");
   });
 });

@@ -61,6 +61,14 @@ export interface Operations {
   };
   /** Takes an erasure back, or lifts a restriction. */
   readonly "acts.end": { readonly given: { readonly id: string }; readonly answer: ActReading };
+  /** Releases an organization after a restore, or has the server only listen to one, by its id or every one. */
+  readonly "recovery.steer": {
+    readonly given: {
+      readonly how: "release" | "pause" | "resume";
+      readonly organization?: string | undefined;
+    };
+    readonly answer: void;
+  };
   readonly "acts.read": {
     readonly given: { readonly id: string; readonly reason: string };
     readonly answer: ReadRows;
@@ -88,6 +96,11 @@ const ANSWERS: Answers = {
   "acts.get": async ({ duties }, { id }) => Result.ok(await duties().get(id)),
   "acts.list": async ({ duties }, { kind }) => Result.ok(await duties().list(kind)),
   "acts.end": ({ duties }, { id }) => duties().end(id),
+  "recovery.steer": async ({ recovery }, { how, organization }) =>
+    Result.tryPromise({
+      try: async () => recovery?.[how](organization),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    }),
   "acts.read": ({ duties }, { id, reason }) => duties().read(id, reason),
 };
 
@@ -104,6 +117,7 @@ export const REPEATABLE: ReadonlySet<Operation> = new Set<Operation>([
   "acts.list",
   "acts.end",
   "acts.read",
+  "recovery.steer",
 ]);
 
 /** Asks one operation of wherever the server runs. */
@@ -168,6 +182,17 @@ export interface ServerOperations<C extends ColumnsMap, U> extends DutyOperation
   readonly export: (
     about: { readonly user: string } | { readonly partition: PartitionRef },
   ) => Promise<ResultType<Exported, Error>>;
+  /**
+   * What an operator says after the server's database went back to a backup. An organization is
+   * listened to first and answered once its devices are back, or a day later.
+   */
+  readonly recovery: {
+    /** Ends it now for one organization, by its id, or for every one. */
+    readonly release: (organization?: string) => Promise<ResultType<void, Error>>;
+    /** Has the server only listen to one, or to every one, until `resume`. */
+    readonly pause: (organization?: string) => Promise<ResultType<void, Error>>;
+    readonly resume: (organization?: string) => Promise<ResultType<void, Error>>;
+  };
   /** The devices the server has signed access for. */
   readonly devices: {
     readonly list: (only?: {
@@ -199,6 +224,11 @@ export function serverOperations<C extends ColumnsMap, U>(
         "rows.export",
         "user" in about ? about : { partition: partitionRefKey(about.partition) },
       ),
+    recovery: {
+      release: (organization) => operate("recovery.steer", { how: "release", organization }),
+      pause: (organization) => operate("recovery.steer", { how: "pause", organization }),
+      resume: (organization) => operate("recovery.steer", { how: "resume", organization }),
+    },
     devices: {
       list: ({ user, partition } = {}) =>
         operate("devices.list", {

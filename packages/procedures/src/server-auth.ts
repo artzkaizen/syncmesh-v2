@@ -19,7 +19,9 @@ import { serverPrincipal } from "./access/issuing.js";
 import { openRevocationKeep } from "./access/revoked.js";
 import { openAccess } from "./access/server.js";
 import { authHooks } from "./auth.js";
-import { inProduction, resolveServerKey } from "./server-key.js";
+import { settleServerKeys, type ServerKeys } from "./keys/server-keys.js";
+import { anyListening, type Recovery } from "./recovery/recovery.js";
+import { configuredSecret, inProduction, resolveServerKey } from "./server-key.js";
 
 /** How long a device's access lasts when the app says nothing (plan/api-redesign.md, 5.4). */
 export const DEFAULT_LIFETIME = Temporal.Duration.from({ days: 7 });
@@ -35,21 +37,36 @@ export const NO_ACCESS: ServerAccess = {
 };
 
 /**
- * The identity and trust of a server that was given `auth`: one key, which signs access and
- * the server's own writes, and which every device takes corrections and withdrawals from.
+ * The identity and trust of a server that was given `auth`: the key that signs access, and the one
+ * the server writes with, which every device takes corrections and withdrawals from. They are one
+ * key until the first is replaced or the server goes back to a backup.
  */
 export async function signingTrust(given: {
   readonly identity?: Identity | undefined;
   readonly trust?: Trust | undefined;
   readonly secret?: string | undefined;
   readonly driver?: SqlDriver | undefined;
+  readonly now: () => Temporal.Instant;
   readonly log: Logger;
-}): Promise<{ readonly identity: Identity; readonly trust: Trust }> {
-  const key = given.identity ?? (await resolveServerKey(given));
-  return {
-    identity: key,
-    trust: { issuer: key.peerId, issuerKey: key, authority: key.peerId, ...given.trust },
-  };
+}): Promise<{
+  readonly identity: Identity;
+  readonly trust: Trust;
+  /** Absent on a server handed its key, or with no database to keep which ones it has had. */
+  readonly keys?: ServerKeys | undefined;
+}> {
+  const { identity, driver, trust, now, log } = given;
+  const secret = identity === undefined ? configuredSecret(given.secret) : undefined;
+  const key = identity ?? secret?.signing ?? (await resolveServerKey(given));
+  const single = { issuer: key.peerId, issuerKey: key, authority: key.peerId };
+  if (identity !== undefined || driver === undefined)
+    return { identity: key, trust: { ...single, ...trust } };
+  const keys = await settleServerKeys({
+    secret: secret ?? { signing: key, n: 0, records: [] },
+    driver,
+    now,
+    log,
+  });
+  return { identity: keys.identity, trust: { ...keys.trust, ...trust }, keys };
 }
 
 /**
@@ -81,6 +98,10 @@ export interface ServerAuthDeps {
     | undefined;
   readonly now: () => Temporal.Instant;
   readonly log: Logger;
+  /** Which keys the server has had, on one that finds its own. */
+  readonly keys?: ServerKeys | undefined;
+  /** Which organizations the server only listens to, after a restore. */
+  readonly recovery?: Pick<Recovery, "listening"> | undefined;
   /** The sync path: where devices connect and ask for their access. */
   readonly path: string;
   /** Joins the server's own node to a partition's room, once rooms are open. */
@@ -118,6 +139,12 @@ export interface ServerAuth {
   readonly serve: (partition: string | undefined) => Promise<void>;
 }
 
+/** The keys whose signature on somebody's access this server's rooms believe. */
+const signers = (self: PeerId, keys: ServerKeys | undefined): readonly PeerId[] =>
+  keys === undefined
+    ? [self]
+    : [keys.trust.issuer ?? self, ...(keys.trust.earlier ?? []).map(({ key }) => key)];
+
 /** What a device is entitled to where the app named no gate of its own: whatever its grant gives it. */
 const EVERYTHING = { scope: "access", admits: () => true };
 
@@ -145,7 +172,15 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
   const keep = openRevocationKeep(deps.storage?.driver ?? deps.storage?.stores?.driver);
   const acts = (principal: Principal): void =>
     deps.mesh.auth.update({ principal, expiresAt: null, server: true });
-  const opened = openAccess({ ...deps, auth, lifetime, keep, acts });
+  const opened = openAccess({
+    ...deps,
+    auth,
+    lifetime,
+    keep,
+    acts,
+    noted: deps.keys?.issued.note,
+    waits: (partitions) => anyListening(deps.recovery, partitions),
+  });
   const self = deps.mesh.engine.peerId;
   // what the server's own code calls runs as the server itself: the account its own access
   // names, with the most senior role in each partition it serves
@@ -160,6 +195,7 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
     now: deps.now,
     join: deps.join,
     log,
+    told: deps.keys?.told,
   });
   const address = accessPath(deps.path);
   let stopListening = (): void => undefined;
@@ -177,7 +213,7 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
       posture: {
         ...given.posture,
         verifyJoin: served.admitsJoin,
-        trust: given.posture?.trust ?? { issuers: [self] },
+        trust: given.posture?.trust ?? { issuers: signers(self, deps.keys) },
       },
       admission: {
         tables: given.admission?.tables ?? [],
@@ -191,6 +227,8 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
       },
     }),
     start: async () => {
+      const served = deps.keys?.served ?? [];
+      if (served.length > 0) await opened.serve(served);
       const facts = { log, recheck: opened.recheck };
       stopListening = (await authHooks(auth).listen?.(opened.access, facts)) ?? stopListening;
     },

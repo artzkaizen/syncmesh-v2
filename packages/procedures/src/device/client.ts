@@ -64,6 +64,12 @@ export interface ClientCore<R extends Router, M extends ActiveMode = "ambient"> 
     readonly refresh: () => Promise<void>;
     /** Stops acting as anybody on this device, and syncing, until the next `refresh`. */
     readonly signOut: () => Promise<void>;
+    /**
+     * Believes the keys the server signs with now. For `status.get().state === "keys-changed"`:
+     * the server's key was replaced and nobody could vouch for the new one, so this device trusts
+     * the server's address and its own sign-in a second time. Ask the person first.
+     */
+    readonly acceptKeys: () => Promise<void>;
   };
   readonly writes: Writes;
   /** The rows on their way to another partition. */
@@ -258,6 +264,7 @@ export function assembleClient<
       },
       refresh: () => access?.refresh() ?? Promise.resolve(),
       signOut: () => access?.signOut() ?? deps.signOut?.() ?? Promise.resolve(),
+      acceptKeys: () => access?.acceptKeys() ?? Promise.resolve(),
     },
     writes,
     moves: createMoves(asked, seat.lazy.schema.entries),

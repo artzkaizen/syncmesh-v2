@@ -1,6 +1,7 @@
 import type { StoreFailure } from "@syncmesh/engine";
 import type { PeerId, SeqNum } from "@syncmesh/kernel";
 import type { Result } from "@syncmesh/result";
+import type { Temporal } from "@syncmesh/temporal";
 import type { Answer, AnswerVerdict } from "@syncmesh/wire";
 
 import type { CarriedAnswerStore } from "./carried-answers.js";
@@ -245,6 +246,22 @@ export function answerStore(
     if (carried.isErr()) throw carried.error;
     return { ...store, carried: carried.value };
   });
+}
+
+/**
+ * Forgets what a server answered `accepted` from a time on: it went back to a backup of then, and
+ * may hold none of those writes. Each reads as not reached until the server answers it again.
+ */
+export async function forgetAccepted(driver: SqlDriver, since: Temporal.Instant): Promise<void> {
+  const mark = driver.dialect === "postgres" ? "$1" : "?1";
+  const forgotten = await attempt("the server's answers could not be forgotten", () =>
+    turnTakingDriver(driver).run(
+      `DELETE FROM ${logTable("write_answers", logPlacement(driver))} WHERE verdict = 'accepted' AND issued_ms >= ${mark}`,
+      [since.epochMilliseconds],
+    ),
+  );
+  // a device that never had an answer has no table of them
+  if (forgotten.isErr()) return;
 }
 
 /** Walk the sorted event and answer rows together, ignoring holes left by earlier purges. */

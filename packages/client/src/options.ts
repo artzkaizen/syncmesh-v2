@@ -19,7 +19,13 @@ import type {
 } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
 import type { Transport, TransportContext } from "@syncmesh/transport";
-import type { Entropy, Identity, PartitionKeys, LocalProtection } from "@syncmesh/wire";
+import type {
+  Entropy,
+  GrantRegistryOptions,
+  Identity,
+  PartitionKeys,
+  LocalProtection,
+} from "@syncmesh/wire";
 
 import type { SessionProvider } from "./auth.js";
 import type { MeshDocuments } from "./documents.js";
@@ -191,6 +197,12 @@ export interface Trust {
    * after is admitted.
    */
   readonly retired?: readonly RetiredAuthority[];
+  /** Keys that signed access before `issuer`, each believed for what it signed by a time. */
+  readonly earlier?: GrantRegistryOptions["earlier"];
+  /** The records of the server's keys this device holds, which the access it hands on carries. */
+  readonly keys?: GrantRegistryOptions["keys"];
+  /** Told of such records as they arrive with somebody's access. */
+  readonly onKeys?: GrantRegistryOptions["onKeys"];
   /** The issuer's private half. Only the org's root of trust holds this; it unlocks `grants.issue`. */
   readonly issuerKey?: Identity;
   /** Consult the host's withdrawal journal before automatic renewal or redistribution. */

@@ -31,6 +31,10 @@ export interface SignerDeps {
   readonly lifetime: Temporal.Duration;
   readonly now: () => Temporal.Instant;
   readonly log: Logger;
+  /** Notes what the server signed, so what somebody else signed with its key can be told from it. */
+  readonly noted?: ((wire: Uint8Array) => Promise<void>) | undefined;
+  /** Whether the server only listens, for now, to the organization of any of these partitions. */
+  readonly waits?: ((partitions: readonly string[]) => boolean) | undefined;
   /** Told who the server's own node acts as, each time it takes up another partition. */
   readonly acts?: (principal: Principal) => void;
 }
@@ -116,7 +120,11 @@ export function createSigner(deps: SignerDeps) {
   /** The partitions the server's own node writes in, as its own access names them. */
   const served = new Set<string>(grants.latest(self)?.partitions ?? []);
   grants.open(grants.latest(self)?.partitions ?? []);
-  const issue = (request: IssueRequest) => issueWith(grants, request);
+  const issue = async (request: IssueRequest) => {
+    const minted = await issueWith(grants, request);
+    if (minted.isOk()) await deps.noted?.(minted.value);
+    return minted;
+  };
   const exclusive = createTurns();
 
   /** Lets the server's own node write in these partitions too. */
@@ -185,6 +193,22 @@ export function createSigner(deps: SignerDeps) {
     return (await revoked.has(device, who.id)).map((barred) => ({ held, barred }));
   };
 
+  /**
+   * What a device has already, where it is in an organization the server only listens to for now:
+   * what the server knows of memberships there is as old as its backup, so it signs nothing new
+   * for the device and ends nothing it has.
+   */
+  const keptWhileListening = (
+    held: Grant | undefined,
+    device: PeerId,
+    memberships: readonly Membership[],
+  ): Issued | undefined => {
+    if (held === undefined) return undefined;
+    const about = [...held.partitions, ...memberships.map(membershipKey)];
+    const wire = deps.waits?.(about) === true ? heldGrantWire(grants, device) : undefined;
+    return wire && { wire, grant: held, withdrawn: false, left: [], ended: [] };
+  };
+
   /** Signs one device's access from what its user belongs to. */
   const signNow = async (
     who: Vouched,
@@ -195,6 +219,8 @@ export function createSigner(deps: SignerDeps) {
     const asked = await standing(who, device);
     if (asked.isErr()) return Result.err(asked.error);
     const { held, barred } = asked.value;
+    const kept = keptWhileListening(held, device, memberships);
+    if (kept !== undefined) return Result.ok(kept);
     const allowed = barred ? [] : admitted(device, memberships, plan.deliberate);
     const refused = barred || allowed.length < memberships.length;
     const chosen = chooseAccess(schema, allowed);

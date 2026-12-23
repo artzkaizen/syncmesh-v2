@@ -6,7 +6,7 @@ import { Result } from "@syncmesh/result";
 import type { ActivePartitions } from "../acting.js";
 import type { Answered } from "./carrier.js";
 
-import { PROOF_REQUIRED } from "../access/http.js";
+import { type AnsweredKeys, PROOF_REQUIRED } from "../access/http.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- the wire boundary of enrolment on the device's end: the server's answer is untyped JSON, and each field is narrowed here before the device believes any of it */
 
@@ -26,7 +26,7 @@ export type AccessAnswered =
   /** Nothing this copy can act on: said in the log, and asked again later. */
   | { readonly kind: "unusable"; readonly why: string }
   /** The server signs with another key than the one this device recorded. */
-  | { readonly kind: "keys-changed"; readonly user: string }
+  | { readonly kind: "keys-changed"; readonly user: string; readonly server: PeerId }
   /** Somebody else is signed in than this copy belongs to: nothing was signed for it here. */
   | { readonly kind: "elsewhere"; readonly user: string }
   | { readonly kind: "signed"; readonly answer: SignedAnswer };
@@ -79,6 +79,22 @@ export const readServer = (answered: Answered): PeerId | undefined => {
   return typeof named === "string" ? parsePeerId(named).unwrapOr(undefined) : undefined;
 };
 
+/** What an answer says of the keys the server has had; nothing from one that has had the one. */
+export const readKeys = (answered: Answered): AnsweredKeys | undefined => {
+  const { recovery, signing, records } = record(record(answered.body)["keys"]);
+  if (typeof signing !== "string") return undefined;
+  return {
+    ...(typeof recovery === "string" &&
+      parsePeerId(recovery).isOk() && { recovery: parsePeerId(recovery).unwrap() }),
+    signing: parsePeerId(signing).unwrapOr("" as PeerId),
+    records: (Array.isArray(records) ? records : []).flatMap((each: unknown) =>
+      Array.isArray(each) && typeof each[0] === "string" && typeof each[1] === "string"
+        ? [[each[0], each[1]] as const]
+        : [],
+    ),
+  };
+};
+
 /**
  * One answer to `POST <path>/access`, read field by field, as the copy it was sent to takes it.
  * An answer that names who is signed in and signs nothing is the server's to a copy that named
@@ -101,13 +117,14 @@ export function readAnswer(answered: Answered, copy: AnsweredCopy): AccessAnswer
   const asked = answered.status === 200 || answered.status === PROOF_REQUIRED;
   if (!asked || server === undefined || typeof user !== "string")
     return { kind: "unusable", why: said() };
+  // before anything is made of what it signed or did not: this device proves itself to one key only
+  if (server !== copy.server) return { kind: "keys-changed", user, server };
   const access = typeof body["access"] === "string" ? fromBase64(body["access"]) : undefined;
   const signed = answered.status === 200 && access !== undefined;
   const theirs = copy.person !== undefined && user !== copy.person;
   // signed nothing, and not because somebody else is here: it wants a proof it was not given
   if (!signed && !theirs)
     return { kind: "unusable", why: "the server asked this device to prove itself, twice" };
-  if (server !== copy.server) return { kind: "keys-changed", user };
   if (!signed || theirs) return { kind: "elsewhere", user };
   return {
     kind: "signed",

@@ -15,6 +15,7 @@ import {
   type GrantScope,
 } from "./grant-record.js";
 import { bytesEqual } from "./hex.js";
+import { isKeyRecord } from "./key-chain.js";
 
 /** One record of a grant as it travels: its core, and the issuer's signature over exactly those bytes. */
 export interface SignedRecord {
@@ -104,6 +105,10 @@ export const readGrantOrigin = (
     return { device, issuedAt };
   });
 
+/** What a grant's bytes say of the server's keys, beside its records of access. */
+export const keyRecords = (wire: Uint8Array): readonly SignedRecord[] =>
+  splitGrant(wire).unwrapOr([]).filter(isKeyRecord);
+
 /** Who a grant is about to be sent to: the device, and the partitions its own access covers. */
 export interface GrantReader {
   readonly device?: PeerId | undefined;
@@ -126,7 +131,7 @@ export function sliceGrant(wire: Uint8Array, reader: GrantReader): Uint8Array | 
   );
   const shares = kept.some(({ origin }) => origin.scope !== undefined);
   if (!shares && records.some(({ origin }) => origin.scope !== undefined)) return undefined;
-  return kept.length === records.length ? wire : joinGrant(kept);
+  return kept.length === records.length ? wire : joinGrant([...kept, ...keyRecords(wire)]);
 }
 
 /**
@@ -137,7 +142,7 @@ export function deviceRecord(wire: Uint8Array): Uint8Array | undefined {
   const own = placed(wire)
     .unwrapOr([])
     .filter(({ origin }) => origin.scope === undefined);
-  return own.length === 0 ? undefined : joinGrant(own);
+  return own.length === 0 ? undefined : joinGrant([...own, ...keyRecords(wire)]);
 }
 
 /**

@@ -92,6 +92,8 @@ interface Declared<E extends DeclaredErrors> {
   readonly acting?: ActingFacts;
   /** The declared action a `.server()` procedure carries out: its rule is judged before the body. */
   readonly performs?: Action;
+  /** `"serve"`: it answers while its organization's data is coming back after a restore. */
+  readonly duringRecovery?: "serve";
   /** Where a caller without the client reaches it; absent, it is not reachable over plain HTTP. */
   readonly http?: HttpRoute;
   /**

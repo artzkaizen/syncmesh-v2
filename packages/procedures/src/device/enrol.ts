@@ -1,8 +1,7 @@
 import type { Mesh, Trust } from "@syncmesh/client";
-import type { PeerId } from "@syncmesh/kernel";
 import type { SqlDriver } from "@syncmesh/storage";
+import type { SignedRecord } from "@syncmesh/wire";
 
-import { parsePeerId } from "@syncmesh/kernel";
 import { Temporal, backoff, durationMs } from "@syncmesh/temporal";
 
 import type { KeeperDeps } from "./access.js";
@@ -12,9 +11,20 @@ import type { Carrier } from "./carrier.js";
 import type { DeviceKey } from "./proving.js";
 
 import { openMemory } from "../install-memory.js";
-import { readServer } from "./access-answer.js";
+import { readKeys, readServer } from "./access-answer.js";
 import { keepAccess } from "./access.js";
 import { memoryKeep, parseKept } from "./active.js";
+import {
+  type Believed,
+  type WrittenBelieved,
+  believedTrust,
+  firstBelieved,
+  hearKeys,
+  readBelieved,
+  readRecords,
+  rememberBelieved,
+  writeBelieved,
+} from "./believed.js";
 
 /** Runs something later; answers what cancels it. */
 export type Schedule = (run: () => void, after: Temporal.Duration) => () => void;
@@ -28,14 +38,15 @@ export interface EnrollingDeps {
   readonly schedule?: Schedule | undefined;
   /** Whose copy this is, on a device that keeps one per person: their id, or `null` for nobody's. */
   readonly owner?: string | null | undefined;
-  /** The key this device recorded as its server's in another person's copy: this one records it too. */
-  readonly server?: PeerId | undefined;
+  /** What this device believes of its server's keys in another person's copy: this one records it too. */
+  readonly server?: WrittenBelieved | undefined;
   /** This copy was opened because somebody signed out: nobody is signed in on it as it opens. */
   readonly signedOut?: boolean | undefined;
 }
 
-const SERVER = "server";
 const ACTIVE = "active";
+/** Which of the server's keys this device last forgot answers for. */
+const RESTORED = "server.restored";
 const RETRY = {
   first: Temporal.Duration.from({ seconds: 1 }),
   most: Temporal.Duration.from({ minutes: 1 }),
@@ -61,6 +72,7 @@ export function enrolling(deps: EnrollingDeps) {
   const { carrier } = deps;
   const schedule = deps.schedule ?? timer;
   const memory = openMemory(deps.driver);
+  const remembered = rememberBelieved(memory);
   const listeners = new Set<() => void>();
   let keeper: AccessKeeper | undefined;
   let stopped = false;
@@ -77,23 +89,22 @@ export function enrolling(deps: EnrollingDeps) {
    * Records the key this device believes. One it could not record it does not open under: the
    * next start would believe whichever key answered then.
    */
-  const record = async (server: PeerId): Promise<PeerId> => {
-    const kept = await memory.keep(SERVER, server);
+  const record = async (believed: Believed): Promise<Believed> => {
+    const kept = await remembered.keep(believed);
     if (kept.isErr()) throw new Error(UNRECORDED, { cause: kept.error });
-    return server;
+    return believed;
   };
 
-  const learn = async (): Promise<PeerId> => {
-    const kept = await memory.read(SERVER);
+  const learn = async (): Promise<Believed> => {
+    const kept = await remembered.read();
     // unread is not "never recorded": asking again here would believe whichever key answers
     if (kept.isErr()) throw new Error(UNREAD, { cause: kept.error });
-    const recorded = parsePeerId(kept.value ?? "").unwrapOr(undefined);
-    if (recorded !== undefined) return recorded;
-    if (deps.server !== undefined) return record(deps.server);
+    if (kept.value !== undefined) return kept.value;
+    if (deps.server !== undefined) return record(readBelieved(deps.server));
     for (let failures = 1; !stopped; failures += 1) {
       const answered = await carrier.ask({});
-      const server = answered.isOk() ? readServer(answered.value) : undefined;
-      if (server !== undefined) return record(server);
+      const named = answered.isOk() ? readServer(answered.value) : undefined;
+      if (named !== undefined) return record(firstBelieved(named, readKeys(answered.unwrap())));
       // said, and to whoever watches the status: this is why the copy is not open yet
       unanswered = true;
       for (const listener of listeners) listener();
@@ -108,12 +119,34 @@ export function enrolling(deps: EnrollingDeps) {
     throw new Error("the client was closed before it reached its server");
   };
 
-  let server: PeerId | undefined;
+  /** Forgets, once, what the server accepted after the backup it went back to: it may lack those writes. */
+  const forgetRestored = async ({ restored, serverAt }: Believed): Promise<void> => {
+    if (restored === undefined || deps.driver === undefined) return;
+    if ((await memory.read(RESTORED)).unwrapOr(undefined) === String(serverAt)) return;
+    const { forgetAccepted } = await import("@syncmesh/storage");
+    await forgetAccepted(deps.driver, restored);
+    await memory.keep(RESTORED, String(serverAt));
+  };
+  let believed: Believed | undefined;
+  /** Told that this device believes other keys now, and has to open its copy again under them. */
+  let moved = (): void => undefined;
+  /** Takes in what somebody handed on about the server's keys; whether it says something new. */
+  const hear = async (records: readonly SignedRecord[]): Promise<boolean> => {
+    const next = believed && hearKeys(believed, records);
+    if (next === undefined) return false;
+    believed = await record(next);
+    moved();
+    return true;
+  };
   /** The server was asked which key it signs with, and has not answered. */
   let unanswered = false;
   const inner = memoryKeep();
   const desk: AccessDesk = {
-    get: () => keeper?.get() ?? (server === undefined ? UNASKED : { ...UNASKED, server }),
+    get: () => ({
+      ...(keeper?.get() ?? { ...UNASKED, ...(believed && { server: believed.server }) }),
+      // what another person's copy on this device opens with, with no server in reach
+      ...(believed !== undefined && { keys: writeBelieved(believed) }),
+    }),
     subscribe: (listener) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);
@@ -127,28 +160,42 @@ export function enrolling(deps: EnrollingDeps) {
     work: async (active) => (await kept).work(active),
     hold: async (partition, held) => keeper?.hold(partition, held),
     signOut: async () => keeper?.signOut(),
+    acceptKeys: async () => keeper?.acceptKeys(),
   };
 
   return {
     desk,
     /** Why the copy is not open yet, where that is this device waiting on its server. */
     waitingOn: (): string | undefined =>
-      unanswered && server === undefined ? NEVER_REACHED : undefined,
+      unanswered && believed === undefined ? NEVER_REACHED : undefined,
     /** Resolves once the open copy acts as whoever this device already held access for. */
     acting: async (): Promise<void> => (await kept).restored,
     /** The trust this device's copy opens with: its server signs access and writes the corrections. */
     believed: async (): Promise<{ readonly trust: Trust }> => {
-      server = await learn();
-      return { trust: { issuer: server, authority: server } };
+      believed = await learn();
+      await forgetRestored(believed);
+      return {
+        trust: believedTrust(believed, (records) => {
+          void hear(records).catch(() => undefined);
+        }),
+      };
     },
     /** Starts keeping this device's access, on the mesh its copy opened as. */
     keep: (mesh: Pick<Mesh, "grants" | "auth" | "transports" | "engine">, key: DeviceKey): void => {
-      if (server === undefined || stopped) return;
+      if (believed === undefined || stopped) return;
       keeper = keepAccess({
         mesh,
         carrier,
         key,
-        server,
+        server: believed.server,
+        keys: {
+          held: () => (believed === undefined ? undefined : writeBelieved(believed)),
+          hear: (told) => hear(readRecords(told)),
+          accept: async (named, told) => {
+            believed = await record(firstBelieved(named, told));
+          },
+          onMoved: (listener) => void (moved = listener),
+        },
         kinds: deps.kinds,
         clock: deps.clock ?? (() => Temporal.Now.instant()),
         schedule,

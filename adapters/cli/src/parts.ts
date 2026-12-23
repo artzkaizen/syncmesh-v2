@@ -1,4 +1,4 @@
-import type { OperatedSchema, ServerStatus } from "@syncmesh/procedures/internal";
+import type { OperatedSchema, ServerOperations, ServerStatus } from "@syncmesh/procedures/internal";
 import type { Result } from "@syncmesh/result";
 import type { SqlDriver } from "@syncmesh/storage";
 
@@ -22,6 +22,8 @@ export interface Tokens {
 
 /** What the commands are built over: the `syncmesh` package hands its own in. */
 export interface CliParts {
+  /** Asks for a line that is not to be in the shell's history. Absent, it is read from the terminal. */
+  readonly ask?: Ask;
   /** What a token may be made for. */
   readonly purposes: readonly string[];
   readonly openTokens: (driver: SqlDriver) => Tokens;
@@ -29,8 +31,14 @@ export interface CliParts {
     readonly url: string;
     readonly token?: string | undefined;
     readonly schema: OperatedSchema & { readonly tables: object };
-  }) => { readonly status: () => Promise<Result<ServerStatus, Error>> };
+  }) => {
+    readonly status: () => Promise<Result<ServerStatus, Error>>;
+    readonly recovery: ServerOperations<never, unknown>["recovery"];
+  };
 }
+
+/** What a command asks of whoever typed it: the answer, never an argument that a shell keeps. */
+export type Ask = (question: string) => Promise<string>;
 
 /** One command: the words after its name and its flags, to what it prints. */
 export type Command<F> = (words: readonly string[], flags: F, parts: CliParts) => Promise<string>;

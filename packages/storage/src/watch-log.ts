@@ -2,7 +2,7 @@ import type { StoreFailure, StoredEvent } from "@syncmesh/engine";
 
 import { Result } from "@syncmesh/result";
 
-import type { SqlDriver } from "./driver.js";
+import type { SqlDriver, SqlValue } from "./driver.js";
 
 import { decodeStoredEvent } from "./event-store.js";
 import { logPlacement, logTable, namespaceDdl } from "./namespace.js";
@@ -24,6 +24,23 @@ export interface WatchLog {
   readonly place: (table: string) => Promise<Result<number, StoreFailure>>;
   /** Keeps how far a table's watchers have come, so a restart goes on from there. */
   readonly keep: (table: string, arrival: number) => Promise<Result<void, StoreFailure>>;
+  /** The organizations whose changes are held back from a table's watchers, and from where. */
+  readonly held: (
+    table: string,
+  ) => Promise<Result<readonly { organization: string; arrival: number }[], StoreFailure>>;
+  /** Holds an organization's changes back from a place on, unless it is held back already. */
+  readonly holdOnce: (
+    table: string,
+    organization: string,
+    arrival: number,
+  ) => Promise<Result<void, StoreFailure>>;
+  /** Keeps how far the held changes of one have been handed over since. */
+  readonly hold: (
+    table: string,
+    organization: string,
+    arrival: number,
+  ) => Promise<Result<void, StoreFailure>>;
+  readonly letGo: (table: string, organization: string) => Promise<Result<void, StoreFailure>>;
   /** The events that arrived after a place, in order, at most `limit` of them. */
   readonly after: (
     arrival: number,
@@ -40,7 +57,12 @@ export async function openWatchLog(driver: SqlDriver): Promise<Result<WatchLog, 
   const postgres = driver.dialect === "postgres";
   const places = logTable("watches", placement);
   const events = logTable("events", placement);
-  const [first, second] = postgres ? ["$1", "$2"] : ["?1", "?2"];
+  const holds = logTable("watch_holds", placement);
+  const [first, second, third] = postgres ? ["$1", "$2", "$3"] : ["?1", "?2", "?3"];
+  const write = (sql: string, params: readonly SqlValue[]) =>
+    attempt("what is held back from a watcher could not be kept", () =>
+      onConnection(driver, () => driver.run(sql, params)),
+    );
   // never lower than it was, whatever a trim removed since
   const end = `(${serverLogSql(driver).lastArrival})`;
   const made = await attempt("the places of `server.watch` could not be made", () =>
@@ -49,6 +71,9 @@ export async function openWatchLog(driver: SqlDriver): Promise<Result<WatchLog, 
         await driver.run(statement);
       await driver.run(
         `CREATE TABLE IF NOT EXISTS ${places} (tbl TEXT PRIMARY KEY, arrival BIGINT NOT NULL)`,
+      );
+      await driver.run(
+        `CREATE TABLE IF NOT EXISTS ${holds} (tbl TEXT NOT NULL, organization TEXT NOT NULL, arrival BIGINT NOT NULL, PRIMARY KEY (tbl, organization))`,
       );
     }),
   );
@@ -76,6 +101,35 @@ export async function openWatchLog(driver: SqlDriver): Promise<Result<WatchLog, 
           ]);
         }),
       ),
+    held: async (table) =>
+      (
+        await attempt("what is held back from a watcher could not be read", () =>
+          onConnection(driver, () =>
+            driver.all(`SELECT organization, arrival FROM ${holds} WHERE tbl = ${first}`, [table]),
+          ),
+        )
+      ).map((rows) =>
+        rows.map(([organization, arrival]) => ({
+          organization: String(organization),
+          arrival: Number(arrival),
+        })),
+      ),
+    holdOnce: (table, organization, arrival) =>
+      write(
+        `INSERT INTO ${holds} (tbl, organization, arrival) VALUES (${first}, ${second}, ${third})
+         ON CONFLICT (tbl, organization) DO NOTHING`,
+        [table, organization, arrival],
+      ),
+    hold: (table, organization, arrival) =>
+      write(
+        `UPDATE ${holds} SET arrival = ${third} WHERE tbl = ${first} AND organization = ${second}`,
+        [table, organization, arrival],
+      ),
+    letGo: (table, organization) =>
+      write(`DELETE FROM ${holds} WHERE tbl = ${first} AND organization = ${second}`, [
+        table,
+        organization,
+      ]),
     after: async (arrival, limit) => {
       const rows = await attempt("the log could not be read for `server.watch`", () =>
         onConnection(driver, () =>

@@ -28,6 +28,8 @@ export interface BlankDeps {
    */
   readonly options: {
     readonly keyHolder?: PeerId | undefined;
+    /** Keys the key holder had before: what it ruled out under one of them stays ruled out. */
+    readonly retiredHolders?: ReadonlySet<PeerId> | undefined;
     readonly rows?: string;
     readonly store: Pick<EventStore, "all" | "compacted">;
   };
@@ -60,7 +62,9 @@ const anotherWrite = (event: SyncEvent): BlankRefused =>
  */
 export function createBlanking(deps: BlankDeps) {
   const { merge, hasAdapter, coverage, getState, setState } = deps;
-  const { keyHolder } = deps.options;
+  const { keyHolder, retiredHolders } = deps.options;
+  const ruledBy = (signer: PeerId): boolean =>
+    signer === keyHolder || retiredHolders?.has(signer) === true;
   /** Told the events a blank displaced from the log, once the transaction has committed. */
   const displaced = createHub<readonly StoredEvent[]>((cause) =>
     deps.errors.emit(
@@ -83,7 +87,7 @@ export function createBlanking(deps: BlankDeps) {
     for (const entry of entries) {
       const { blank } = entry.event;
       if (blank === undefined) events.push(entry);
-      else if (blank.signer === keyHolder && entry.sig !== undefined) blanks.push(entry);
+      else if (ruledBy(blank.signer) && entry.sig !== undefined) blanks.push(entry);
       else
         deps.errors.emit(
           new BlankRefused({

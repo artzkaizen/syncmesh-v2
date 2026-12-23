@@ -68,6 +68,7 @@ const answerAccess = async (
   if (verb === "work") await access.work(absent<ActivePartitions>(given) ?? {});
   if (verb === "hold" || verb === "release") await access.hold(String(given), verb === "hold");
   if (verb === "signOut") await access.signOut();
+  if (verb === "acceptKeys") await access.acceptKeys();
   return access.get();
 };
 

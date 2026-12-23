@@ -15,6 +15,7 @@ import type { ServerFiles } from "./files/server-files.js";
 
 import { asError } from "./errors.js";
 import { partitionFields } from "./partition-path.js";
+import { type Recovery, organizationIn } from "./recovery/recovery.js";
 
 /** One row the server took a change to, as `server.watch` hands it over. */
 export interface WatchedChange<Row = object> {
@@ -80,6 +81,8 @@ export interface WatchedServer {
   readonly driver: SqlDriver;
   readonly log: Logger;
   readonly files: ServerFiles;
+  /** Which organizations the server only listens to: their changes are handed over once it is over. */
+  readonly recovery?: Pick<Recovery, "listening" | "onMoved"> | undefined;
 }
 
 /** A watcher as it is held beside others: handed the changes of the table it was registered with. */
@@ -124,7 +127,7 @@ const inPartition = (
 /** One table's watchers over a running server: reads the log from where they stopped. */
 function followTable(
   { table, watchers }: Watching,
-  { mesh, log, files }: WatchedServer,
+  { mesh, log, files, recovery }: WatchedServer,
   opened: WatchLog,
 ) {
   const { name, primaryKey } = schemaTable(mesh.schema, table);
@@ -197,13 +200,39 @@ function followTable(
   /** Which change of the event under way comes next: a retry goes on from the one that failed. */
   const progress = { change: 0 };
 
+  /** Hands over what was held back for each organization the server answers again, from where it was. */
+  const catchUp = async (through: number): Promise<void> => {
+    for (const { organization, arrival } of (await opened.held(name)).unwrap()) {
+      if (recovery?.listening(`organization:${organization}`) === true) continue;
+      let at = arrival;
+      while (at < through) {
+        const page = (await opened.after(at, PAGE)).unwrap();
+        for (const arrived of page) {
+          if (stopped) return;
+          if (arrived.arrival > through) break;
+          const { partition } = arrived.entry.event;
+          if (partition !== undefined && organizationIn(partition) === organization)
+            await hand(arrived, progress.change);
+          at = arrived.arrival;
+        }
+        if (page.length === 0) break;
+        (await opened.hold(name, organization, at)).unwrap();
+      }
+      (await opened.letGo(name, organization)).unwrap();
+    }
+  };
+
   const work = async (): Promise<void> => {
     let at = (await opened.place(name)).unwrap();
+    await catchUp(at);
     for (;;) {
       const page = (await opened.after(at, PAGE)).unwrap();
       for (const arrived of page) {
         if (stopped) return;
-        await hand(arrived, progress.change);
+        const { partition } = arrived.entry.event;
+        if (partition !== undefined && recovery?.listening(partition) === true)
+          (await opened.holdOnce(name, organizationIn(partition), arrived.arrival - 1)).unwrap();
+        else await hand(arrived, progress.change);
         retry = FIRST_RETRY;
         // kept for each event that held a change to the table, and once a page for the others
         if (
@@ -244,11 +273,13 @@ function followTable(
     });
   };
   const offStored = mesh.engine.onStored(wake);
+  const offMoved = recovery?.onMoved(wake);
   wake();
   return () => {
     stopped = true;
     clearTimeout(timer);
     offStored();
+    offMoved?.();
   };
 }
 

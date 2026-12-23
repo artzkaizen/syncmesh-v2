@@ -56,6 +56,7 @@ const REFUSAL_STATUS = new Map([
   ["PolicyDenied", 403],
   ["NotAllowed", 403],
   ["NeedsUpdate", 409],
+  ["Recovering", 503],
 ]);
 
 /** The status a failure crosses under, by tag; anything else is a 500. */

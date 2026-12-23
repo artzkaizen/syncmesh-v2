@@ -274,12 +274,19 @@ export async function createServer<
     });
     const operated = opened.server;
     const operate = operator(operated);
-    const status = serverStatus(built.$mesh);
+    const { recovery } = built["~lent"];
+    const status = serverStatus(built.$mesh, recovery);
     // before anybody is answered: a write to a row nothing has a record of would lose the rest of it
     await adoptRows(operated);
     await opened.open();
     const stopFollowing = await followSqlWrites(operated);
-    const letGo = await watches.attach({ mesh: built.$mesh, driver, log, files: built.files });
+    const letGo = await watches.attach({
+      mesh: built.$mesh,
+      driver,
+      log,
+      files: built.files,
+      recovery,
+    });
     const asked = createOperateDoor({
       path: built.path,
       tokens: openTokens(driver),

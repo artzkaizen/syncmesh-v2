@@ -4,7 +4,10 @@ import type { Identity } from "@syncmesh/wire";
 
 import { createPlaintextVault, deviceIdentity } from "@syncmesh/client";
 import { panic } from "@syncmesh/result";
-import { createIdentity, hexToBytes } from "@syncmesh/wire";
+
+import type { ServerSecret } from "./keys/secret.js";
+
+import { readSecret } from "./keys/secret.js";
 
 /** The environment variable a server reads its signing key from when `secret` is not passed. */
 export const SECRET_VARIABLE = "SYNCMESH_SECRET";
@@ -25,7 +28,7 @@ export const environment = (): Readonly<Record<string, string | undefined>> => {
 export const inProduction = (): boolean => environment()["NODE_ENV"] === "production";
 
 export interface ServerKeyOptions {
-  /** `createServer`'s `secret`: 32 bytes as hex. Absent, {@link SECRET_VARIABLE} is read. */
+  /** `createServer`'s `secret`: what `bunx syncmesh secret` prints, or 32 bytes as hex. Absent, {@link SECRET_VARIABLE} is read. */
   readonly secret?: string | undefined;
   /** The server's database, where a development key is made and kept. */
   readonly driver?: SqlDriver | undefined;
@@ -38,18 +41,22 @@ export interface ServerKeyOptions {
  *
  * @throws Where what was given is not 32 bytes as hex.
  */
-export const configuredKey = (given: string | undefined): Identity | undefined => {
+export const configuredSecret = (given: string | undefined): ServerSecret | undefined => {
   // as an operator pastes it: either case, and whatever white space a file or a shell left around it
-  const secret = (given ?? environment()[SECRET_VARIABLE])?.trim().toLowerCase();
+  const secret = (given ?? environment()[SECRET_VARIABLE])?.trim();
   if (secret === undefined || secret === "") return undefined;
-  const key = hexToBytes(secret).andThen(createIdentity);
   // the sentence carries the length alone, and no cause: a cause is printed, and this one is about a key
-  if (key.isErr())
+  return (
+    readSecret(secret) ??
     panic(
-      `${SECRET_VARIABLE} must be 32 bytes as 64 hexadecimal characters, and what was given is ${secret.length} characters that are not that`,
-    );
-  return key.value;
+      `${SECRET_VARIABLE} must be what \`bunx syncmesh secret\` prints, or 32 bytes as 64 hexadecimal characters, and what was given is ${secret.length} characters that are neither`,
+    )
+  );
 };
+
+/** The key alone, for what signs with the same one and has no database to keep the rest in. */
+export const configuredKey = (given: string | undefined): Identity | undefined =>
+  configuredSecret(given)?.signing;
 
 /**
  * The key a server signs access and its own writes with.

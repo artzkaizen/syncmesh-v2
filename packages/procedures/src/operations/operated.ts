@@ -13,6 +13,7 @@ import type { OperatedServer } from "./node.js";
 
 import { openDuties, type Duties } from "../duties/acts.js";
 import { followParents } from "../duties/orphans.js";
+import { dropForged } from "../keys/forged.js";
 import { openMover } from "../moves/mover.js";
 
 /** What a built server lends its operations. */
@@ -51,6 +52,7 @@ export function operatedServer(
     server,
     /** Opens its erasures and restrictions, and carries out what came due while it was away. */
     open: async (): Promise<void> => {
+      if (server.stolenSince !== undefined) await dropForged(server, server.stolenSince);
       duties = await openDuties(server);
       const offParents = followParents(server);
       const offMoves = await openMover(server);

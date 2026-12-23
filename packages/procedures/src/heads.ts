@@ -26,6 +26,7 @@ interface Draft {
   readonly errors?: DeclaredErrors;
   readonly http?: HttpRoute;
   readonly public?: true;
+  readonly duringRecovery?: "serve";
   readonly performs?: Action;
 }
 
@@ -55,6 +56,8 @@ const declared = (draft: Draft) => {
   if (draft.errors !== undefined) Object.assign(said, { errors: draft.errors });
   if (draft.http !== undefined) Object.assign(said, { http: draft.http });
   if (draft.performs !== undefined) Object.assign(said, { performs: draft.performs });
+  if (draft.duringRecovery !== undefined)
+    Object.assign(said, { duringRecovery: draft.duringRecovery });
   return said;
 };
 
@@ -129,6 +132,7 @@ const lines = (draft: Draft) => ({
   errors: (errors: DeclaredErrors) => lines({ ...draft, errors }),
   http: (http: HttpRoute) => lines({ ...draft, http }),
   public: () => lines({ ...draft, public: true }),
+  duringRecovery: (duringRecovery: "serve") => lines({ ...draft, duringRecovery }),
   performs: (performs: Action) => {
     const about = draft.partition ?? performs.partition;
     if (about !== performs.partition)

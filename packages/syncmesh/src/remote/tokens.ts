@@ -7,7 +7,15 @@ import { Result } from "@syncmesh/result";
 import { bytesToHex, randomBytes } from "@syncmesh/wire";
 
 /** What a token may be made for: a script says which, and can do nothing else with it. */
-export const PURPOSES = ["status", "rules", "rows", "devices", "data"] as const;
+export const PURPOSES = [
+  "status",
+  "rules",
+  "rows",
+  "devices",
+  "data",
+  "erase",
+  "recovery",
+] as const;
 export type Purpose = (typeof PURPOSES)[number];
 
 /** A token as it is listed: never the token itself, which is shown once and not kept. */
@@ -22,9 +30,14 @@ const hashed = (token: string): string => bytesToHex(sha256(new TextEncoder().en
 
 const isPurpose = (text: string): text is Purpose => PURPOSES.some((each) => each === text);
 
+/** The operations a purpose covers, where they go by another name: an erasure and a restriction are both acts. */
+const UNDER = new Map<Purpose, string>([["erase", "acts"]]);
+
 /** Whether a token made for these may ask for an operation: `rows.import` is a `rows` one. */
 export const mayAsk = (allows: readonly Purpose[], operation: Operation | "status"): boolean =>
-  allows.some((purpose) => operation === purpose || operation.startsWith(`${purpose}.`));
+  allows.some(
+    (purpose) => operation === purpose || operation.startsWith(`${UNDER.get(purpose) ?? purpose}.`),
+  );
 
 /** Text that says it is a syncmesh token, so one pasted where it should not be is found. */
 const PREFIX = "smt_";

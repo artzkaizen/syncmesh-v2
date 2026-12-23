@@ -48,6 +48,52 @@ export function hostClient<
   const asked = seat.asked();
   const owner = asked === undefined ? undefined : copyOwner(options.name, asked);
   const where = clientScope(options.name, owner);
+  let now: Serving<R, PC, M> | undefined;
+  /** The tabs that ask while the copy is closed between two openings. */
+  const late: WirePort[] = [];
+  seat.host(where.directory, (port) => now?.accept(port));
+  /** Opens the copy and serves it, and does so again once this device believes other keys. */
+  const open = (): DeviceClient<R, PC, M> => {
+    const serving = serveCopy<R, C, PC, M>(options, { ...where, owner });
+    now = serving;
+    const { access } = serving.client["~mesh"];
+    const off = access?.subscribe(() => {
+      if (access.get().reopen !== true) return;
+      off?.();
+      // the tabs have heard it too, and ask for this copy again: they wait until it is open
+      now = { ...serving, accept: (port) => void late.push(port) };
+      void serving.client
+        .close()
+        .catch(() => undefined)
+        .then(serving.closeDatabase)
+        .then(() => {
+          open();
+          for (const port of late.splice(0)) now?.accept(port);
+        });
+    });
+    return serving.client;
+  };
+  return open();
+}
+
+/** One opening of an origin's copy: the client over it, and what hands it a tab. */
+interface Serving<R extends Router, PC extends PresenceMap, M extends ActiveMode> {
+  readonly client: DeviceClient<R, PC, M>;
+  readonly accept: (port: WirePort) => void;
+  readonly closeDatabase: () => Promise<void>;
+}
+
+/** Opens one person's copy in this worker, and serves every tab that asks for it. */
+function serveCopy<
+  R extends Router,
+  C extends ColumnsMap,
+  PC extends PresenceMap,
+  M extends ActiveMode,
+>(
+  options: ClientOptions<R, C, PC> & { readonly active?: M },
+  where: ReturnType<typeof clientScope> & { readonly owner: string | undefined },
+): Serving<R, PC, M> {
+  const { owner } = where;
   const database = import("@syncmesh/sqlite-wasm").then(
     async ({ wasmSqliteDriver }): Promise<ResultType<SqliteDriver, Error>> =>
       wasmSqliteDriver({
@@ -109,11 +155,17 @@ export function hostClient<
     (cause: unknown) => refuse(cause instanceof Error ? cause.message : String(cause)),
   );
 
-  seat.host(where.directory, (port) => {
-    if (host !== undefined) return void host.accept(port);
-    if (refusal !== undefined) return push(port, "blocked", refusal);
-    waiting.add(port);
-    push(port, "opening", opening());
-  });
-  return client;
+  return {
+    client,
+    accept: (port) => {
+      if (host !== undefined) return void host.accept(port);
+      if (refusal !== undefined) return push(port, "blocked", refusal);
+      waiting.add(port);
+      push(port, "opening", opening());
+    },
+    closeDatabase: async () => {
+      const driver = await database;
+      if (driver.isOk()) await driver.value.close?.();
+    },
+  };
 }

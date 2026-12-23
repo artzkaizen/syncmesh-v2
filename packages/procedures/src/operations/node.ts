@@ -9,6 +9,7 @@ import type { Identity } from "@syncmesh/wire";
 import type { ServerAccess } from "../auth.js";
 import type { Duties } from "../duties/acts.js";
 import type { OpenServerFiles } from "../files/server-files.js";
+import type { Recovery } from "../recovery/recovery.js";
 import type { RuledSchema } from "./rules.js";
 
 /** What an operator's calls are made on: the server's own node, where sync runs. */
@@ -31,6 +32,9 @@ export interface OperatedServer {
   readonly files: Pick<OpenServerFiles, "release" | "share">;
   /** Calls back with each device's write the server refused for good. */
   readonly onRefused: ServerRooms["onRefused"];
+  /** Which organizations the server only listens to, after a restore. */
+  readonly recovery: Recovery | undefined;
+  readonly stolenSince: Temporal.Instant | undefined;
   /** The server's erasures and restrictions, once they are open. */
   readonly duties: () => Duties;
 }

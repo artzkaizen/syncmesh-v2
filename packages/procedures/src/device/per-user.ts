@@ -2,10 +2,10 @@ import type { FileRef, PresenceMap } from "@syncmesh/schema";
 
 import type { Router } from "../procedures.js";
 import type { AccessDesk, AccessReading } from "./access.js";
+import type { WrittenBelieved } from "./believed.js";
 import type { ActiveMode } from "./call-types.js";
 import type { Client } from "./create.js";
 import type { Following } from "./following.js";
-import type { DeviceId } from "./status.js";
 
 import {
   followingApi,
@@ -27,7 +27,7 @@ export interface OpenCopy<K> {
 /** What a device already knows as it opens another person's copy. */
 export interface KnownOpening {
   /** The key it recorded as its server's, so a copy opened for the first time needs no server in reach. */
-  readonly server?: DeviceId | undefined;
+  readonly server?: WrittenBelieved | undefined;
   /** The copy is opened because somebody signed out. */
   readonly signedOut: boolean;
 }
@@ -81,6 +81,26 @@ function openCopies<R extends Router, K extends { readonly close: () => Promise<
   let moving: Promise<void> = Promise.resolve();
   let stopWatching = (): void => undefined;
 
+  /** Opens the open copy again, once it has closed: its device believes other keys now. */
+  const reopen = (): void => {
+    if (closed) return;
+    const old = current;
+    stopWatching();
+    moving = moving
+      .then(() => old.client.close())
+      .catch(() => undefined)
+      .then(() => {
+        if (closed || current !== old) return undefined;
+        current = deps.open(who, { signedOut: false });
+        watch();
+        for (const listener of swapped) listener();
+        return current.ready;
+      })
+      .then(
+        () => undefined,
+        () => undefined,
+      );
+  };
   const move = (to: string | undefined): void => {
     if (closed || to === who) return;
     const old = current;
@@ -89,7 +109,7 @@ function openCopies<R extends Router, K extends { readonly close: () => Promise<
     deps.last.write(to);
     // nobody's copy opened because somebody signed out says so at once, and keeps it: a restart
     // with no server in reach reads signed out, where a first start reads that it is asking
-    current = deps.open(to, { server: old.access?.get().server, signedOut: to === undefined });
+    current = deps.open(to, { server: old.access?.get().keys, signedOut: to === undefined });
     watch();
     for (const listener of swapped) listener();
     const opened = current;
@@ -107,7 +127,9 @@ function openCopies<R extends Router, K extends { readonly close: () => Promise<
     const { access } = watched;
     if (access === undefined) return;
     const look = (): void => {
-      const next = wanted(access.get(), who);
+      const reading = access.get();
+      if (reading.reopen === true) return reopen();
+      const next = wanted(reading, who);
       if (next !== undefined) move(next.user);
     };
     const begin = (): void => {
@@ -190,6 +212,10 @@ export function perUserClient<
       refresh,
       signOut: async (): Promise<void> => {
         await now().auth.signOut();
+        await copies.moving();
+      },
+      acceptKeys: async (): Promise<void> => {
+        await now().auth.acceptKeys();
         await copies.moving();
       },
     },

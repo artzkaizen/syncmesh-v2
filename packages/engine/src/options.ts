@@ -73,6 +73,8 @@ export interface EngineOptions extends DocEngineOptions {
    * part 3). A blank signed by anyone else is dropped; absent, every blank is.
    */
   readonly keyHolder?: PeerId | undefined;
+  /** Keys the key holder had before the one it has now. */
+  readonly retiredHolders?: ReadonlySet<PeerId> | undefined;
   /**
    * Where this engine and everything built on it report (D51): {@link Engine.log} writes to it.
    * Absent, `consoleLog`.

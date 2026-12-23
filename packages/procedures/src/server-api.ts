@@ -13,6 +13,7 @@ import type { ApiDeps } from "./device/api.js";
 import type { DeviceApi } from "./device/call-types.js";
 import type { Watched } from "./device/client.js";
 import type { AuthorityLink, Router } from "./procedures.js";
+import type { Recovery, RecoveringOrganization } from "./recovery/recovery.js";
 import type { ServerAuth } from "./server-auth.js";
 
 import { callerPrincipal } from "./caller.js";
@@ -33,15 +34,20 @@ export interface StuckEvent {
 
 /** What the server is doing, and what is stuck: one word, one sentence, and the list. */
 export interface ServerStatus {
-  readonly state: "running" | "blocked";
+  readonly state: "running" | "blocked" | "recovering";
   readonly message: string;
   readonly stuck: readonly StuckEvent[];
+  /** The organizations the server only listens to for now, after a restore or by an operator's word. */
+  readonly recovering?: readonly RecoveringOrganization[];
 }
 
 const RUNNING = "The server is running, and nothing it holds is stuck.";
 
 /** `server.status`: read from the server's own node, as a device's status is read from its own. */
-export function serverStatus(mesh: Pick<Mesh, "status" | "recovery">): Watched<ServerStatus> {
+export function serverStatus(
+  mesh: Pick<Mesh, "status" | "recovery">,
+  recovery?: Pick<Recovery, "status" | "onMoved">,
+): Watched<ServerStatus> {
   let held: ServerStatus = { state: "running", message: RUNNING, stuck: [] };
   const read = (): ServerStatus => {
     const stuck = mesh.recovery
@@ -56,18 +62,36 @@ export function serverStatus(mesh: Pick<Mesh, "status" | "recovery">): Watched<S
         }
       : { state: "running", message: RUNNING, stuck };
   };
+  /** The same, with the organizations it only listens to named beside it. */
+  const reading = (): ServerStatus => {
+    const said = read();
+    const recovering = recovery?.status() ?? [];
+    if (recovering.length === 0) return said;
+    const message = `The server is taking in what the devices of ${String(recovering.length)} organization(s) hold, and answers them after.`;
+    return said.state === "blocked"
+      ? { ...said, recovering }
+      : { ...said, state: "recovering", message, recovering };
+  };
   return {
     get: () => {
-      const next = read();
+      const next = reading();
       const same =
         next.state === held.state &&
+        JSON.stringify(next.recovering) === JSON.stringify(held.recovering) &&
         next.stuck.length === held.stuck.length &&
         next.stuck.every((each, at) => each.event === held.stuck[at]?.event);
       if (!same) held = next;
       return held;
     },
     // the node's own status moves whenever what it holds and cannot apply does
-    subscribe: (listener) => mesh.status.subscribe(listener),
+    subscribe: (listener) => {
+      const offStatus = mesh.status.subscribe(listener);
+      const offRecovery = recovery?.onMoved(listener);
+      return () => {
+        offStatus();
+        offRecovery?.();
+      };
+    },
   };
 }
 

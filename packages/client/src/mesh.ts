@@ -21,7 +21,7 @@ import { createPolicyQuestions } from "./can.js";
 import { createDelivered, createReceived } from "./delivered.js";
 import { createSnapshotDocs, openDocuments } from "./documents.js";
 import { createFlush } from "./flush.js";
-import { createUnreadReport, openGrants, restoreGrants, type MeshGrants } from "./grants.js";
+import { openGrants, restoreGrants, type MeshGrants } from "./grants.js";
 import { openHandles, readableWith, sessionExtras } from "./handles.js";
 import { historyView } from "./history-view.js";
 import { createHandleTally, createInspect, meterHandles } from "./inspect.js";
@@ -36,7 +36,7 @@ import { openPresence } from "./presence.js";
 import { createReadCoverage } from "./read-coverage.js";
 import { openRecovery, recoveryDeps } from "./recovery.js";
 import { followPhases } from "./session-marks.js";
-import { bootSettings, checkTrust, splitStorage } from "./settings.js";
+import { bootSettings, checkTrust, splitStorage, registrySettings } from "./settings.js";
 import { createStatus } from "./status.js";
 import { createMeshSweep } from "./sweep.js";
 import { createSyncStates } from "./sync-state.js";
@@ -75,13 +75,12 @@ export async function createMesh<
   PC extends PresenceMap = Record<string, never>,
 >(options: MeshOptions<C, D, PC>): Promise<Result<Mesh<D, PC>, MeshOpenError>> {
   const { identity, storage, trust = {} } = options;
-  const { issuer, issuerKey, partitionKeys } = trust;
+  const { issuerKey, partitionKeys } = trust;
   checkTrust(trust);
   // before anything else: the first key this mesh mints must come from the source the app named
   if (options.entropy !== undefined) supplyEntropy(options.entropy);
   const now = options.now ?? (() => Temporal.Now.instant());
-  const onUnread = createUnreadReport(options.log);
-  const registry = createGrantRegistry({ issuer: issuer ?? identity.peerId, now, onUnread });
+  const registry = createGrantRegistry(registrySettings(options, now));
   const { grants, bind } = openGrants(registry, {
     now,
     schema: options.schema,

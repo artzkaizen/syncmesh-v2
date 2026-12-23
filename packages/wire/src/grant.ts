@@ -17,6 +17,7 @@ import {
 } from "./grant-record.js";
 import { bytesEqual, bytesToHex, hexToBytes } from "./hex.js";
 import { verify } from "./identity.js";
+import { isKeyRecord } from "./key-chain.js";
 
 export { createGrant, grantIn, standingRecords } from "./grant-read.js";
 
@@ -164,7 +165,10 @@ export function openGrant(
   opened: Iterable<PartitionKey> = [],
 ): Result<{ readonly grant: Grant; readonly wire: Uint8Array }, GrantError> {
   const issuers = [issuer].flat();
-  return splitGrant(wire).andThen((signed) => {
+  return splitGrant(wire).andThen((all) => {
+    // what is said of the server's keys goes on beside them: each device checks it by itself
+    const keys = all.filter(isKeyRecord);
+    const signed = all.filter((record) => !isKeyRecord(record));
     const read = signed.map((record) => ({ record, verified: verifyRecord(record, issuers) }));
     return keepVerified(read.map(({ verified }) => verified)).map((records) => {
       const kept = read.filter(
@@ -173,7 +177,7 @@ export function openGrant(
       const whole = kept.length === read.length;
       return {
         grant: createGrant(records, opened),
-        wire: whole ? wire : joinGrant(kept.map(({ record }) => record)),
+        wire: whole ? wire : joinGrant([...kept.map(({ record }) => record), ...keys]),
       };
     });
   });

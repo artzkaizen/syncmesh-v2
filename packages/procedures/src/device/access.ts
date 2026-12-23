@@ -8,15 +8,17 @@ import type { workingKeys } from "../access/choice.js";
 import type { ActivePartitions } from "../acting.js";
 import type { DeviceMemory } from "../install-memory.js";
 import type { SignedAnswer } from "./access-answer.js";
+import type { WrittenBelieved } from "./believed.js";
 import type { Carrier } from "./carrier.js";
 import type { DeviceKey } from "./proving.js";
 import type { DeviceId } from "./status.js";
 
 import { readAnswer } from "./access-answer.js";
 import { rememberAccess } from "./access-kept.js";
+import { followServerKeys, type KeptKeys } from "./access-keys.js";
 import { createLiveAccess } from "./access-live.js";
 import { createOpened } from "./access-opened.js";
-import { RETRY, SPACING, createReading, watchRefusals } from "./access-watch.js";
+import { RETRY, SPACING, createReading, watchOwnAccess } from "./access-watch.js";
 import { createProver } from "./proving.js";
 import { createServerLinks } from "./server-links.js";
 
@@ -38,6 +40,10 @@ export interface AccessReading {
     | "keys-changed";
   /** The server's own device: whose receipt reads `accepted`. */
   readonly server?: DeviceId;
+  /** What this device believes of its server's keys, for another copy of it to start from. */
+  readonly keys?: WrittenBelieved | undefined;
+  /** This device believes other keys than its copy was opened with: the copy is opened again. */
+  readonly reopen?: true;
   /** Whoever is signed in. */
   readonly user?: string;
   /** Which partition of each kind the sign-in session has active: where a new tab starts. */
@@ -72,6 +78,11 @@ export interface AccessDesk {
    * time the device is opened.
    */
   readonly signOut: () => Promise<void>;
+  /**
+   * Believes the keys the server now signs with, on a device that heard no signed word of the
+   * change: it trusts the server's address and its own sign-in again, as the first time.
+   */
+  readonly acceptKeys: () => Promise<void>;
 }
 
 export interface KeeperDeps {
@@ -81,6 +92,8 @@ export interface KeeperDeps {
   readonly key: DeviceKey;
   /** The key this device recorded as its server's. */
   readonly server: PeerId;
+  /** What it does about the keys the server has; absent, it follows none but the one it recorded. */
+  readonly keys?: KeptKeys | undefined;
   /** The schema's kinds of partition, and what each is within. */
   readonly kinds: Parameters<typeof workingKeys>[1];
   readonly clock: () => Temporal.Instant;
@@ -229,16 +242,24 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
     const { user, active } = answer;
     say({ server: deps.server, user, active, state, partitions: given });
   };
+  const following = followServerKeys(deps.keys, (keys) => {
+    cancel();
+    say({ ...heard.get(), state: "keys-changed", keys, reopen: true });
+  });
   const question = async (): Promise<void> => {
     const answered = await prove(working);
     if (stopped || ended) return;
     if (answered.isErr()) return unreached("the server was not reached", answered.error);
+    // a signed word of new keys is followed, and says so itself
+    if (await following.hear(answered.value)) return;
     const answer = readAnswer(answered.value, { server: deps.server, person: person() });
     if (answer.kind === "signed-out") return leave();
     if (answer.kind === "unusable") return unreached(answer.why);
     failures = 0;
-    if (answer.kind === "keys-changed")
+    if (answer.kind === "keys-changed") {
+      following.offer(answer.server, answered.value);
       return say({ server: deps.server, user: answer.user, state: "keys-changed" });
+    }
     // somebody else is signed in than this copy belongs to: nothing of theirs is taken here, and
     // this copy's key was signed nothing under their name
     if (answer.kind === "elsewhere") return leave(answer.user);
@@ -261,14 +282,11 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
     const withdrawn = given === 0 && held > 0;
     say({ ...heard.get(), state: withdrawn ? "withdrawn" : heard.get().state, partitions: given });
   };
-  const offGrants = mesh.grants.onRegistered(follow);
-  // the end of this device's access somewhere is followed the same, the moment it is folded
-  const offEnded = live.onEnded(() => {
-    const own = mesh.grants.latest(self);
-    if (own !== undefined) follow(own);
-  });
-  const offLinks = watchRefusals(mesh, clock, () => {
-    if (!ended) void ask();
+  const unwatch = watchOwnAccess(mesh, live, clock, {
+    follow,
+    refused: () => {
+      if (!ended) void ask();
+    },
   });
 
   const restored = (async (): Promise<void> => {
@@ -313,17 +331,13 @@ export function keepAccess(deps: KeeperDeps): AccessKeeper {
       if (!(await opened.work(active)) && !ended) await ask();
     },
     hold: (partition, held) => restored.then(() => opened.hold(partition, held)),
-    signOut: async () => {
-      await started;
-      await leave();
-    },
+    signOut: () => started.then(() => leave()),
+    acceptKeys: following.accept,
     stop: () => {
       stopped = true;
       links.stop();
       cancel();
-      offGrants();
-      offEnded();
-      offLinks();
+      unwatch();
     },
   };
 }

@@ -1,3 +1,4 @@
+import type { Logger } from "@syncmesh/engine";
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
 
 import type { Router } from "./api.js";
@@ -55,3 +56,13 @@ export function resolveFace<
       : documents.document(asked.version)) as ServerOpenApi;
   return { path, routes, unserved, names: new Set(names), documents, openapi };
 }
+
+/** Says which procedures no version of the server's HTTP face serves any longer. */
+export const sayUnserved = (names: readonly string[], log: Logger): void => {
+  for (const name of names)
+    log.warn(
+      "procedure.unserved",
+      `${name} is in no version this server serves, and can be deleted`,
+      { fields: { name } },
+    );
+};

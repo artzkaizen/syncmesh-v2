@@ -48,28 +48,37 @@ export async function adopt(_words: readonly string[], flags: Flags): Promise<st
   }
 }
 
-const describe = ({ state, message, stuck }: ServerStatus): string =>
+const describe = ({ state, message, stuck, recovering = [] }: ServerStatus): string =>
   [
     `${state}  ${message}`,
+    ...recovering.map(({ organization, devices, releases }) =>
+      releases === undefined
+        ? `  paused      ${organization}`
+        : `  recovering  ${organization}  ${String(devices.back)} of ${String(devices.of)} devices back; released when all are, or at ${releases.toString()}`,
+    ),
     ...stuck.map((each) => `  ${each.event}  ${each.tag}  ${each.message}`),
   ].join("\n");
+
+/** The running server a command asks, at `--url` or `SYNCMESH_URL`. */
+export function reachServer(flags: Flags, { connectServer }: CliParts) {
+  const url = flags.url ?? environment()["SYNCMESH_URL"];
+  if (url === undefined)
+    throw new Misused("which server? Pass --url <its sync address>, or set SYNCMESH_URL");
+  // what is asked names no table, so no schema is needed to ask for it
+  return connectServer({
+    url,
+    token: flags.token,
+    schema: { entries: [], tables: {}, abilityFacts: NO_ABILITIES },
+  });
+}
 
 /** `bunx syncmesh status`: what the running server is doing, and what is stuck. */
 export async function status(
   _words: readonly string[],
   flags: Flags,
-  { connectServer }: CliParts,
+  parts: CliParts,
 ): Promise<string> {
-  const url = flags.url ?? environment()["SYNCMESH_URL"];
-  if (url === undefined)
-    throw new Misused("which server? Pass --url <its sync address>, or set SYNCMESH_URL");
-  // the status names no table, so no schema is needed to ask for it
-  const server = connectServer({
-    url,
-    token: flags.token,
-    schema: { entries: [], tables: {}, abilityFacts: NO_ABILITIES },
-  });
-  const read = await server.status();
+  const read = await reachServer(flags, parts).status();
   if (read.isErr()) throw read.error;
   return flags.json === true ? JSON.stringify(read.value, null, 2) : describe(read.value);
 }

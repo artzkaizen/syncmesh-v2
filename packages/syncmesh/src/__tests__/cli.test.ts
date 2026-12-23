@@ -106,6 +106,8 @@ describe.skipIf(ROOT === undefined)("bunx syncmesh", () => {
     expect(
       (await run(["frobnicate"], { connectServer, openTokens, purposes: PURPOSES })).out,
     ).toContain("There is no command");
-    expect((await cli("secret")).out).toMatch(/^SYNCMESH_SECRET=[0-9a-f]{64}\n/);
+    expect((await cli("secret")).out).toMatch(
+      /^SYNCMESH_SECRET=syncmesh-1-[\w-]+\n[\s\S]*\n([a-z]+ ){23}[a-z]+$/,
+    );
   });
 });

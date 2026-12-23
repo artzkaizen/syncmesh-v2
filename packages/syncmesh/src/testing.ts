@@ -13,6 +13,7 @@ import type {
   StandardSchemaV1,
   UserFields,
 } from "@syncmesh/schema";
+import type { SqlDriver } from "@syncmesh/storage";
 
 import { createLogger } from "@syncmesh/engine";
 import { createServer, sqlite } from "@syncmesh/procedures";
@@ -26,7 +27,7 @@ import {
 import { Temporal, durationMs } from "@syncmesh/temporal";
 import { bytesToHex, randomBytes } from "@syncmesh/wire";
 
-import type { TestMember, TestServer, TestServerOptions } from "./test-device.js";
+import type { TestMember, TestServer, TestServerOptions, TestWiring } from "./test-device.js";
 
 import { openTestDevice } from "./test-device.js";
 
@@ -66,6 +67,7 @@ export async function createTestServer<
   options: TestServerOptions<R, C, PC, UserFields<S>> & {
     readonly schema: { readonly user?: S };
   },
+  wiring: TestWiring = {},
 ): Promise<TestServer<R, C, PC, UserFields<S>>> {
   const members = new Map<string, TestMember<UserFields<S>>>();
   const devices = new Set<DeviceClient<R, PC>>();
@@ -74,28 +76,57 @@ export async function createTestServer<
   // loaded here, so the entry itself imports on a runtime that has no `bun:sqlite`
   const { bunSqliteDriver } = await import("@syncmesh/sqlite-bun");
   const memory = () => bunSqliteDriver(":memory:");
-  const driver = memory();
   // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
   const procedures = options.procedures ?? ({} as R);
   const heard = { recheck: (_userId: string): Promise<void> => Promise.resolve() };
-  const server = await createServer({
-    ...options,
-    // as a server an app runs: its database is its only store, here one in memory
-    storage: sqlite({ driver, oneCopy: true, strict: sqlWriteGuard(options.schema) }),
-    secret: bytesToHex(randomBytes(32)),
-    auth: {
-      user: (request) => members.get(token(request))?.user,
-      memberships: (user) =>
-        [...members.values()].filter((member) => member.user.id === user.id).flatMap(belongs),
-      // what an auth adapter is handed, kept for a test that ends a session as an adapter would
-      "~auth": {
-        listen: (_access, facts) => {
-          heard.recheck = facts.recheck;
-          return () => undefined;
+  /** One start of the server over a database: a restart is another over the same one. */
+  const start = async (driver: SqlDriver, secret: string) => {
+    const server = await createServer({
+      ...options,
+      // as a server an app runs: its database is its only store, here one in memory
+      storage: sqlite({
+        driver: { ...driver, close: () => Promise.resolve() },
+        oneCopy: true,
+        strict: sqlWriteGuard(options.schema),
+      }),
+      secret,
+      auth: {
+        user: (request) => members.get(token(request))?.user,
+        memberships: (user) =>
+          [...members.values()].filter((member) => member.user.id === user.id).flatMap(belongs),
+        // what an auth adapter is handed, kept for a test that ends a session as an adapter would
+        "~auth": {
+          listen: (_access, facts) => {
+            heard.recheck = facts.recheck;
+            return () => undefined;
+          },
         },
       },
-    },
-  });
+    });
+    const operated = operatedServer(server, {
+      schema: options.schema,
+      driver,
+      log: createLogger(options.log),
+      now: options.now ?? (() => Temporal.Now.instant()),
+    });
+    await operated.open();
+    const stop = server.close;
+    return Object.assign(
+      server,
+      {
+        close: async (): Promise<void> => {
+          operated.close();
+          await stop();
+        },
+      },
+      serverOperations<C, UserFields<S>>(options.schema, operator(operated.server)),
+    );
+  };
+  let running = {
+    driver: wiring.driver ?? memory(),
+    secret: wiring.secret ?? bytesToHex(randomBytes(32)),
+  };
+  let server = await start(running.driver, running.secret);
   /** Every device has nothing only it holds, and the server has sent what it had. */
   const settled = async (): Promise<void> => {
     const deadline = Date.now() + durationMs(SETTLE_WITHIN);
@@ -116,29 +147,26 @@ export async function createTestServer<
     }
   };
   const recheck = (userId: string): Promise<void> => heard.recheck(userId);
-  const operated = operatedServer(server, {
-    schema: options.schema,
-    driver,
-    log: createLogger(options.log),
-    now: options.now ?? (() => Temporal.Now.instant()),
-  });
-  await operated.open();
-  const operate = operator(operated.server);
-  const stop = server.close;
-  const close = async (): Promise<void> => {
-    operated.close();
-    await stop();
-  };
-  return Object.assign(
-    server,
-    { close },
-    serverOperations<C, UserFields<S>>(options.schema, operate),
-    {
-      as: (user: AuthUser) => serverApiAs(server.$mesh, procedures, server, user),
-      settled,
-      "~testing": { members, devices, options, memory, recheck },
+  const own = {
+    as: (user: AuthUser) => serverApiAs(server.$mesh, procedures, server, user),
+    settled,
+    "~testing": {
+      members,
+      devices,
+      options,
+      memory,
+      recheck,
+      restart: async (next: TestWiring = {}): Promise<void> => {
+        await server.close();
+        running = { ...running, ...next };
+        server = await start(running.driver, running.secret);
+        // the devices and the test go on holding the one object they were given
+        Object.assign(handle, server);
+      },
     },
-  );
+  };
+  const handle = Object.assign({ ...server }, own);
+  return handle;
 }
 
 /**

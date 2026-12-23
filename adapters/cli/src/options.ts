@@ -17,6 +17,10 @@ const FLAGS = {
   out: { type: "string" },
   json: { type: "boolean" },
   "dry-run": { type: "boolean" },
+  stolen: { type: "boolean" },
+  since: { type: "string" },
+  "backup-time": { type: "string" },
+  release: { type: "boolean" },
   help: { type: "boolean", short: "h" },
 } as const;
 

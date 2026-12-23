@@ -56,6 +56,7 @@ const STILL = {
   work: () => Promise.resolve(),
   hold: () => Promise.resolve(),
   signOut: () => Promise.resolve(),
+  acceptKeys: () => Promise.resolve(),
 };
 
 /** The keys a record says to open under. */

@@ -6,8 +6,7 @@ import type { AccessReading } from "./access.js";
  * Whether this device is up to date, and why not: one word and one sentence.
  *
  * `fork` and `group-moved` are in the list of plan/api-redesign.md 15.16 and nothing reports
- * them yet. `keys-changed` is reported, and nothing accepts the new keys yet. `update-needed` is
- * read when the server refuses this build's protocol version and speaks only newer ones.
+ * them yet. `client.auth.acceptKeys()` is what `keys-changed` waits for. `update-needed` is read when the server refuses this build's protocol version and speaks only newer ones.
  */
 export interface ClientStatus {
   readonly state:
@@ -62,10 +61,8 @@ const ACCESS = {
   },
   "keys-changed": {
     state: "keys-changed",
-    // nothing accepts a new key yet. A development server whose database was reset makes itself
-    // one, and for that case alone there is a way out, so the sentence says exactly what it is
     message:
-      "The server signs with another key than the one this device recorded, so it takes nothing from it. If this is a development server whose database was reset, that is the new key it made itself: clear this site's data in the browser, or delete the file this device's copy is kept in, and reload. Otherwise nothing here can take a new key yet.",
+      "The server signs with another key than the one this device recorded, and nobody this device trusts has vouched for the new one, so it takes nothing from it. If you know the server's key was replaced, `client.auth.acceptKeys()` believes the new one.",
   },
 } as const satisfies Partial<Record<AccessReading["state"], ClientStatus>>;
 
@@ -83,6 +80,13 @@ const SOMEBODY_ELSE = {
 const ASKING = {
   state: "opening",
   message: "This device's copy is open; it is asking the server who is signed in.",
+} as const satisfies ClientStatus;
+
+/** The server's keys were replaced, as this device was told by a word it can check: its copy opens again under them. */
+const REOPENING = {
+  state: "opening",
+  message:
+    "The server's keys were replaced, and this device's copy is opening again under the new ones.",
 } as const satisfies ClientStatus;
 
 /** Signed in, and a member of nothing yet: there is no connection to be behind on. */
@@ -105,6 +109,7 @@ const accessStatus = (access: AccessReading): ClientStatus | undefined => {
   if (access.state === "unasked") return ASKING;
   if (access.state === "signed-out" && access.user !== undefined) return SOMEBODY_ELSE;
   if (access.state === "signed-out" || access.state === "withdrawn") return ACCESS[access.state];
+  if (access.reopen === true) return REOPENING;
   if (access.state === "keys-changed") return ACCESS["keys-changed"];
   if (access.state === "signed-in" && access.partitions === 0) return NOTHING_TO_SYNC;
   return undefined;

@@ -167,6 +167,11 @@ export interface ProcedureLines<
   readonly errors: <const D extends DeclaredErrors>(errors: D) => Lines<V, U, P, A, I, O, D, Db>;
   /** Also reachable over plain HTTP, for a caller without the client, and listed in OpenAPI. */
   readonly http: (route: HttpLine<V>) => Lines<V, U, P, A, I, O, E, Db>;
+  /**
+   * Answers while its organization's data is coming back from its devices, after the server went
+   * back to a backup: for a read that is right on old data, never for a call that charges somebody.
+   */
+  readonly duringRecovery: (how: "serve") => Lines<V, U, P, A, I, O, E, Db>;
   /** A `.server()` procedure in no partition with roles answers a caller with no user too. */
   readonly public: () => Lines<V, U, P, A, I, O, E, Db>;
   /**

@@ -219,7 +219,7 @@ export const oneCopyRooms = async (
   const docs = standingDocs(new Set(options.schema.docs?.keys()), mesh.docs, identity, log);
   const read = { withheld, docs, sealedKinds: options.schema.sealedKinds };
   const { engine, grants } = mesh;
-  const issues = options.trust?.issuer === identity.peerId;
+  const issues = options.trust?.issuerKey !== undefined;
   return openOneCopy({ engine, grants, issues, ...read, identity, now, log, driver, files });
 };
 
