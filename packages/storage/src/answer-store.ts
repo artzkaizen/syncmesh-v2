@@ -7,7 +7,9 @@ import type { Answer, AnswerVerdict } from "@syncmesh/wire";
 import type { CarriedAnswerStore } from "./carried-answers.js";
 import type { SqlDriver, SqlRow } from "./driver.js";
 
+import { answerTables } from "./answer-tables.js";
 import { carriedAnswerStore } from "./carried-answers.js";
+import { keptInputs } from "./kept-inputs.js";
 import { logPlacement, logTable, namespaceDdl } from "./namespace.js";
 import { attempt, inTransaction, onConnection, turnTakingDriver } from "./sql.js";
 
@@ -54,10 +56,17 @@ export interface AnswerStore {
     author: PeerId,
     seq: SeqNum,
   ) => Promise<Result<Uint8Array | undefined, StoreFailure>>;
+  /** The input a write was made with, while it is kept: until the write is accepted or dismissed. */
+  readonly input: (
+    author: PeerId,
+    seq: SeqNum,
+  ) => Promise<Result<string | undefined, StoreFailure>>;
   /** Every write kept with a refusal for its answer, oldest first, by author and sequence. */
   readonly allRefused: () => Promise<Result<readonly (readonly [PeerId, SeqNum])[], StoreFailure>>;
   /** Forgets a refused write the app has dismissed, and its answer with it. */
   readonly dismiss: (author: PeerId, seq: SeqNum) => Promise<Result<void, StoreFailure>>;
+  /** Forgets what one write wrote and was made with, and keeps the answer to it. */
+  readonly forget: (author: PeerId, seq: SeqNum) => Promise<Result<void, StoreFailure>>;
   /** The key holder's answers this device carries for other devices, kept beside its own. */
   readonly carried: CarriedAnswerStore;
 }
@@ -82,28 +91,6 @@ const answerRow = ([verdict, tag, issued]: SqlRow): AnswerRow => ({
   issuedMs: Number(issued),
 });
 
-const answerTables = (answers: string, refused: string, postgres: boolean): readonly string[] => {
-  const [int, blob] = postgres ? ["BIGINT", "BYTEA"] : ["INTEGER", "BLOB"];
-  return [
-    `CREATE TABLE IF NOT EXISTS ${answers} (
-      peer TEXT NOT NULL,
-      seq ${int} NOT NULL,
-      through ${int} NOT NULL,
-      signer TEXT NOT NULL,
-      verdict TEXT NOT NULL,
-      tag TEXT,
-      issued_ms ${int} NOT NULL,
-      PRIMARY KEY (peer, seq, through)
-    )`,
-    `CREATE TABLE IF NOT EXISTS ${refused} (
-      peer TEXT NOT NULL,
-      seq ${int} NOT NULL,
-      core ${blob} NOT NULL,
-      PRIMARY KEY (peer, seq)
-    )`,
-  ];
-};
-
 /**
  * Opens (and creates, idempotently) a device's answer tables on this connection, beside its
  * write ledger in the log's file.
@@ -118,6 +105,15 @@ export function answerStore(
   const postgres = driver.dialect === "postgres";
   const bind = (n: number) => (postgres ? `$${n}` : `?${n}`);
   const own = turnTakingDriver(driver);
+  const inputs = keptInputs(driver);
+  /** What a refused write wrote and was made with, dropped inside the caller's transaction. */
+  const dropWrite = async (author: PeerId, seq: SeqNum): Promise<void> => {
+    await driver.run(`DELETE FROM ${refused} WHERE peer = ${bind(1)} AND seq = ${bind(2)}`, [
+      author,
+      seq,
+    ]);
+    await inputs.drop(driver, author, seq);
+  };
   const write = <T>(message: string, statements: () => Promise<T>) =>
     attempt(message, async () => {
       await options.beforeWrite?.();
@@ -140,6 +136,8 @@ export function answerStore(
               verdict = excluded.verdict, tag = excluded.tag, issued_ms = excluded.issued_ms`,
             [author, seq, through, signer, verdict, tag ?? null, issuedAt.epochMilliseconds],
           );
+          // nothing will ask for these writes to be made again
+          if (verdict === "accepted") await inputs.drop(driver, author, seq, through);
           return true;
         }),
       ),
@@ -213,6 +211,8 @@ export function answerStore(
           return core instanceof Uint8Array ? core : undefined;
         }),
       ),
+    input: (author, seq) =>
+      attempt("a write's input could not be read", () => inputs.read(own, author, seq)),
     allRefused: () =>
       attempt("the refused writes could not be read", () =>
         own.all(
@@ -228,20 +228,22 @@ export function answerStore(
     dismiss: (author, seq) =>
       write("a refused write could not be dismissed", () =>
         inTransaction(driver, async () => {
-          await driver.run(`DELETE FROM ${refused} WHERE peer = ${bind(1)} AND seq = ${bind(2)}`, [
-            author,
-            seq,
-          ]);
+          await dropWrite(author, seq);
           await driver.run(
             `DELETE FROM ${answers} WHERE peer = ${bind(1)} AND seq = ${bind(2)} AND through = ${bind(2)}`,
             [author, seq],
           );
         }),
       ),
+    forget: (author, seq) =>
+      write("a write's rows could not be forgotten", () =>
+        inTransaction(driver, () => dropWrite(author, seq)),
+      ),
   };
   return attempt("the answer tables failed to open", async () => {
     for (const statement of namespaceDdl(driver.dialect ?? "sqlite")) await driver.run(statement);
-    for (const statement of answerTables(answers, refused, postgres)) await driver.run(statement);
+    for (const statement of [...answerTables(answers, refused, postgres), inputs.ddl])
+      await driver.run(statement);
     const carried = await carriedAnswerStore(driver, options);
     if (carried.isErr()) throw carried.error;
     return { ...store, carried: carried.value };

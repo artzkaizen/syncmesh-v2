@@ -32,6 +32,8 @@ export interface Answered {
   readonly refused: () => ReturnType<OperationStore["unsettled"]>;
   /** Forgets a refused write the app has dismissed. */
   readonly dismiss: (peer: PeerId, seq: SeqNum) => Promise<Result<void, StoreFailure>>;
+  /** Forgets what one write wrote and was made with, and keeps the answer to it. */
+  readonly forget: (peer: PeerId, seq: SeqNum) => Promise<Result<void, StoreFailure>>;
   /** Where the answers this device carries for others are kept across a restart. */
   readonly carried: CarriedAnswers;
   readonly stop: () => void;
@@ -42,6 +44,8 @@ export interface AnsweredDeps {
   readonly self: PeerId;
   readonly store: OperationStore;
   readonly answers: AnswerStore;
+  /** Whether somebody other than this device answers its writes; no input is kept where nobody does. */
+  readonly answeredByAnother: boolean;
   /** Tells the ledger's listeners that a row reads differently. */
   readonly changed: () => void;
 }
@@ -80,11 +84,10 @@ export function createAnswered(deps: AnsweredDeps): Answered {
   const withAnswer = async (row: OperationRow): Promise<OperationRow> => {
     const answer = (await answers.get(row.peer, row.seq)).unwrapOr(undefined);
     if (answer === undefined) return row;
-    const refused =
-      answer.verdict === "refused"
-        ? (await answers.refused(row.peer, row.seq)).unwrapOr(undefined)
-        : undefined;
-    return { ...row, answer, ...(refused !== undefined && { refused }) };
+    if (answer.verdict !== "refused") return { ...row, answer };
+    const refused = (await answers.refused(row.peer, row.seq)).unwrapOr(undefined);
+    const input = (await answers.input(row.peer, row.seq)).unwrapOr(undefined);
+    return { ...row, answer, ...omitUndefined({ refused, input }) };
   };
   const each = async (
     rows: ReturnType<OperationStore["unsettled"]>,
@@ -115,6 +118,8 @@ export function createAnswered(deps: AnsweredDeps): Answered {
   return {
     store: {
       ...store,
+      record: ({ input, ...op }) =>
+        store.record({ ...op, ...(deps.answeredByAnother && omitUndefined({ input })) }),
       get: (id) => one(store.get(id)),
       byEvent: (peer, seq) => one(store.byEvent(peer, seq)),
       unsettled: () => each(store.unsettled()),
@@ -171,6 +176,7 @@ export function createAnswered(deps: AnsweredDeps): Answered {
         if (done.isOk()) changed();
         return done;
       }),
+    forget: (peer, seq) => answers.forget(peer, seq),
     carried: carriedRecord(answers.carried, engine.log),
     stop: offDisplaced,
   };

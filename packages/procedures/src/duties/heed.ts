@@ -18,12 +18,26 @@ const readBlanks = (packed: Uint8Array | undefined): readonly StoredEvent[] => {
 };
 
 /**
+ * Forgets what this device's own writes held, once blanks took their place: a displaced write is
+ * otherwise kept for the list of refused ones. A write made after the rows were hidden is a
+ * refused one like any other, and stays its author's to see until they dismiss it.
+ */
+const forgetWrites = async (
+  { engine, operations }: Pick<Mesh, "engine" | "operations">,
+  blanks: readonly StoredEvent[],
+): Promise<void> => {
+  for (const { event } of blanks)
+    if (event.peerId === engine.peerId)
+      (await operations?.forget?.(event.peerId, event.seqNum))?.unwrap();
+};
+
+/**
  * Has a device do what the key holder's acts say once their rows are destroyed
  * (plan/api-redesign.md, 15.5): the writes it holds that touched them leave its log for the signed
  * blanks the act carries, and what it keeps of the rows goes. Hiding them is not done here: no
  * table the app reads has had them since the act arrived.
  */
-export function heedActs(mesh: Pick<Mesh, "engine">, log: Logger): () => void {
+export function heedActs(mesh: Pick<Mesh, "engine" | "operations">, log: Logger): () => void {
   const { engine } = mesh;
   let order: Promise<void> = Promise.resolve();
   const heed = async (): Promise<void> => {
@@ -33,6 +47,7 @@ export function heedActs(mesh: Pick<Mesh, "engine">, log: Logger): () => void {
       if (act === undefined || !act.destroyed || act.ended) continue;
       const blanks = readBlanks(act.blanks);
       if (blanks.length > 0) (await engine.receiveJudged(blanks)).unwrap();
+      await forgetWrites(mesh, blanks);
       const here = [...act.rows].some(([table, keys]) =>
         [...keys].some((key) => engine.state().get(table)?.has(key) === true),
       );

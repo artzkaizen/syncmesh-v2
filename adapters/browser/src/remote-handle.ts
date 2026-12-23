@@ -149,7 +149,9 @@ export function remoteHandle(deps: RemoteHandleDeps): Handle {
     inside = token;
     try {
       const body = { kind: "enter", handle, mode, span: token } as const;
-      await wire.ask(omitUndefined({ ...body, operationId: named.id, label: named.label }));
+      await wire.ask(
+        omitUndefined({ ...body, operationId: named.id, label: named.label, input: named.input }),
+      );
       let thrown: unknown;
       let value: T | undefined;
       try {

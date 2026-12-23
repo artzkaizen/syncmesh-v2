@@ -16,6 +16,7 @@ import { personalKey } from "./access/choice.js";
 import { parseCall } from "./acting.js";
 import { outsiderRefusal } from "./caller.js";
 import { createLazyApiMesh, notOpen } from "./deferred.js";
+import { packInput } from "./device/packed-input.js";
 import { NothingWritten, asError } from "./errors.js";
 import { createMove } from "./moves/ask.js";
 import { procedureScope, scopeKinds } from "./scope.js";
@@ -144,7 +145,7 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
       // recorded under the id the caller already holds, so an interrupted write is findable — and
       // under this procedure's own path, because the capture below sees SQL and cannot know it.
       // Without the name the ledger reads `issue.update` for what a person called `issues.move`.
-      try: () => open.under({ id: operationId, label: path }, run),
+      try: () => open.under({ id: operationId, label: path, input: packInput(sent) }, run),
       catch: asError,
     });
     off();

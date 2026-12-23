@@ -8,20 +8,20 @@ import { Temporal } from "@syncmesh/temporal";
 import type { Ledger, SeatFacts } from "./client.js";
 import type { WriteError } from "./errors.js";
 import type { DeviceId, WriteStatus } from "./status.js";
-import type { Change } from "./write.js";
+import type { Change, Write } from "./write.js";
 
 import { NothingWritten, StoreFailed, asError } from "../errors.js";
 import { named } from "./errors.js";
+import { unpackInput } from "./packed-input.js";
 import { readStatus } from "./status.js";
 import { refusedChanges, watchStatus } from "./write.js";
 
 /**
  * A write as this device's ledger remembers it: which, when, and what has happened to it since.
  *
- * The ledger keeps no more of a write than this. The rows it wrote are in the device's log, and
- * its input is kept nowhere, so an entry cannot be submitted again from here; nothing records
- * that an entry was dismissed either. Those belong with the server's own record of what it
- * refused (plan/api-redesign.md section 13, step 5).
+ * A refused write keeps its rows and what its procedure was called with until the app dismisses
+ * it or it is made again; an accepted one's rows are in the device's log and its input is
+ * forgotten.
  */
 export interface RecordedWrite {
   readonly id: string;
@@ -35,6 +35,20 @@ export interface RecordedWrite {
    * the write out of this device's log. Empty for every other entry, whose rows are in the log.
    */
   readonly changes: readonly Change[];
+  /**
+   * What the procedure was called with, for a refused write: what a form is filled from again.
+   * `undefined` for every other entry, and for an input that held what cannot be kept, such as
+   * a `File`.
+   */
+  // oxlint-disable-next-line anti-slop/no-unknown-type-aliases -- a ledger holds writes of every procedure, each with an input of its own
+  readonly input: unknown;
+  /**
+   * Makes a refused write again: calls its procedure with the same input, as a new write, and
+   * takes this entry out of {@link Writes.refused} once that is made here. The server judges the
+   * new write afresh. `NothingWritten` for an entry that is no refused write, or whose procedure
+   * is no longer in the app.
+   */
+  readonly resubmit: () => Promise<ResultType<Write<unknown>, WriteError>>;
   /**
    * Takes a refused write out of {@link Writes.refused}: the app has shown it, or written it
    * again. A write the server did not refuse is left as it is.
@@ -67,6 +81,12 @@ export interface WritesDeps {
   readonly server: () => DeviceId | undefined;
   /** Resolves once this device's copy can be read; at once with why, where it will not open. */
   readonly usable: () => Promise<ResultType<void, StoreFailed>>;
+  /** Calls one of the app's writes by its path; `undefined` where the app has no such write. */
+  readonly again: (
+    path: string,
+    // oxlint-disable-next-line anti-slop/no-unknown-parameters -- the procedure's own schema parses it
+    input: unknown,
+  ) => Promise<ResultType<Write<unknown>, WriteError>> | undefined;
   /** What the open copy has, where it is open. */
   readonly facts: () => SeatFacts | undefined;
   /** A subscription to the open copy, attached now or once it is open. */
@@ -80,6 +100,11 @@ export function createWrites(deps: WritesDeps): Writes {
   const { ledger } = deps;
   const recorded = (row: OperationRow): RecordedWrite => {
     const watched = watchStatus(deps, row.id);
+    const dismiss = async (): Promise<ResultType<void, StoreFailed>> => {
+      const dismissed = (await ledger()?.dismiss?.(row.peer, row.seq)) ?? Result.ok(undefined);
+      return dismissed.mapError(failed);
+    };
+    const input = unpackInput(row.input);
     return {
       id: row.id,
       procedure: row.label,
@@ -87,9 +112,24 @@ export function createWrites(deps: WritesDeps): Writes {
       status: watched.status,
       subscribe: watched.subscribe,
       changes: refusedChanges(row),
-      dismiss: async () => {
-        const dismissed = (await ledger()?.dismiss?.(row.peer, row.seq)) ?? Result.ok(undefined);
-        return dismissed.mapError(failed);
+      input,
+      dismiss,
+      resubmit: async () => {
+        const made =
+          row.answer?.verdict === "refused" && row.input !== undefined
+            ? deps.again(row.label, input)
+            : undefined;
+        if (made === undefined)
+          return Result.err(
+            new NothingWritten({
+              path: row.label,
+              message: `write ${row.id} cannot be made again: it was not refused, its input was not kept, or the app has no write called ${row.label}`,
+            }),
+          );
+        const written = await made;
+        if (written.isErr()) return written;
+        // the new write stands whether or not the old entry could be taken out of the list
+        return (await dismiss()).andThen(() => written);
       },
     };
   };

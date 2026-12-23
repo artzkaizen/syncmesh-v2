@@ -130,6 +130,7 @@ export const accessFeed = (
 const writeNaming = (message: EnterBody): WriteNaming => ({
   id: message.operationId,
   label: message.label,
+  input: message.input,
 });
 
 /**

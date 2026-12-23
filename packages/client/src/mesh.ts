@@ -29,7 +29,6 @@ import { openInternal } from "./internal.js";
 import { joinIfEmpty } from "./join.js";
 import { openProtectedWorkspace, attachLocal } from "./local.js";
 import { createNarrowing, type watchNarrowing } from "./narrowing.js";
-import { wireOperations } from "./operations.js";
 import { createPeers } from "./peers.js";
 import { createPersonSeat } from "./person.js";
 import { openPresence } from "./presence.js";
@@ -46,6 +45,7 @@ import { createGrantKeyRing, createTransportContext } from "./transport-context.
 import { transportsSurface } from "./transports-surface.js";
 import { runTransports } from "./transports.js";
 import { createMeshVisibility, visibilitySettings } from "./visibility.js";
+import { wireOperations } from "./wired-operations.js";
 
 export type { MeshOptions } from "./options.js";
 export type { Handle, OnOptions } from "./handles.js";
@@ -143,9 +143,8 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
   const tally = createHandleTally();
   // sync stops before the credential is dropped, never the other way round
   const auth = openAuth(options, now, () => flush().then(() => links.stop()));
-  const wiredDeps = { engine, self: identity.peerId, now };
-  Object.assign(wiredDeps, omitUndefined({ store: booted.operations, answers: booted.answers }));
-  const wired = wireOperations(wiredDeps);
+  const self = identity.peerId;
+  const wired = wireOperations({ engine, self, now, booted, answerer: trust?.authority });
   const read = readableWith(schema, keys);
   Object.assign(wired.extras, sessionExtras(auth, wired.view, read, writeLimit));
   const on = meterHandles<D>(tally, openHandles<C, D, PC>(schema, booted, wired.extras));

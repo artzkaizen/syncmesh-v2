@@ -215,6 +215,12 @@ describe("server.erase", () => {
       expect(await reads(client, ["Plan"])).toBe(true);
       expect(await until(async () => !(await holds(client, "Secret")))).toBe(true);
     }
+    // nor does the device that wrote it keep it in its list of refused writes, which it is not
+    const { query } = await ada["~mesh"].opened;
+    const kept = async (table: string) =>
+      (await query?.(`SELECT count(*) FROM ${table}`))?.[0]?.[0];
+    expect(await until(async () => (await kept("syncmesh.refused_writes")) === 0)).toBe(true);
+    expect(await kept("syncmesh.write_inputs")).toBe(0);
     // a device that comes later never hears of it
     const eve = await device("eve");
     expect(await reads(eve, ["Plan"])).toBe(true);

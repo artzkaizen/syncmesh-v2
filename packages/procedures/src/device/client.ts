@@ -33,6 +33,7 @@ import { createListeners } from "./listeners.js";
 import { accessAnswered, watchAsked, watchClientStatus, watchReached } from "./seat-watches.js";
 import { createSettling } from "./settling.js";
 import { createUsable } from "./usable.js";
+import { writeAgain } from "./write-again.js";
 import { createWrites } from "./writes.js";
 
 /** A value that is read now and watched. */
@@ -250,6 +251,7 @@ export function assembleClient<
   const writes = createWrites({
     ...source,
     usable: () => usable(undefined),
+    again: writeAgain(deps.procedures, api),
     facts: seat.facts,
     whenOpen,
   });

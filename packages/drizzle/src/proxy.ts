@@ -10,7 +10,7 @@ import type {
   WriteLabel,
 } from "@syncmesh/storage";
 
-import { Result as R } from "@syncmesh/result";
+import { Result as R, omitUndefined } from "@syncmesh/result";
 import { inTransaction, onConnection } from "@syncmesh/storage";
 
 import { type Asking, askBeside, movesAsked } from "./move-statement.js";
@@ -108,6 +108,8 @@ export interface WriteNaming {
   readonly id?: string | undefined;
   /** The procedure this write *is*: `issues.move`, never `issue.update`. */
   readonly label?: string | undefined;
+  /** What the procedure was called with, packed by its caller, so a refused write can be made again. */
+  readonly input?: string | undefined;
 }
 
 /** Where one rehearsal's verdict is left for {@link createProxy.rehearse} to pick up. */
@@ -190,7 +192,7 @@ export function createProxy(deps: ProxyDeps) {
   /** Set for the length of one call: what the caller knows about the write and the proxy cannot. */
   let naming: WriteNaming = {};
   const writeOptions = (): SqlWriteOptions =>
-    naming.id === undefined ? baseOptions : { ...baseOptions, operationId: naming.id };
+    omitUndefined({ ...baseOptions, operationId: naming.id, input: naming.input });
   /** The name this write goes into the ledger under: the caller's, or what it turned out to do. */
   const labelling = (): WriteLabel => naming.label ?? derivedLabel;
 

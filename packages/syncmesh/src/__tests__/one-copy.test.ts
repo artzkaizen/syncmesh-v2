@@ -296,8 +296,34 @@ describe("what a device observes of a write, on a server that keeps one copy", (
     expect(next.status().server).toBe("accepted");
     expect(await until(async () => (await held(hers)).length === 2)).toBe(true);
     const [refused] = (await his.writes.refused()).unwrap();
-    expect((await refused?.dismiss())?.isOk()).toBe(true);
+    expect(refused?.input).toEqual({ ...about, id: "n1" });
+    // made again while he still may not: his own device says so, and the entry stays
+    const early = await refused?.resubmit();
+    expect(early?.isErr() === true && early.error._tag).toBe("NotAllowed");
+    expect((await his.writes.refused()).unwrap()).toHaveLength(1);
+    // an accepted write keeps no input, and is no write to make again
+    const accepted = (await his.writes.get(next.id)).unwrap();
+    expect(accepted?.input).toBeUndefined();
+    const twice = await accepted?.resubmit();
+    expect(twice?.isErr() === true && twice.error._tag).toBe("NothingWritten");
+    // he is an admin again: the same write, made again from the list, is taken
+    for (const [token, each] of server["~testing"].members)
+      if (each.user.id === "bob")
+        server["~testing"].members.set(token, {
+          user: bob,
+          membership: organization.membership("acme", "admin"),
+        });
+    await server.access.refresh("bob");
+    await his.auth.refresh();
+    let again = await refused?.resubmit();
+    expect(
+      await until(async () => {
+        if (again?.isOk() !== true) again = await refused?.resubmit();
+        return again?.isOk() === true;
+      }),
+    ).toBe(true);
     expect((await his.writes.refused()).unwrap()).toEqual([]);
+    expect(await until(async () => (await held(hers)).join() === "n2")).toBe(true);
     await hers.close();
     await his.close();
     await server.close();

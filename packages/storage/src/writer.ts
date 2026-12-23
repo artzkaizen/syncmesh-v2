@@ -56,6 +56,8 @@ export interface WriteOptions {
    * what it started, and an id it never saw is one it cannot ask about.
    */
   readonly operationId?: string;
+  /** The input the write was made with, packed by its caller: recorded beside it until it is accepted. */
+  readonly input?: string;
   /**
    * What the write asks beside its own rows: requests to move a row, each a change to a reserved
    * table no statement can write. Read once the statements have run, so it may grow until then.
@@ -136,6 +138,32 @@ class Rehearsed extends TaggedError("Rehearsed")<{ message?: string }> {}
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- procedures are `table.op` labels */
 const procedure = (label: string): Procedure => label as Procedure;
 /* oxlint-enable anti-slop/require-safety-comment-for-type-assertion */
+
+/** The operation record's seat (book ch. 10) for a synced write, and the id it records under. */
+const recordSeat = (
+  deps: Pick<WriterDeps, "operations" | "now">,
+  name: string,
+  options: WriteOptions,
+) => {
+  const store = deps.operations;
+  if (store === undefined) return undefined;
+  const id = options.operationId ?? crypto.randomUUID();
+  const record = async (event: SyncEvent) => {
+    const row = {
+      id,
+      peer: event.peerId,
+      seq: event.seqNum,
+      label: name,
+      atMs: (deps.now?.() ?? Temporal.Now.instant()).epochMilliseconds,
+      // the write's own stamp, so a row can find this record by what it already carries
+      hlcMs: event.hlc[0].epochMilliseconds,
+      hlcLogical: Number(event.hlc[1]),
+      ...omitUndefined({ input: options.input }),
+    };
+    (await store.record(row)).unwrap();
+  };
+  return { id, record };
+};
 
 /**
  * Why a server's write for `actor` could not say truly whose it is: nobody is signed in to be
@@ -267,33 +295,15 @@ export function createWriter(deps: WriterDeps): Write {
     return verdict;
   };
 
-  /** The operation record's seat (book ch. 10) for a synced write, and the id it records under. */
-  const recordSeat = (name: string, options: WriteOptions) => {
-    const store = deps.operations;
-    if (store === undefined) return undefined;
-    const id = options.operationId ?? crypto.randomUUID();
-    const record = async (event: SyncEvent) => {
-      const row = {
-        id,
-        peer: event.peerId,
-        seq: event.seqNum,
-        label: name,
-        atMs: (deps.now?.() ?? Temporal.Now.instant()).epochMilliseconds,
-        // the write's own stamp, so a row can find this record by what it already carries
-        hlcMs: event.hlc[0].epochMilliseconds,
-        hlcLogical: Number(event.hlc[1]),
-      };
-      (await store.record(row)).unwrap();
-    };
-    return { id, record };
-  };
-
   const write: Write = Object.assign(
     (label: WriteLabel, fn: () => Promise<void>, options: WriteOptions = {}) =>
       Result.gen(async function* () {
-        const captureOptions = { check: judge(options), followers };
-        if (options.partition !== undefined)
-          Object.assign(captureOptions, { partition: options.partition });
+        const { partition } = options;
+        const captureOptions = {
+          check: judge(options),
+          followers,
+          ...omitUndefined({ partition }),
+        };
         let operationId: string | undefined;
         /*
          * The app's statements, the event, its ledger row and the state commit are one
@@ -313,7 +323,7 @@ export function createWriter(deps: WriterDeps): Write {
               // local-only writes never travel, so they get no record
               const seat =
                 changes.length > 0 && !("local" in mutateOptions)
-                  ? recordSeat(name, options)
+                  ? recordSeat(deps, name, options)
                   : undefined;
               if (seat !== undefined) {
                 operationId = seat.id;

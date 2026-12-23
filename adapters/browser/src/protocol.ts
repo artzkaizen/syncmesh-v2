@@ -201,6 +201,8 @@ export interface EnterBody {
    * of this message or nowhere.
    */
   readonly label?: string;
+  /** What that procedure was called with, packed: the host keeps it beside the write's record. */
+  readonly input?: string;
 }
 
 export interface LeaveBody {

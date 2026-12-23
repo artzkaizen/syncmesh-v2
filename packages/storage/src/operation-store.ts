@@ -9,6 +9,7 @@ import type { SqlDriver, SqlRow } from "./driver.js";
 import type { OperationRefusal, RefusalRow } from "./operation-refusals.js";
 
 import { driverDialect, namespaceDdl } from "./dialect.js";
+import { keptInputs } from "./kept-inputs.js";
 import { createRefusalReads } from "./operation-refusals.js";
 import { attempt, inTransaction, turnTakingDriver } from "./sql.js";
 
@@ -51,6 +52,11 @@ export interface OperationRow {
   readonly answer?: AnswerRow;
   /** With a refused answer: the write as its author signed it, kept when its blank displaced it. */
   readonly refused?: Uint8Array;
+  /**
+   * The input the write was made with, as its procedure's caller packed it. On a row read back it
+   * is there for a refused write alone: one the key holder accepted needs it no more.
+   */
+  readonly input?: string;
 }
 
 export type { OperationRefusal, RefusalRow } from "./operation-refusals.js";
@@ -229,12 +235,13 @@ export function operationStore(
   options: OperationStoreOptions = {},
 ): Promise<ResultType<OperationStore, StoreFailure>> {
   const sql = driverDialect(driver).operations;
+  const inputs = keptInputs(driver);
   return Result.gen(async function* () {
     yield* Result.await(
       attempt("operation tables failed to open", async () => {
         for (const statement of namespaceDdl(driver.dialect ?? "sqlite"))
           await driver.run(statement);
-        for (const statement of sql.ddl) await driver.run(statement);
+        for (const statement of [...sql.ddl, inputs.ddl]) await driver.run(statement);
       }),
     );
     // every statement but `record`'s, which is made inside the write's own transaction
@@ -256,8 +263,8 @@ export function operationStore(
     });
     const store: OperationStore = {
       record: (op) =>
-        write("operation record failed", () =>
-          driver.run(sql.insertOp, [
+        write("operation record failed", async () => {
+          await driver.run(sql.insertOp, [
             op.id,
             op.peer,
             op.seq,
@@ -266,8 +273,9 @@ export function operationStore(
             op.hlcMs ?? 0,
             op.hlcLogical ?? 0,
             "applied",
-          ]),
-        ),
+          ]);
+          if (op.input !== undefined) await inputs.keep(driver, op.peer, op.seq, op.input);
+        }),
       get: (id) =>
         Result.gen(async function* () {
           const [row] = yield* Result.await(rows(sql.selectOp, [id]));
