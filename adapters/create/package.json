@@ -1,0 +1,34 @@
+{
+  "name": "create-syncmesh",
+  "version": "0.0.0",
+  "description": "`bun create syncmesh`: an app that syncs, whole, in a new directory",
+  "license": "MIT",
+  "bin": {
+    "create-syncmesh": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "template"
+  ],
+  "type": "module",
+  "sideEffects": true,
+  "exports": {
+    ".": {
+      "@syncmesh/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "prepack": "bun scripts/template.ts"
+  },
+  "devDependencies": {
+    "@syncmesh/config": "workspace:*",
+    "@types/bun": "catalog:",
+    "@types/node": "catalog:",
+    "drizzle-kit": "1.0.0-rc.4",
+    "drizzle-orm": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

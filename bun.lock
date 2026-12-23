@@ -118,6 +118,22 @@
         "vite-plus": "catalog:",
       },
     },
+    "adapters/create": {
+      "name": "create-syncmesh",
+      "version": "0.0.0",
+      "bin": {
+        "create-syncmesh": "./dist/index.js",
+      },
+      "devDependencies": {
+        "@syncmesh/config": "workspace:*",
+        "@types/bun": "catalog:",
+        "@types/node": "catalog:",
+        "drizzle-kit": "1.0.0-rc.4",
+        "drizzle-orm": "catalog:",
+        "typescript": "catalog:",
+        "vite-plus": "catalog:",
+      },
+    },
     "adapters/elysia": {
       "name": "@syncmesh/elysia",
       "version": "0.0.0",
@@ -2637,6 +2653,8 @@
     "core-js-compat": ["core-js-compat@3.50.0", "", { "dependencies": { "browserslist": "^4.28.7" } }, "sha512-XGpFGbMLHwSt74YLTKho7Ib242qi6O8MSX+sRokV4oz7iKXvQWGYZthjIhjRGMxjzVkAubBO512dKGYcefmX3Q=="],
 
     "create-package": ["create-package@workspace:tooling/create-package"],
+
+    "create-syncmesh": ["create-syncmesh@workspace:adapters/create"],
 
     "cross-spawn": ["cross-spawn@7.0.6", "", { "dependencies": { "path-key": "^3.1.0", "shebang-command": "^2.0.0", "which": "^2.0.1" } }, "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA=="],
 
