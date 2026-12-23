@@ -3,6 +3,7 @@ import type { PresenceMap } from "@syncmesh/schema";
 
 import type { MovesAsked } from "../moves/pending.js";
 import type { Router } from "../procedures.js";
+import type { AccessDesk } from "./access.js";
 import type { ClientDeps, ReachedDevice, Seat, SeatFacts, Watched } from "./client.js";
 import type { ClientStatus } from "./status-reading.js";
 
@@ -106,3 +107,19 @@ export const watchAsked = (
     subscribe: whenOpen((facts, listener) => facts.moves?.subscribe(listener) ?? (() => undefined)),
   };
 };
+
+/**
+ * Resolves once a device's keeper of access has heard who is signed in, or found the server out of
+ * reach: what a call that names no partition waits for on a device's first start.
+ */
+export const accessAnswered = (access: Pick<AccessDesk, "get" | "subscribe">): Promise<void> =>
+  new Promise((resolve) => {
+    let off = (): void => undefined;
+    const look = (): void => {
+      if (access.get().state === "unasked") return;
+      off();
+      resolve();
+    };
+    off = access.subscribe(look);
+    look();
+  });

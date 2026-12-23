@@ -76,9 +76,7 @@ already have; `@syncmesh/otel` reads OpenTelemetry's and turns entries into span
 
 After `client.$ready`, the trusted host calls `client.$workspace` with the account from login,
 the selected partition and any membership checks. Check the returned Result before mounting a
-view. Pass the session to the view and keep the privileged client with the host. The
-[runnable queue](../../examples/src/workspace.ts) shows grant registration, a live query, a
-membership change and cleanup. The [integration guide](../../research/foundations/README.md)
+view. Pass the session to the view and keep the privileged client with the host. The [integration guide](../../research/foundations/README.md)
 explains the lock reasons and the separate server checks.
 
 ## Serving windowed reads

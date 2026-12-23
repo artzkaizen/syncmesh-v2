@@ -30,7 +30,7 @@ import { deviceApi } from "./api.js";
 import { writeFiles } from "./files.js";
 import { createHolding } from "./holding.js";
 import { createListeners } from "./listeners.js";
-import { watchAsked, watchClientStatus, watchReached } from "./seat-watches.js";
+import { accessAnswered, watchAsked, watchClientStatus, watchReached } from "./seat-watches.js";
 import { createSettling } from "./settling.js";
 import { createUsable } from "./usable.js";
 import { createWrites } from "./writes.js";
@@ -233,6 +233,7 @@ export function assembleClient<
     windows: deps.windows,
     active: deps.explicit === true ? noActive() : active,
     usable,
+    answered: access && (() => accessAnswered(access)),
     log: createLogger(deps.log),
     settling: createSettling({
       // on a client with no server, everything has been answered once every source there is

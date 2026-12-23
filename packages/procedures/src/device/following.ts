@@ -37,6 +37,12 @@ const both = (a: () => void, b: () => void) => (): void => {
 };
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/require-safety-comment-for-type-assertion -- every `input` below is a call's own argument, handed on untouched to the same leaf of whichever copy is open; `DeviceApi<R>` types each leaf for its caller, and a path read off the router ends where that router's leaf is */
+/** Whether a call was refused because nobody was here, or because they worked nowhere yet. */
+const wantedSomebody = (answered: unknown): boolean => {
+  const { error } = answered as { readonly error?: { readonly _tag?: string } };
+  return error?._tag === "SignedOut" || error?._tag === "NoActivePartition";
+};
+
 type Leaf = ((input: unknown) => unknown) | Group;
 interface Group {
   readonly [key: string]: Leaf;
@@ -57,6 +63,16 @@ export function followingApi<K extends { readonly api: object }>(
   };
   const call = (path: readonly string[], input: unknown): unknown =>
     (leafAt(path) as (given: unknown) => unknown)(input);
+  /**
+   * A write or a server call, made on the copy that is open. One made on nobody's copy, while the
+   * server was still saying who is here, was refused for want of somebody: it wrote nothing, and
+   * is made once more on the copy that person has.
+   */
+  const settledCall = async (path: readonly string[], input: unknown): Promise<unknown> => {
+    const asked = seat.current();
+    const answered = await call(path, input);
+    return seat.current() !== asked && wantedSomebody(answered) ? call(path, input) : answered;
+  };
   const read = (path: readonly string[], input: unknown): Read<unknown> => {
     const made = call(path, input) as Read<unknown>;
     const mesh = made["~mesh"];
@@ -88,10 +104,10 @@ export function followingApi<K extends { readonly api: object }>(
       if (!isDef(child)) out[name] = build(child, at);
       else if (child.kind === "query") out[name] = (input) => read(at, input);
       else if (answersCan(child))
-        out[name] = Object.assign((input: unknown) => call(at, input), {
+        out[name] = Object.assign((input: unknown) => settledCall(at, input), {
           can: (input: unknown) => rehearsal(at, input),
         });
-      else out[name] = (input) => call(at, input);
+      else out[name] = (input) => settledCall(at, input);
     }
     return out;
   };

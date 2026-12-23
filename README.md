@@ -18,8 +18,7 @@ from login through a membership change. It covers relay enforcement, recovery, l
 protection and [selective refresh measurements](research/foundations/verification.md).
 
 The [application schemas guide](research/rfcs/0027-application-schemas.md) follows two
-Nine Yards tables named `messages` from PostgreSQL to SQLite. Run the
-[offline example](examples/src/nine-yards.ts) with `bun run --cwd examples nine-yards`.
+Nine Yards tables named `messages` from PostgreSQL to SQLite.
 
 ## Where things are
 

@@ -6,7 +6,7 @@ stored data and browser worker message names stay the same.
 
 ## Grant lookups
 
-The [dispatch queue](../examples/src/workspace.ts) creates a device identity and registers the
+A host creates a device identity and registers the
 backend's signed grant with the client. The device's public peer ID is the registry key.
 Use `client.$grants.get(device.peerId)` to read the decoded grant and
 `client.$grants.wire(device.peerId)` to retrieve its original signed bytes. Both return
@@ -76,8 +76,4 @@ procedure definition.
 | Postgres replication fixtures | `schemaFor`, `mappingsFor` | `createReplicationSchema`, `createReplicationMappings` |
 | oRPC server fixtures | `schemaFor`, `proceduresFor` | `createServedSchema`, `createServedProcedures` |
 
-For a working example, see [the observations query](../examples/src/rounds/api.ts).
-The query handler receives the local peer ID as `self` and imports the `observation`
-table from the [practice schema](../examples/src/rounds/schema.ts). It selects
-`rowSyncState(self, observation)` as `sync`, which the device reads to show the
-delivery state of the observation it just recorded.
+`apps/rounds-web` and `apps/notes` read it as `writeStatus(table)`, from `syncmesh`.

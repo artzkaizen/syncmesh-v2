@@ -1,19 +1,7 @@
 # Syncmesh examples
 
-## Nine Yards
-
-Run `bun run --cwd examples nine-yards` to write the same primary key to two different
-message tables offline. The [script](src/nine-yards.ts) derives SQLite tables from
-PostgreSQL definitions. The [guide](../research/rfcs/0027-application-schemas.md) also
-shows native table groups, permission boundaries and upgrade checks.
-
-## Protected workspace
-
-Run `bun run --cwd examples workspace` from the repository root to watch Alice edit a dispatch
-job and lose access while the queue is open. The [complete script](src/workspace.ts) runs a
-simulated backend and a device in one process, each with its own in-memory SQLite database.
-The [walkthrough](../research/foundations/README.md#run-alices-dispatch-queue) traces the
-signed grant, membership check, live query and cleanup. No relay or credentials are required.
+Whole apps are in [`apps/`](../apps): `notes` with accounts, `rounds-web` without. What is here is how a
+relay is run by itself.
 
 ## Deployment shapes you can run
 

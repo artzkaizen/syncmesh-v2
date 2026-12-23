@@ -50,6 +50,11 @@ export interface ApiDeps extends StatusSource {
    * resolves at once with why: a call never waits on a copy that is not going to open by itself.
    */
   readonly usable: (scope: string | undefined) => Promise<ResultType<void, StoreFailed>>;
+  /**
+   * Resolves once the server has said who this device is and where they work, or cannot be asked.
+   * Absent, on a client that asks nobody: there is nothing to wait for.
+   */
+  readonly answered?: (() => Promise<void>) | undefined;
   /** How far the server has answered for each partition. */
   readonly settling: Settling;
   /** The client's own log: where a body that throws what it never declared is said. */
@@ -205,6 +210,8 @@ export function deviceApi<
     if (who.isErr()) return failed<WriteError>(path, def, who.error);
     // a write is about where its person was working as they made it; one made while this device was
     // still learning where that is waits for it, as it waits for its copy
+    if (Object.keys(before).length === 0 && Object.keys(active()).length === 0)
+      await deps.answered?.();
     const chosen = Object.keys(before).length === 0 ? active() : before;
     const committed = await Result.tryPromise({
       try: () => write(path, def, input, crypto.randomUUID(), who.value, chosen),
