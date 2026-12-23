@@ -132,6 +132,8 @@ export const everyTable = (schema: { readonly entries: readonly { readonly table
   return (): readonly (readonly [Topic, FoldBatch | null])[] => [
     ["fold", { source: "boot", eventCount: 0, writeTables: tables, writeKeys: new Map() }],
     ["writes", null],
+    // what the inspector drew was the host before's: it reads everything again
+    ["inspect", null],
   ];
 };
 
@@ -302,6 +304,7 @@ function tabCopyOver<
       onLinked: wire.onLinked,
     }),
     recovery: remoteRecovery(wire, wire.onLinked),
+    "~inspect": { elsewhere: mesh.inspect },
   };
   return { client, access };
 }

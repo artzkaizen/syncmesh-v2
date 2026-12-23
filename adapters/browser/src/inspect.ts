@@ -1,9 +1,11 @@
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns -- the payloads here are deliberately unread: this file carries an inspector's vocabulary across a port without learning a word of it, which is what keeps `@syncmesh/devtools` out of every tab's bundle */
 
+import type { Mesh } from "@syncmesh/client";
 import type { Unsubscribe } from "@syncmesh/engine";
 
 import type { InspectAnswer, InspectBody } from "./protocol.js";
 import type { MeshWire } from "./wire.js";
+import type { LoadInspector } from "./worker-seat.js";
 
 import { NoInspector } from "./protocol.js";
 
@@ -74,6 +76,37 @@ export function remoteInspect(wire: MeshWire): RemoteInspect {
     },
     watch: (listener) => wire.listen("inspect", listener),
     onForced: (listener) => wire.listen("forced", listener),
+  };
+}
+
+/**
+ * An inspector whose code is loaded when a tab first asks something of it, so a worker that
+ * nobody inspects never loads it. What is asked before it is there waits, in the order it was
+ * asked: a tab watches first and reads after.
+ */
+export function laterInspector(mesh: Mesh, load: LoadInspector): MeshInspector {
+  let made: Promise<MeshInspector> | undefined;
+  const inspector = (): Promise<MeshInspector> =>
+    (made ??= load().then((createInspector) => createInspector(mesh)));
+  const later = (attach: (loaded: MeshInspector) => Unsubscribe): Unsubscribe => {
+    let off: Unsubscribe | undefined;
+    let ended = false;
+    void inspector().then(
+      (loaded) => {
+        if (!ended) off = attach(loaded);
+      },
+      // a read says why it would not load; a feed of nothing has nothing to say
+      () => undefined,
+    );
+    return () => {
+      ended = true;
+      off?.();
+    };
+  };
+  return {
+    read: async (name, args) => (await inspector()).read(name, args),
+    watch: (listener) => later((loaded) => loaded.watch(listener)),
+    onForced: (listener) => later((loaded) => loaded.onForced(listener)),
   };
 }
 

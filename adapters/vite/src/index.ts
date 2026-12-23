@@ -20,6 +20,12 @@ export interface SyncmeshPluginOptions {
    * syncmesh({ server: "http://localhost:4320" })
    */
   readonly server?: string;
+  /**
+   * Lets `syncmesh/devtools` read this origin's copy: its worker answers an inspector. On in
+   * development and off in a build, where any script on the page could otherwise read every row
+   * the copy holds.
+   */
+  readonly inspect?: boolean;
 }
 
 /** A module that makes the client: it imports `createClient` from `syncmesh`. */
@@ -32,13 +38,14 @@ const DEV_SERVER_PROTOCOL = /^vite-/;
  * The worker of one client module, as a file the bundler can be pointed at: the two lines an app
  * with no plugin writes by hand. Written under the bundler's cache, and only when it changed.
  */
-function writeWorker(cacheDir: string, clientModule: string): string {
+function writeWorker(cacheDir: string, clientModule: string, inspect: boolean): string {
   const directory = join(cacheDir, "syncmesh");
   const name = createHash("sha256").update(clientModule).digest("hex").slice(0, 12);
-  const file = join(directory, `worker-${name}.js`);
+  // two files, so a build beside a running dev server leaves its worker alone
+  const file = join(directory, `worker-${name}${inspect ? "-inspect" : ""}.js`);
   const source = [
     `import { serveClient } from "syncmesh/worker";`,
-    `serveClient(() => import(${JSON.stringify(clientModule)}));`,
+    `serveClient(() => import(${JSON.stringify(clientModule)}), { inspect: ${inspect} });`,
     "",
   ].join("\n");
   const written = Result.try(() => readFileSync(file, "utf8")).unwrapOr(undefined);
@@ -149,6 +156,7 @@ function tunnel(target: URL, request: IncomingMessage, socket: Duplex, head: Buf
 export function syncmesh(options: SyncmeshPluginOptions = {}): Plugin {
   let cacheDir = "";
   let target: URL | undefined;
+  let inspect = options.inspect ?? false;
   return {
     name: "syncmesh",
     enforce: "pre",
@@ -158,6 +166,7 @@ export function syncmesh(options: SyncmeshPluginOptions = {}): Plugin {
         exclude: [
           "syncmesh",
           "@syncmesh/browser",
+          "@syncmesh/devtools",
           "@syncmesh/sqlite-wasm",
           "@sqlite.org/sqlite-wasm",
         ],
@@ -167,6 +176,7 @@ export function syncmesh(options: SyncmeshPluginOptions = {}): Plugin {
     }),
     async configResolved(config) {
       cacheDir = config.cacheDir;
+      inspect = options.inspect ?? config.command === "serve";
       if (config.command !== "serve") return;
       const port = await appPort(
         config.mode,
@@ -178,7 +188,7 @@ export function syncmesh(options: SyncmeshPluginOptions = {}): Plugin {
     transform(code, id) {
       const [file = id] = id.split("?");
       if (file.includes("/node_modules/") || !MAKES_CLIENT.test(code)) return null;
-      return { code: `${naming(writeWorker(cacheDir, file))}${code}`, map: null };
+      return { code: `${naming(writeWorker(cacheDir, file, inspect))}${code}`, map: null };
     },
     configureServer(server) {
       const to = target;

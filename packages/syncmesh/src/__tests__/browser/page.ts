@@ -1,6 +1,7 @@
 import { append, values, type OpLog } from "@syncmesh/docs/testing";
 import { createElement, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
+import { Devtools } from "syncmesh/devtools";
 import { useDocument, useFile, usePresence, useStatus } from "syncmesh/react";
 
 import { DOC } from "./schema.js";
@@ -62,6 +63,7 @@ if (root !== null)
       createElement(Cursors, { key: "cursors" }),
       createElement(Photo, { key: "photo" }),
       createElement(Page, { key: "page" }),
+      createElement(Devtools, { key: "devtools", client, controls: true }),
     ]),
   );
 

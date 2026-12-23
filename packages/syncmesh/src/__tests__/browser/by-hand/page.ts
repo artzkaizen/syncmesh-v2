@@ -1,3 +1,5 @@
+import { createClientSource } from "syncmesh/devtools";
+
 import { api, client } from "./sync.js";
 
 const said = (error: Error): string => `error: ${error.message}`;
@@ -14,6 +16,8 @@ const tab = {
     const read = await api.pages.list();
     return read.isOk() ? read.value.data.map((page) => page.id) : said(read.error);
   },
+  /** Opens the inspector's readings, which this app's worker was not started with. */
+  inspect: () => createClientSource(client).then(() => "read", said),
 };
 
 Object.assign(globalThis, { tab });

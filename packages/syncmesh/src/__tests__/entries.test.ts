@@ -98,6 +98,7 @@ describe("the one package", () => {
         "release",
         "status",
         "writes",
+        "~inspect",
         "~mesh",
       ]),
     );

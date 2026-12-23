@@ -13,6 +13,9 @@ no network goes out when it is back.
 
 Open the page in two browsers, come in as two people, and stop the server while they work.
 
+Ctrl+Shift+D opens the inspector while you work on it: what is in this browser's copy, who it reaches,
+and a switch that holds a connection shut. A build leaves it out.
+
 ## What the server is for
 
 - **Who may do what.** `src/schema.ts` says it once. A browser refuses a write by the same rules the

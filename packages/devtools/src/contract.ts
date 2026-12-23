@@ -44,15 +44,19 @@ import { TaggedError } from "@syncmesh/result";
  * rest — Timings must never re-render on `fold`, and Storage must never re-read on it either: a
  * catch-up folds in batches and would turn a `COUNT(*)` into a render storm.
  */
-export type DevtoolsChannel =
-  | "fold"
-  | "ack"
-  | "link"
-  | "route"
-  | "grant"
-  | "auth"
-  | "quarantine"
-  | "writes";
+export const DEVTOOLS_CHANNELS = [
+  "fold",
+  "ack",
+  "link",
+  "route",
+  "grant",
+  "auth",
+  "quarantine",
+  "writes",
+] as const;
+
+/** One of {@link DEVTOOLS_CHANNELS}. */
+export type DevtoolsChannel = (typeof DEVTOOLS_CHANNELS)[number];
 
 /** Who this device is, and who it is currently acting as. Two questions, and they differ. */
 export interface DevtoolsIdentity {

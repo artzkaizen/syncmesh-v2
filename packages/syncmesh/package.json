@@ -98,6 +98,7 @@
     "./devtools": {
       "@syncmesh/source": "./src/devtools.ts",
       "types": "./dist/devtools.d.ts",
+      "react-native": "./dist/devtools.native.js",
       "default": "./dist/devtools.js"
     },
     "./testing": {
@@ -167,6 +168,7 @@
     "hono": ">=4",
     "loro-crdt": "^1.17.1",
     "react": ">=18",
+    "react-dom": ">=18",
     "vite": ">=5"
   },
   "peerDependenciesMeta": {
@@ -186,6 +188,9 @@
       "optional": true
     },
     "react": {
+      "optional": true
+    },
+    "react-dom": {
       "optional": true
     },
     "vite": {

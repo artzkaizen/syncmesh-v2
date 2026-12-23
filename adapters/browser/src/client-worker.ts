@@ -5,6 +5,7 @@ import type { WirePort } from "@syncmesh/sqlite-wasm";
 import type { Control } from "./election.js";
 import type { HostScope } from "./host-worker.js";
 import type { MemberPush } from "./member-protocol.js";
+import type { LoadInspector } from "./worker-seat.js";
 
 import { MESH_LOCK } from "./election.js";
 import { hostOn } from "./host-worker.js";
@@ -17,6 +18,15 @@ const PULSE_MS = 2_000;
 
 const NO_CLIENT =
   "the module this worker loaded made no client for this copy: the worker must load the module whose `createClient` the page calls";
+
+/** What the worker is started with beside the app's module. */
+export interface ServeClientOptions {
+  /**
+   * Serves this origin's inspector to its tabs, loaded when one is first opened. Absent, no page
+   * of this origin can read the device through it.
+   */
+  readonly inspector?: LoadInspector | undefined;
+}
 
 const say = (port: WirePort, member: "opening" | "blocked", payload: string | null): void =>
   port.postMessage({ kind: "member", member, key: "", payload } satisfies MemberPush);
@@ -34,8 +44,8 @@ const say = (port: WirePort, member: "opening" | "blocked", payload: string | nu
  * import { serveClient } from "syncmesh/worker";
  * serveClient(() => import("./sync"));
  */
-export function serveClient(load: () => Promise<object>): void {
-  const seat = takeWorkerSeat();
+export function serveClient(load: () => Promise<object>, options: ServeClientOptions = {}): void {
+  const seat = takeWorkerSeat(options.inspector);
   let directory: string | undefined;
   /** Why the app's module made no client here, once it is loaded; `undefined` when it did. */
   let loading: Promise<string | undefined> | undefined;

@@ -836,7 +836,9 @@
         "@syncmesh/engine": "workspace:*",
         "@syncmesh/kernel": "workspace:*",
         "@syncmesh/policy": "workspace:*",
+        "@syncmesh/procedures": "workspace:*",
         "@syncmesh/result": "workspace:*",
+        "@syncmesh/storage": "workspace:*",
         "@syncmesh/temporal": "workspace:*",
         "@syncmesh/transport": "workspace:*",
       },
@@ -856,6 +858,10 @@
         "react": ">=18",
         "react-dom": ">=18",
       },
+      "optionalPeers": [
+        "react",
+        "react-dom",
+      ],
     },
     "packages/docs": {
       "name": "@syncmesh/docs",
@@ -1233,6 +1239,7 @@
         "hono": ">=4",
         "loro-crdt": "^1.17.1",
         "react": ">=18",
+        "react-dom": ">=18",
         "vite": ">=5",
       },
       "optionalPeers": [
@@ -1242,6 +1249,7 @@
         "hono",
         "loro-crdt",
         "react",
+        "react-dom",
         "vite",
       ],
     },

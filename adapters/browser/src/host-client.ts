@@ -1,3 +1,4 @@
+import type { Mesh } from "@syncmesh/client";
 import type { Router } from "@syncmesh/procedures";
 import type { ActiveMode, ClientOptions, DeviceClient } from "@syncmesh/procedures/device";
 import type { Result as ResultType } from "@syncmesh/result";
@@ -13,11 +14,12 @@ import { Temporal, durationMs } from "@syncmesh/temporal";
 import type { MeshHost } from "./host.js";
 import type { MemberPush } from "./member-protocol.js";
 import type { WirePort } from "./protocol.js";
-import type { WorkerSeat } from "./worker-seat.js";
+import type { LoadInspector, WorkerSeat } from "./worker-seat.js";
 
 import { createAdapterLookup } from "./adapter-lookup.js";
 import { clientScope, copyOwner } from "./client-scope.js";
 import { serveMesh } from "./host.js";
+import { laterInspector } from "./inspect.js";
 import { opfsFileStore } from "./opfs-files.js";
 import { createTabPhases } from "./phases.js";
 
@@ -54,7 +56,11 @@ export function hostClient<
   seat.host(where.directory, (port) => now?.accept(port));
   /** Opens the copy and serves it, and does so again once this device believes other keys. */
   const open = (): DeviceClient<R, PC, M> => {
-    const serving = serveCopy<R, C, PC, M>(options, { ...where, owner });
+    const serving = serveCopy<R, C, PC, M>(options, {
+      ...where,
+      owner,
+      inspector: seat.inspector,
+    });
     now = serving;
     const { access } = serving.client["~mesh"];
     const off = access?.subscribe(() => {
@@ -91,9 +97,12 @@ function serveCopy<
   M extends ActiveMode,
 >(
   options: ClientOptions<R, C, PC> & { readonly active?: M },
-  where: ReturnType<typeof clientScope> & { readonly owner: string | undefined },
+  where: ReturnType<typeof clientScope> & {
+    readonly owner: string | undefined;
+    readonly inspector: LoadInspector | undefined;
+  },
 ): Serving<R, PC, M> {
-  const { owner } = where;
+  const { owner, inspector } = where;
   const database = import("@syncmesh/sqlite-wasm").then(
     async ({ wasmSqliteDriver }): Promise<ResultType<SqliteDriver, Error>> =>
       wasmSqliteDriver({
@@ -142,6 +151,8 @@ function serveCopy<
       clearInterval(pulse);
       host = serveMesh(mesh, {
         phases,
+        // SAFETY: an inspector reads topics by name and no other part of what the app declared
+        inspector: inspector && laterInspector(mesh as Mesh, inspector),
         access: client["~mesh"].access,
         members: {
           mesh,

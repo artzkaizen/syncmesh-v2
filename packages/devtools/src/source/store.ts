@@ -1,7 +1,9 @@
 import type { Mesh } from "@syncmesh/client";
 import type { Result as ResultType } from "@syncmesh/result";
+import type { LogPlacement, SqlDialect } from "@syncmesh/storage";
 
 import { Result } from "@syncmesh/result";
+import { ATTACHED_LOG, logTable, stateTable } from "@syncmesh/storage";
 
 import type { DevtoolsStore, SqlRow } from "../contract.js";
 
@@ -15,14 +17,15 @@ import { QueryFailed } from "../contract.js";
  * is owed the weight of the log and not a word of its contents. The same line separates this from
  * the app's own tables: a row count is a fact about storage, a row is somebody's data.
  *
- * Two dialects and two spellings of one namespace: `syncmesh_events` in the single file SQLite
- * has, `syncmesh.events` in the real schema Postgres gets (RFC-0022). Nothing on `Mesh` says
- * which one is underneath (`query` is the driver's
- * `all` and nothing else), so this asks: it runs the SQLite-shaped count once and, if the database
- * has never heard of that table, runs the Postgres-shaped one. The answer is remembered.
+ * Three spellings of one namespace: `syncmesh_events` where SQLite has one file, `syncmesh.events`
+ * beside `syncmesh_state_rows` where the log is a second file, and `syncmesh.` before both in the
+ * schema Postgres gets (RFC-0022). Nothing on `Mesh` says which one is underneath (`query` is the
+ * driver's `all` and nothing else), so this asks each in turn. The answer is remembered.
  */
 
 interface StoreSql {
+  /** Answers only on the database these statements are written for. */
+  readonly probe: string;
   readonly log: string;
   readonly tables: string;
   readonly floors: string;
@@ -30,21 +33,36 @@ interface StoreSql {
   readonly version: string;
 }
 
-const SQLITE = {
-  log: "SELECT peer, local, COUNT(*), MAX(seq), SUM(length(core)) FROM syncmesh_events GROUP BY peer, local",
-  tables: "SELECT tbl, COUNT(*) FROM syncmesh_state_rows GROUP BY tbl",
-  floors: "SELECT peer, local, seq FROM syncmesh_compaction",
-  writes: "SELECT status, COUNT(*) FROM syncmesh_operations GROUP BY status",
-  version: "PRAGMA user_version",
-} satisfies StoreSql;
+const statements = (
+  log: LogPlacement,
+  dialect: SqlDialect,
+  version: string,
+): Omit<StoreSql, "probe"> => ({
+  log: `SELECT peer, local, COUNT(*), MAX(seq), SUM(length(core)) FROM ${logTable("events", log)} GROUP BY peer, local`,
+  tables: `SELECT tbl, COUNT(*) FROM ${stateTable("state_rows", dialect)} GROUP BY tbl`,
+  floors: `SELECT peer, local, seq FROM ${logTable("compaction", log)}`,
+  writes: `SELECT status, COUNT(*) FROM ${logTable("operations", log)} GROUP BY status`,
+  version,
+});
 
-const POSTGRES = {
-  log: "SELECT peer, local, COUNT(*), MAX(seq), SUM(length(core)) FROM syncmesh.events GROUP BY peer, local",
-  tables: "SELECT tbl, COUNT(*) FROM syncmesh.state_rows GROUP BY tbl",
-  floors: "SELECT peer, local, seq FROM syncmesh.compaction",
-  writes: "SELECT status, COUNT(*) FROM syncmesh.operations GROUP BY status",
-  version: "SELECT value FROM syncmesh.meta WHERE key = 'version'",
-} satisfies StoreSql;
+/** One SQLite file, or a runtime with no `ATTACH`: both halves under one prefix. */
+const INLINE = statements("inline", "sqlite", "PRAGMA user_version");
+/** SQLite with the log in a file of its own, attached under the namespace's name. */
+const ATTACHED = statements("attached", "sqlite", `PRAGMA ${ATTACHED_LOG}.user_version`);
+const POSTGRES = statements(
+  "attached",
+  "postgres",
+  "SELECT value FROM syncmesh.meta WHERE key = 'version'",
+);
+
+/** Every database a mesh is kept in, in the order they are asked for. */
+const LAYOUTS: readonly StoreSql[] = [
+  { probe: INLINE.log, ...INLINE },
+  // the log is named the same in Postgres, so what tells them apart is a pragma of the attached file
+  { probe: ATTACHED.version, ...ATTACHED },
+  // last, and its failure is the one worth reporting: it is asked of a database that is no other
+  { probe: POSTGRES.log, ...POSTGRES },
+];
 
 /** Which set of names to use, when the host already knows and would rather not pay for the probe. */
 export type StoreDialect = "sqlite" | "postgres";
@@ -108,22 +126,21 @@ export function createStoreReader(
    */
   const soft = async (sql: string): Promise<readonly SqlRow[]> => (await ask(sql)).unwrapOr([]);
 
-  let chosen: StoreSql | undefined =
-    hint === undefined ? undefined : hint === "postgres" ? POSTGRES : SQLITE;
+  const candidates = hint === "postgres" ? LAYOUTS.slice(-1) : LAYOUTS;
+  let chosen: StoreSql | undefined;
 
   const resolve = async (): Promise<ResultType<StoreSql, QueryFailed>> => {
     if (chosen !== undefined) return Result.ok(chosen);
-    const sqlite = await ask(SQLITE.log);
-    if (sqlite.isOk()) {
-      chosen = SQLITE;
-      return Result.ok(SQLITE);
+    let refused = new QueryFailed({ sql: INLINE.log, cause: "no database was asked" });
+    for (const layout of candidates) {
+      const answered = await ask(layout.probe);
+      if (answered.isOk()) {
+        chosen = layout;
+        return Result.ok(layout);
+      }
+      refused = answered.error;
     }
-    // the second shape, and its failure is the one worth reporting: a database that is neither
-    // has told us so twice, and the Postgres message is the more specific of the two
-    const postgres = await ask(POSTGRES.log);
-    if (postgres.isErr()) return postgres;
-    chosen = POSTGRES;
-    return Result.ok(POSTGRES);
+    return Result.err(refused);
   };
 
   return async () => {

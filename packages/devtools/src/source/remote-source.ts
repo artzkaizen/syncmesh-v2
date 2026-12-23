@@ -24,7 +24,7 @@ import type {
 } from "../contract.js";
 import type { Opened, SnapshotName } from "./inspect-wire.js";
 
-import { QueryFailed } from "../contract.js";
+import { DEVTOOLS_CHANNELS, QueryFailed } from "../contract.js";
 import { snapshotChannels, plain, revive, uncarry } from "./inspect-wire.js";
 
 /**
@@ -151,8 +151,10 @@ export async function createRemoteSource(mesh: RemoteSourceMesh): Promise<Devtoo
   // that arrived in front of that subscription would be refused for want of one
   const off = inspect.watch((moved) => {
     stamp += 1;
-    // SAFETY: the host broadcasts the channel set its own source emitted, as an array
-    for (const channel of moved as DevtoolsChannel[]) pending.add(channel);
+    // SAFETY: the host broadcasts the channel set its own source emitted, as an array; `null` is
+    // another host, whose every reading is new
+    const channels = (moved as readonly DevtoolsChannel[] | null) ?? DEVTOOLS_CHANNELS;
+    for (const channel of channels) pending.add(channel);
     refresh();
   });
   const opened = (await inspect.read("open")) as Opened;

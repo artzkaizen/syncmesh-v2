@@ -40,11 +40,12 @@ export type {
   SqlRow,
   SqlValue,
 } from "./contract.js";
-export { QueryFailed, QueryRefused } from "./contract.js";
+export { DEVTOOLS_CHANNELS, QueryFailed, QueryRefused } from "./contract.js";
 export type { DevtoolsControls } from "./controls.js";
 export { ControlRefused, FORCEABLE } from "./controls.js";
 export type {
   ChannelOptions,
+  InspectedClient,
   Channels,
   ControlsMesh,
   InspectServed,
@@ -71,6 +72,8 @@ export {
   createMeshSource,
   createRemoteControls,
   createRemoteSource,
+  createClientControls,
+  createClientSource,
   createStoreReader,
   createWritesReader,
   inspectFailures,

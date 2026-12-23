@@ -29,3 +29,5 @@ export type { StoreDialect, StoreReader } from "./store.js";
 export { createStoreReader } from "./store.js";
 export type { WritesReader } from "./writes.js";
 export { createWritesReader } from "./writes.js";
+export type { InspectedClient } from "./client-source.js";
+export { createClientControls, createClientSource } from "./client-source.js";

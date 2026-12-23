@@ -12,6 +12,7 @@ import type { ActiveMode } from "./api.js";
 import type { HttpCarrierOptions } from "./carrier.js";
 import type { ClientCore, SeatFacts } from "./client.js";
 import type { GroupAccess } from "./group-types.js";
+import type { InspectDoor } from "./inspect-door.js";
 import type { Joining } from "./joining.js";
 import type { Members } from "./members.js";
 import type { Nearby } from "./nearby.js";
@@ -52,6 +53,8 @@ export interface Client<
   readonly access: GroupAccess;
   /** The radios this device reaches others over, and asking its owner to allow them. */
   readonly nearby: Nearby;
+  /** What `syncmesh/devtools` reads this device through. Not for application code. */
+  readonly "~inspect": InspectDoor;
 }
 
 /** The client of a device that holds its own copy on this thread. */
@@ -271,6 +274,8 @@ export function openClient<
     files: files.surface,
     documents: deviceDocuments(opened),
     recovery: deviceRecovery(mesh, opened),
+    // SAFETY: an inspector reads the names of topics and nothing else of what the app declared
+    "~inspect": { here: opened as Promise<Mesh> },
     "~mesh": { opened, acting, access: enrolment?.desk },
   };
 }

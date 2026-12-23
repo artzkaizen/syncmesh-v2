@@ -52,6 +52,17 @@ describe("the storage reader", () => {
     expect(fake.asked.some((sql) => sql.includes("syncmesh.state_rows"))).toBe(true);
   });
 
+  test("a log in a file of its own is counted there, and its rows in the main one", async () => {
+    const fake = driver({
+      "PRAGMA syncmesh.user_version": [[5]],
+      [POSTGRES_LOG]: LOG,
+      "SELECT tbl, COUNT(*) FROM syncmesh_state_rows GROUP BY tbl": [["notes", 3]],
+    });
+    const held = (await createStoreReader(fake.query)()).unwrap();
+    expect(held.tables).toEqual([{ table: "notes", rows: 3 }]);
+    expect(held.version).toBe(5);
+  });
+
   test("the probe runs once; the answer is remembered", async () => {
     const fake = driver({ [POSTGRES_LOG]: LOG });
     const read = createStoreReader(fake.query);

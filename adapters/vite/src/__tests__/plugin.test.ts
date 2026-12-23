@@ -101,7 +101,8 @@ describe("syncmesh(), the bundler plugin", () => {
     expect(await readFile(join(scratch, "cache/syncmesh", file ?? ""), "utf8")).toBe(
       [
         `import { serveClient } from "syncmesh/worker";`,
-        `serveClient(() => import(${JSON.stringify(id)}));`,
+        // a dev server's worker answers an inspector; a build's does not unless it is told to
+        `serveClient(() => import(${JSON.stringify(id)}), { inspect: true });`,
         "",
       ].join("\n"),
     );

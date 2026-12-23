@@ -21,6 +21,7 @@ export default library({
     "src/loro.ts",
     "src/otel.ts",
     "src/devtools.ts",
+    "src/devtools.native.ts",
     "src/vite.ts",
     "src/worker.ts",
     "src/advanced.ts",

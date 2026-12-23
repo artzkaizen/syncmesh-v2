@@ -1,4 +1,10 @@
+import type { Mesh } from "@syncmesh/client";
 import type { WirePort } from "@syncmesh/sqlite-wasm";
+
+import type { MeshInspector } from "./inspect.js";
+
+/** Loads what serves this origin's inspector: asked for once somebody opens one. */
+export type LoadInspector = () => Promise<(mesh: Mesh) => MeshInspector>;
 
 /**
  * The place a client takes when its module is loaded in the worker that holds an origin's copy:
@@ -13,12 +19,14 @@ export interface WorkerSeat {
   readonly ask: (directory: string) => void;
   /** The copy this worker was started to hold, where its page has said. */
   readonly asked: () => string | undefined;
+  /** What serves an inspector here; absent, every page that opens one is refused. */
+  readonly inspector: LoadInspector | undefined;
 }
 
 let seat: WorkerSeat | undefined;
 
 /** Marks this thread as the worker that holds a copy; `serveClient` calls it, once. */
-export function takeWorkerSeat(): WorkerSeat {
+export function takeWorkerSeat(inspector?: LoadInspector): WorkerSeat {
   const hosts = new Map<string, (port: WirePort) => void>();
   let wanted: string | undefined;
   seat ??= {
@@ -26,6 +34,7 @@ export function takeWorkerSeat(): WorkerSeat {
     hosting: (directory) => hosts.get(directory),
     ask: (directory) => void (wanted = directory),
     asked: () => wanted,
+    inspector,
   };
   return seat;
 }

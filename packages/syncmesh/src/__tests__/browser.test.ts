@@ -47,7 +47,8 @@ beforeAll(async () => {
   await build({
     root: join(import.meta.dir, "browser"),
     logLevel: "warn",
-    plugins: [plugin()],
+    // as in development: this origin's worker answers an inspector
+    plugins: [plugin({ inspect: true })],
     cacheDir: join(scratch, "cache"),
     resolve: { alias: entries },
     build: { outDir: join(scratch, "web"), emptyOutDir: true, minify: false, target: "es2022" },
@@ -227,12 +228,46 @@ describe("createClient in a real browser, with no worker file", () => {
     await context.close();
   }, 120_000);
 
+  test("the inspector reads the origin's copy from a tab that does not hold it, and after a change of holder", async () => {
+    const context = await device();
+    const holder = await open(context, "holder");
+    expect(await working(holder)).toBe(true);
+    const page = await open(context, "inspecting");
+    expect(await working(page)).toBe(true);
+    expect(await page.evaluate(() => tab.add("seen", "Seen"))).toBe("ok");
+
+    await page.getByRole("button", { name: "Open the Syncmesh inspector" }).click();
+    const panel = page.getByRole("region", { name: "Syncmesh inspector" });
+    const reads = (text: string) =>
+      until(async () => ((await panel.textContent()) ?? "").includes(text));
+    const show = (name: string) => panel.getByRole("tab", { name }).click();
+    await show("Events");
+    expect(await reads("pages")).toBe(true);
+    await show("Writes");
+    expect(await reads("Nothing is waiting")).toBe(true);
+
+    // the tab whose worker answered goes away: the next holder's copy is read by the same panel
+    await holder.close();
+    expect(await page.evaluate(() => tab.add("later", "Later"))).toBe("ok");
+    await show("Storage");
+    // the row count of a table, which is the origin's copy and not this tab's
+    expect(await reads("pages")).toBe(true);
+    await page.close();
+    await context.close();
+  }, 120_000);
+
   test("with no bundler plugin: a two-line worker file, and `worker` says where it is", async () => {
     const context = await device();
     const page = await open(context, "by hand", "localhost", "/by-hand/");
     expect(await working(page)).toBe(true);
     expect(await page.evaluate(() => tab.add("made-by-hand", "By hand"))).toBe("ok");
     expect(await listed(page)).toContain("made-by-hand");
+    // a worker started without an inspector serves no readings, and says so
+    // SAFETY: this page's own surface, which has one member the other page's does not
+    const refused = await page.evaluate(() =>
+      (tab as TabSurface & { readonly inspect: () => Promise<string> }).inspect(),
+    );
+    expect(refused).toContain("without an inspector");
     // its copy is its own by name: the origin's other page, in this same browser, keeps another
     const other = await open(context, "plugin");
     expect(await working(other)).toBe(true);
