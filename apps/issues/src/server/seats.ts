@@ -16,9 +16,11 @@ export const seat = sqliteTable("seat", {
 const COOKIE = "issues_as";
 const Entering = z.object({ account: Id, role: Role });
 
-const cookie = (request: Request): string | undefined => {
-  const held = new Bun.CookieMap(request.headers.get("cookie") ?? "").get(COOKIE);
-  return held === null ? undefined : held;
+/** Who a request says it is from: a browser by its cookie, a phone by the token it was given. */
+const claimed = (request: Request): string | undefined => {
+  const bearer = request.headers.get("authorization")?.replace(/^Bearer /, "");
+  const held = bearer ?? new Bun.CookieMap(request.headers.get("cookie") ?? "").get(COOKIE);
+  return held === null || held === "" ? undefined : held;
 };
 
 /**
@@ -34,7 +36,7 @@ export const createSeats = (db: Db) => {
   return {
     auth: {
       user: async (request: Request) => {
-        const account = cookie(request);
+        const account = claimed(request);
         if (account === undefined || (await roleOf(account)) === undefined) return undefined;
         return { id: account };
       },

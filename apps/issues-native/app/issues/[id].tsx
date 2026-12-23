@@ -1,11 +1,11 @@
-import { WORKSPACE_ID } from "@syncmesh/issues";
-import { useLiveQuery } from "@syncmesh/react";
+import { useDeleted } from "@syncmesh/issues";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useLayoutEffect, useMemo, useState } from "react";
 import { Alert, KeyboardAvoidingView, Platform, ScrollView } from "react-native";
+import { useQuery } from "syncmesh/react";
 
 import { useAfterTransition } from "../../src/after-transition";
-import { mesh, useActor, useDevice } from "../../src/device";
+import { attempt } from "../../src/attempt";
 import { Absent } from "../../src/issue-absent";
 import {
   Composer,
@@ -19,8 +19,8 @@ import { useIssuePicker } from "../../src/issue-picker";
 import { useIssueWrites } from "../../src/issue-writes";
 import { sawCommit, sawRender } from "../../src/nav-timing";
 import { PickerSheet } from "../../src/picker-sheet";
+import { api } from "../../src/sync";
 import { SyncNote } from "../../src/sync-note";
-import { Overruled } from "../../src/toasts";
 
 /**
  * One issue, and every control that writes to it.
@@ -43,19 +43,15 @@ export default function IssueScreen() {
 }
 
 function Detail({ id }: { readonly id: string }) {
-  const device = useDevice();
-  const actor = useActor();
   const router = useRouter();
-  const found = useLiveQuery(mesh.api.issues.get({ workspaceId: WORKSPACE_ID, id }));
+  const found = useQuery(api.issues.get({ id }));
   const row = found.data[0];
 
-  const people = useLiveQuery(mesh.api.members.list({ workspaceId: WORKSPACE_ID }));
-  const labels = useLiveQuery(mesh.api.labels.list({ workspaceId: WORKSPACE_ID }));
-  const teams = useLiveQuery(mesh.api.teams.list({ workspaceId: WORKSPACE_ID }));
-  const attached = useLiveQuery(mesh.api.issues.labels({ workspaceId: WORKSPACE_ID, issueId: id }));
-  const thread = useLiveQuery(
-    mesh.api.comments.forIssue({ workspaceId: WORKSPACE_ID, issueId: id }),
-  );
+  const people = useQuery(api.members.list());
+  const labels = useQuery(api.labels.list({}));
+  const teams = useQuery(api.teams.list());
+  const attached = useQuery(api.issues.labels({ issueId: id }));
+  const thread = useQuery(api.comments.forIssue({ issueId: id }));
 
   // a layout effect rather than an effect: this must run in the commit phase, which is the stage
   // being measured — `useEffect` fires after paint and would fold the two spans into one
@@ -99,11 +95,8 @@ function Detail({ id }: { readonly id: string }) {
     [attachedIds, labels.data],
   );
 
-  const { attempt, lastWrite, pending, ...picks } = useIssueWrites({
-    account: actor.account,
-    attachedIds,
-    id,
-  });
+  const deleted = useDeleted(id, found.data);
+  const picks = useIssueWrites(id, attachedIds);
   const { answered, ask, asking, sheet } = useIssuePicker({
     attachedIds,
     labels: labels.data,
@@ -112,16 +105,7 @@ function Detail({ id }: { readonly id: string }) {
     row,
   });
 
-  // if (found.answered === "none") return <Centred>Reading the local replica…</Centred>;
-  if (row === undefined)
-    return <Absent deleted={device.deleted("issue", id)} settled={found.answered === "settled"} />;
-
-  if (pending.current !== undefined) {
-    const { asked, what } = pending.current;
-    pending.current = undefined;
-    // eslint-disable-next-line no-console -- the number is the point, and a log outlives a screen
-    console.log(`[write] ${what} · VISIBLE ${String(Date.now() - asked)}ms`);
-  }
+  if (row === undefined) return <Absent deleted={deleted} settled={found.answered === "settled"} />;
 
   const teamKey = teams.data.find((team) => team.id === row.teamId)?.key ?? "???";
   const assignee = row.assigneeId === null ? undefined : personOf.get(row.assigneeId);
@@ -133,11 +117,10 @@ function Detail({ id }: { readonly id: string }) {
     // cleared first: the write is local and synchronous enough that waiting to clear the box shows
     // a visible flash of the text you already sent
     setDraft("");
-    attempt("The comment", () =>
-      mesh.api.comments.post({
-        workspaceId: WORKSPACE_ID,
+    void attempt(
+      "The comment",
+      api.comments.post({
         issueId: id,
-        authorId: actor.account,
         body,
       }),
     );
@@ -145,11 +128,10 @@ function Detail({ id }: { readonly id: string }) {
 
   const saveEdits = () => {
     setEditing(false);
-    attempt("The edit", () =>
-      mesh.api.issues.edit({
-        workspaceId: WORKSPACE_ID,
+    void attempt(
+      "The edit",
+      api.issues.edit({
         id,
-        actorId: actor.account,
         title: title.trim() === "" ? undefined : title.trim(),
         description,
       }),
@@ -164,7 +146,7 @@ function Detail({ id }: { readonly id: string }) {
           // the screen leaves first: this row is what it is drawing, and deleting underneath it
           // would put "that issue is not on this device" on screen as the last thing you saw
           router.back();
-          attempt("The delete", () => mesh.api.issues.remove({ workspaceId: WORKSPACE_ID, id }));
+          void attempt("The delete", api.issues.remove({ id }));
         },
         style: "destructive",
         text: "Delete",
@@ -191,7 +173,6 @@ function Detail({ id }: { readonly id: string }) {
         }}
       />
 
-      <Overruled id={lastWrite} />
       <ScrollView className="flex-1" contentContainerStyle={{ gap: 20, padding: 16 }}>
         <TitleBlock
           editing={editing}
