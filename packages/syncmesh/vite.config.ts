@@ -4,6 +4,7 @@ import { library } from "@syncmesh/config/vite";
 export default library({
   testEnv: ["SYNCMESH_PG_URL"],
   entries: [
+    "src/index.native.ts",
     "src/server.ts",
     "src/cli.ts",
     "src/react.ts",

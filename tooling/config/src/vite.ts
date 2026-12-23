@@ -30,6 +30,26 @@ export interface PresetOptions {
   readonly testEnv?: readonly string[];
 }
 
+const RESULT = "@syncmesh/result";
+
+/**
+ * Has built types name errors through `@syncmesh/result`, which every package depends on, and not
+ * through the library behind it, which only that package does. A name an app's own compiler cannot
+ * resolve is no error there: each error just loses its `message` and its `_tag`.
+ */
+const resultTypes = {
+  name: "syncmesh:result-types",
+  generateBundle(
+    _options: { readonly dir?: string },
+    bundle: Record<string, { code?: string }>,
+  ): void {
+    if (process.cwd().endsWith("packages/result")) return;
+    for (const [file, chunk] of Object.entries(bundle))
+      if (file.endsWith(".d.ts") && chunk.code !== undefined)
+        chunk.code = chunk.code.replaceAll('import("better-result")', `import("${RESULT}")`);
+  },
+};
+
 const preset = (platform: Platform, options: PresetOptions = {}) =>
   defineConfig({
     pack: {
@@ -40,6 +60,7 @@ const preset = (platform: Platform, options: PresetOptions = {}) =>
       clean: true,
       fixedExtension: false,
       deps: { neverBundle: [/^(bun|node|cloudflare):/] },
+      plugins: [resultTypes],
     },
     run: { tasks: tasks(options.testEnv ?? []) },
   });

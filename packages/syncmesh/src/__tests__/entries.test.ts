@@ -70,6 +70,13 @@ describe("the one package", () => {
     expect(new Set(Object.keys(await import(entry)))).toEqual(new Set(names));
   });
 
+  test("a phone's bundler is given the same names, with none of the browser behind them", async () => {
+    const phone: object = await import("../index.native.js");
+    expect(new Set(Object.keys(phone))).toEqual(new Set(ENTRIES.syncmesh));
+    const built = Bun.file(new URL("../../dist/index.native.js", import.meta.url));
+    expect(await built.text()).not.toContain("@syncmesh/browser");
+  });
+
   test("the client an app is handed has the members of section 5.5 that are built", async () => {
     const { createClient, syncSchema } = await import("syncmesh");
     const client = createClient({ schema: syncSchema({ tables: {} }) });
