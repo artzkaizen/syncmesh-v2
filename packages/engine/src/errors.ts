@@ -261,6 +261,14 @@ export class ClockAhead extends TaggedError("ClockAhead")<{
   message: string;
 }> {}
 
+/** The row was put out of use by the key holder: erased for good, or restricted until that is lifted. */
+export class RowWithheld extends TaggedError("RowWithheld")<{
+  table: string;
+  key: string;
+  kind: "erased" | "restricted";
+  message: string;
+}> {}
+
 /** Why an event is refused, in ladder order: clock → user → grant → device → revocation → grace → partition → schema → policy; a reserved row also answers to its table's author class. */
 export type ValidationError =
   | ClockAhead
@@ -283,4 +291,5 @@ export type ValidationError =
   | DocColumnWrite
   | PolicyDenied
   | CheckRefused
-  | RulesUnreadable;
+  | RulesUnreadable
+  | RowWithheld;

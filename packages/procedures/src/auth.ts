@@ -1,5 +1,6 @@
 import type { Logger } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
+import type { Result as ResultType } from "@syncmesh/result";
 import type { Result } from "@syncmesh/result";
 import type { Membership, StandardSchemaV1 } from "@syncmesh/schema";
 import type { Temporal } from "@syncmesh/temporal";
@@ -78,6 +79,11 @@ export interface AuthHooks {
        * session is gone is told nobody is signed in.
        */
       readonly recheck: (userId: string) => Promise<void>;
+      /**
+       * That user's account is gone, and what the tables say is theirs goes with it: hidden at
+       * once, and destroyed after seven days (`server.erase`). Absent where a server cannot.
+       */
+      readonly erase?: (userId: string) => Promise<ResultType<void, Error>>;
     },
   ) => Awaitable<() => void>;
   /** Run once when the server starts; throws to refuse the start. */

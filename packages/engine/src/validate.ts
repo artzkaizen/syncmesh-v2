@@ -15,7 +15,7 @@ import type { Grant } from "@syncmesh/wire";
 
 import { type AllowBlock, type Operation, type PolicyNode, type RoleSet } from "@syncmesh/policy";
 import { Result, omitUndefined } from "@syncmesh/result";
-import { type Table } from "@syncmesh/schema";
+import { type SchemaEntry, type Table } from "@syncmesh/schema";
 
 import type { Author } from "./principal.js";
 
@@ -24,6 +24,7 @@ import { RESERVED_TABLE_NAMES, correctedRow, correctedRows } from "./authority.j
 import { checkClock } from "./clock-check.js";
 import { checkCells, policyPatch } from "./doc-rules.js";
 import { RulesUnreadable, WrongPartition, type ValidationError } from "./errors.js";
+import { goesWithParent } from "./follows.js";
 import { checkPartition } from "./partition-check.js";
 import {
   type PolicyQuestion,
@@ -38,6 +39,7 @@ import { resolveEntry, retiredColumn } from "./retired.js";
 import { resolveAuthority, type RetiredAuthority } from "./rotation.js";
 import { checkedColumns, checkRow } from "./row-check.js";
 import { UNREADABLE, publishedRules } from "./rules.js";
+import { checkWithheld } from "./withheld.js";
 
 /** What validation needs from a schema, structurally, so any concrete `Schema<P, R, C>` fits. */
 export interface ValidatorSchema {
@@ -48,6 +50,8 @@ export interface ValidatorSchema {
     readonly allow?: AllowBlock;
     /** What is true of every row, whoever writes it. */
     readonly check?: PolicyNode;
+    /** The row these rows belong with, whose delete takes them. */
+    readonly follows?: SchemaEntry["follows"];
     /** A retired table (D31): its events fold, this device's own writes to it are refused. */
     readonly retired?: true;
   }[];
@@ -139,6 +143,8 @@ export interface ValidatorOptions {
    * existed keeps getting.
    */
   readonly maxDrift?: Temporal.Duration;
+  /** This engine is the key holder's own, which refuses every write to a row it put out of use. */
+  readonly holder?: boolean;
 }
 
 export interface Validator {
@@ -180,6 +186,9 @@ export function createValidator(options: ValidatorOptions): Validator {
   ): Result<void, ValidationError> => {
     const { event, before, author, authority, ruled, checked } = judged;
     const table = String(change.table);
+    const madeAt = event.hlc?.[0].epochMilliseconds;
+    const gone = checkWithheld(change, event.partition, madeAt, before, options.holder === true);
+    if (gone !== undefined) return Result.err(gone);
     const partition = checkPartition(
       table,
       entry,
@@ -199,7 +208,7 @@ export function createValidator(options: ValidatorOptions): Validator {
     if (cells.isErr()) return cells;
     if (cells.value === "settled") return Result.ok(undefined);
     const at = writtenAt(event);
-    if (ruled(change)) {
+    if (ruled(change) && !goesWithParent(entry, change, event.changes, before.row)) {
       const question = policyQuestion(entry, { ...event, at }, change, author, before.row, schema);
       if (question === UNREADABLE) return Result.err(rulesUnreadable(table, event.partition));
       const allowed = question === undefined ? Result.ok(undefined) : checkPolicy(question, change);

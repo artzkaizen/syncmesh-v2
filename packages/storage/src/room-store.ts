@@ -48,6 +48,7 @@ export interface ServerRoomsOptions {
     | "read"
     | "row"
     | "deletedAt"
+    | "state"
     | "rowPartition"
     | "log"
   >;

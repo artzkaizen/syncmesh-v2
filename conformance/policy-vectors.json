@@ -783,6 +783,64 @@
             "unique": false
           }
         }
+      },
+      "_withheld": {
+        "columns": {
+          "id": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": true,
+            "unique": false
+          },
+          "act": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": false,
+            "unique": false
+          },
+          "kind": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": false,
+            "unique": false
+          },
+          "at": {
+            "kind": "integer",
+            "nullable": false,
+            "primaryKey": false,
+            "unique": false
+          },
+          "rows": {
+            "kind": "json",
+            "nullable": false,
+            "primaryKey": false,
+            "unique": false
+          },
+          "whole": {
+            "kind": "integer",
+            "nullable": true,
+            "primaryKey": false,
+            "unique": false
+          },
+          "ended": {
+            "kind": "integer",
+            "nullable": true,
+            "primaryKey": false,
+            "unique": false
+          },
+          "destroyed": {
+            "kind": "integer",
+            "nullable": true,
+            "primaryKey": false,
+            "unique": false
+          },
+          "blanks": {
+            "kind": "blob",
+            "nullable": true,
+            "primaryKey": false,
+            "unique": false
+          }
+        }
       }
     },
     "roles": {

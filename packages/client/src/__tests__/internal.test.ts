@@ -76,6 +76,7 @@ describe("mesh.internal — the machinery, kept out of your namespace", () => {
       "_links",
       "_policy",
       "_revocations",
+      "_withheld",
     ]);
     // the namespace test this surface exists for: three separate features leaked a reserved
     // table into the app's own before it had a door of its own. Nothing here is a convention —

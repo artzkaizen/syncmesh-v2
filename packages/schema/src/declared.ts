@@ -3,6 +3,7 @@ import { panic } from "@syncmesh/result";
 import type { OwnOf, SchemaAbilities, TableAbilities } from "./abilities.js";
 import type { ActionInputs, ActionPartitions, ActionsOf, DeclaredActions } from "./actions.js";
 import type { FileRules } from "./files.js";
+import type { Follows } from "./follows.js";
 import type { ColumnsFromDrizzle, DrizzleTableLike, FromDrizzleOptions } from "./from-drizzle.js";
 import type { TableEntry } from "./manifest.js";
 import type {
@@ -93,6 +94,14 @@ interface DeclaredBase<D extends DrizzleTableLike, P> {
    * files: { photo: { maxBytes: 20 * MB, accept: ["image/*"] } }
    */
   readonly files?: { readonly [K in keyof DeclaredColumns<D, P> & string]?: FileRules };
+  /**
+   * The row these rows belong with: a block with its page. Deleting, erasing or moving the one
+   * takes the others with it, on every device, as part of that one change.
+   *
+   * @example
+   * follows: { table: pages, column: blocks.pageId }
+   */
+  readonly follows?: Follows;
 }
 
 /** The rules of a table in a declared partition: required, and typed to its roles and columns. */
@@ -240,6 +249,7 @@ export interface AnyDeclaredTable {
   readonly sqlWrites?: "sync" | "refuse" | undefined;
   readonly userData?: ((handles: never) => WrittenUserData) | undefined;
   readonly files?: Readonly<Record<string, FileRules | undefined>> | undefined;
+  readonly follows?: Follows | undefined;
   readonly visibility?: "server" | undefined;
   readonly window?: true | undefined;
   readonly retired?: true | undefined;

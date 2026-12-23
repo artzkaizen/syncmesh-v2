@@ -139,6 +139,15 @@ export async function openServerFiles(deps: ServerFilesDeps) {
         await kept.forget(partition, hash);
       }
     },
+    /** Takes a file from one partition where no live row there names it any longer; whether it did. */
+    release: async (partition: string, hash: string): Promise<boolean> => {
+      const naming = await readNamedFiles(driver, entries, { hash });
+      if (naming.some((each) => each.partition === partition)) return false;
+      if ((await kept.get(partition, hash)) === undefined) return false;
+      await bytes.remove(keptName(partition, hash));
+      await kept.forget(partition, hash);
+      return true;
+    },
     /** Lets other devices fetch a file whose column asks for a review first. */
     approve: ({ hash }: Pick<FileRef, "hash">): Promise<void> => kept.approve(hash),
     sweep,

@@ -1,0 +1,58 @@
+import type { Mesh } from "@syncmesh/client";
+import type { Logger, StoredEvent } from "@syncmesh/engine";
+
+import { readWithheld } from "@syncmesh/engine";
+import { recordRow } from "@syncmesh/kernel";
+import { RESERVED } from "@syncmesh/schema";
+import { decodeAndVerify, decodeCbor } from "@syncmesh/wire";
+
+/** The signed blanks an act carries, each as the log takes it in. */
+const readBlanks = (packed: Uint8Array | undefined): readonly StoredEvent[] => {
+  if (packed === undefined) return [];
+  const wires = decodeCbor(packed).unwrapOr(undefined);
+  return (Array.isArray(wires) ? wires : []).flatMap((wire) => {
+    if (!(wire instanceof Uint8Array)) return [];
+    const read = decodeAndVerify(wire).unwrapOr(undefined);
+    return read === undefined ? [] : [{ event: read.event, core: read.core, sig: read.sig }];
+  });
+};
+
+/**
+ * Has a device do what the key holder's acts say once their rows are destroyed
+ * (plan/api-redesign.md, 15.5): the writes it holds that touched them leave its log for the signed
+ * blanks the act carries, and what it keeps of the rows goes. Hiding them is not done here: no
+ * table the app reads has had them since the act arrived.
+ */
+export function heedActs(mesh: Pick<Mesh, "engine">, log: Logger): () => void {
+  const { engine } = mesh;
+  let order: Promise<void> = Promise.resolve();
+  const heed = async (): Promise<void> => {
+    const held = engine.state().get(RESERVED.withheld);
+    for (const record of held?.values() ?? []) {
+      const act = readWithheld(recordRow(record));
+      if (act === undefined || !act.destroyed || act.ended) continue;
+      const blanks = readBlanks(act.blanks);
+      if (blanks.length > 0) (await engine.receiveJudged(blanks)).unwrap();
+      const here = [...act.rows].some(([table, keys]) =>
+        [...keys].some((key) => engine.state().get(table)?.has(key) === true),
+      );
+      if (here)
+        (
+          await engine.purge({
+            events: () => false,
+            rows: (_record, table, key) => act.rows.get(table)?.has(key) === true,
+          })
+        ).unwrap();
+    }
+  };
+  const work = (): void => {
+    order = order.then(heed).catch((cause: unknown) => {
+      log.warn("storage.notice", "rows the server destroyed could not be dropped here", { cause });
+    });
+  };
+  const off = engine.onFoldBatch((batch) => {
+    if (batch.writeTables.has(RESERVED.withheld)) work();
+  });
+  work();
+  return off;
+}

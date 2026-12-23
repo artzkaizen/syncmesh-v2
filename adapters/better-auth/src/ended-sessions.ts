@@ -29,6 +29,8 @@ export interface EndedSessionsDeps {
   }) => Promise<T[]>;
   readonly access: ServerAccess;
   readonly recheck: (userId: string) => Promise<void>;
+  /** Erases what the app's tables say is a user's, whose account is gone. */
+  readonly erase?: ((userId: string) => Promise<ResultType<void, Error>>) | undefined;
   readonly log: Logger;
 }
 
@@ -62,7 +64,7 @@ const text = (value: unknown): string | undefined =>
 /**
  * The hooks that hear a session end: a sign-out, sessions revoked, a ban, an account deleted.
  * Whoever lost a session has their devices asked again at once (`recheck`), and somebody whose
- * account is gone has their access ended on every device (`access.revoke`).
+ * account is gone has their access ended on every device (`access.revoke`) and their rows erased.
  */
 export function endedSessionHooks(deps: EndedSessionsDeps): EndedSessionHooks {
   /** Whose sessions a request is about to end, read while the session it names still exists. */
@@ -82,8 +84,12 @@ export function endedSessionHooks(deps: EndedSessionsDeps): EndedSessionHooks {
   /** Ends everything for somebody whose account is gone; has everybody else's devices ask again. */
   const heard = async (userId: string): Promise<void> => {
     const kept = await deps.findMany({ model: "user", where: [{ field: "id", value: userId }] });
-    if (kept.length === 0)
-      return said("their access was not ended for good", () => deps.access.revoke(userId));
+    if (kept.length === 0) {
+      await said("their access was not ended for good", () => deps.access.revoke(userId));
+      const { erase } = deps;
+      if (erase !== undefined) await said("their rows were not erased", () => erase(userId));
+      return;
+    }
     return said("their devices were not asked again", async () =>
       Result.ok(await deps.recheck(userId)),
     );

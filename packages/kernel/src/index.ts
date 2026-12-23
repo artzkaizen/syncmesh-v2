@@ -61,7 +61,7 @@ export {
   withoutIncrement,
 } from "./strategy.js";
 export type { KeyedRecord, State, TableState } from "./state.js";
-export { emptyState, getRecord, keyedRecords, readRow } from "./state.js";
+export { emptyState, getRecord, keyedRecords, readRow, recordRow } from "./state.js";
 export { applyChange, deletable, mergeRecord } from "./apply.js";
 export type { Unwritten } from "./unwrite.js";
 export { recordWithout } from "./unwrite.js";

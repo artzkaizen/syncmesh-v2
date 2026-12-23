@@ -14,6 +14,7 @@ import type { StoreFailure } from "./store.js";
 import type { Coverage } from "./sync.js";
 
 import { EMPTY_COVERAGE } from "./sync.js";
+import { withheldBy } from "./withheld.js";
 
 /** A persisted row failed to decode; the cache is rebuilt from the log. */
 export class StateCorrupt extends TaggedError("StateCorrupt")<{ message: string }> {}
@@ -102,12 +103,14 @@ export type WriteKeys = ReadonlyMap<TableName, ReadonlySet<RowKey>>;
  */
 export function eventWriteKeys(events: readonly SyncEvent[]): WriteKeys {
   const keys = new Map<TableName, Set<RowKey>>();
+  const add = (table: TableName, key: RowKey): void =>
+    void keys.set(table, (keys.get(table) ?? new Set()).add(key));
   for (const event of events) {
     for (const change of event.changes) {
       if (change.kind === "doc" && change.genesis !== true) continue;
-      const set = keys.get(change.table) ?? new Set<RowKey>();
-      set.add(change.key);
-      keys.set(change.table, set);
+      add(change.table, change.key);
+      // an act of the key holder that hides rows, or brings them back, moves those rows too
+      for (const [table, hidden] of withheldBy(change)) for (const key of hidden) add(table, key);
     }
   }
   return keys;

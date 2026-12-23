@@ -1,11 +1,13 @@
 import type { Mesh, MeshSchema } from "@syncmesh/client";
 import type { Logger, StoredEvent } from "@syncmesh/engine";
+import type { Change } from "@syncmesh/kernel";
 import type { ArrivedEvent, SqlDriver, WatchLog } from "@syncmesh/storage";
 import type { InferSelectModel, Table as DrizzleTable } from "drizzle-orm";
 
+import { readWithheld } from "@syncmesh/engine";
 import { parsePartitionKey, partitionKind } from "@syncmesh/kernel";
 import { Result, panic } from "@syncmesh/result";
-import { syncedTables } from "@syncmesh/schema";
+import { RESERVED, syncedTables } from "@syncmesh/schema";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 import { eq, getColumns, getTableUniqueName } from "drizzle-orm";
 
@@ -16,7 +18,11 @@ import { partitionFields } from "./partition-path.js";
 
 /** One row the server took a change to, as `server.watch` hands it over. */
 export interface WatchedChange<Row = object> {
-  readonly kind: "insert" | "update" | "delete";
+  /**
+   * What became of the row. `erased` and `restricted` are said when it goes out of use, by
+   * `server.erase` and `server.restrict`; one that is taken back is an `insert`.
+   */
+  readonly kind: "insert" | "update" | "delete" | "erased" | "restricted";
   /** The row's primary key. */
   readonly key: string;
   /**
@@ -137,8 +143,37 @@ function followTable(
     return (await db.select().from(table).where(eq(column, key)))[0];
   };
 
+  /** Hands one change over to every watcher, and remembers which had it where one of them throws. */
+  const tell = async (said: WatchedChange<never>): Promise<void> => {
+    for (const watcher of watchers) {
+      if (done.has(watcher)) continue;
+      await watcher(said, { files });
+      done.add(watcher);
+    }
+    done.clear();
+  };
+  /** The rows of this table that an act of the server's put out of use, or put back. */
+  const handAct = async (event: StoredEvent["event"], change: Change): Promise<void> => {
+    const act = change.kind === "insert" ? readWithheld(change.row) : undefined;
+    // that the values are gone from everywhere is not news of the row: it went out of use before
+    if (act === undefined || (act.destroyed && !act.ended)) return;
+    for (const [table, keys] of act.rows)
+      for (const key of table === name ? keys : [])
+        await tell({
+          kind: act.ended ? "insert" : act.kind,
+          key,
+          // SAFETY: a row of the very table the watcher was typed against
+          row: (act.ended ? await readRow(key) : undefined) as never,
+          changed: [],
+          partition: inPartition(mesh.schema, event),
+          write: event.id,
+          at: event.hlc[0],
+        });
+  };
+
   const hand = async ({ entry: { event } }: ArrivedEvent, from: number): Promise<void> => {
     for (const [at, change] of event.changes.entries()) {
+      if (at >= from && change.table === RESERVED.withheld) await handAct(event, change);
       if (at < from || change.table !== name || change.kind === "unknown") continue;
       if (change.kind !== "insert" && change.kind !== "update" && change.kind !== "delete")
         continue;
@@ -154,12 +189,7 @@ function followTable(
         write: event.id,
         at: event.hlc[0],
       } satisfies WatchedChange<never>;
-      for (const watcher of watchers) {
-        if (done.has(watcher)) continue;
-        await watcher(said, { files });
-        done.add(watcher);
-      }
-      done.clear();
+      await tell(said);
       progress.change = at + 1;
     }
     progress.change = 0;
@@ -176,7 +206,11 @@ function followTable(
         await hand(arrived, progress.change);
         retry = FIRST_RETRY;
         // kept for each event that held a change to the table, and once a page for the others
-        if (arrived.entry.event.changes.some((change) => change.table === name))
+        if (
+          arrived.entry.event.changes.some(
+            ({ table }) => table === name || table === RESERVED.withheld,
+          )
+        )
           (await opened.keep(name, arrived.arrival)).unwrap();
         at = arrived.arrival;
       }

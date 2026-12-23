@@ -17,6 +17,7 @@ import type {
 import { createLogger } from "@syncmesh/engine";
 import { createServer, sqlite } from "@syncmesh/procedures";
 import {
+  operatedServer,
   operator,
   serverApiAs,
   serverOperations,
@@ -115,20 +116,29 @@ export async function createTestServer<
     }
   };
   const recheck = (userId: string): Promise<void> => heard.recheck(userId);
-  const operate = operator({
-    mesh: server.$mesh,
+  const operated = operatedServer(server, {
     schema: options.schema,
     driver,
     log: createLogger(options.log),
     now: options.now ?? (() => Temporal.Now.instant()),
-    access: server.access,
-    serve: server["~serve"],
   });
-  return Object.assign(server, serverOperations<C, UserFields<S>>(options.schema, operate), {
-    as: (user: AuthUser) => serverApiAs(server.$mesh, procedures, server, user),
-    settled,
-    "~testing": { members, devices, options, memory, recheck },
-  });
+  await operated.open();
+  const operate = operator(operated.server);
+  const stop = server.close;
+  const close = async (): Promise<void> => {
+    operated.close();
+    await stop();
+  };
+  return Object.assign(
+    server,
+    { close },
+    serverOperations<C, UserFields<S>>(options.schema, operate),
+    {
+      as: (user: AuthUser) => serverApiAs(server.$mesh, procedures, server, user),
+      settled,
+      "~testing": { members, devices, options, memory, recheck },
+    },
+  );
 }
 
 /**

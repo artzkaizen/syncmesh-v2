@@ -59,12 +59,12 @@ export { createEngine } from "./engine.js";
 export type { RowReadApi } from "./row-reads.js";
 export type { HoldOptions, OnDemandRows, RowSource } from "./on-demand.js";
 export { RowNotHeld, TableNotHeld, readKeys, rowNotHeld } from "./on-demand.js";
-export { roomRun } from "./author-runs.js";
+export { roomRun, type RunMarks } from "./author-runs.js";
+export { goesWithParent } from "./follows.js";
 export type { Appended, Brought, LogAnswer, RoomEventLog, SharedLog } from "./room-log.js";
 export { NotTaken } from "./room-log.js";
 export type { TurnOptions, Turns, TurnsOptions } from "./turns.js";
 export { createTurns } from "./turns.js";
-export type { RunMarks } from "./author-runs.js";
 export type { JudgedReport } from "./engine.js";
 export type { CaptureSettings, CapturedWrite } from "./writes.js";
 export type {
@@ -92,8 +92,7 @@ export { missingRows, readsRow, ruleOn, type Ruling } from "./rulings.js";
 export type { FleetApi, FleetWindow, SchemaReading } from "./fleet.js";
 export type { CoverageTracker } from "./coverage.js";
 export { belowFloor, higherFloor, trackCoverage } from "./coverage.js";
-export type { FoldDeps, FoldPath } from "./fold.js";
-export { createFoldPath } from "./fold.js";
+export { createFoldPath, type FoldDeps, type FoldPath } from "./fold.js";
 export type { Boot } from "./boot.js";
 export { StrandedWrites, isStranded, strandedWrites } from "./stranded.js";
 export type { Narrowed, PurgeScope, Purged } from "./purge.js";
@@ -136,6 +135,7 @@ export {
   TableDropped,
   UnknownChangeKind,
   UnknownTable,
+  RowWithheld,
   WrongPartition,
 } from "./errors.js";
 export type { TableDocs } from "./columns.js";
@@ -150,10 +150,9 @@ export type {
   RevertError,
   ValidationError,
 } from "./errors.js";
-export type { Hub, Unsubscribe } from "./listeners.js";
 export type { Reverted, Skipped } from "./undo.js";
 export type { DocCompensation, DocCompensator } from "./revert.js";
-export { createHub } from "./listeners.js";
+export { createHub, type Hub, type Unsubscribe } from "./listeners.js";
 export type { Ahead, Coverage, Cursors, SyncDoc, SyncMessage, SyncState } from "./sync.js";
 export {
   EMPTY_COVERAGE,
@@ -170,7 +169,6 @@ export type { Link } from "./link.js";
 export { LinkOffline, createLink } from "./link.js";
 export type { TelemetryEvent, TelemetryListener } from "./telemetry.js";
 export { timed } from "./telemetry.js";
-export type * from "./log.js";
 export * from "./log.js";
 export type {
   ProbeEvent,
@@ -248,3 +246,4 @@ export {
   revokeDevices,
   type NoticeTarget,
 } from "./notices.js";
+export * from "./withheld.js";

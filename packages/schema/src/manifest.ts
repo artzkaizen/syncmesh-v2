@@ -21,12 +21,14 @@ import type {
 } from "./declared.js";
 import type { DeriveBlock, DocColumnEntry } from "./documents.js";
 import type { TableFiles } from "./files.js";
+import type { FollowsRule } from "./follows.js";
 import type { StandardSchemaV1 } from "./standard-schema.js";
 import type { UserDataRule } from "./user-data.js";
 
 import { schemaAbilities } from "./abilities.js";
 import { declaredActions } from "./actions.js";
 import { docColumnEntries } from "./documents.js";
+import { bindFollows } from "./follows.js";
 import { schemaEntry, mergeRules, derivedColumns, declarePartition } from "./manifest-entry.js";
 import { RESERVED, type Partition, type ReservedPartition } from "./partition.js";
 import {
@@ -182,6 +184,8 @@ export interface SchemaEntry {
   readonly userData?: UserDataRule;
   /** Which columns hold a file, by their database names, and what each takes; absent when none do. */
   readonly files?: TableFiles;
+  /** The row these rows belong with; absent when they stand alone. */
+  readonly follows?: FollowsRule;
   /** Present on a retired table (D31): read and folded from peers, refused for local writes. */
   readonly retired?: true;
 }
@@ -362,6 +366,7 @@ export function syncSchema<C extends ColumnsMap, PC extends PresenceMap>(
   const presence = presenceTopics<PC>(manifest.presence, declare);
   const dropped = droppedTables(manifest.dropped ?? [], tables);
   const actions = declaredActions(manifest.actions);
+  const bound = bindFollows(manifest.tables, entries);
   const abilityFacts = writtenAbilities(manifest.tables, entries, Object.keys(actions));
   return {
     ...groups,
@@ -375,7 +380,7 @@ export function syncSchema<C extends ColumnsMap, PC extends PresenceMap>(
     presence,
     // SAFETY: the shapes are exactly the `of` maps the manifest declared, keyed as it keyed them
     presenceOf: Object.fromEntries(presence.map((t) => [t.name, t.columns])) as PC,
-    entries,
+    entries: bound,
     reserved: reservedTables,
     merge,
     docs,

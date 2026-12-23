@@ -10,6 +10,8 @@ import type { AdoptionCount } from "../data/adopt.js";
 import type { KnownDevice } from "../data/devices.js";
 import type { Exported, Subject } from "../data/export.js";
 import type { ImportBatch, Imported } from "../data/import.js";
+import type { ActAsked, ActReading, ReadRows } from "../duties/act-types.js";
+import type { DutyOperations } from "../duties/surface.js";
 import type { ImportOptions, ImportTable } from "./import-run.js";
 import type { OperatedServer } from "./node.js";
 import type { PublishedRules, RuledSchema } from "./rules.js";
@@ -19,6 +21,7 @@ import { forgetDevice, listDevices } from "../data/devices.js";
 import { exportRows } from "../data/export.js";
 import { openImportJobs } from "../data/import-jobs.js";
 import { importBatch } from "../data/import.js";
+import { dutyOperations } from "../duties/surface.js";
 import { runImport } from "./import-run.js";
 import { partitionRefKey } from "./partition-ref.js";
 import { publishRules, publishedDoc } from "./rules.js";
@@ -46,6 +49,22 @@ export interface Operations {
     readonly answer: readonly KnownDevice[];
   };
   readonly "devices.forget": { readonly given: { readonly device: PeerId }; readonly answer: void };
+  /** Puts rows out of use: erased, or restricted. */
+  readonly "acts.make": { readonly given: ActAsked; readonly answer: ActReading };
+  readonly "acts.get": {
+    readonly given: { readonly id: string };
+    readonly answer: ActReading | undefined;
+  };
+  readonly "acts.list": {
+    readonly given: { readonly kind: ActReading["kind"] };
+    readonly answer: readonly ActReading[];
+  };
+  /** Takes an erasure back, or lifts a restriction. */
+  readonly "acts.end": { readonly given: { readonly id: string }; readonly answer: ActReading };
+  readonly "acts.read": {
+    readonly given: { readonly id: string; readonly reason: string };
+    readonly answer: ReadRows;
+  };
 }
 
 export type Operation = keyof Operations;
@@ -65,6 +84,11 @@ const ANSWERS: Answers = {
   "rows.adoption": countUnadopted,
   "devices.list": (server, only) => Promise.resolve(Result.ok(listDevices(server, only))),
   "devices.forget": (server, { device }) => forgetDevice(server, device),
+  "acts.make": ({ duties }, asked) => duties().make(asked),
+  "acts.get": async ({ duties }, { id }) => Result.ok(await duties().get(id)),
+  "acts.list": async ({ duties }, { kind }) => Result.ok(await duties().list(kind)),
+  "acts.end": ({ duties }, { id }) => duties().end(id),
+  "acts.read": ({ duties }, { id, reason }) => duties().read(id, reason),
 };
 
 /** The operations that, done twice, come to what doing them once came to: asked again after a lost answer. */
@@ -76,6 +100,10 @@ export const REPEATABLE: ReadonlySet<Operation> = new Set<Operation>([
   "rows.adoption",
   "devices.list",
   "devices.forget",
+  "acts.get",
+  "acts.list",
+  "acts.end",
+  "acts.read",
 ]);
 
 /** Asks one operation of wherever the server runs. */
@@ -94,7 +122,7 @@ export const operator =
 export type OperatedSchema = RuledSchema;
 
 /** The server's operations as its own members: `server.rules.set(…)`. */
-export interface ServerOperations<C extends ColumnsMap, U> {
+export interface ServerOperations<C extends ColumnsMap, U> extends DutyOperations {
   readonly rules: {
     /**
      * The rules of some tables, for one organization, in place of the app's own. They sync to
@@ -157,6 +185,7 @@ export function serverOperations<C extends ColumnsMap, U>(
   operate: Operate,
 ): ServerOperations<C, U> {
   return {
+    ...dutyOperations(schema, operate),
     rules: {
       set: (partition, rules) =>
         operate("rules.set", {

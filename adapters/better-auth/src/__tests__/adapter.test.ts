@@ -68,6 +68,7 @@ const recording = () => {
   const refreshed: string[] = [];
   const revoked: string[] = [];
   const rechecked: string[] = [];
+  const erased: string[] = [];
   const access: ServerAccess = {
     refresh: (userId) => Promise.resolve(void refreshed.push(userId)),
     revoke: (userId) => {
@@ -80,9 +81,14 @@ const recording = () => {
     refreshed,
     revoked,
     rechecked,
+    erased,
     facts: {
       log: createLogger(),
       recheck: (userId: string) => Promise.resolve(void rechecked.push(userId)),
+      erase: (userId: string) => {
+        erased.push(userId);
+        return Promise.resolve(Result.ok(undefined));
+      },
     },
     take: () => refreshed.splice(0).sort((a, b) => a.localeCompare(b)),
   };
@@ -236,7 +242,7 @@ describe("betterAuthAdapter: a session that ends is heard at once", () => {
     expect(heard.revoked).toEqual([]);
   });
 
-  test("a user who is deleted has their access ended on every device", async () => {
+  test("a user who is deleted has their access ended on every device, and their rows erased", async () => {
     const admins: string[] = [];
     const auth = startWithAdmin(admins);
     const adapter = betterAuthAdapter(auth, { organization });
@@ -253,6 +259,8 @@ describe("betterAuthAdapter: a session that ends is heard at once", () => {
     const removed = await ada.call("POST", "/admin/remove-user", { userId: cy.id });
     expect(removed.status).toBe(200);
     expect(heard.revoked.splice(0)).toEqual([cy.id]);
+    // and what the app's tables say is theirs goes with them
+    expect(heard.erased).toEqual([ben.id, cy.id]);
   });
 });
 

@@ -10,7 +10,15 @@ import type {
 import type { Change, EventId, PartitionKey, Procedure, SyncEvent } from "@syncmesh/kernel";
 import type { Table } from "@syncmesh/schema";
 
-import { PolicyDenied, belongsTo, can, createPolicyDenied, readKeys, why } from "@syncmesh/engine";
+import {
+  PolicyDenied,
+  belongsTo,
+  can,
+  createPolicyDenied,
+  goesWithParent,
+  readKeys,
+  why,
+} from "@syncmesh/engine";
 import { Result, TaggedError, omitUndefined } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
@@ -18,6 +26,7 @@ import type { SqlDriver } from "./driver.js";
 import type { OperationStore } from "./operation-store.js";
 
 import { captureChanges, captureWithin } from "./capture.js";
+import { indexFollowers } from "./followers.js";
 import { inTransaction } from "./sql.js";
 
 /** One committed transaction: the event it appended, for `delivered` and `revert`. */
@@ -133,6 +142,25 @@ function unnameable(actor: Principal, partition: PartitionKey | undefined): stri
   return `${actor.account} does not belong to ${String(partition)}`;
 }
 
+/** The tables whose rows never leave the device that wrote them. */
+const localNames = (schema: ValidatorSchema | undefined): ReadonlySet<string> =>
+  new Set(
+    (schema?.entries ?? [])
+      .filter((entry) => entry.partition === "local")
+      .map((entry) => String(entry.table.name)),
+  );
+
+/** Whether a captured change is the delete of a row that goes with one deleted beside it. */
+const withParent = (
+  schema: ValidatorSchema | undefined,
+  change: Change,
+  captured: readonly Change[],
+  row: StateLookup["row"],
+): boolean => {
+  const entry = schema?.entries.find((each) => each.table.name === change.table);
+  return entry !== undefined && goesWithParent(entry, change, captured, row);
+};
+
 export function createWriter(deps: WriterDeps): Write {
   const { engine, validate, driver, tables, actor, schema } = deps;
   /** This node is the server: the one whose events may name a user, or be bound by no rule. */
@@ -143,11 +171,8 @@ export function createWriter(deps: WriterDeps): Write {
     serves && !itself && actor !== undefined && actor.account !== ""
       ? omitUndefined({ id: actor.account, role: actor.role, claims: actor.claims })
       : undefined;
-  const localTables = new Set(
-    (schema?.entries ?? [])
-      .filter((entry) => entry.partition === "local")
-      .map((entry) => String(entry.table.name)),
-  );
+  const localTables = localNames(schema);
+  const followers = indexFollowers(schema?.entries ?? []);
   const isLocal = ({ table }: Change) => localTables.has(String(table));
   const before: StateLookup = {
     row: engine.row,
@@ -209,6 +234,7 @@ export function createWriter(deps: WriterDeps): Write {
       );
     }
     const denied = captured
+      .filter((change) => !withParent(schema, change, captured, before.row))
       .map((change) => actorDenies(change, options.partition))
       .find((d) => d !== undefined);
     if (denied !== undefined) return Result.err(denied);
@@ -236,6 +262,7 @@ export function createWriter(deps: WriterDeps): Write {
   const rehearse: Write["rehearse"] = async (fn, options = {}) => {
     let verdict: Result<void, WriteError> = Result.ok(undefined);
     const captureOptions = {
+      followers,
       check: async (captured: readonly Change[]) => {
         verdict = await judge(options)(captured);
         // the verdict is in hand; refusing here is what rolls the whole rehearsal back
@@ -274,7 +301,7 @@ export function createWriter(deps: WriterDeps): Write {
   const write: Write = Object.assign(
     (label: WriteLabel, fn: () => Promise<void>, options: WriteOptions = {}) =>
       Result.gen(async function* () {
-        const captureOptions = { check: judge(options) };
+        const captureOptions = { check: judge(options), followers };
         if (options.partition !== undefined)
           Object.assign(captureOptions, { partition: options.partition });
         let operationId: string | undefined;

@@ -1,4 +1,4 @@
-import { CheckRefused, PolicyDenied, RulesUnreadable } from "@syncmesh/engine";
+import { CheckRefused, PolicyDenied, RowWithheld, RulesUnreadable } from "@syncmesh/engine";
 import { isTaggedError, type Result } from "@syncmesh/result";
 import { ruleWords } from "@syncmesh/schema";
 
@@ -71,6 +71,7 @@ export const appError = (error: Error): Error => {
   if (denied !== undefined) return notAllowed(denied);
   const own = tagged(error);
   if (own instanceof CheckRefused) return invalid(own);
+  if (own instanceof RowWithheld) return new NotAllowed({ rule: own.kind, message: own.message });
   if (own instanceof RulesUnreadable) return new NeedsUpdate({ message: own.message });
   // a row belongs to the partition its call is about: the app neither names another nor moves it
   if (isTaggedError(own) && own._tag === "WrongPartition")

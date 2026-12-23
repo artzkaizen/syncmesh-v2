@@ -219,6 +219,8 @@ const nextStep = (issue: RecoveryIssue): string => {
       return issue.policy === undefined ? REFUSED_BY_RULES : policyNext(issue.policy);
     case "CheckRefused":
       return "The row would break its table's check. No access and no later rule lets it in: write a row the check holds for.";
+    case "RowWithheld":
+      return "The row was erased, or is restricted: nothing written to it is taken until that is lifted.";
     case "RulesUnreadable":
       return "This build cannot judge the rules published here: update the app, and this folds then.";
     case "TableDropped":

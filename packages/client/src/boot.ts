@@ -212,7 +212,8 @@ function validatorSettings(options: BootOptions, docs: DocColumns | undefined): 
     // the same bound the clock clamps to (D34): what this device will not adopt, it does not fold
     maxDrift: options.clockDrift ?? DEFAULT_MAX_DRIFT,
   } satisfies ValidatorOptions;
-  if (authority !== undefined) Object.assign(validatorOptions, { authority });
+  if (authority !== undefined)
+    Object.assign(validatorOptions, { authority, holder: authority === options.identity.peerId });
   if (options.retired !== undefined) Object.assign(validatorOptions, { retired: options.retired });
   if (options.accounts === true) Object.assign(validatorOptions, { accounts: true });
   if (docs !== undefined) Object.assign(validatorOptions, { docs });

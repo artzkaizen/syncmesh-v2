@@ -17,6 +17,7 @@ import { sqlDocStore } from "./doc-store.js";
 import { sqlEventStore } from "./event-store.js";
 import { closeSession, openSession, reopenSession } from "./integrity.js";
 import { journalPosition, journalingDriver, recoverJournal } from "./journal.js";
+import { maskedProjection } from "./masked-projection.js";
 import { tablesProjection } from "./projection.js";
 import { rowSyncTable, type RowSync } from "./row-sync.js";
 import { installSchema } from "./schema-install.js";
@@ -236,7 +237,8 @@ export function openStores(
         options.tables,
         projectionOptions,
       );
-      Object.assign(stateOptions, { projection });
+      // one for both stores below: what one commit learns of a hidden row, the next one knows
+      Object.assign(stateOptions, { projection: maskedProjection(projection, driver) });
     }
     const state = yield* Result.await(sqlStateStore(driver, stateOptions));
     const docs = yield* Result.await(sqlDocStore(driver));

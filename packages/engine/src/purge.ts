@@ -39,7 +39,7 @@ export interface PurgeScope {
    */
   readonly events: (event: SyncEvent) => boolean;
   /** Whether this device may no longer read a held row; absent, only the events decide. */
-  readonly rows?: (record: RowRecord) => boolean;
+  readonly rows?: (record: RowRecord, table: TableName, key: RowKey) => boolean;
 }
 
 /**
@@ -125,7 +125,7 @@ const rowsTouched = (
     for (const change of event.changes) if (foldable(change)) add(keys, change.table, change.key);
   if (rows === undefined) return keys;
   for (const [table, records] of state)
-    for (const [key, record] of records) if (rows(record)) add(keys, table, key);
+    for (const [key, record] of records) if (rows(record, table, key)) add(keys, table, key);
   return keys;
 };
 

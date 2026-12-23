@@ -1,10 +1,9 @@
-import type { Logger } from "@syncmesh/engine";
 import type { AuthAdapter, ServerAccess } from "@syncmesh/procedures";
 import type { Membership, Partition } from "@syncmesh/schema";
 
 import { Result, panic } from "@syncmesh/result";
 
-import type { EndpointHook } from "./ended-sessions.js";
+import type { EndedSessionsDeps, EndpointHook } from "./ended-sessions.js";
 
 import { endedSessionHooks } from "./ended-sessions.js";
 import { createMemberships } from "./memberships.js";
@@ -158,7 +157,7 @@ export function betterAuthAdapter<N extends string>(
 
   const listen = async (
     access: ServerAccess,
-    facts: { readonly log: Logger; readonly recheck: (userId: string) => Promise<void> },
+    facts: Pick<EndedSessionsDeps, "log" | "recheck" | "erase">,
   ) => {
     const { adapter, options: running } = await auth.$context;
     const sessions = endedSessionHooks({
@@ -166,6 +165,7 @@ export function betterAuthAdapter<N extends string>(
       findMany: (asked) => adapter.findMany(asked),
       access,
       recheck: facts.recheck,
+      erase: facts.erase,
       log: facts.log,
     });
     const refreshed = async (users: readonly string[]): Promise<void> => {

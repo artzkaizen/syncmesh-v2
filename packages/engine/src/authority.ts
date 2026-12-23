@@ -63,6 +63,7 @@ export const RESERVED_AUTHOR_CLASS: ReadonlyMap<string, ReservedAuthorClass> = n
   [RESERVED.revocations, "authority"],
   [RESERVED.links, "subject"],
   [RESERVED.cdc, "authority"],
+  [RESERVED.withheld, "authority"],
 ] satisfies readonly (readonly [string, ReservedAuthorClass])[]);
 
 export type ReservedAuthorClass = "authority" | "subject";

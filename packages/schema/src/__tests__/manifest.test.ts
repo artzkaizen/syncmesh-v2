@@ -76,6 +76,7 @@ describe("syncSchema", () => {
       "_revocations",
       "_links",
       "_cdc",
+      "_withheld",
     ]);
     const minimal = syncSchema({
       tables: { notes: { columns: { id: id() }, partition: user } },

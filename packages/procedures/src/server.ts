@@ -2,6 +2,7 @@ import type { Mesh } from "@syncmesh/client";
 import type { PeerId } from "@syncmesh/kernel";
 import type { BunWebSocketHandlers, RelayHost } from "@syncmesh/relay";
 import type { ColumnsMap, PresenceMap, StandardSchemaV1, UserFields } from "@syncmesh/schema";
+import type { Identity } from "@syncmesh/wire";
 
 import { createLogger } from "@syncmesh/engine";
 import { omitUndefined, panic } from "@syncmesh/result";
@@ -13,7 +14,7 @@ import type { CallerOptions, ProcedureCall } from "./call.js";
 import type { Client } from "./client.js";
 import type { ContractJsonOptions, OpenApiDocument, OpenApiInfo } from "./contract.js";
 import type { Custody, Serving, Upgrading } from "./custody.js";
-import type { ServerFiles, ServerFilesOptions } from "./files/server-files.js";
+import type { OpenServerFiles, ServerFiles, ServerFilesOptions } from "./files/server-files.js";
 import type { HandlerOptions } from "./http.js";
 import type { IdempotencyStore } from "./idempotency.js";
 import type { Mounted } from "./mount.js";
@@ -174,6 +175,9 @@ export type Server<R extends Router, PC extends PresenceMap = Record<string, nev
   readonly access: ServerAccess;
   /** The files the server keeps, for its own code. */
   readonly files: ServerFiles;
+  /** Adapter surface. The key it signs with, and what takes a file no row names from a partition. */
+  readonly "~signer": Identity | undefined;
+  readonly "~release": OpenServerFiles["release"];
   /** Adapter surface. What {@link Server.handler} answers beside {@link Server.routes}. */
   readonly "~mount": Mounted;
   /** Adapter surface. Has the server's own node hold one partition before its own code works in it. */
@@ -261,14 +265,10 @@ export async function createServer<
   // the same construction a device makes: a server is a node with extra duties (ch. 19)
   const client = createClient({ ...withoutOwnLinks(clientOptions), server: true });
   await client.$ready;
-  for (const name of unserved)
-    log.warn(
-      "procedure.unserved",
-      `${name} is in no version this server serves, and can be deleted`,
-      {
-        fields: { name },
-      },
-    );
+  for (const name of unserved) {
+    const said = `${name} is in no version this server serves, and can be deleted`;
+    log.warn("procedure.unserved", said, { fields: { name } });
+  }
 
   /** What is asked of the rooms before they are open: assigned once they are. */
   const rooms = {
@@ -387,6 +387,8 @@ export async function createServer<
     }),
     files: files.files,
     "~serve": signing.serve,
+    "~signer": clientOptions.identity,
+    "~release": files.release,
     "~callerNamed": signing.callerNamed,
     openapi,
     close,

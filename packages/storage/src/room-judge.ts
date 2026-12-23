@@ -12,8 +12,9 @@ import type { EventId, PartitionKey, PeerId, RowKey, SyncEvent, TableName } from
 import type { Temporal } from "@syncmesh/temporal";
 import type { Identity } from "@syncmesh/wire";
 
-import { NotTaken, missingRows, readsRow, ruleOn } from "@syncmesh/engine";
+import { NotTaken, missingRows, readsRow, ruleOn, touchesWithheld } from "@syncmesh/engine";
 import { Result } from "@syncmesh/result";
+import { RESERVED } from "@syncmesh/schema";
 
 import type { BlankLog } from "./blank-log.js";
 import type { CarrierLog } from "./carrier-log.js";
@@ -32,7 +33,7 @@ import { eventRoom } from "./server-log.js";
 export interface JudgeDeps {
   readonly engine: Pick<
     Engine,
-    "receiveJudged" | "read" | "row" | "deletedAt" | "rowPartition" | "log"
+    "receiveJudged" | "state" | "read" | "row" | "deletedAt" | "rowPartition" | "log"
   >;
   readonly waiting: WaitingStore;
   readonly blanks: BlankLog;
@@ -72,6 +73,12 @@ const keysOf = (rows: readonly Row[]) => {
   for (const [table, key] of rows) keys.set(table, (keys.get(table) ?? new Set()).add(key));
   return keys;
 };
+
+/** Whether a write touches no row the key holder put out of use. */
+const inUse =
+  (engine: Pick<Engine, "state">) =>
+  ({ event }: StoredEvent): boolean =>
+    !touchesWithheld(engine.state().get(RESERVED.withheld), event);
 
 /**
  * Judges a server's arriving writes and settles what becomes of each (plan/api-redesign.md, 15.1
@@ -170,7 +177,8 @@ export function createJudge(deps: JudgeDeps) {
     const forged = (event: SyncEvent) =>
       event.blank !== undefined && event.blank.signer !== holder.peerId;
     const judged = items.flatMap(({ entry }) => (forged(entry.event) ? [] : [entry]));
-    const lacking = await references.lacking(judged);
+    // one to a row that is out of use waits for nothing: what would clear it is gone, or held aside
+    const lacking = await references.lacking(judged.filter(inUse(engine)));
     const taken = await lacking.match({
       err: (failure) => Promise.resolve(Result.err(failure)),
       ok: (lacks) => engine.receiveJudged(judged.filter(({ event }) => !lacks.has(event.id))),

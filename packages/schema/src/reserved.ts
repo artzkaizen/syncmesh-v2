@@ -108,12 +108,38 @@ export const cdcTable = reservedTable("_cdc", {
   watermark: t.text(),
 });
 
+/**
+ * Rows the key holder put out of use, as one signed act per partition and batch
+ * (plan/api-redesign.md, 15.5 and 15.14). Every device that folds it takes the rows out of its
+ * app's tables; a write to one of them is refused from then on.
+ */
+export const withheldTable = reservedTable("_withheld", {
+  id: t.text().primaryKey(),
+  /** The act this row is a part of: an erasure's or a restriction's id. */
+  act: t.text(),
+  /** `erased` or `restricted`. */
+  kind: t.text(),
+  /** Epoch milliseconds. */
+  at: t.integer(),
+  /** The rows' keys, by table. */
+  rows: t.json(),
+  /** `1` where the whole partition is out of use and takes no write. */
+  whole: t.integer().nullable(),
+  /** `1` once it was taken back: the rows are in use again. */
+  ended: t.integer().nullable(),
+  /** `1` once the key holder holds the values no longer. */
+  destroyed: t.integer().nullable(),
+  /** What stands in the log for each write that touched them: a CBOR list of signed blanks. */
+  blanks: t.blob().nullable(),
+});
+
 export const reservedTables = [
   policyTable,
   correctionsTable,
   revocationsTable,
   linksTable,
   cdcTable,
+  withheldTable,
 ] as const;
 
 /**
@@ -129,4 +155,5 @@ export const RESERVED = {
   revocations: revocationsTable.name,
   links: linksTable.name,
   cdc: cdcTable.name,
+  withheld: withheldTable.name,
 } as const;

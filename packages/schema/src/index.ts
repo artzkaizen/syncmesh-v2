@@ -172,6 +172,7 @@ export {
   policyTable,
   reservedTable,
   reservedTables,
+  withheldTable,
   revocationsTable,
 } from "./reserved.js";
 export type {
@@ -198,6 +199,7 @@ export {
   toWireValue,
   withNulls,
 } from "./convert.js";
+export type { Follows, FollowsRule } from "./follows.js";
 export type { FileRef, FileRules, TableFiles } from "./files.js";
 export { GB, MB, acceptsType, fileProblem, readFileRef } from "./files.js";
 export type { UserData, UserDataHandles, UserDataRule } from "./user-data.js";

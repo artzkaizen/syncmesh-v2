@@ -9,6 +9,7 @@ import { revocationKey } from "./authority.js";
 import { checkCounterRows } from "./counter-rows.js";
 import { RowNotHeld, guardedState } from "./guarded-state.js";
 import { StoreFailure, orThrow } from "./store.js";
+import { withheldBy } from "./withheld.js";
 
 /**
  * Every row judging and folding these events reads: the row each change writes, and for an event
@@ -23,7 +24,10 @@ export function readKeys(
   const add = (table: TableName, key: RowKey) =>
     void keys.set(table, (keys.get(table) ?? new Set()).add(key));
   for (const event of events) {
-    for (const change of event.changes) add(change.table, change.key);
+    for (const change of event.changes) {
+      add(change.table, change.key);
+      for (const [table, hidden] of withheldBy(change)) for (const key of hidden) add(table, key);
+    }
     if (event.partition === undefined) continue;
     // SAFETY: the `_policy` row of an instance is keyed by that instance's own key
     add(RESERVED.policy, String(event.partition) as RowKey);

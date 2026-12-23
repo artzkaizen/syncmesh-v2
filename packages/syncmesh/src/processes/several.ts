@@ -1,11 +1,12 @@
 import type { Logger } from "@syncmesh/engine";
 import type { AuthUser, CallOptions, CallOutcome, Router } from "@syncmesh/procedures";
-import type { ServerFace } from "@syncmesh/procedures/internal";
+import type { OperatedSchema, ServerFace } from "@syncmesh/procedures/internal";
 
 import { accessPath } from "@syncmesh/procedures";
 import {
   MESH_SURFACES,
   authHooks,
+  dutyOperations,
   mounted,
   openRequestDoor,
   filesPath,
@@ -30,6 +31,7 @@ import { unansweredCall } from "./unanswered.js";
 export interface SeveralDeps<R extends Router, B extends Opened> extends RunsDeps<B> {
   readonly face: ServerFace;
   readonly procedures: R;
+  readonly schema: OperatedSchema;
   readonly address: string | undefined;
   /** Whether any table holds files, which are then sent and asked for under the sync path. */
   readonly files: boolean;
@@ -91,7 +93,12 @@ export async function openSeveral<R extends Router, B extends Opened>(deps: Seve
     await deps.release();
     throw started.error;
   }
-  const stopListening = await authHooks(deps.auth).listen?.(access, { log, recheck });
+  const stopListening = await authHooks(deps.auth).listen?.(access, {
+    log,
+    recheck,
+    erase: async (user) =>
+      (await dutyOperations(deps.schema, passedOperate(ask)).erase({ user })).map(() => undefined),
+  });
 
   const close = async (): Promise<void> => {
     stopListening?.();

@@ -38,7 +38,9 @@ function onDemandRows(
 
 /** The tables an engine that loads rows on demand keeps whole (`EngineOptions.resident`). */
 export const residentTables = (options: Pick<EngineOptions, "resident">): ReadonlySet<TableName> =>
-  new Set(options.resident ?? [RESERVED.policy, RESERVED.revocations, RESERVED.links]);
+  new Set(
+    options.resident ?? [RESERVED.policy, RESERVED.revocations, RESERVED.links, RESERVED.withheld],
+  );
 
 /**
  * How an engine keeps its rows while it runs: the state every reader but the fold sees, which on

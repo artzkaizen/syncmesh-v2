@@ -4,8 +4,11 @@ import type { PartitionKey } from "@syncmesh/kernel";
 import type { ColumnsMap, Schema } from "@syncmesh/schema";
 import type { SqlDriver } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
+import type { Identity } from "@syncmesh/wire";
 
 import type { ServerAccess } from "../auth.js";
+import type { Duties } from "../duties/acts.js";
+import type { OpenServerFiles } from "../files/server-files.js";
 import type { RuledSchema } from "./rules.js";
 
 /** What an operator's calls are made on: the server's own node, where sync runs. */
@@ -21,4 +24,11 @@ export interface OperatedServer {
   readonly access: ServerAccess;
   /** Has the server's own node write in a partition it has not worked in yet. */
   readonly serve: (partition: PartitionKey) => Promise<void>;
+  /** The key the server signs with. */
+  readonly signer: Identity;
+  /** Every partition the server's own node holds. */
+  readonly places: () => readonly PartitionKey[];
+  readonly files: Pick<OpenServerFiles, "release">;
+  /** The server's erasures and restrictions, once they are open. */
+  readonly duties: () => Duties;
 }

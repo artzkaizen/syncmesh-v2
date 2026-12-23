@@ -1,6 +1,8 @@
 import type { Mesh, SessionProvider } from "@syncmesh/client";
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
 
+import { createLogger } from "@syncmesh/engine";
+
 import type { ClientOptions as MeshClientOptions } from "../options.js";
 import type { Router } from "../procedures.js";
 import type { AccessDesk } from "./access.js";
@@ -15,6 +17,7 @@ import type { Nearby } from "./nearby.js";
 import type { ClientOptions, InterimWiring } from "./options.js";
 
 import { createClient as openMesh } from "../client.js";
+import { heedActs } from "../duties/heed.js";
 import { asError } from "../errors.js";
 import { openFiles } from "../files/open.js";
 import { serverLink } from "../link.js";
@@ -179,7 +182,12 @@ export function openClient<
   const nearby = openNearby(options.nearby ?? false, interim.radios);
   const { opened } = copy;
   // whoever a radio reaches is of the same mesh: the key that signs access is what they share
-  void opened.then((mesh) => nearby.join(mesh, copy.issuer())).catch(() => undefined);
+  void opened
+    .then((mesh) => {
+      heedActs(mesh, createLogger(options.log));
+      return nearby.join(mesh, copy.issuer());
+    })
+    .catch(() => undefined);
   const mesh = copy.current;
   const facts = (): SeatFacts | undefined => mesh();
   const self = () => {

@@ -29,6 +29,7 @@ import {
   announceAuth,
   createWatches,
   followSqlWrites,
+  operatedServer,
   operator,
   resolveFace,
   serverApi,
@@ -265,19 +266,18 @@ export async function createServer<
       auth: runAuth as Auth<UserFields<S>>,
       storage,
     });
-    const operated = {
-      mesh: built.$mesh,
+    const opened = operatedServer(built, {
       schema: options.schema,
       driver,
       log,
       now: clock?.now ?? (() => Temporal.Now.instant()),
-      access: built.access,
-      serve: built["~serve"],
-    };
+    });
+    const operated = opened.server;
     const operate = operator(operated);
     const status = serverStatus(built.$mesh);
     // before anybody is answered: a write to a row nothing has a record of would lose the rest of it
     await adoptRows(operated);
+    await opened.open();
     const stopFollowing = await followSqlWrites(operated);
     const letGo = await watches.attach({ mesh: built.$mesh, driver, log, files: built.files });
     const asked = createOperateDoor({
@@ -292,6 +292,7 @@ export async function createServer<
     const close = async (): Promise<void> => {
       letGo();
       stopFollowing();
+      opened.close();
       await stop();
     };
     // assigned onto the server it built: its members are the same objects a mount already holds
@@ -314,6 +315,7 @@ export async function createServer<
       : TIMING;
   const server = await openSeveral({
     face,
+    schema: options.schema,
     procedures,
     auth: signIn,
     address: reached,
