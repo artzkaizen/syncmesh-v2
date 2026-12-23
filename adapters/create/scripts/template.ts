@@ -20,7 +20,7 @@ interface Manifest {
   readonly workspaces?: { readonly catalog: Record<string, string> };
 }
 interface CompilerConfig {
-  readonly compilerOptions: Record<string, unknown>;
+  readonly compilerOptions: { readonly customConditions?: readonly string[] };
   readonly include?: readonly string[];
 }
 const text = (path: string): string => readFileSync(join(ROOT, path), "utf8");
@@ -29,7 +29,7 @@ const manifest = (path: string) => JSON.parse(text(path)) as Manifest;
 // SAFETY: as above
 const config = (path: string) => JSON.parse(text(path)) as CompilerConfig;
 const write = (path: string, body: string): void => writeFileSync(join(TO, path), body);
-const json = (value: object): string => `${JSON.stringify(value, null, 2)}\n`;
+const json = <T>(value: T): string => `${JSON.stringify(value, null, 2)}\n`;
 
 rmSync(TO, { recursive: true, force: true });
 mkdirSync(TO);
