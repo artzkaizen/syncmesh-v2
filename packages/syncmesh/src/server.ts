@@ -13,7 +13,7 @@ import type {
 } from "@syncmesh/procedures";
 import type { DeviceApi, Watched } from "@syncmesh/procedures/device";
 import type { ServerStatus, Watch } from "@syncmesh/procedures/internal";
-import type { RelayLimits, RelayRetention } from "@syncmesh/relay";
+import type { BunWebSocketHandlers, RelayLimits, RelayRetention } from "@syncmesh/relay";
 import type { ColumnsMap, PresenceMap, StandardSchemaV1, UserFields } from "@syncmesh/schema";
 import type { PostgresDriver } from "@syncmesh/storage";
 
@@ -149,7 +149,9 @@ export type Server<
   R extends Router,
   PC extends PresenceMap = Record<string, never>,
   F = unknown,
-> = Omit<BuiltServer<R, PC>, "api" | "status" | "watch"> & {
+> = Omit<BuiltServer<R, PC>, "api" | "status" | "watch" | "websocket"> & {
+  /** Bun's socket callbacks, for a mount on Bun that does not hand them over itself. */
+  readonly websocket: BunWebSocketHandlers;
   /**
    * The procedures, run as the server itself. The server works in no one organization, so every
    * call names its own.

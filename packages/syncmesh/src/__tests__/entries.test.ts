@@ -11,6 +11,7 @@ import manifest from "../../package.json" with { type: "json" };
  */
 const ENTRIES = {
   syncmesh: [
+    "columns",
     "createClient",
     "deviceOnly",
     "everyone",
@@ -19,6 +20,7 @@ const ENTRIES = {
     "ranked",
     "syncSchema",
     "unranked",
+    "writeStatus",
   ],
   "syncmesh/server": ["createServer", "devAuth"],
   "syncmesh/react": [
@@ -34,6 +36,10 @@ const ENTRIES = {
     "useWrite",
   ],
   "syncmesh/elysia": ["syncmesh"],
+  "syncmesh/bun": ["syncmesh"],
+  "syncmesh/hono": ["syncmesh"],
+  "syncmesh/next": ["syncmesh"],
+  "syncmesh/node": ["syncmesh"],
   "syncmesh/better-auth": ["betterAuthAdapter", "syncmeshClient"],
   "syncmesh/vite": ["syncmesh"],
   "syncmesh/worker": ["provideWorker", "serveClient"],
