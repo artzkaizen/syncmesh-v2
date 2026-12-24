@@ -109,8 +109,6 @@ const renamed = (error: Error): Error | undefined => {
       message: `this device holds no access that covers the write: ${error.message}`,
     });
   if (tag === "InvalidPartitionKey") return new InputInvalid({ message: error.message });
-  if (tag === "AuthorityUnreachable" && "path" in error)
-    return new ServerUnreachable({ path: String(error.path), message: error.message });
   return undefined;
 };
 

@@ -44,7 +44,7 @@ const server = await createServer({
 console.log(`${name} serving ${server.serving?.url ?? port}, fanning out over ${url}`);
 
 const stop = async (): Promise<void> => {
-  await server.stop();
+  await server.close();
   await fanout.close();
   process.exit(0);
 };

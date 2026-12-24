@@ -1,6 +1,6 @@
-import { createAccessVersion, deviceIdentity } from "@syncmesh/client";
+import { createAccessVersion, deviceIdentity, sqlite } from "@syncmesh/client";
+import { createMesh } from "@syncmesh/client/internal";
 import { parsePartitionKey } from "@syncmesh/kernel";
-import { createClient, sqlite } from "@syncmesh/procedures";
 import { drizzleTable, partition, syncSchema, syncedTables } from "@syncmesh/schema";
 import { wasmSqliteDriver } from "@syncmesh/sqlite-wasm";
 import { schemaName } from "@syncmesh/storage";
@@ -26,19 +26,20 @@ async function run() {
     })
   ).unwrap();
   const identity = (await deviceIdentity(driver)).unwrap();
-  const client = createClient({
-    schema,
-    identity,
-    trust: { issuer: identity.peerId, authority: identity.peerId, issuerKey: identity },
-    storage: sqlite({ driver }),
-  });
+  const mesh = (
+    await createMesh({
+      schema,
+      identity,
+      trust: { issuer: identity.peerId, authority: identity.peerId, issuerKey: identity },
+      storage: sqlite({ driver }),
+    })
+  ).unwrap();
   const access = createAccessVersion(async () => "active", {
     maxAge: Temporal.Duration.from({ milliseconds: 250 }),
   });
   try {
-    await client.$ready;
     const scope = parsePartitionKey("workspace:browser").unwrap();
-    client.$grants
+    mesh.grants
       .issue({
         device: identity.peerId,
         account: "browser",
@@ -47,8 +48,8 @@ async function run() {
       })
       .unwrap();
     await access.refresh();
-    const session = client
-      .$workspace({
+    const session = mesh
+      .workspace({
         partition: scope,
         account: "browser",
         access,
@@ -69,7 +70,7 @@ async function run() {
     return { before, after, locked: !session.available(), storage: driver.storage };
   } finally {
     access.invalidate();
-    await client.$close();
+    await mesh.stop();
     await driver.close?.();
   }
 }

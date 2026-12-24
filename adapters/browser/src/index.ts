@@ -44,10 +44,8 @@ export { remoteLedger } from "./ledger.js";
 
 export type { MeshWire } from "./wire.js";
 export { openWire } from "./wire.js";
-export type { ConnectOptions, FollowerClient, FollowerMesh } from "./client.js";
-export { connectMesh } from "./client.js";
-export type { ConnectClientOptions } from "./connect-client.js";
-export { connectClient } from "./connect-client.js";
+export type { FollowerMesh, FollowerOptions } from "./client.js";
+export { followerMesh } from "./client.js";
 export type { HostCensus, HostMesh, MeshHost, ServeOptions } from "./host.js";
 export { serveMesh } from "./host.js";
 export type { TabPhases } from "./phases.js";
@@ -64,7 +62,7 @@ export { rendezvousOver } from "./rendezvous.js";
 export type { ConnectScope } from "./broker.js";
 export { broker } from "./broker.js";
 export type { MeshLinkOptions, MeshTab } from "./tabs.js";
-export { joinMesh, leaveMesh, openMeshLink, rendezvousAvailable } from "./tabs.js";
+export { joinMesh, rendezvousAvailable } from "./tabs.js";
 
 export type { TabClientOptions } from "./tab-client.js";
 export { createTabClient, everyTable, tabClientOver } from "./tab-client.js";

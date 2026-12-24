@@ -949,10 +949,9 @@
       "name": "@syncmesh/octane",
       "version": "0.0.0",
       "dependencies": {
-        "@syncmesh/client": "workspace:*",
         "@syncmesh/drizzle": "workspace:*",
+        "@syncmesh/procedures": "workspace:*",
         "@syncmesh/result": "workspace:*",
-        "@syncmesh/transport": "workspace:*",
       },
       "devDependencies": {
         "@syncmesh/config": "workspace:*",
@@ -1027,14 +1026,13 @@
       "name": "@syncmesh/react",
       "version": "0.0.0",
       "dependencies": {
-        "@syncmesh/client": "workspace:*",
         "@syncmesh/drizzle": "workspace:*",
         "@syncmesh/procedures": "workspace:*",
         "@syncmesh/result": "workspace:*",
-        "@syncmesh/transport": "workspace:*",
       },
       "devDependencies": {
         "@happy-dom/global-registrator": "^18.0.1",
+        "@syncmesh/client": "workspace:*",
         "@syncmesh/config": "workspace:*",
         "@syncmesh/docs": "workspace:*",
         "@syncmesh/engine": "workspace:*",
@@ -1123,16 +1121,15 @@
       "name": "@syncmesh/solid",
       "version": "0.0.0",
       "dependencies": {
-        "@syncmesh/client": "workspace:*",
         "@syncmesh/drizzle": "workspace:*",
+        "@syncmesh/procedures": "workspace:*",
         "@syncmesh/result": "workspace:*",
-        "@syncmesh/transport": "workspace:*",
       },
       "devDependencies": {
+        "@syncmesh/client": "workspace:*",
         "@syncmesh/config": "workspace:*",
         "@syncmesh/engine": "workspace:*",
         "@syncmesh/kernel": "workspace:*",
-        "@syncmesh/procedures": "workspace:*",
         "@syncmesh/schema": "workspace:*",
         "@syncmesh/sqlite-bun": "workspace:*",
         "@syncmesh/storage": "workspace:*",

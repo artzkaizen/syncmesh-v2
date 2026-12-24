@@ -2,7 +2,7 @@ import type { PeerId } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
 import { parsePartitionKey, parsePeerId } from "@syncmesh/kernel";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, verifyGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
@@ -18,7 +18,7 @@ const PEER_C = parsePeerId("c".repeat(64)).unwrap();
 const ACME = parsePartitionKey("org:acme").unwrap();
 const GLOBEX = parsePartitionKey("org:globex").unwrap();
 
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 const schema = syncSchema({
   tables: {
     notes: {

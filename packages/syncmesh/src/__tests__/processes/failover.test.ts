@@ -44,7 +44,8 @@ interface OwnWrites {
 }
 
 const ownWrites = async (world: World, going: () => boolean, own: OwnWrites): Promise<void> => {
-  for (let at = 0; going(); at += 1) {
+  // on until one is accepted: a cut that lands early can leave every call before it unanswered
+  for (let at = 0; going() || own.taken.size === 0; at += 1) {
     const live = world.processes.filter((each) => each.alive());
     const served = live[at % live.length];
     const id = `own-${String(at)}`;

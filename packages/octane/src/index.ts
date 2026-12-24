@@ -1,27 +1,13 @@
-export type { Answered } from "./answered.js";
-export type { LiveCall, LiveDiff, LiveResult, QueryOptions } from "./use-live-query.js";
-export { useLiveQuery } from "./use-live-query.js";
-export type { QueryResult } from "./use-query.js";
-export { useQuery } from "./use-query.js";
-export type { DocSource, OpenedDoc, UseDoc } from "./use-doc.js";
-export { useDoc } from "./use-doc.js";
-export type { PresenceTopic } from "./use-presence.js";
-export { usePresence } from "./use-presence.js";
-export type { CanCall } from "./use-can.js";
-export type { OperationRecord, OperationRef, OperationRefusal } from "./use-operation.js";
-export type { RefusedBy, RefusedByKind, RefusedByOptions } from "./refused-by.js";
-export { refusedBy, useRefusedBy } from "./refused-by.js";
-export { useOperation } from "./use-operation.js";
-export { useCan } from "./use-can.js";
-export type { Diagnosable, ProviderProps, SyncmeshReact } from "./factory.js";
-export { syncmeshReact } from "./factory.js";
-export type { Reading, Source, StatusSource } from "./use-status.js";
-export { useStatus } from "./use-status.js";
-export type { PeersSource } from "./use-peers.js";
-export { usePeers } from "./use-peers.js";
-export type { LinksSource } from "./use-links.js";
-export { useLinkEvents } from "./use-links.js";
-export type { SessionSource } from "./use-session.js";
-export { useSession } from "./use-session.js";
-export type { RoutesSource } from "./use-routes.js";
-export { useRoutes } from "./use-routes.js";
+/**
+ * Octane over a client. A call knows its client, so no hook here needs a provider.
+ *
+ * @module
+ */
+export type { SyncProviderProps, Topic } from "./hooks.js";
+export { SyncProvider, useCan, useDevices, usePresence, useStatus, useWrite } from "./hooks.js";
+export type { FileReading } from "./use-file.js";
+export { useFile } from "./use-file.js";
+export type { QueryReading } from "./use-live-query.js";
+export { useQuery, useSuspenseQuery } from "./use-query.js";
+export type { DocSource, OpenedDoc, UseDocument } from "./use-document.js";
+export { useDocument } from "./use-document.js";

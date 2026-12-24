@@ -4,7 +4,7 @@ import type { Grant } from "@syncmesh/wire";
 
 import { MeshStopped } from "@syncmesh/client";
 import { parsePartitionKey } from "@syncmesh/kernel";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { scopedStores } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
@@ -14,14 +14,15 @@ import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 import type { PostgresStorage, SqliteStorage } from "../index.js";
 
-import { createClient, createServer, postgres, sqlite } from "../index.js";
+import { openMesh } from "../client.js";
+import { createServer, postgres, sqlite } from "../index.js";
 
 /**
- * D47: `createClient` is the one constructor an app calls, so everything the mesh underneath can
+ * D47: `openMesh` is the one constructor an app calls, so everything the mesh underneath can
  * be told has to be sayable here — or an app cannot say it at all.
  */
 const notes = sqliteTable("notes", { id: text().primaryKey(), body: text().notNull() });
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 const schema = syncSchema({
   tables: {
     notes: {
@@ -54,9 +55,9 @@ const counting = () => {
   return { counts, transport };
 };
 
-describe("createClient takes no procedures (D47)", () => {
+describe("openMesh takes no procedures (D47)", () => {
   test("a device with none opens a client of `$` surface alone", async () => {
-    const client = createClient({ schema, identity: DEVICE, storage: memory() });
+    const client = openMesh({ schema, identity: DEVICE, storage: memory() });
     await client.$ready;
     expect(client.$transports.list()).toEqual([]);
     expect(client.$mesh.engine.peerId).toBe(DEVICE.peerId);
@@ -65,15 +66,15 @@ describe("createClient takes no procedures (D47)", () => {
 
   test("a server with no procedures and no handlers still serves its contract", async () => {
     const server = await createServer({ schema, identity: DEVICE, storage: memory() });
-    expect(server.openapi({ title: "relay", version: "1" })).toMatchObject({ paths: {} });
-    await server.stop();
+    expect(server.openapi()).toMatchObject({ paths: {} });
+    await server.close();
   });
 });
 
-describe("createClient({ start: false }) and $start() (B4, D47)", () => {
+describe("openMesh({ start: false }) and $start() (B4, D47)", () => {
   test("nothing opens until $start(), and $start() before $ready is kept", async () => {
     const later = counting();
-    const deferred = createClient({
+    const deferred = openMesh({
       schema,
       identity: DEVICE,
       storage: memory(),
@@ -92,7 +93,7 @@ describe("createClient({ start: false }) and $start() (B4, D47)", () => {
 
     // asked for while the database is still opening: honoured the moment the mesh exists
     const early = counting();
-    const eager = createClient({
+    const eager = openMesh({
       schema,
       identity: DEVICE,
       storage: memory(),
@@ -107,7 +108,7 @@ describe("createClient({ start: false }) and $start() (B4, D47)", () => {
   });
 
   test("$start() after $close() is MeshStopped, as a value", async () => {
-    const client = createClient({ schema, identity: DEVICE, storage: memory(), start: false });
+    const client = openMesh({ schema, identity: DEVICE, storage: memory(), start: false });
     await client.$ready;
     await client.$close();
     const again = client.$start();
@@ -115,9 +116,9 @@ describe("createClient({ start: false }) and $start() (B4, D47)", () => {
   });
 });
 
-describe("createClient reaches every mesh option (D47)", () => {
+describe("openMesh reaches every mesh option (D47)", () => {
   test("clockDrift: a stamp an hour ahead is parked by default and folded under a wider bound", async () => {
-    const ahead = createClient({
+    const ahead = openMesh({
       schema,
       identity: createIdentity(seed(7)).unwrap(),
       storage: memory(),
@@ -127,8 +128,8 @@ describe("createClient reaches every mesh option (D47)", () => {
     await ahead.$mesh.on("org:acme").unwrap().db.insert(notes).values({ id: "n1", body: "future" });
     const entries = (await ahead.$mesh.engine.eventsSince(new Map())).unwrap();
 
-    const strict = createClient({ schema, identity: DEVICE, storage: memory(), now: () => T0 });
-    const lenient = createClient({
+    const strict = openMesh({ schema, identity: DEVICE, storage: memory(), now: () => T0 });
+    const lenient = openMesh({
       schema,
       identity: createIdentity(seed(90)).unwrap(),
       storage: memory(),
@@ -142,7 +143,7 @@ describe("createClient reaches every mesh option (D47)", () => {
   });
 
   test("trust.partitionKeys: a grant the issuer mints carries the sealed partition's key", async () => {
-    const issuer = createClient({
+    const issuer = openMesh({
       schema,
       identity: ISSUER,
       storage: memory(),
@@ -168,7 +169,7 @@ describe("createClient reaches every mesh option (D47)", () => {
   });
 
   test("without trust.partitionKeys, rekey's panic names the option to pass", async () => {
-    const issuer = createClient({
+    const issuer = openMesh({
       schema,
       identity: ISSUER,
       storage: memory(),
@@ -187,7 +188,7 @@ describe("createClient reaches every mesh option (D47)", () => {
       openDriver: () => bunSqliteDriver(":memory:"),
     });
     const removed: string[] = [];
-    const client = createClient({
+    const client = openMesh({
       schema,
       identity: DEVICE,
       storage: sqlite({
@@ -200,7 +201,7 @@ describe("createClient reaches every mesh option (D47)", () => {
     expect(client.$recovery.stores?.candidates()).toEqual([{ scope: ACME, reason: "no-grant" }]);
     await client.$close();
 
-    const plain = createClient({ schema, identity: DEVICE, storage: memory() });
+    const plain = openMesh({ schema, identity: DEVICE, storage: memory() });
     await plain.$ready;
     expect(plain.$recovery.stores).toBeUndefined();
     await plain.$close();
@@ -209,7 +210,7 @@ describe("createClient reaches every mesh option (D47)", () => {
   test("onNarrowed: the app hears its own grant narrow before anything is removed", async () => {
     const heard: (readonly string[])[] = [];
     let clock = T0;
-    const client = createClient({
+    const client = openMesh({
       schema,
       identity: DEVICE,
       storage: memory(),
@@ -243,25 +244,25 @@ describe("the options are grouped, and the groups are checked (D47)", () => {
     // the type assertions below are the test; nothing here opens a mesh
     const never = (pg: PostgresStorage["driver"], sweep: SqliteStorage["sweep"]): void => {
       // @ts-expect-error the device's connection lives in `storage: sqlite({ driver })`
-      createClient({ ...opts, driver });
+      openMesh({ ...opts, driver });
       // @ts-expect-error the issuer is shipped config, under `trust`
-      createClient({ ...opts, issuer: ISSUER.peerId });
+      openMesh({ ...opts, issuer: ISSUER.peerId });
       // @ts-expect-error `partitionKeys` is an issuer secret, under `trust` beside `issuerKey`
-      createClient({ ...opts, partitionKeys: createPartitionKeys({ sealed: () => false }) });
+      openMesh({ ...opts, partitionKeys: createPartitionKeys({ sealed: () => false }) });
       // @ts-expect-error a drift is a Temporal.Duration, never a bare number of milliseconds
-      createClient({ ...opts, clockDrift: 300_000 });
+      openMesh({ ...opts, clockDrift: 300_000 });
       // @ts-expect-error `start` is a yes or a no
-      createClient({ ...opts, start: "later" });
+      openMesh({ ...opts, start: "later" });
       // @ts-expect-error a sweep sheds SQLite store files; a postgres node has none to shed
       postgres({ driver: pg, sweep });
       // @ts-expect-error the hook for an ungranted peer is `admission`
-      createClient({ ...opts, onGrantRequest: () => undefined });
+      openMesh({ ...opts, onGrantRequest: () => undefined });
     };
     void never;
 
     // and the right spellings do, with procedures absent
     const fine = (): void => {
-      createClient({
+      openMesh({
         ...opts,
         start: false,
         clockDrift: Temporal.Duration.from({ minutes: 10 }),

@@ -3,38 +3,36 @@
 The app's procedures over a mesh: `query` and `mutation`, the client every screen calls, and the
 server that runs them for a caller. It opens no server of its own (D50).
 
+An app imports `syncmesh`, which exports what is here under its own names. This package is what
+that one is built from.
+
 ## Inside your own server
 
-`createServer` gives your server two things, and your router does the rest.
+A server answers through one handler, `server.handler(request)`: the `.http` routes, the `.server()`
+calls devices make, and the OpenAPI document. A host with a router of its own can register each
+route itself:
 
 ```ts
-const server = await createServer({ schema, procedures, handlers, storage, log });
-
 for (const route of server.routes)
   // name, method, path, params, tags, input, output, errors
   app.route(route.method, route.path, async ({ body, session }) => {
     const ended = await server.call(route.name, body, { caller: session.caller });
-    const answer = httpAnswer(ended); // 200, 400, 403, 422, 404 or 500, and the JSON body
+    const answer = httpAnswer(ended); // 200, 400, 401, 403, 422, 404 or 500, and the JSON body
     return Response.json(answer.body, { status: answer.status });
   });
 ```
 
-- **A route per procedure.** `.route()` names the method and path; a procedure without one is
-  served at `POST /<group>/<leaf>`. A `GET` carries its input in the query string, so its schema
-  must accept strings. A `{name}` in the path is a field of the input: pass the path's value over
-  the body's, never the other way round.
-- **The caller is yours to establish.** `caller` is what a grant would say about the session:
-  `{ account, role, claims, partitions }`. A `query` and a `mutation` run as that caller, so the
-  schema's rules decide what is read and written, and the role holds only in the partitions you
-  name. With no caller the call is nobody's: it reads nothing a rule guards and writes nothing.
-  A body's `principal` is that caller. An `.authority()` body runs under the server's own grant
-  and is handed `caller` to judge by.
+- **A route per `.http` line.** A procedure without the line is reached by the app's own clients
+  only. A `GET` carries its input in the query string, so its schema must accept strings. A
+  `{name}` in the path is a field of the input: pass the path's value over the body's, never the
+  other way round.
+- **The caller** is what a grant would say about the session: `{ account, role, claims, partitions }`.
+  A body runs as that caller, so the schema's rules decide what is read and written, and the role
+  holds only in the partitions named. A `.server()` body is handed the caller as `user`, a `db`
+  limited as theirs is, and the whole `database` apart.
 - **`call` says how it ended**: `answered`, `refused` (the input, the schema's rules, or an error
   the procedure declared), `failed` or `unknown`. `httpAnswer` gives the status and body.
-- **No router?** `server.fetch` is the same two behind a path match; give `createServer` an
-  `authenticate(request)` so it knows the caller.
-- **A device calls the same routes**: `createClient({ link: httpLink(url) })`.
-- **The API description** is `server.openapi({ title, version })`, with the real schemas.
+- **The API description** is `server.openapi()`, with the real schemas; `http.info` serves it.
 
 ### Sync rooms on the same port
 
@@ -44,13 +42,11 @@ it on a socket route: `gate(request, room)` before the upgrade answers a refusal
 `closed(code)` your socket callbacks call. `join` names the rooms the server's own node holds,
 through a link that never leaves the process.
 
-On Elysia 2, `@syncmesh/elysia` is both halves as one plugin: every procedure a route run as the
-caller you name, and the rooms on one socket route.
+On Elysia 2, `@syncmesh/elysia` is one plugin: every `.http` route, the `.server()` calls, and the
+rooms on one socket route.
 
 ```ts
-new Elysia()
-  .use(syncmesh(server, { caller: (request) => whoIs(request), rooms: "/sync" }))
-  .use(yourHooks);
+new Elysia().use(syncmesh(server)).use(yourHooks);
 ```
 
 Use it **before** the app's hooks. Elysia runs a route's hooks again for every WebSocket message,
@@ -74,10 +70,10 @@ already have; `@syncmesh/otel` reads OpenTelemetry's and turns entries into span
 
 ## Opening a protected workspace
 
-After `client.$ready`, the trusted host calls `client.$workspace` with the account from login,
-the selected partition and any membership checks. Check the returned Result before mounting a
-view. Pass the session to the view and keep the privileged client with the host. The [integration guide](../../research/foundations/README.md)
-explains the lock reasons and the separate server checks.
+`mesh.workspace(…)` opens one partition for one account, on a mesh the trusted host holds. Check
+the returned Result before mounting a view, and pass the view the session, not the mesh. The
+[integration guide](../../research/foundations/README.md) explains the lock reasons and the
+separate server checks.
 
 ## Serving windowed reads
 

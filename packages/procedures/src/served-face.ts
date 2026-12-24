@@ -1,9 +1,9 @@
 import { panic } from "@syncmesh/result";
 
-import type { OpenApiDocument } from "./contract.js";
+import type { OpenApiDocument } from "./openapi.js";
 import type { HttpFace, ProcedureRoute } from "./routes.js";
 
-import { openApi, routeContract } from "./contract.js";
+import { openApi } from "./openapi.js";
 
 /** The document's own version where the HTTP face has none. */
 const UNVERSIONED = "1";
@@ -38,13 +38,13 @@ export function serveDocuments(
     if (versions === undefined) {
       if (asked !== undefined)
         panic(`openapi({ version: ${asked} }): this server serves no versions`);
-      return openApi(routeContract(routes), { title, version: UNVERSIONED });
+      return openApi(routes, { title, version: UNVERSIONED });
     }
     const version = asked ?? Math.max(...versions);
     if (!versions.includes(version))
       panic(`openapi({ version: ${version} }): this server serves ${versions.join(", ")}`);
     const within = routes.filter((route) => route.version === version);
-    return openApi(routeContract(within), { title, version: String(version) });
+    return openApi(within, { title, version: String(version) });
   };
   const served = new Map<string, () => OpenApiDocument>();
   if (face.info !== undefined) {

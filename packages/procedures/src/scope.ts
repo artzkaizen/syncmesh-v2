@@ -4,7 +4,7 @@ import type { MeshSchema } from "@syncmesh/client";
 
 import type { ProcedureDef } from "./procedures.js";
 
-import { keyFrom, partitionField, partitionKinds } from "./partition-path.js";
+import { keyFrom, partitionKinds } from "./partition-path.js";
 
 /**
  * Which replica a call is about, read out of the call's own input.
@@ -43,55 +43,15 @@ export const workedIn = (schema: MeshSchema) => ({
 });
 
 /**
- * The partition key this input names, or `undefined` for a call about global tables.
- *
- * Two scopes in one input is a caller asking for two replicas in one transaction, which is not a
- * thing a write can be; it is refused here rather than silently resolved to whichever kind the
- * schema happened to list first.
- */
-export const callScope = (kinds: readonly string[], input: unknown): string | undefined => {
-  if (typeof input !== "object" || input === null) return undefined;
-  // SAFETY: narrowed to a non-null object above; every read below is guarded by its own
-  // string check, so a field of any other shape simply does not name a scope
-  const fields = input as Record<string, unknown>;
-  const named = kinds.filter((kind) => typeof fields[partitionField(kind)] === "string");
-  const [only, second] = named;
-  if (second !== undefined)
-    throw new Error(
-      `this call names two scopes (${named.map(partitionField).join(", ")}): one call is about one replica`,
-    );
-  if (only === undefined) return undefined;
-  return `${only}:${String(fields[partitionField(only)])}`;
-};
-
-/**
  * The partition key one call of a procedure is about. A procedure says which kind with
  * `.partition(…)`, and its input carries that one's id by the time it runs; one that names no
- * partition is about none, whatever its input holds. A `legacy` procedure is read the earlier
- * way: any partition id its input carries ({@link callScope}).
+ * partition is about none, whatever its input holds.
  */
 export const procedureScope = (
-  kinds: readonly string[],
-  def: Pick<ProcedureDef, "partition" | "partitionPath" | "legacy">,
+  def: Pick<ProcedureDef, "partition" | "partitionPath">,
   input: unknown,
 ): string | undefined => {
-  if (def.legacy === true) return callScope(kinds, input);
   if (def.partition === undefined || typeof input !== "object" || input === null) return undefined;
   // SAFETY: narrowed to a non-null object above, and each id read from it is checked to be a text
   return keyFrom(partitionKinds(def), input as Record<string, unknown>);
-};
-
-/**
- * The replica a call is about, as one function a caller can hold.
- *
- * The scope-reading stays behind this boundary so nothing outside has to take a raw `unknown`
- * just to route a call: a caller hands over how to open a replica, and gets back something it
- * can pass straight to a gate.
- */
-export const createReplicaSelector = <H>(
-  schema: MeshSchema,
-  open: (scope: string | undefined) => H,
-): ((input: unknown) => H) => {
-  const kinds = scopeKinds(schema);
-  return (input) => open(callScope(kinds, input));
 };

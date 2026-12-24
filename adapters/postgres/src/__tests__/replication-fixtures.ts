@@ -4,7 +4,7 @@ import type { PeerId } from "@syncmesh/kernel";
 import { cdcAllow } from "@syncmesh/cdc";
 import { createEngine, createMemoryEventStore, createValidator } from "@syncmesh/engine";
 import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
-import { ladder, partition, scalarText, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, scalarText, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, verifyGrant } from "@syncmesh/wire";
 import postgres from "postgres";
@@ -144,7 +144,7 @@ export async function eventually(check: () => Promise<boolean> | boolean, label:
 
 // ---- an authority engine, for the end-to-end tests through startCapture ----
 
-const org = partition("org", { roles: ladder("system", "viewer") });
+const org = partition("org", { roles: ranked("system", "viewer") });
 
 export const createReplicationSchema = (table: string) =>
   syncSchema({

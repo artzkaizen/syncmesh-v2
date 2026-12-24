@@ -1,4 +1,4 @@
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant } from "@syncmesh/wire";
@@ -6,11 +6,15 @@ import { describe, expect, test } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
 
-import { createClient, mutation, query, sqlite } from "../index.js";
+import { openMesh } from "../client.js";
+import { sqlite } from "../index.js";
+import { inOrg, words } from "./words.js";
+
+const { mutation, query } = words;
 
 const notes = sqliteTable("notes", { id: text().primaryKey(), body: text().notNull() });
 
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 const schema = syncSchema({
   tables: {
     notes: {
@@ -25,7 +29,8 @@ const procedures = {
   notes: {
     list: query.handler(({ db }) => db.select().from(notes)),
     add: mutation
-      .input(z.object({ orgId: z.string(), id: z.string(), body: z.string().min(1) }))
+      .partition(inOrg)
+      .input(z.object({ id: z.string(), body: z.string().min(1) }))
       .handler(async ({ input, db }) => {
         await db.insert(notes).values(input);
         return input;
@@ -42,7 +47,7 @@ const panicNoLedger = () => {
 };
 
 const open = async () => {
-  const client = createClient({
+  const client = openMesh({
     schema,
     procedures,
     identity: device,

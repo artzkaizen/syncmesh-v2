@@ -34,7 +34,7 @@ import {
   type DrizzleWarning,
 } from "../from-drizzle.js";
 import { syncSchema } from "../manifest.js";
-import { global, ladder, partition } from "../partition.js";
+import { everyone, ranked, partition } from "../partition.js";
 import { checkRow, table, type Row } from "../table.js";
 
 type Equal<A, B> =
@@ -54,9 +54,9 @@ const books = pgTable("books", {
   addedAt: timestamp("added_at").defaultNow(),
 });
 
-const workspace = partition("workspace", { roles: ladder("owner", "admin", "member", "guest") });
+const workspace = partition("workspace", { roles: ranked("owner", "admin", "member", "guest") });
 const embargo = partition("embargo", { sealed: true, roles: workspace.roles });
-const ward = partition("ward", { roles: ladder("consultant", "nurse") });
+const ward = partition("ward", { roles: ranked("consultant", "nurse") });
 const archive = partition("archive");
 
 describe("fromDrizzle — the pinned mapping", () => {
@@ -305,7 +305,7 @@ describe("drizzleTable — role() is typed against the referenced kind", () => {
   });
 
   test("a reserved kind takes no allow; a declared kind requires one", () => {
-    const schema = syncSchema({ tables: { books: drizzleTable(books, { partition: global }) } });
+    const schema = syncSchema({ tables: { books: drizzleTable(books, { partition: everyone }) } });
     expect(schema.entries[0]?.partition).toBe("global");
     expect(schema.entries[0]?.allow).toBeUndefined();
     // @ts-expect-error a table in a declared kind needs an allow rule
@@ -315,7 +315,7 @@ describe("drizzleTable — role() is typed against the referenced kind", () => {
       syncSchema({
         tables: {
           books: drizzleTable(books, {
-            partition: global,
+            partition: everyone,
             allow: ({ deny }) => ({ $default: deny }),
           }),
         },

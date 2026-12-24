@@ -345,12 +345,6 @@ export const ranked = <const N extends readonly string[]>(...names: N): RoleSet<
 export const unranked = <const N extends readonly string[]>(...names: N): RoleSet<N[number]> =>
   roleSet(names, false);
 
-/** @deprecated Use {@link ranked}. */
-export const ladder = ranked;
-
-/** @deprecated Use {@link unranked}. */
-export const flat = unranked;
-
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- this IS the boundary: a manifest entry's `partition` is whatever the app wrote there, and telling a declared kind from anything else is the parse. There is no earlier place to do it. */
 
 /** Whether a manifest entry's `partition` is a declared kind rather than something a generated manifest wrote there. */
@@ -388,15 +382,6 @@ export const deviceOnly: Partition<"local", never, never> = {
   roles: NO_ROLES,
   outer: [],
 };
-
-/** @deprecated Use {@link everyone}. */
-export const global = everyone;
-
-/** @deprecated Use {@link personal}. */
-export const user = personal;
-
-/** @deprecated Use {@link deviceOnly}. */
-export const local = deviceOnly;
 
 /** One of the three partitions every app has, as the value that names it; a table in one takes no `allow`. */
 export type ReservedPartition = typeof everyone | typeof personal | typeof deviceOnly;

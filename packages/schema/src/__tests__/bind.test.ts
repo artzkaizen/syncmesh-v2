@@ -9,10 +9,10 @@ import type { AnyColumn } from "../column.js";
 import { combinators } from "../bind.js";
 import { t } from "../column.js";
 import { syncSchema } from "../manifest.js";
-import { ladder, partition } from "../partition.js";
+import { ranked, partition } from "../partition.js";
 import { assertType, type Equal } from "./fixtures.js";
 
-const org = partition("org", { roles: ladder("owner", "admin", "member") });
+const org = partition("org", { roles: ranked("owner", "admin", "member") });
 const shelf = partition("shelf", { roles: org.roles });
 const schema = syncSchema({
   tables: {

@@ -24,7 +24,7 @@ import type { AuthorityLink, Router } from "./api.js";
  * a client is built once and every call says which replica it is about.
  *
  * @example
- * const client = createClient({
+ * const client = openMesh({
  *   schema,
  *   procedures: router,
  *   storage: sqlite({ dir: ".rounds" }),

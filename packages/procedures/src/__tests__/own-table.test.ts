@@ -17,18 +17,13 @@ import { z } from "zod";
 
 import type { ServerHandlers } from "../index.js";
 
+import { openMesh } from "../client.js";
 import { openClient } from "../device/index.js";
-import {
-  createClient,
-  createServer,
-  mutation as earlierMutation,
-  partition,
-  postgres,
-  ranked,
-  sqlite,
-  syncSchema,
-} from "../index.js";
+import { createServer, partition, postgres, ranked, sqlite, syncSchema } from "../index.js";
 import { ACME, GLOBEX, T0, assertType, issuer, member, serverKey, type Equal } from "./fixtures.js";
+import { inWorkspace, words } from "./words.js";
+
+const { mutation: plainMutation } = words;
 
 /**
  * The table as an app declares it: a plain `pgTable`, nothing from syncmesh in it, its columns
@@ -752,7 +747,7 @@ describe("one `db` type for both databases", () => {
   });
 });
 
-describe("a table declared the earlier way behaves as it did", () => {
+describe("a table declared column by column, as the engine declares one", () => {
   const workspace = partition("workspace", { roles: ranked("member") });
   const earlier = earlierSchema({
     tables: {
@@ -769,8 +764,9 @@ describe("a table declared the earlier way behaves as it did", () => {
   });
   const earlierProcedures = {
     jobs: {
-      add: earlierMutation
-        .input(z.object({ workspaceId: z.string(), id: z.string(), title: z.string() }))
+      add: plainMutation
+        .partition(inWorkspace)
+        .input(z.object({ id: z.string(), title: z.string() }))
         .handler(async ({ db, input }) => {
           await db.insert(jobs).values({ id: input.id, title: input.title });
           return input;
@@ -781,7 +777,7 @@ describe("a table declared the earlier way behaves as it did", () => {
   for (const dialect of ["sqlite", "postgres"] as const) {
     test(`the hidden column holds the whole key, on ${dialect}`, async () => {
       const { driver, storage } = await databases[dialect]();
-      const client = createClient({
+      const client = openMesh({
         schema: earlier,
         procedures: earlierProcedures,
         identity: serverKey,

@@ -1,7 +1,7 @@
 import type { Change, PeerId } from "@syncmesh/kernel";
 
 import { parsePartitionKey } from "@syncmesh/kernel";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, verifyGrant, type Grant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { createValidator, type StateLookup } from "../validate.js";
 import { key, row, table } from "./fixtures.js";
 
-const org = partition("org", { roles: ladder("admin", "member") });
+const org = partition("org", { roles: ranked("admin", "member") });
 const schema = syncSchema({
   tables: {
     posts: {

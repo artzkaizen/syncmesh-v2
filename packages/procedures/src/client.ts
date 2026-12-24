@@ -27,7 +27,7 @@ import { named } from "./options.js";
  * opening SQLite is I/O that used to stand between launch and anything at all.
  *
  * @example
- * export const client = createClient({
+ * export const client = openMesh({
  *   schema,
  *   procedures: router,
  *   storage: sqlite({ driver: bunSqliteDriver("rounds.db") }),
@@ -92,7 +92,7 @@ export type Client<R extends Router, PC extends PresenceMap = Record<string, nev
    * throws the reason, like every other `$` surface.
    *
    * @example
-   * const client = createClient({ schema, procedures, start: false });
+   * const client = openMesh({ schema, procedures, start: false });
    * await signIn();
    * client.$start().unwrap();
    */
@@ -139,10 +139,10 @@ export const MESH_SURFACES = [
 ] as const;
 
 /**
- * The one constructor an app calls (D47): opens a mesh from the grouped options and puts the
- * app's procedures on top. Returns at once; see {@link Client} for what is pending until `$ready`.
+ * Opens a mesh from the grouped options and puts the app's procedures on top: what a device's
+ * client (`device/create.ts`) and a server are both built over. Returns at once; see {@link Client} for what is pending until `$ready`.
  */
-export function createClient<
+export function openMesh<
   // no procedures is a client of `$` surface alone: a relay, a courier, a device that only carries
   R extends Router = Record<never, never>,
   C extends ColumnsMap = ColumnsMap,

@@ -12,7 +12,7 @@ import type { ColumnName, Procedure, RowKey, TableName } from "@syncmesh/kernel"
 import { createEngine, createMemoryEventStore, createValidator } from "@syncmesh/engine";
 import { createHlcClock, parsePartitionKey, type PartitionKey } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import {
   createGrantRegistry,
@@ -24,7 +24,7 @@ import {
 
 import type { TransportContext } from "../transport.js";
 
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 
 /** The one table every bridge test syncs; `dropped` names tables this build contracted (D31). */
 export const fixtureSchema = (dropped: readonly string[] = []) =>

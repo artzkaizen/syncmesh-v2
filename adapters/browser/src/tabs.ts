@@ -17,9 +17,6 @@ import { rendezvousOver } from "./rendezvous.js";
 /** The OPFS root `wasmSqliteDriver` defaults to; one election per tree of databases. */
 const SCOPE = "/syncmesh";
 
-/** Named so a human reading `chrome://inspect` or `navigator.locks.query()` can tell them apart. */
-const RENDEZVOUS = "syncmesh-rendezvous";
-
 /**
  * The lock the election runs on, and it is deliberately **not** the pool's.
  *
@@ -80,11 +77,9 @@ export interface MeshLinkOptions {
    */
   readonly worker: () => CarrierPort;
   /**
-   * Where the origin's rendezvous comes from, for a bundler that will not follow
-   * `new SharedWorker(new URL(…), { type: "module" })`.
-   *
-   * `false` asks for single-tab mode outright: this tab hosts if it wins the election and reports
-   * {@link NoRendezvous} if it does not.
+   * Where the origin's rendezvous comes from. Absent, the browser has none (it lacks
+   * `SharedWorker`); `false` asks for single-tab mode outright. Either way this tab hosts if it
+   * wins the election and reports {@link NoRendezvous} if it does not.
    */
   readonly rendezvous?: (() => CarrierPort) | false;
   /** The tree the election covers; change it only to run two independent meshes in one origin. */
@@ -107,20 +102,13 @@ interface Tab {
   leader: boolean;
 }
 
-const packagedRendezvous = (): CarrierPort =>
-  new SharedWorker(new URL("./rendezvous-worker.js", import.meta.url), {
-    type: "module",
-    name: RENDEZVOUS,
-  }).port;
-
 const resolveBus = (make: MeshLinkOptions["rendezvous"]): Result<Rendezvous, NoRendezvous> => {
   if (make === false)
     return Result.err(new NoRendezvous({ reason: "declined", message: DECLINED }));
-  const start = make ?? (browser.SharedWorker === undefined ? undefined : packagedRendezvous);
-  if (start === undefined)
+  if (make === undefined)
     return Result.err(new NoRendezvous({ reason: "unsupported", message: NO_SHARED_WORKER }));
   return Result.try({
-    try: start,
+    try: make,
     catch: (cause) => new NoRendezvous({ reason: "refused", message: REFUSED, cause }),
   }).map(rendezvousOver);
 };
@@ -291,8 +279,7 @@ const leaderLink = (tab: Tab): Result<MeshLink, NoRendezvous> => {
  *
  * One per page, because the election is the *tab's*: a second one under one tab would be a second
  * contender wearing the same face, and the tab that beat itself would hold a lock its other half
- * is queued behind. {@link openMeshLink} keeps the one; this is for a harness that needs several
- * tabs in one process, and for a page deliberately running two meshes under different scopes.
+ * is queued behind.
  */
 export interface MeshTab {
   /** A fresh link to whoever holds the mesh now. Ask again whenever `onLost` fires. */
@@ -301,25 +288,8 @@ export interface MeshTab {
   readonly leave: () => void;
 }
 
-/** Joins the origin's election and rendezvous; see {@link openMeshLink} for how it is used. */
-export async function joinMesh(
-  options: MeshLinkOptions,
-): Promise<Result<MeshTab, MeshLinkFailure>> {
-  const started = await startTab(options);
-  return started.map((tab) => ({
-    open: () => (tab.leader ? leaderLink(tab) : followerLink(tab)),
-    leave: () => {
-      if (tab.bus.isOk()) tab.bus.value.leave();
-      createTurnover(tab)();
-    },
-  }));
-}
-
-/** One election, one rendezvous, one worker per page — however many links are asked of it. */
-let joined: Promise<Result<MeshTab, MeshLinkFailure>> | undefined;
-
 /**
- * Opens a port to this origin's one mesh host, whichever tab is holding it.
+ * Joins the origin's election and its rendezvous, from which links to the one mesh host are drawn.
  *
  * **The leader is elected by `navigator.locks` and nothing else.** Every tab's dedicated worker
  * contends for one exclusive lock; the winner is the host and holds it for the life of its tab.
@@ -341,27 +311,23 @@ let joined: Promise<Result<MeshTab, MeshLinkFailure>> | undefined;
  *
  * **Where there is no `SharedWorker`** — Chrome on Android — the elected tab still works and
  * every other tab gets {@link NoRendezvous}, which names the mode rather than degrading into a
- * tab that looks live and is not. {@link rendezvousAvailable} is how a header says which mode it
- * is in before anything has failed.
- *
- * Call it again whenever `onLost` fires. The worker, the election and the rendezvous are the
- * page's and are made once; only the link is new.
+ * tab that looks live and is not.
  *
  * @example
- * const link = (await openMeshLink({ worker: () => new Worker(url, { type: "module" }) })).unwrap();
- * link.onLost(() => void reconnect());
- * const mesh = connectMesh(link.port);
+ * const tab = (await joinMesh({ worker, rendezvous: () => scopedRendezvous("/syncmesh") })).unwrap();
+ * const link = tab.open().unwrap();
  */
-export async function openMeshLink(
+export async function joinMesh(
   options: MeshLinkOptions,
-): Promise<Result<MeshLink, MeshLinkFailure>> {
-  joined ??= joinMesh(options);
-  const ready = await joined;
-  if (ready.isErr()) {
-    joined = undefined;
-    return ready;
-  }
-  return ready.value.open();
+): Promise<Result<MeshTab, MeshLinkFailure>> {
+  const started = await startTab(options);
+  return started.map((tab) => ({
+    open: () => (tab.leader ? leaderLink(tab) : followerLink(tab)),
+    leave: () => {
+      if (tab.bus.isOk()) tab.bus.value.leave();
+      createTurnover(tab)();
+    },
+  }));
 }
 
 /**
@@ -371,18 +337,3 @@ export async function openMeshLink(
  * is live and the others will be told so.
  */
 export const rendezvousAvailable = (): boolean => browser.SharedWorker !== undefined;
-
-/**
- * Drops this page's links and its place in the rendezvous; the next {@link openMeshLink} starts over.
- *
- * It does **not** hand the mesh to another tab. The election is held by a worker and released by
- * the browser when that worker's context ends, which is what a reload or a close does — so this
- * is for a page tearing its own links down, not a way to resign.
- */
-export function leaveMesh(): void {
-  const leaving = joined;
-  joined = undefined;
-  void leaving?.then((ready) => {
-    if (ready.isOk()) ready.value.leave();
-  });
-}

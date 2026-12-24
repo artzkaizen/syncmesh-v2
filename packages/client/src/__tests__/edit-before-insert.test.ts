@@ -1,4 +1,4 @@
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { createIdentity } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
@@ -13,7 +13,7 @@ const notes = sqliteTable("notes", {
   body: text().notNull(),
   number: integer(),
 });
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 const schema = () =>
   syncSchema({
     tables: {

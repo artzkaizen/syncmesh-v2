@@ -122,7 +122,7 @@ export async function openBackend(options: BackendOptions) {
     /** Ours, or `undefined` when `relayUrl` named somebody else's. */
     relay,
     stop: async (): Promise<void> => {
-      await server.stop();
+      await server.close();
       await relay?.stop();
       await driver.close?.();
     },

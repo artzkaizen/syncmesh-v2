@@ -20,7 +20,7 @@ import {
   startRelay,
   webSocketDial,
 } from "@syncmesh/relay";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { lan } from "@syncmesh/transports";
 import { virtualLan } from "@syncmesh/transports/testing";
@@ -33,7 +33,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-const workspace = partition("workspace", { roles: ladder("owner", "editor") });
+const workspace = partition("workspace", { roles: ranked("owner", "editor") });
 const scope = parsePartitionKey("workspace:sample").unwrap();
 const jobs = sqliteTable("jobs", {
   id: text().primaryKey(),

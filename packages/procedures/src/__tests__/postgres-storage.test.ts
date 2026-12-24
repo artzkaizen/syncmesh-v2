@@ -1,12 +1,16 @@
 import { PGlite } from "@electric-sql/pglite";
 import { pgliteDriver } from "@syncmesh/postgres";
-import { local, syncSchema, t } from "@syncmesh/schema";
+import { deviceOnly, syncSchema, t } from "@syncmesh/schema";
 import { createIdentity } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 import { pgTable, text } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-import { createClient, mutation, postgres, query } from "../index.js";
+import { openMesh } from "../client.js";
+import { postgres } from "../index.js";
+import { words } from "./words.js";
+
+const { mutation, query } = words;
 
 /**
  * The node whose folded rows are somebody else's tables too (book ch. 18).
@@ -29,7 +33,7 @@ const LOG_TABLE = "syncmesh.events";
 
 const schema = syncSchema({
   tables: {
-    book: { columns: { id: t.text().primaryKey(), title: t.text() }, partition: local },
+    book: { columns: { id: t.text().primaryKey(), title: t.text() }, partition: deviceOnly },
   },
 });
 
@@ -50,7 +54,7 @@ const identity = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 31 + i
 describe("storage: postgres — the fold materializes into the app's own database", () => {
   test("a write through a procedure is a row a plain SELECT can read", async () => {
     const pg = new PGlite();
-    const client = createClient({
+    const client = openMesh({
       schema,
       procedures,
       identity,
@@ -94,7 +98,7 @@ describe("storage: postgres — the fold materializes into the app's own databas
    */
   test("a node that stops and starts again finds its rows and its log", async () => {
     const first = new PGlite();
-    const before = createClient({
+    const before = openMesh({
       schema,
       procedures,
       identity,
@@ -107,7 +111,7 @@ describe("storage: postgres — the fold materializes into the app's own databas
     await first.close();
 
     const second = new PGlite({ loadDataDir: dump });
-    const after = createClient({
+    const after = openMesh({
       schema,
       procedures,
       identity,

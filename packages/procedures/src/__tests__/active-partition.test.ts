@@ -4,7 +4,8 @@ import { Temporal } from "@syncmesh/temporal";
 import { issueGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
-import { createClient, httpAnswer, sqlite } from "../index.js";
+import { openMesh } from "../client.js";
+import { httpAnswer, sqlite } from "../index.js";
 import { meshApi } from "../internal.js";
 import {
   ACME,
@@ -79,7 +80,7 @@ describe("which partition a call is about, on the server", () => {
 
 describe("which partition a call is about, on a device", () => {
   const device = async (active?: () => Record<string, string> | undefined) => {
-    const client = createClient({
+    const client = openMesh({
       schema,
       storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
       vault: createPlaintextVault(),

@@ -13,7 +13,7 @@ import { Temporal } from "@syncmesh/temporal";
 
 /**
  * The W3C `traceparent` of the span OpenTelemetry has active, or `undefined` outside one. What a
- * client, a server and `httpLink` take as their `traceparent` hook, so a write links to the work
+ * client and a server take as their `traceparent` hook, so a write links to the work
  * that made it and a procedure call joins the trace of the request that carried it.
  *
  * @example

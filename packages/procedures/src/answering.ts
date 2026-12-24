@@ -1,4 +1,4 @@
-import type { Mesh, MeshSchema } from "@syncmesh/client";
+import type { Mesh } from "@syncmesh/client";
 import type { PresenceMap } from "@syncmesh/schema";
 
 import { omitUndefined } from "@syncmesh/result";
@@ -17,9 +17,7 @@ import { guardCalls } from "./recovery/guard.js";
 
 /** What a server answers calls with. */
 export interface AnsweringDeps<R extends Router, PC extends PresenceMap> {
-  readonly options: Pick<CallerOptions<R, PC>, "handlers" | "log" | "traceparent"> & {
-    readonly schema: MeshSchema;
-  };
+  readonly options: Pick<CallerOptions<R, PC>, "handlers" | "log" | "traceparent">;
   readonly procedures: R;
   readonly mesh: Mesh<"sqlite", PC>;
   readonly files: ServerFiles;
@@ -34,15 +32,14 @@ export interface AnsweringDeps<R extends Router, PC extends PresenceMap> {
 /** A server's procedures by name, and behind their routes. */
 export function answerCalls<R extends Router, PC extends PresenceMap>(deps: AnsweringDeps<R, PC>) {
   const { options, procedures, mesh, files, recovery, authenticate, face } = deps;
-  const { handlers, log, traceparent, schema } = options;
+  const { handlers, log, traceparent } = options;
   const caller = createCaller<R, PC>({
     procedures,
     mesh,
     files,
     ...omitUndefined({ handlers, log, traceparent }),
   });
-  const guarded =
-    recovery === undefined ? caller : guardCalls(caller, { procedures, schema, recovery });
+  const guarded = recovery === undefined ? caller : guardCalls(caller, { procedures, recovery });
   const call: ProcedureCall = rememberAnswers(guarded, deps.kept);
   const procedureHandler = createHandler(
     omitUndefined({

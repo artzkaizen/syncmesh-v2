@@ -1,25 +1,21 @@
-export type { Answered } from "./answered.js";
-export { answeredFrom } from "./answered.js";
-export { fromExternal } from "./external.js";
-export type { LiveCall, LiveDiff, LiveResult, QueryOptions } from "./live-query.js";
-export { createLiveQuery } from "./live-query.js";
-export type { QueryResult } from "./query.js";
+/**
+ * Solid over a client. A call knows its client, so no primitive here needs a provider. What each
+ * one is handed is an accessor, so a signal read inside it (a filter, a page id) asks again.
+ *
+ * @module
+ */
+export type { FileReading } from "./file.js";
+export { createFile } from "./file.js";
+export type { DocSource, OpenedDoc, DocumentReading } from "./document.js";
+export { createDocument } from "./document.js";
+export type { SyncProviderProps, Topic } from "./primitives.js";
+export {
+  SyncProvider,
+  createCan,
+  createDevices,
+  createPresence,
+  createStatus,
+  createWrite,
+} from "./primitives.js";
+export type { LiveCall, QueryOptions, QueryReading } from "./query.js";
 export { createQuery } from "./query.js";
-export type { PresenceTopic } from "./presence.js";
-export { createPresence } from "./presence.js";
-export type { CanCall } from "./can.js";
-export { createCan } from "./can.js";
-export type { OperationRecord, OperationRef } from "./operation.js";
-export { createOperation } from "./operation.js";
-export type { Diagnosable, Opening, ProviderProps, SyncmeshSolid } from "./factory.js";
-export { syncmeshSolid } from "./factory.js";
-export type { Reading, Source, StatusSource } from "./status.js";
-export { createStatus } from "./status.js";
-export type { PeersSource } from "./peers.js";
-export { createPeers } from "./peers.js";
-export type { LinksSource } from "./links.js";
-export { createLinkEvents } from "./links.js";
-export type { SessionSource } from "./session.js";
-export { createSession } from "./session.js";
-export type { RoutesSource } from "./routes.js";
-export { createRoutes } from "./routes.js";

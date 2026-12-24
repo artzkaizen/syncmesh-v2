@@ -7,16 +7,13 @@ import type { Action, StandardSchemaV1 } from "@syncmesh/schema";
 
 import type { ActingFacts } from "./acting.js";
 import type { CallError } from "./api.js";
-import type { Caller } from "./caller.js";
-import type { ServerFiles } from "./files/server-files.js";
 import type { Move } from "./moves/ask.js";
 
 /**
- * The grammar (book ch. 7): kind first, then the terminal. `query` and `mutation` say what a
- * procedure **is**; `.handler(fn)` says the body is right here and runs where your replica is,
- * and `.output(schema).authority()` says there is no body here — the authority decides, and the
- * shared chain is the contract for its answer. The terminal sits exactly where a reader looks
- * for the code, so a bodiless chain answers "where is the body?" in the same breath.
+ * The grammar: kind first, then the ending. `query` and `mutation` say what a procedure **is**;
+ * `.handler(fn)` says the body is right here and runs where your copy is, and
+ * `.output(schema).server()` says there is no body here: the server decides, and the shared chain
+ * is the contract for its answer.
  */
 
 /**
@@ -71,9 +68,6 @@ export interface QueryContext<I> extends BaseContext<I> {
   readonly db: ReadOnlyDb<Handle["db"]>;
 }
 
-/** The writing shape, under the name it had when both kinds shared one context. */
-export type HandlerContext<I> = MutationContext<I>;
-
 /**
  * What every procedure may declare beside its body, whichever builder wrote it down.
  *
@@ -98,16 +92,6 @@ interface Declared<E extends DeclaredErrors> {
   readonly duringRecovery?: "serve";
   /** Where a caller without the client reaches it; absent, it is not reachable over plain HTTP. */
   readonly http?: HttpRoute;
-  /**
-   * @deprecated The route of a procedure written with {@link RouteMeta}; `http` replaces it.
-   */
-  readonly route?: RouteMeta;
-  /**
-   * Written with the `procedure().route()` grammar: served at a route whether it declared one or
-   * not, about whichever partition id its input happens to carry, and failing with the earlier
-   * error names.
-   */
-  readonly legacy?: true;
 }
 
 export interface QueryDef<I, T, E extends DeclaredErrors = DeclaredErrors> extends Declared<E> {
@@ -131,13 +115,6 @@ export interface HttpRoute {
   readonly until?: number;
 }
 
-/** HTTP/OpenAPI metadata and nothing else (book ch. 7): the method describes HTTP, never transactions. */
-export interface RouteMeta {
-  readonly method?: "GET" | "QUERY" | "POST" | "PUT" | "PATCH" | "DELETE";
-  readonly path?: string;
-  readonly tags?: readonly string[];
-}
-
 /**
  * Methods a query may be served over: reads only — a query never mutates (ledger A).
  * QUERY is the safe-method-with-body (draft-ietf-httpbis-safe-method-w-body) for
@@ -147,33 +124,16 @@ export type QueryMethod = "GET" | "QUERY";
 /** Methods a mutation or authority call may be served over. */
 export type WriteMethod = "POST" | "PUT" | "PATCH" | "DELETE";
 
-/**
- * Routes constrained by what they serve (ledger A): a query chain accepts only
- * QueryRoute, a mutation/authority chain only WriteRoute. A POST on a query or
- * a GET on a mutation is a type error at the chain, not a runtime surprise.
- */
-export interface QueryRoute extends Omit<RouteMeta, "method"> {
-  readonly method?: QueryMethod;
-}
-export interface WriteRoute extends Omit<RouteMeta, "method"> {
-  readonly method?: WriteMethod;
-}
-
 /** The failures a gate declares by name; each crosses the wire as its own tag and revives typed. */
 export type DeclaredErrors = Readonly<Record<string, { readonly message?: string }>>;
 
 /**
  * A call that **cannot** run on this device: it needs other tenants' rows, the real clock, or the
  * outside world (D10's test for when a procedure should exist at all). The handler lives on the
- * server and never reaches the app's bundle — only this declaration does: the `.authority()`
- * terminal stands where the body would be, and after it no `.handler` exists to call (book ch. 7).
+ * server and never reaches the app's bundle — only this declaration does: the `.server()`
+ * ending stands where the body would be, and after it no `.handler` exists to call (book ch. 7).
  */
-export interface AuthorityDef<
-  I,
-  T,
-  E extends DeclaredErrors = DeclaredErrors,
-  Fields = AuthorityContext<I>,
-> extends Declared<E> {
+export interface AuthorityDef<I, T, E extends DeclaredErrors, Fields> extends Declared<E> {
   readonly kind: "authority";
   /** Which grammar declared it — a read-shaped gate or the write gate; OpenAPI reads this. */
   readonly via: "query" | "mutation";
@@ -203,13 +163,11 @@ export type AuthorityLink = (
 export interface AuthorityCall {
   /** The call's id, so a retry after a timeout is answered rather than re-run. */
   readonly requestId?: string;
-  /** Where the procedure is served. Absent, `POST /<group>/<leaf>`. */
-  readonly route?: CallRoute;
 }
 
 /** The method and path one procedure is served at; `{name}` in the path is a field of the input. */
 export interface CallRoute {
-  readonly method: NonNullable<RouteMeta["method"]>;
+  readonly method: QueryMethod | WriteMethod;
   readonly path: string;
 }
 
@@ -219,24 +177,6 @@ export type ProcedureDef =
   | AuthorityDef<never, unknown, DeclaredErrors, never>;
 export interface Router {
   readonly [key: string]: ProcedureDef | Router;
-}
-
-/** What a gate's body receives: the parsed input, who is asking, the tables, its declared errors. */
-export interface AuthorityContext<I> {
-  readonly input: I;
-  /**
-   * Who is asking, as the host established it; `undefined` when nobody was named. The body is
-   * the only place that knows what this caller may ask of the authority.
-   */
-  readonly caller: Caller | undefined;
-  /** The server's own tables: a gate is the authority's decision, written under its own grant. */
-  readonly db: Handle["db"];
-  /** A table as the caller may read it, on the server's own replica. */
-  readonly read: Handle["read"];
-  /** The files the server keeps. */
-  readonly files: ServerFiles;
-  /** One thrower per declared error name; the thrown tag crosses the wire and revives typed. */
-  readonly errors: Readonly<Record<string, (over?: { readonly message?: string }) => Error>>;
 }
 
 /** A procedure whose body lives on the server, whatever it takes and answers. */
@@ -267,9 +207,6 @@ export type ServerHandlers<R extends Router> = {
       ? ServerHandlers<R[K]>
       : never;
 };
-
-/** @deprecated Use {@link ServerHandlers}. */
-export type AuthorityHandlers<R extends Router> = ServerHandlers<R>;
 
 /** Whether a call answers `can`: every write does, and a `.server()` one that performs an action. */
 export const answersCan = (def: ProcedureDef): boolean =>

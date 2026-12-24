@@ -1,7 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { pgliteDriver } from "@syncmesh/postgres";
 import { createServer, postgres } from "@syncmesh/procedures";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createGrantRegistry, createIdentity } from "@syncmesh/wire";
 import { betterAuth } from "better-auth";
@@ -13,7 +13,7 @@ import { z } from "zod";
 import { syncmeshAuth } from "../index.js";
 
 const BASE = "http://localhost:3000";
-const org = partition("org", { roles: ladder("owner", "admin", "member") });
+const org = partition("org", { roles: ranked("owner", "admin", "member") });
 const schema = syncSchema({
   tables: {
     notes: {
@@ -141,7 +141,7 @@ describe("syncmeshAuth: a better-auth session is who syncmesh sees", () => {
       });
       expect(await sync.verifyJoin(auth)(ada.request("/sync"), organizationId)).toBe(true);
     } finally {
-      await server.stop();
+      await server.close();
     }
   }, 30_000);
 
@@ -170,7 +170,7 @@ describe("syncmeshAuth: a better-auth session is who syncmesh sees", () => {
         400,
       );
     } finally {
-      await server.stop();
+      await server.close();
     }
   }, 30_000);
 

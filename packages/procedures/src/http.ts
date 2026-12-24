@@ -12,7 +12,7 @@ import { httpAnswer, type CallOutcome } from "./wire.js";
  * The procedures over HTTP, on the server's end: a handler for a host with no router of its own.
  * It speaks the routes a host with a router serves (D50), so there is one API whoever serves it.
  *
- * - A procedure is served at its `.route()`, or at `POST /<group>/<leaf>` when it declared none.
+ * - A procedure is served at its `.http` line, and one without the line is not served.
  * - A `GET` carries its input in the query string; every other method in a JSON body. A `{name}`
  *   segment of the path is a field of the input.
  * - The answer is the JSON the procedure returned. A failure is `{ code, message, ...fields }`
@@ -105,7 +105,8 @@ const routedInput = (params: readonly string[], values: readonly string[], sent:
  * path match and nothing else.
  *
  * @example
- * Bun.serve({ fetch: createHandler({ routes: server.routes, call: server.call, authenticate }) });
+ * const handler = createHandler({ routes: server.routes, call: server.call, authenticate });
+ * const response = await handler(request);
  */
 export function createHandler(options: HandlerOptions): (request: Request) => Promise<Response> {
   const matchers = options.routes.map((route) => ({ route, pattern: pathPattern(route.path) }));

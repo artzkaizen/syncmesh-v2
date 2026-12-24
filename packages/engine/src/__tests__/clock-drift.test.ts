@@ -1,6 +1,6 @@
 import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
 import { omitUndefined } from "@syncmesh/result";
-import { syncSchema, t, user } from "@syncmesh/schema";
+import { syncSchema, t, personal } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { describe, expect, test } from "bun:test";
 
@@ -11,7 +11,7 @@ import { CREATE, N1, NOTES, PEER_A, PEER_B, column, row, setup } from "./fixture
 
 const schema = syncSchema({
   tables: {
-    notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: user },
+    notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: personal },
   },
 });
 

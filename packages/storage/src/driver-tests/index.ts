@@ -46,9 +46,6 @@ import { tablesCases } from "./tables.js";
 /** Opens the database called `name`; the same name must open the same database again after `close`. */
 export type OpenDriver = (name: string) => Promise<SqlDriver>;
 
-/** @deprecated the shared name is `SuiteCase`. */
-export type { SuiteCase as DriverCase } from "@syncmesh/engine";
-
 /**
  * The log and the state: what any `SqlDriver` must carry, whatever its dialect — the half of the
  * contract a Postgres adapter proves.

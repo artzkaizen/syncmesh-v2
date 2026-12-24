@@ -14,9 +14,9 @@ import { Temporal } from "@syncmesh/temporal";
 import { describe, expect, test } from "bun:test";
 import { act, createElement } from "react";
 
-import type { UseDoc } from "../use-doc.js";
+import type { UseDocument } from "../use-document.js";
 
-import { useDoc } from "../use-doc.js";
+import { useDocument } from "../use-document.js";
 import { mount } from "./mount.js";
 
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- fixture names; naming rules are not under test */
@@ -41,13 +41,13 @@ const runtime = (adapters = [oplog()]) => {
   return { engine, documents: createDocuments({ engine, adapters, docs: DOCS, procedure: EDIT }) };
 };
 
-describe("useDoc (RFC-0023 §4.3)", () => {
+describe("useDocument (RFC-0023 §4.3)", () => {
   test("opens on mount, re-renders on an update, and closes on unmount, flushing what was typed", async () => {
     const { engine, documents } = runtime();
     const ref = documents.ref<OpLog>({ table: NOTES, key: N1, column: CONTENT });
-    const seen: UseDoc<OpLog, unknown>[] = [];
+    const seen: UseDocument<OpLog, unknown>[] = [];
     const Note = () => {
-      seen.push(useDoc(ref));
+      seen.push(useDocument(ref));
       return null;
     };
     const { root, settle } = await mount(createElement(Note));
@@ -82,9 +82,9 @@ describe("useDoc (RFC-0023 §4.3)", () => {
   test("a column the runtime cannot open is failed, with the reason", async () => {
     const { documents } = runtime([]);
     const ref = documents.ref<OpLog>({ table: NOTES, key: N1, column: CONTENT });
-    const seen: UseDoc<OpLog, { readonly _tag: string }>[] = [];
+    const seen: UseDocument<OpLog, { readonly _tag: string }>[] = [];
     const Note = () => {
-      seen.push(useDoc(ref));
+      seen.push(useDocument(ref));
       return null;
     };
     await mount(createElement(Note));
@@ -98,7 +98,7 @@ describe("useDoc (RFC-0023 §4.3)", () => {
     const two = documents.ref<OpLog>({ table: NOTES, key: N2, column: CONTENT });
     const docs: (OpLog | undefined)[] = [];
     const Note = ({ which }: { readonly which: typeof one }) => {
-      docs.push(useDoc(which).doc);
+      docs.push(useDocument(which).doc);
       return null;
     };
     const { root, settle } = await mount(createElement(Note, { which: one }));

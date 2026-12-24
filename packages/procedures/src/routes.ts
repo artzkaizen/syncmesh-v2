@@ -36,8 +36,8 @@ export const findProcedure = (router: Router, name: string): ProcedureDef | unde
 export interface ProcedureRoute extends CallRoute {
   /** The dotted name `call` takes: `rooms.reserveName`. */
   readonly name: string;
-  /** A read or a write; `authority` for a gate of the `procedure().route()` grammar. */
-  readonly kind: ProcedureDef["kind"];
+  /** A read or a write. */
+  readonly kind: "query" | "mutation";
   /** The `{name}` segments of the path, in order. Each is a field of the input. */
   readonly params: readonly string[];
   /** The version of the HTTP face this route is in; absent on a server that serves none. */
@@ -72,30 +72,28 @@ const PATH_PARAM = /\{([^{}/]+)\}/g;
 export const pathParams = (path: string): readonly string[] =>
   [...path.matchAll(PATH_PARAM)].flatMap((match) => (match[1] === undefined ? [] : [match[1]]));
 
-/**
- * Where a procedure of the earlier grammar is served: its `.route()`, or `POST /<group>/<leaf>`
- * when it declared none.
- */
-export const legacyRoute = (name: string, def: ProcedureDef): CallRoute => ({
-  method: def.route?.method ?? "POST",
-  path: def.route?.path ?? `/${name.replaceAll(".", "/")}`,
-});
-
 /** Where a procedure is served over plain HTTP, after the base; `undefined` for one that is not. */
-export const callRoute = (name: string, def: ProcedureDef): CallRoute | undefined => {
-  if (def.legacy === true) return legacyRoute(name, def);
-  return def.http === undefined ? undefined : { method: def.http.method, path: def.http.path };
-};
+const callRoute = (def: ProcedureDef): CallRoute | undefined =>
+  def.http === undefined ? undefined : { method: def.http.method, path: def.http.path };
 
 /** `notes.add` → `notes`: the group a procedure is listed under in the OpenAPI document. */
 const group = (name: string): readonly string[] | undefined =>
   name.includes(".") ? [name.slice(0, name.lastIndexOf("."))] : undefined;
 
+/** Whether a procedure reads or writes, wherever its body lives. */
+const whichKind = (def: ProcedureDef): "query" | "mutation" =>
+  def.kind === "authority" ? def.via : def.kind;
+
 /** One procedure as a route at `path`, with everything it declared. */
 const described = (name: string, def: ProcedureDef, served: CallRoute, path: string) => {
-  const kind = def.kind === "authority" && def.legacy !== true ? def.via : def.kind;
-  const route = { name, kind, method: served.method, path, params: pathParams(path) };
-  const tags = def.legacy === true ? def.route?.tags : group(name);
+  const route = {
+    name,
+    kind: whichKind(def),
+    method: served.method,
+    path,
+    params: pathParams(path),
+  };
+  const tags = group(name);
   if (tags !== undefined) Object.assign(route, { tags });
   if (def.schema !== undefined) Object.assign(route, { input: def.schema });
   if (def.output !== undefined) Object.assign(route, { output: def.output });
@@ -109,9 +107,7 @@ const refused = (message: string) => Result.err(new RoutesRefused({ message }));
 const WRITES = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 /** Whether a procedure writes: a mutation, wherever its body lives. */
-const writes = (def: ProcedureDef): boolean =>
-  def.kind === "mutation" ||
-  (def.kind === "authority" && def.legacy !== true && def.via === "mutation");
+const writes = (def: ProcedureDef): boolean => whichKind(def) === "mutation";
 
 /** The base as every path follows it: no trailing slash, and nothing at all when there is none. */
 const parseBase = (base = ""): ResultType<string, RoutesRefused> => {
@@ -176,7 +172,7 @@ export function resolveRoutes(
     const unserved: string[] = [];
     const taken = new Map<string, string>();
     for (const [name, def] of leaves(router)) {
-      const served = callRoute(name, def);
+      const served = callRoute(def);
       if (served === undefined) continue;
       if (!served.path.startsWith("/"))
         return refused(`${name} is served at "${served.path}": a path starts with a slash`);

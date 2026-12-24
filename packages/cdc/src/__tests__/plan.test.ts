@@ -2,7 +2,7 @@ import type { Engine } from "@syncmesh/engine";
 import type { Change } from "@syncmesh/kernel";
 
 import { createEngine, createMemoryEventStore, createValidator } from "@syncmesh/engine";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { describe, expect, test } from "bun:test";
 
 import type { ChangeMessage } from "../source.js";
@@ -131,7 +131,7 @@ describe("what a row's net effect is", () => {
 
 describe("a retired column (D31) the database still holds", () => {
   /** v2 retired `legacy`; Postgres keeps it until the contract step, so every row still carries it. */
-  const org = partition("org", { roles: ladder("system", "admin", "viewer") });
+  const org = partition("org", { roles: ranked("system", "admin", "viewer") });
   const retiring = syncSchema({
     schemaVersion: 2,
     tables: {

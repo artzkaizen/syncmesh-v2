@@ -1,20 +1,24 @@
 import type { SqlDriver } from "@syncmesh/storage";
 
-import { local, syncSchema, t } from "@syncmesh/schema";
+import { deviceOnly, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { createIdentity } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
 
-import { createClient, mutation, query, sqlite } from "../index.js";
+import { openMesh } from "../client.js";
+import { sqlite } from "../index.js";
+import { words } from "./words.js";
+
+const { mutation, query } = words;
 
 const book = sqliteTable("book", { id: text().primaryKey(), title: text().notNull() });
 
 /** `local`: this device only, so the round trip needs no grant and no authority to write it. */
 const schema = syncSchema({
   tables: {
-    book: { columns: { id: t.text().primaryKey(), title: t.text() }, partition: local },
+    book: { columns: { id: t.text().primaryKey(), title: t.text() }, partition: deviceOnly },
   },
 });
 
@@ -51,9 +55,9 @@ const fullDisk = {
  * `$status` says `opening`, and nothing throws — because a screen drawn on the first frame is
  * going to ask, and `undefined` is not an answer it can render.
  */
-describe("createClient, before the mesh exists", () => {
+describe("openMesh, before the mesh exists", () => {
   test("the client is there at once, and $ready is when the mesh is", async () => {
-    const client = createClient({
+    const client = openMesh({
       schema,
       procedures,
       identity,
@@ -71,7 +75,7 @@ describe("createClient, before the mesh exists", () => {
   });
 
   test("a read taken before the mesh is pending, then answers — the same shape a screen already draws", async () => {
-    const client = createClient({
+    const client = openMesh({
       schema,
       procedures,
       identity,
@@ -96,7 +100,7 @@ describe("createClient, before the mesh exists", () => {
   });
 
   test("a write issued before the mesh commits once it exists, under the id it already handed back", async () => {
-    const client = createClient({
+    const client = openMesh({
       schema,
       procedures,
       identity,
@@ -111,7 +115,7 @@ describe("createClient, before the mesh exists", () => {
   });
 
   test("a store that will not open is a rejected $ready, and every surface says the same thing after", async () => {
-    const client = createClient({
+    const client = openMesh({
       schema,
       procedures,
       identity,
@@ -128,7 +132,7 @@ describe("createClient, before the mesh exists", () => {
   });
 
   test("the failure carries the tagged cause, so a caller who wants to branch still can", async () => {
-    const client = createClient({
+    const client = openMesh({
       schema,
       procedures,
       identity,

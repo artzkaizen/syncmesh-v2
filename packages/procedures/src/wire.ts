@@ -2,7 +2,7 @@ import type { Result as ResultType, TaggedCatalog } from "@syncmesh/result";
 
 import { Result, TaggedError, isTaggedError, serializeTagged } from "@syncmesh/result";
 
-import type { AuthorityUnreachable } from "./errors.js";
+import type { ServerUnreachable } from "./errors.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof -- this file *is* the wire boundary: an answer is whatever the procedure returned, a body arrives as untyped JSON, and every narrowing here is the parse that restores it */
 
@@ -24,7 +24,7 @@ export type CallOutcome =
 /**
  * The host turned the request away before syncmesh ran: a 401 or a 403 that carries no failure
  * of ours. The person has to sign in again, which a network failure
- * ({@link AuthorityUnreachable}) never means.
+ * ({@link ServerUnreachable}) never means.
  */
 export class NeedsAuth extends TaggedError("NeedsAuth")<{
   readonly status: number;
@@ -61,7 +61,6 @@ const REFUSAL_STATUS = new Map([
 
 /** The status a failure crosses under, by tag; anything else is a 500. */
 const FAILURE_STATUS = new Map([
-  ["AuthorityUnreachable", 503],
   ["ServerUnreachable", 503],
   ["NoBodyBound", 501],
 ]);

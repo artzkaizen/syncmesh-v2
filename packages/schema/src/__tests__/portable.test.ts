@@ -3,10 +3,10 @@ import { z } from "zod";
 
 import { t } from "../column.js";
 import { syncSchema } from "../manifest.js";
-import { flat, partition } from "../partition.js";
+import { unranked, partition } from "../partition.js";
 import { portableSchema } from "../portable.js";
 
-const team = partition("team", { roles: flat("lead", "ops") });
+const team = partition("team", { roles: unranked("lead", "ops") });
 
 const schema = syncSchema({
   dropped: ["memos"],

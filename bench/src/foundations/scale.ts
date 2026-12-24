@@ -5,7 +5,7 @@ import { createMesh } from "@syncmesh/client/internal";
 import { revokeDevice, revokedAt } from "@syncmesh/engine";
 import { parsePartitionKey } from "@syncmesh/kernel";
 import { postgresDriver } from "@syncmesh/postgres";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, decodeAndVerify, issueGrant, signEvent } from "@syncmesh/wire";
 import { eq } from "drizzle-orm";
@@ -44,7 +44,7 @@ const scope = parsePartitionKey("workspace:scale").unwrap();
 const schema = syncSchema({
   tables: {
     jobs: {
-      partition: partition("workspace", { roles: ladder("editor") }),
+      partition: partition("workspace", { roles: ranked("editor") }),
       allow: ({ role }) => ({ $default: role("editor") }),
       columns: { id: t.text().primaryKey(), team: t.text(), status: t.text() },
     },

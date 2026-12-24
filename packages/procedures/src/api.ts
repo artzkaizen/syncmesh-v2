@@ -24,19 +24,16 @@ import type { Write, WriteDeps, WriteLedger } from "./write.js";
 import { parseCall, type ActivePartitions } from "./acting.js";
 import { bindMesh } from "./binding.js";
 import { deferredSubscribe } from "./deferred.js";
-import { AuthorityUnreachable, ServerUnreachable, createThrowers } from "./errors.js";
+import { ServerUnreachable, createThrowers } from "./errors.js";
 import { isDef } from "./procedures.js";
 import { createQueryCall } from "./read.js";
-import { callRoute } from "./routes.js";
 import { servedLives } from "./served-live.js";
 import { validate } from "./validate.js";
 import { createWrite } from "./write.js";
 
 export type {
   AuthorityCall,
-  AuthorityContext,
   AuthorityDef,
-  AuthorityHandlers,
   AuthorityLink,
   CallRoute,
   DeclaredErrors,
@@ -47,25 +44,11 @@ export type {
   QueryContext,
   QueryDef,
   QueryMethod,
-  QueryRoute,
-  RouteMeta,
   Router,
   ServerHandlers,
   WriteMethod,
-  WriteRoute,
 } from "./procedures.js";
-export type {
-  HandlerRun,
-  InputChain,
-  MutationRun,
-  OutputChain,
-  ProcDef,
-  ProcedureBuilder,
-  QueryRun,
-  RoutedChain,
-} from "./legacy.js";
 export { isDef } from "./procedures.js";
-export { mutation, procedure, query } from "./legacy.js";
 export { validate } from "./validate.js";
 
 /**
@@ -91,7 +74,7 @@ export interface WriteResult<T> {
  * Still `Error` at the top, and deliberately: a handler may throw a class this package has never
  * heard of, and narrowing the channel would be a lie about what can arrive. What changed is that
  * everything **this layer** mints now carries a `_tag` — {@link InputInvalid},
- * `NothingWritten`, {@link AuthorityUnreachable}, {@link NoBodyBound},
+ * `NothingWritten`, {@link ServerUnreachable}, {@link NoBodyBound},
  * {@link SchemaNotSynchronous} — so the failures a caller actually branches on are matchable
  * rather than prose. Over HTTP they cross as `{ _tag, message, ...fields }` and revive into the
  * class the caller declared (`wireError` in `http.ts`).
@@ -152,21 +135,16 @@ export interface QueryCall<T> extends PromiseLike<ResultType<ReadAnswer<T>, Call
 /** A procedure whose body lives on the server, whatever it takes and answers. */
 type ServerDef = Extract<ProcedureDef, { readonly kind: "authority" }>;
 
-/** The failure of a server call that has no way to the server, under the name its grammar uses. */
-const unreachable = (path: string, def: ServerDef): Error =>
-  def.legacy === true
-    ? new AuthorityUnreachable({
-        path,
-        message: `${path} runs on the authority, and no link was configured`,
-      })
-    : new ServerUnreachable({
-        path,
-        message: `${path} runs on the server, and this device has no connection to it`,
-      });
+/** The failure of a server call that has no way to the server. */
+const unreachable = (path: string): Error =>
+  new ServerUnreachable({
+    path,
+    message: `${path} runs on the server, and this device has no connection to it`,
+  });
 
 /** A failure the procedure declared, back under its own tag: the link knows no procedure's errors. */
 const declaredError = (def: ServerDef, error: Error): Error => {
-  if (!(error instanceof ForeignTagged) || def.legacy === true) return error;
+  if (!(error instanceof ForeignTagged)) return error;
   const raise = createThrowers(def.errors)[error.tag];
   return raise === undefined ? error : raise({ message: error.message });
 };
@@ -265,7 +243,7 @@ export interface ApiMesh<PC extends PresenceMap = Record<string, never>> {
  *
  * **It binds no scope, and that is the contract** (book ch. 3). A client knows no tenant,
  * workspace or shop; every call says which replica it is about by carrying the scope in its own
- * input, and `callScope` reads it back out. The shape this replaced — one api bound to one
+ * input, and `procedureScope` reads it back out. The shape this replaced — one api bound to one
  * instance at construction — is rejected by name in the book, for the reason that outlives any
  * particular app: a scope id is ordinary data, and data changes without reconstruction. An app
  * that bound it had to rebuild the api to change shop, and two shops meant two of everything.
@@ -363,12 +341,10 @@ export function meshApi<R extends Router, PC extends PresenceMap = Record<string
   const remote = async (path: string, def: ServerDef, input: unknown) => {
     const call = parse<never>(path, def, input);
     if (call.isErr()) return Result.err(call.error);
-    if (options.link === undefined) return Result.err(unreachable(path, def));
+    if (options.link === undefined) return Result.err(unreachable(path));
     // one id per call, minted here so a link that retries — or a queue that sends later —
     // asks the same question under the same name and is answered from what the server kept
     const carried = { requestId: crypto.randomUUID() };
-    // a `.server()` call goes to syncmesh's own endpoint, so it names no route
-    if (def.legacy === true) Object.assign(carried, { route: callRoute(path, def) });
     const answered = await options.link(path, call.value.parsed, carried);
     if (answered.isErr()) return Result.err(declaredError(def, answered.error));
     if (def.output === undefined) return answered;

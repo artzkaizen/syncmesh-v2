@@ -8,7 +8,7 @@ import { describe, expect, test } from "bun:test";
 import { pgTable, text } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/postgres-js";
 
-import { AuthorityUnreachable } from "../errors.js";
+import { ServerUnreachable } from "../errors.js";
 import { servedLives } from "../served-live.js";
 
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- test fixtures */
@@ -107,6 +107,6 @@ describe("a served live read whose window fails (D43)", () => {
         () => undefined,
         (error: Error) => error,
       ),
-    ).toBeInstanceOf(AuthorityUnreachable);
+    ).toBeInstanceOf(ServerUnreachable);
   });
 });

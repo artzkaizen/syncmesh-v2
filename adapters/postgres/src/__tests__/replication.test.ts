@@ -1,7 +1,7 @@
 import type { ChangeMessage } from "@syncmesh/cdc";
 
 import { cdcAllow, changeMappings, startCapture, storedWatermark } from "@syncmesh/cdc";
-import { type TableEntry, syncSchema, t, ladder, partition } from "@syncmesh/schema";
+import { type TableEntry, syncSchema, t, ranked, partition } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 
@@ -51,7 +51,7 @@ describe.skipIf(POSTGRES_URL === undefined)("Postgres logical replication", () =
     const columns = { id: t.text().primaryKey(), org_id: t.text(), title: t.text().nullable() };
     const entry = {
       columns,
-      partition: partition("org", { roles: ladder("system", "viewer") }),
+      partition: partition("org", { roles: ranked("system", "viewer") }),
       allow: ({ role }) => cdcAllow({ read: role("viewer"), writer: "system" }),
     } satisfies TableEntry<typeof columns>;
     const schema = syncSchema({

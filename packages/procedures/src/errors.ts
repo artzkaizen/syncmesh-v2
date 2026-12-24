@@ -54,23 +54,9 @@ export class NothingWritten extends TaggedError("NothingWritten")<{
 }> {}
 
 /**
- * An `.authority()` call with no way to reach an authority.
- *
- * An authority call needs a route to the authority **now**, and a route counts hops — a phone
- * with no internet standing beside a peer that has it is routable. This is the other case: no
- * path exists at all, so the call fails immediately and typed, the way every RPC ever has.
- * Durable intent is a `.handler` mutation writing a request row; the mesh already has exactly
- * one park-and-deliver system and a queued RPC would be a second.
- */
-export class AuthorityUnreachable extends TaggedError("AuthorityUnreachable")<{
-  readonly path: string;
-  message: string;
-}> {}
-
-/**
  * The server has no body bound for a gate the router declares.
  *
- * A deployment mistake, not a caller's: the shared chain declared `.authority()` and the process
+ * A deployment mistake, not a caller's: the shared chain declared `.server()` and the process
  * answering for it was built without the `*.server.ts` half.
  */
 export class NoBodyBound extends TaggedError("NoBodyBound")<{

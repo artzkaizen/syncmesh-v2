@@ -1,5 +1,4 @@
 import {
-  AuthorityUnreachable,
   InputInvalid,
   NoActivePartition,
   NoBodyBound,
@@ -40,7 +39,6 @@ const TEMPORAL = {
 
 /** The failures of this library that cross, revived into their classes; any other is made under its tag. */
 const FAILURES = new Map<string, new (fields: never) => Error>([
-  ["AuthorityUnreachable", AuthorityUnreachable],
   ["InputInvalid", InputInvalid],
   ["NoActivePartition", NoActivePartition],
   ["NoBodyBound", NoBodyBound],

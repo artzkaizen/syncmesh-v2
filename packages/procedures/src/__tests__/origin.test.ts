@@ -4,7 +4,8 @@ import { bytesToHex } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
 import { accessPath } from "../access/http.js";
-import { createServer, serverCallPath, sqlite } from "../index.js";
+import { serverCallPath } from "../http.js";
+import { createServer, sqlite } from "../index.js";
 import { handlers, organization, procedures, schema, serverKey, startServer } from "./fixtures.js";
 
 const HOST = "notes.example";

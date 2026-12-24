@@ -1,7 +1,12 @@
 # Syncmesh examples
 
-Whole apps are in [`apps/`](../apps): `notes` with accounts, `rounds-web` without. What is here is how a
-relay is run by itself.
+Whole apps are in [`apps/`](../apps): `notes` with accounts, `rounds-web` without. An app imports `syncmesh`
+alone, and so does the relay a group with no server meets on
+(`Bun.serve(syncmesh(createRelay()))`, from `syncmesh/relay`).
+
+What is here is one level down: the rooms and the fan-out those are built on, run by themselves from the
+workspace's own packages (`@syncmesh/relay`, `@syncmesh/client/internal`). Read it to see how a room behaves
+across hosts, not to copy into an app.
 
 ## Deployment shapes you can run
 

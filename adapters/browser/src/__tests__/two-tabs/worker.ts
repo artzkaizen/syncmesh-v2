@@ -1,5 +1,5 @@
-import { deviceIdentity } from "@syncmesh/client";
-import { createClient, sqlite } from "@syncmesh/procedures";
+import { deviceIdentity, sqlite } from "@syncmesh/client";
+import { createMesh } from "@syncmesh/client/internal";
 import { syncedTables } from "@syncmesh/schema";
 import { wasmSqliteDriver } from "@syncmesh/sqlite-wasm";
 import { schemaName } from "@syncmesh/storage";
@@ -28,16 +28,17 @@ const open = async (): Promise<MeshHost> => {
   ).unwrap();
   const identity = (await deviceIdentity(driver)).unwrap();
   const phases = createTabPhases();
-  const app = createClient({
-    schema,
-    identity,
-    storage: sqlite({ driver }),
-    // the device is its own authority, so it writes the global table with no grant to fetch
-    trust: { authority: identity.peerId },
-    knocks: [phases.knock],
-  });
-  await app.$ready;
-  return serveMesh(app.$mesh, { phases });
+  const mesh = (
+    await createMesh({
+      schema,
+      identity,
+      storage: sqlite({ driver }),
+      // the device is its own authority, so it writes the global table with no grant to fetch
+      trust: { authority: identity.peerId },
+      knocks: [phases.knock],
+    })
+  ).unwrap();
+  return serveMesh(mesh, { phases });
 };
 
 let host: Promise<MeshHost> | undefined;

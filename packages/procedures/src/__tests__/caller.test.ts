@@ -1,15 +1,18 @@
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
-import { and, count, eq } from "drizzle-orm";
+import { count, eq } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
 
-import type { AuthorityHandlers, Caller, LogEntry } from "../index.js";
+import type { ServerHandlers, Caller, LogEntry } from "../index.js";
 
-import { createServer, httpAnswer, mutation, query, sqlite } from "../index.js";
+import { createServer, httpAnswer, sqlite } from "../index.js";
+import { words } from "./words.js";
+
+const { mutation, query } = words;
 
 const jobs = sqliteTable("jobs", {
   id: text().primaryKey(),
@@ -20,7 +23,7 @@ const jobs = sqliteTable("jobs", {
 });
 
 /** The only permission model: viewers read, techs read and own their rows, dispatchers assign. */
-const org = partition("org", { roles: ladder("owner", "dispatcher", "tech", "viewer") });
+const org = partition("org", { roles: ranked("owner", "dispatcher", "tech", "viewer") });
 const schema = syncSchema({
   tables: {
     jobs: {
@@ -41,44 +44,37 @@ const schema = syncSchema({
   },
 });
 
-const scoped = z.object({ orgId: z.string() });
-
 const procedures = {
   jobs: {
-    list: query.input(scoped).handler(({ db }) => db.select().from(jobs)),
+    list: query.partition(org).handler(({ db }) => db.select().from(jobs)),
     assign: mutation
-      .input(scoped.extend({ id: z.string(), tech: z.string() }))
-      .handler(async ({ input, db, principal }) => {
+      .partition(org)
+      .input(z.object({ id: z.string(), tech: z.string() }))
+      .handler(async ({ input, db, user }) => {
         await db
           .update(jobs)
-          .set({ assignee: input.tech, status: "assigned", assignedBy: principal?.account ?? null })
+          .set({ assignee: input.tech, status: "assigned", assignedBy: user.id })
           .where(eq(jobs.id, input.id));
         return { assigned: input.id };
       }),
-    // decided by the authority: it counts every job, which no caller's own view can
+    // decided by the server: it counts every job, which no caller's own view can
     open: query
-      .input(scoped)
+      .partition(org)
       .output(z.object({ all: z.number(), visible: z.number(), asked: z.string() }))
-      .errors({ SIGN_IN: { message: "sign in to ask" } })
-      .authority(),
+      .server(),
   },
 };
 
 const handlers = {
   jobs: {
-    open: async ({ db, read, caller, errors }) => {
-      if (caller === undefined) throw (errors.SIGN_IN ?? (() => new Error("declared")))();
+    open: async ({ db, database, user }) => {
       const open = eq(jobs.status, "open");
-      const [all] = await db.select({ n: count() }).from(jobs).where(open);
-      const mine = read(jobs);
-      const [visible] = await db
-        .select({ n: count() })
-        .from(mine)
-        .where(and(eq(mine.status, "open")));
-      return { all: all?.n ?? 0, visible: visible?.n ?? 0, asked: caller.account };
+      const [all] = await database.select({ n: count() }).from(jobs).where(open);
+      const [visible] = await db.select({ n: count() }).from(jobs).where(open);
+      return { all: all?.n ?? 0, visible: visible?.n ?? 0, asked: user.id };
     },
   },
-} satisfies AuthorityHandlers<typeof procedures>;
+} satisfies ServerHandlers<typeof procedures>;
 
 const issuer = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 50 + i)).unwrap();
 const serverKey = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 90 + i)).unwrap();
@@ -131,6 +127,9 @@ const assignment = { ...ACME, id: "j1", tech: "acct_tech" };
 const eventCount = async (server: Awaited<ReturnType<typeof authority>>) =>
   (await server.mesh.engine.eventsSince(new Map())).unwrap().length;
 
+const allJobs = async (server: Awaited<ReturnType<typeof authority>>) =>
+  server.mesh.on("org:acme").unwrap().db.select().from(jobs);
+
 describe("server.call runs a procedure as the caller the host names", () => {
   test("a caller who does not belong gets nothing: neither body runs", async () => {
     const server = await authority();
@@ -151,9 +150,9 @@ describe("server.call runs a procedure as the caller the host names", () => {
       }
     }
     expect(await eventCount(server)).toBe(before);
-    // the server's own code still reads everything: it calls the api, as the server
-    expect(await server.api.jobs.list(ACME)["~mesh"].run()).toHaveLength(2);
-    await server.stop();
+    // the server's own tables hold everything
+    expect(await allJobs(server)).toHaveLength(2);
+    await server.close();
   });
 
   test("the schema decides: a viewer reads and may not assign, a dispatcher's call is one server event", async () => {
@@ -166,20 +165,20 @@ describe("server.call runs a procedure as the caller the host names", () => {
     });
     expect(await server.call("jobs.assign", assignment, viewer)).toMatchObject({
       outcome: "refused",
-      error: { _tag: "PolicyDenied" },
+      error: { _tag: "NotAllowed" },
     });
     expect(await eventCount(server)).toBe(before);
 
     const assigned = await server.call("jobs.assign", assignment, { caller: member("dispatcher") });
-    expect(assigned).toMatchObject({ outcome: "answered", data: { data: { assigned: "j1" } } });
+    expect(assigned).toMatchObject({ outcome: "answered", data: { assigned: "j1" } });
     expect(await eventCount(server)).toBe(before + 1);
     const last = (await server.mesh.history("jobs", "j1")).unwrap().at(-1);
     expect(String(last?.peerId)).toBe(String(serverKey.peerId));
     expect(last?.procedure).toBe("jobs.assign");
-    // the body's principal is the caller, not the server that signed the event
-    const rows = await server.api.jobs.list(ACME)["~mesh"].run();
+    // the body's user is the caller, not the server that signed the event
+    const rows = await allJobs(server);
     expect(rows.find((job) => job.id === "j1")?.assignedBy).toBe("acct_dispatcher");
-    await server.stop();
+    await server.close();
   });
 
   test("a role holds only in the partitions the host named: the same session is refused in another org", async () => {
@@ -197,22 +196,16 @@ describe("server.call runs a procedure as the caller the host names", () => {
       dispatcher,
     );
     expect(elsewhere).toMatchObject({ outcome: "refused", error: { _tag: "NotAllowed" } });
-    await server.stop();
+    await server.close();
   });
 
-  test("an authority body is handed the caller, decides with it, and reads as the server and as the caller", async () => {
+  test("a `.server()` body is handed the caller, and reads as the server and as the caller", async () => {
     const server = await authority();
     expect(await server.call("jobs.open", ACME, { caller: member("viewer") })).toEqual({
       outcome: "answered",
       data: { all: 2, visible: 2, asked: "acct_viewer" },
     });
-    // a member with no role: the authority still counts, the caller's own view is empty
-    const plain = { account: "acct_plain", partitions: ["org:acme"] };
-    expect(await server.call("jobs.open", ACME, { caller: plain })).toEqual({
-      outcome: "answered",
-      data: { all: 2, visible: 0, asked: "acct_plain" },
-    });
-    await server.stop();
+    await server.close();
   });
 
   test("the four endings are told apart, and each call is logged with its name, outcome and trace", async () => {
@@ -223,7 +216,7 @@ describe("server.call runs a procedure as the caller the host names", () => {
       outcome: "unknown",
       name: "jobs.nope",
     });
-    const invalid = await server.call("jobs.list", { orgId: 7 }, viewer);
+    const invalid = await server.call("jobs.assign", { ...ACME, id: 7 }, viewer);
     expect(invalid).toMatchObject({ outcome: "refused", error: { _tag: "InputInvalid" } });
     expect(httpAnswer(invalid).status).toBe(400);
 
@@ -231,13 +224,13 @@ describe("server.call runs a procedure as the caller the host names", () => {
     await server.call("jobs.list", ACME, { ...viewer, traceparent });
     const calls = entries.filter((entry) => entry.event === "procedure.call");
     expect(calls.map((entry) => entry.fields)).toMatchObject([
-      { name: "jobs.list", outcome: "refused", code: "InputInvalid" },
+      { name: "jobs.assign", outcome: "refused", code: "InputInvalid" },
       { name: "jobs.list", outcome: "answered" },
     ]);
     expect(calls.at(-1)?.trace).toMatchObject({
       traceId: "0af7651916cd43dd8448eb211c80319c",
       parentSpanId: "b7ad6b7169203331",
     });
-    await server.stop();
+    await server.close();
   });
 });

@@ -4,7 +4,7 @@ import { createMesh } from "@syncmesh/client/internal";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { relayTransport, webSocketDial } from "@syncmesh/relay";
 import { panic } from "@syncmesh/result";
-import { ladder, local, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, deviceOnly, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, decodeCbor } from "@syncmesh/wire";
@@ -16,16 +16,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 
-import type { AuthorityHandlers } from "../api.js";
+import type { ServerHandlers } from "../api.js";
 import type { LogEntry } from "../index.js";
 
-import { createServer, httpLink, mutation, query, sqlite } from "../index.js";
+import { createServer, serverLink, sqlite } from "../index.js";
+import { inOrg, words } from "./words.js";
+
+const { mutation, query } = words;
 
 const rooms = sqliteTable("rooms", { id: text().primaryKey(), name: text().notNull() });
 
 const schema = syncSchema({
   tables: {
-    rooms: { columns: { id: t.text().primaryKey(), name: t.text() }, partition: local },
+    rooms: { columns: { id: t.text().primaryKey(), name: t.text() }, partition: deviceOnly },
   },
 });
 
@@ -33,11 +36,12 @@ const procedures = {
   rooms: {
     list: query.handler(({ db }) => db.select().from(rooms)),
     reserveName: mutation
-      .route({ method: "POST", path: "/room-names", tags: ["Rooms"] })
+      .http({ method: "POST", path: "/room-names" })
       .input(z.object({ name: z.string().min(1) }))
       .output(z.object({ roomId: z.string() }))
       .errors({ NAME_TAKEN: { message: "That name is already reserved" } })
-      .authority(),
+      .public()
+      .server(),
     add: mutation
       .input(z.object({ id: z.string(), name: z.string() }))
       .handler(async ({ input, db }) => {
@@ -50,21 +54,21 @@ const procedures = {
 /** The gate: uniqueness is a global invariant, so the write happens here or not at all. */
 const handlers = {
   rooms: {
-    reserveName: async ({ input, db, errors }) => {
-      const held = await db.select().from(rooms).where(eq(rooms.name, input.name));
-      if (held.length > 0) throw (errors.NAME_TAKEN ?? (() => new Error("declared")))();
+    reserveName: async ({ input, database, errors }) => {
+      const held = await database.select().from(rooms).where(eq(rooms.name, input.name));
+      if (held.length > 0) throw errors.NAME_TAKEN();
       const roomId = `room-${input.name}`;
-      await db.insert(rooms).values({ id: roomId, name: input.name });
+      await database.insert(rooms).values({ id: roomId, name: input.name });
       return { roomId };
     },
   },
-} satisfies AuthorityHandlers<typeof procedures>;
+} satisfies ServerHandlers<typeof procedures>;
 
 const identity = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 30 + i)).unwrap();
 
 /** A device's own schema for the custody test: what it writes into the room, ungranted. */
 const notes = sqliteTable("notes", { id: text().primaryKey(), body: text().notNull() });
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 const deviceSchema = () =>
   syncSchema({
     tables: {
@@ -106,15 +110,19 @@ describe("createServer — a node with extra duties", () => {
     });
     const served = Bun.serve({ port: 0, fetch: (request) => server.fetch(request) });
     try {
-      const link = httpLink(`http://localhost:${served.port}`);
-      const reserve = server.routes[1] ?? panic("the router has three procedures");
+      const reserve = () =>
+        fetch(`http://localhost:${served.port}/room-names`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "annex" }),
+        });
 
-      const first = await link("rooms.reserveName", { name: "annex" }, { route: reserve });
-      expect(first.unwrap()).toEqual({ roomId: "room-annex" });
+      const first = await reserve();
+      expect(await first.json()).toEqual({ roomId: "room-annex" });
 
-      const second = await link("rooms.reserveName", { name: "annex" }, { route: reserve });
-      const refusal = second.match({ ok: () => undefined, err: (e) => e });
-      expect(refusal !== undefined && "tag" in refusal && refusal.tag).toBe("NAME_TAKEN");
+      const second = await reserve();
+      expect(second.status).toBe(422);
+      expect(await second.json()).toMatchObject({ code: "NAME_TAKEN" });
 
       // the row the gate wrote is ordinary state, readable through the same procedures
       expect(await server.api.rooms.list()["~mesh"].run()).toEqual([
@@ -122,7 +130,7 @@ describe("createServer — a node with extra duties", () => {
       ]);
     } finally {
       await served.stop(true);
-      await server.stop();
+      await server.close();
     }
   });
 
@@ -135,17 +143,13 @@ describe("createServer — a node with extra duties", () => {
       storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
     });
     try {
-      // every procedure is a route: the one that declared a path at it, the other by its name
+      // a procedure with an `.http` line is a route, and no other is
       expect(
         server.routes.map((route) => [route.name, route.kind, route.method, route.path]),
-      ).toEqual([
-        ["rooms.list", "query", "POST", "/rooms/list"],
-        ["rooms.reserveName", "authority", "POST", "/room-names"],
-        ["rooms.add", "mutation", "POST", "/rooms/add"],
-      ]);
-      const route = server.routes[1] ?? panic("the router has three procedures");
+      ).toEqual([["rooms.reserveName", "mutation", "POST", "/room-names"]]);
+      const route = server.routes[0] ?? panic("one procedure has a route");
       expect(route).toMatchObject({
-        tags: ["Rooms"],
+        tags: ["rooms"],
         params: [],
         errors: { NAME_TAKEN: { message: "That name is already reserved" } },
       });
@@ -168,7 +172,7 @@ describe("createServer — a node with extra duties", () => {
       // a write answers once it has committed, with what the handler returned
       expect(await server.call("rooms.add", { id: "r2", name: "attic" })).toMatchObject({
         outcome: "answered",
-        data: { data: { added: "r2" } },
+        data: { added: "r2" },
       });
       expect(await server.call("rooms.list", undefined)).toMatchObject({
         outcome: "answered",
@@ -180,10 +184,10 @@ describe("createServer — a node with extra duties", () => {
       });
 
       // the description is read off the same routes, with the real schemas and nothing passed in
-      const spec = server.openapi({ title: "Rooms", version: "1.0.0" });
+      const spec = server.openapi();
       expect(spec.paths["/room-names"]?.post).toMatchObject({
         operationId: "rooms.reserveName",
-        tags: ["Rooms"],
+        tags: ["rooms"],
         requestBody: {
           content: {
             "application/json": { schema: { properties: { name: { minLength: 1 } } } },
@@ -197,9 +201,9 @@ describe("createServer — a node with extra duties", () => {
           },
         },
       });
-      expect(Object.keys(spec.paths)).toEqual(["/rooms/list", "/room-names", "/rooms/add"]);
+      expect(Object.keys(spec.paths)).toEqual(["/room-names"]);
     } finally {
-      await server.stop();
+      await server.close();
     }
   });
 });
@@ -226,11 +230,10 @@ describe("createServer — custody on the server's own port", () => {
       const ws = `ws://localhost:${String(served.port)}/rooms`;
 
       // a procedure, on the port custody shares
-      const link = httpLink(http);
-      const reserve = server.routes[1] ?? panic("the router has three procedures");
-      expect(
-        (await link("rooms.reserveName", { name: "annex" }, { route: reserve })).unwrap(),
-      ).toEqual({ roomId: "room-annex" });
+      const link = serverLink(`${http}${server.path}`);
+      expect((await link("rooms.reserveName", { name: "annex" })).unwrap()).toEqual({
+        roomId: "room-annex",
+      });
 
       // two devices through the same port converge on the `rooms` room
       const a = await device(ws, 7);
@@ -264,7 +267,7 @@ describe("createServer — custody on the server's own port", () => {
       await b.stop();
     } finally {
       await served.stop(true);
-      await server.stop();
+      await server.close();
       rmSync(dataDir, { recursive: true, force: true });
     }
   }, 20_000);
@@ -274,11 +277,10 @@ describe("createServer — the node holds what its rooms hold", () => {
   const serverKey = createIdentity(seed(41)).unwrap();
   const notesApi = {
     notes: {
-      list: query
-        .input(z.object({ orgId: z.string() }))
-        .handler(({ db }) => db.select().from(notes)),
+      list: query.partition(inOrg).handler(({ db }) => db.select().from(notes)),
       add: mutation
-        .input(z.object({ orgId: z.string(), id: z.string(), body: z.string() }))
+        .partition(inOrg)
+        .input(z.object({ id: z.string(), body: z.string() }))
         .handler(async ({ input, db }) => {
           await db.insert(notes).values({ id: input.id, body: input.body });
         }),
@@ -326,7 +328,7 @@ describe("createServer — the node holds what its rooms hold", () => {
       await phone.stop();
     } finally {
       await served.stop(true);
-      await server.stop();
+      await server.close();
       rmSync(dataDir, { recursive: true, force: true });
     }
   }, 20_000);
@@ -341,7 +343,7 @@ describe("createServer — the node holds what its rooms hold", () => {
       ).unwrap();
       // the room's log on disk holds both before the process goes: what `synced` answers (D42)
       (await first.mesh.synced({ event: last.eventId })).unwrap();
-      await first.stop();
+      await first.close();
 
       // the same key, the same room log on disk, and a store that holds nothing
       const entries: LogEntry[] = [];
@@ -355,7 +357,7 @@ describe("createServer — the node holds what its rooms hold", () => {
         const said = entries.find((entry) => entry.event === "mesh.store.empty");
         expect(said).toMatchObject({ level: "warn", fields: { events: 2 } });
       } finally {
-        await second.stop();
+        await second.close();
       }
     } finally {
       rmSync(dataDir, { recursive: true, force: true });

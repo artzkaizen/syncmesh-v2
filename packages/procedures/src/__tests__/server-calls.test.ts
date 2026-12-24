@@ -4,7 +4,8 @@ import { describe, expect, test } from "bun:test";
 
 import type { Caller } from "../index.js";
 
-import { createClient, httpAnswer, serverLink, sqlite } from "../index.js";
+import { openMesh } from "../client.js";
+import { httpAnswer, serverLink, sqlite } from "../index.js";
 import {
   ACME,
   GLOBEX,
@@ -34,7 +35,7 @@ const device = (server: Server | undefined, as?: string) => {
     // the server in this process, reached as a network would reach it
     fetch: (url, init) => reach.handler(new Request(url, init)),
   });
-  return createClient({
+  return openMesh({
     schema,
     procedures,
     storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
@@ -137,7 +138,7 @@ describe("a `.server()` call reaches the server with no route declared", () => {
     });
     await offline.$close();
     // a device that was given no way to the server says the same
-    const alone = createClient({
+    const alone = openMesh({
       schema,
       procedures,
       storage: sqlite({ driver: bunSqliteDriver(":memory:") }),

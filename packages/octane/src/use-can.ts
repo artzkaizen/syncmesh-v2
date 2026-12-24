@@ -11,7 +11,7 @@ export interface CanCall {
 }
 
 /**
- * Whether this caller may make the write, as React state — re-asked the moment a grant registers,
+ * Whether this caller may make the write, as Octane state — re-asked the moment a grant registers,
  * so every gated button flips without a reload.
  *
  * One shape, one argument: a rehearsal descriptor built from the mutation the affordance would

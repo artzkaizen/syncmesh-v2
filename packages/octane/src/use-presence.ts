@@ -7,7 +7,7 @@ export interface PresenceTopic<P> {
 }
 
 /**
- * Everyone at a presence topic, as React state: re-renders when anyone's value changes or
+ * Everyone at a presence topic, as Octane state: re-renders when anyone's value changes or
  * expires, and not otherwise. A room of twenty moving pointers is one render per change batch,
  * because the store conflates before it notifies (D16).
  *

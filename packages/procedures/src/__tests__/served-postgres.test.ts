@@ -11,7 +11,6 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { z } from "zod";
 
-import { query } from "../index.js";
 import { servedReads } from "../served.js";
 import {
   ALICE,
@@ -28,6 +27,9 @@ import {
   served,
   urlAs,
 } from "./served-fixtures.js";
+import { words } from "./words.js";
+
+const { query } = words;
 
 const suite = POSTGRES_URL === undefined ? describe.skip : describe;
 

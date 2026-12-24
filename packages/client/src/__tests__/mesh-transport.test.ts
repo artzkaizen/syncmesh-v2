@@ -1,5 +1,5 @@
 import { seed } from "@syncmesh/kernel/test-fixtures";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { linkTransport, loopbackPair, type LoopbackControl } from "@syncmesh/transport";
@@ -12,7 +12,7 @@ import { createMesh } from "../mesh.js";
 import { sqlite } from "../options.js";
 
 const notes = sqliteTable("notes", { id: text().primaryKey(), body: text().notNull() });
-const org = partition("org", { roles: ladder("owner", "member") });
+const org = partition("org", { roles: ranked("owner", "member") });
 const schema = () =>
   syncSchema({
     tables: {

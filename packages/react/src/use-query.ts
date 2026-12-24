@@ -1,136 +1,114 @@
-import type { ReadCoverage } from "@syncmesh/client";
+import type { Answered, Read, ReadAnswer } from "@syncmesh/procedures/device";
+import type { Result as ResultType } from "@syncmesh/result";
 
-import { useMemo } from "react";
+import { Result } from "@syncmesh/result";
+import { useEffect, useMemo, useReducer } from "react";
 
-import type { Answered } from "./answered.js";
-import type { LiveCall, LiveDiff, QueryOptions } from "./use-live-query.js";
+import type { QueryReading } from "./use-live-query.js";
 
-import { LOCAL_ONLY, NONE, NO_DIFF, useLiveQuery } from "./use-live-query.js";
+import { useLiveQuery } from "./use-live-query.js";
 
-/** TanStack Query's dialect, plus the one word HTTP-born libraries cannot have (book ch. 9). */
-export interface QueryResult<T> {
-  /** `undefined` until the local query stabilizes, then the rows. */
-  readonly data: readonly T[] | undefined;
-  /**
-   * The same rows keyed by primary key — keyed access, the identity the live layer diffs by
-   * (book ch. 9). Built once per delivery in the subscription layer; empty until answered.
-   */
-  readonly state: ReadonlyMap<string, T>;
-  /** What the last delivery changed, by key; every map empty until answered. */
-  readonly diff: LiveDiff<T>;
-  /**
-   * `"idle"` is absent on purpose: a descriptor is inert until this hook consumes it, and
-   * consuming it starts the read — there is no moment in which a subscribed query has not been
-   * asked. A pre-`$ready` read is `pending`, and `"disabled"` is the word for not asking.
-   */
-  readonly status: "pending" | "error" | "success" | "disabled";
-  /**
-   * **How far this question has been answered** — `"none"`, `"local"` or `"settled"`.
-   *
-   * This was `isReady` beside a `coverage` union: four states for a three-state fact, and the
-   * fourth is the one that draws a confident empty screen over a store nobody asked. See
-   * {@link Answered}; `useLiveQuery` reports the identical field, computed the same way.
-   *
-   * Taken from the snapshot's own answer rather than from `!isPending`, and the difference is the
-   * whole of a false empty state: a read that threw is neither pending nor successful, so
-   * `!isPending` would call it ready and hand back an empty `data` it never got from the store.
-   *
-   * A disabled query is `"none"` — it asked nothing, so nothing has answered.
-   */
-  readonly answered: Answered;
-  /**
-   * How much of the **world** has answered, and to which source's checkpoint (book ch. 9).
-   *
-   * Not the fourth readiness state the comment above rejects — `answered` is still the only
-   * progression a screen walks. This is the other fact beside it, with a *name* on it: a query
-   * over an empty local store is `answered: "local"` at once while coverage is still
-   * `local-only`, and when it moves it says *which* source the rows are now good to. A disabled
-   * query, and one over a device with no transports, reads `local-only` — the honest word for
-   * "nothing here can say more".
-   */
-  readonly coverage: ReadCoverage;
-  readonly isEnabled: boolean;
-  readonly error: Error | undefined;
-}
+/** Re-renders when the active partition changes, so the caller builds its call again. */
+const useActive = (call: Read<unknown, unknown> | undefined): void => {
+  const [, moved] = useReducer((count: number) => count + 1, 0);
+  const watch = call?.["~mesh"].onActive;
+  useEffect(() => watch?.(moved), [watch]);
+};
 
 /**
- * The book's `useQuery`: conditional queries disable instead of crashing, no dependency array
- * ever (the descriptor's key *is* the identity), and one `answered` rather than a readiness flag
- * beside a coverage union — a query over an empty local store stabilizes instantly while the
- * relay has not yet spoken, and conflating those is how offline apps draw confident empty states.
+ * A read, kept live: one subscription per distinct call, re-rendering when the rows change on
+ * this device, from any device.
  *
- * ```tsx
- * const { data, answered, isEnabled } = useQuery(
- *   shopId ? api.products.list({ shopId }) : undefined,
- * );
- * if (!isEnabled) return <PickAShop />;
- * if (answered === "none") return <Spinner />;
- * if (data.length === 0) return answered === "settled" ? <NoProducts /> : <StillSyncing />;
- * ```
+ * @param call - `api.notes.list(input)`, or `undefined` to ask nothing.
  *
- * ## `enabled: false` and no call at all are both kept, and they are not two spellings of one thing
- *
- * The query is disabled when the call is `undefined` **or** `enabled` is `false`, and the two are
- * the same *state* — one disabled path, no subscription, the same result object. They are not the
- * same *situation*, and reaching for `enabled` everywhere because it is the familiar name is how
- * the difference gets lost.
- *
- * - **`enabled: false` means "I can build this descriptor and should not run it yet."** The input
- *   exists. A paused poll, a panel nobody has opened, a search box still inside its debounce —
- *   the question is well-formed and the answer is merely not wanted this render.
- * - **`undefined` means "there is no query."** The input does not exist, so the descriptor could
- *   not have been built honestly: with no `shopId` there is no `{ shopId }` to pass and
- *   `api.products.list()` does not type-check. The ternary in the example above is what makes an
- *   unconstructable descriptor *unrepresentable* rather than merely unexecuted.
- *
- * React Query has only the first of these, and pays for it. A query there is a key plus a
- * function, so `enabled: !!userId` still forces `queryKey: ['user', userId]` — a cache entry
- * keyed on `undefined`, standing for a question nobody can ask. Here the key comes off the
- * descriptor, and a descriptor that cannot be built has no key to invent. Adding `enabled` must
- * not quietly make `cond ? api.thing(input) : undefined` the old-fashioned style; it is the
- * better one wherever `input` only exists when `cond` does.
- *
- * ```tsx
- * // "there is no query": no shop, no descriptor, nothing to key on
- * useQuery(shopId ? api.products.list({ shopId }) : undefined);
- * // "not yet": the descriptor is complete and is being held back
- * useQuery(api.products.list({ shopId }), { enabled: isPanelOpen });
- * ```
- *
- * ## `enabled` is for not running, never for choosing
- *
- * Two hooks, one enabled and one not, so the caller can throw an answer away, is two
- * subscriptions and two results to reconcile. If both descriptors are constructible and yield the
- * same row, choose the *descriptor* and pass one call — `text === "" ? api.issues.list(…) :
- * api.issues.search({ text })` — which is one subscription, one result, and the condition stated
- * once. `apps/issues`'s `use-issues.ts` is the worked case.
+ * @example
+ * const notes = useQuery(api.notes.list());
+ * if (notes.isPending) return <p>Loading…</p>;
  */
-export function useQuery<T>(call: LiveCall<T> | undefined, options?: QueryOptions): QueryResult<T> {
-  const live = useLiveQuery(call, options);
-  const enabled = call !== undefined && options?.enabled !== false;
+export function useQuery<T>(call: Read<T, unknown> | undefined): QueryReading<T> {
+  useActive(call);
+  return useLiveQuery(call);
+}
 
+/** One call's first answer: what a suspended render waits on, and what it draws once it has it. */
+interface First {
+  readonly asked: Promise<void>;
+  answer?: ResultType<ReadAnswer<unknown>, unknown>;
+  /** A render has thrown this answer's failure, and it is on its way out. */
+  thrown?: true;
+}
+
+/** The first answer of each call still mounting, per client. */
+const FIRST = new WeakMap<object, Map<string, First>>();
+
+const firstAnswer = (call: Read<unknown, unknown>): First => {
+  const { client, key } = call["~mesh"];
+  const held = FIRST.get(client) ?? new Map<string, First>();
+  FIRST.set(client, held);
+  const known = held.get(key);
+  if (known !== undefined) return known;
+  const first: First = {
+    asked: Promise.resolve(call).then(
+      (answer) => {
+        first.answer = answer;
+      },
+      // a read that rejects is a failure to draw too, not a render that waits for ever
+      (cause: unknown) => {
+        first.answer = Result.err(cause);
+      },
+    ),
+  };
+  held.set(key, first);
+  return first;
+};
+
+/**
+ * A failure is the answer for the turn that threw it and no longer: React draws the same render
+ * again before it gives up on it, and that one must fail the same way. A mount after that (an
+ * error boundary's retry) finds nothing kept, and asks again.
+ */
+const forgetFailure = (call: Read<unknown, unknown>, first: First): void => {
+  if (first.thrown === true) return;
+  first.thrown = true;
+  const { client, key } = call["~mesh"];
+  setTimeout(() => {
+    if (FIRST.get(client)?.get(key) === first) FIRST.get(client)?.delete(key);
+  });
+};
+
+/**
+ * A read, kept live, that suspends until this device's copy has answered.
+ *
+ * @throws The read's failure, to the nearest error boundary.
+ *
+ * @example
+ * const { data } = useSuspenseQuery(api.notes.list());
+ */
+export function useSuspenseQuery<T>(call: Read<T, unknown>): {
+  readonly data: readonly T[];
+  readonly answered: Answered;
+} {
+  useActive(call);
+  const held = firstAnswer(call);
+  const { asked, answer: first } = held;
+  // thrown, which is how a component suspends on every React this package supports
+  if (first === undefined) throw asked;
+  // before the live read is opened: a render that throws never mounts, so it would never close it
+  if (first.isErr()) {
+    forgetFailure(call, held);
+    throw first.error;
+  }
+  const live = useLiveQuery(call);
+  const { client, key } = call["~mesh"];
+  const answered = live.answered !== "none";
+  // once the live read has spoken the first answer is spent: a later mount asks again
+  useEffect(() => {
+    if (answered) FIRST.get(client)?.delete(key);
+  }, [answered, client, key]);
+  if (live.error !== undefined) throw live.error;
   return useMemo(() => {
-    if (!enabled) {
-      return {
-        data: undefined,
-        state: NONE,
-        diff: NO_DIFF,
-        status: "disabled" as const,
-        answered: "none" as const,
-        coverage: LOCAL_ONLY,
-        isEnabled: false,
-        error: undefined,
-      };
-    }
-    return {
-      data: live.answered === "none" ? undefined : live.data,
-      state: live.state,
-      diff: live.diff,
-      status: live.status,
-      answered: live.answered,
-      coverage: live.coverage,
-      isEnabled: true,
-      error: live.error,
-    };
-  }, [enabled, live]);
+    if (answered) return { data: live.data, answered: live.answered };
+    // SAFETY: `first` is this call's own answer, whose rows are the `T` its procedure returns
+    return first.value as ReadAnswer<T>;
+  }, [answered, live.data, live.answered, first]);
 }

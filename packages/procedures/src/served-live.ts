@@ -5,7 +5,7 @@ import type { WindowClient } from "@syncmesh/window";
 import { driverValues, keyOfRows } from "@syncmesh/drizzle";
 import { ReadFailed, ReadRefused } from "@syncmesh/window";
 
-import { AuthorityUnreachable } from "./errors.js";
+import { ServerUnreachable } from "./errors.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type -- `input` is the call's own argument, which the server's copy of the procedure parses; a row is rebuilt into the shape the handler's own query declares */
 
@@ -171,7 +171,7 @@ export function servedLives(windows: WindowClient) {
    */
   const once = async <T>(path: string, input: unknown, query: Runnable<T>) => {
     const unreachable = () =>
-      new AuthorityUnreachable({
+      new ServerUnreachable({
         path,
         message: `${path} reads a sync: "window" table, which the server serves, and there is no socket to it`,
       });

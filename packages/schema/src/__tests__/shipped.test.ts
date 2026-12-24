@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 
 import { t } from "../column.js";
 import { syncSchema } from "../manifest.js";
-import { user } from "../partition.js";
+import { personal } from "../partition.js";
 import { formatShippedSchema, parseShippedSchema, shippedSchema } from "../shipped.js";
 
 const shipped = shippedSchema(
@@ -14,7 +14,7 @@ const shipped = shippedSchema(
     tables: {
       notes: {
         columns: { id: t.text().primaryKey(), owner: t.text().nullable().retired() },
-        partition: user,
+        partition: personal,
       },
     },
   }),

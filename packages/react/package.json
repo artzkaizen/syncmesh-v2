@@ -13,22 +13,16 @@
       "@syncmesh/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    },
-    "./device": {
-      "@syncmesh/source": "./src/device/index.ts",
-      "types": "./dist/device/index.d.ts",
-      "default": "./dist/device/index.js"
     }
   },
   "dependencies": {
-    "@syncmesh/client": "workspace:*",
     "@syncmesh/drizzle": "workspace:*",
     "@syncmesh/procedures": "workspace:*",
-    "@syncmesh/result": "workspace:*",
-    "@syncmesh/transport": "workspace:*"
+    "@syncmesh/result": "workspace:*"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "^18.0.1",
+    "@syncmesh/client": "workspace:*",
     "@syncmesh/config": "workspace:*",
     "@syncmesh/docs": "workspace:*",
     "@syncmesh/engine": "workspace:*",

@@ -2,7 +2,7 @@ import { revokeDevices, setPolicy, workspaceAccess } from "@syncmesh/engine";
 import { parsePartitionKey } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { deny } from "@syncmesh/policy";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { issueGrant, createIdentity } from "@syncmesh/wire";
@@ -25,7 +25,7 @@ const items = sqliteTable("items", {
   queue: text(),
   title: text().notNull(),
 });
-const kind = partition("workspace", { roles: ladder("admin", "editor") });
+const kind = partition("workspace", { roles: ranked("admin", "editor") });
 const schema = syncSchema({
   tables: {
     items: {

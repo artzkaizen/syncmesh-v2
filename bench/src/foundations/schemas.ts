@@ -8,7 +8,7 @@ import { parsePartitionKey } from "@syncmesh/kernel";
 import { postgresDriver } from "@syncmesh/postgres";
 import {
   drizzleTable,
-  ladder,
+  ranked,
   partition,
   shippedSchema,
   syncSchema,
@@ -39,7 +39,7 @@ assert(host?.startsWith("/tmp/syncmesh-pg."));
 const inline = process.argv[2] === "inline";
 assert.equal(process.env.PGDATABASE, inline ? "schemas_inline" : "schemas_attached");
 const sql = postgres({ host, max: 1, onnotice: () => undefined });
-const workspace = partition("workspace", { roles: ladder("admin", "agent") });
+const workspace = partition("workspace", { roles: ranked("admin", "agent") });
 const scope = parsePartitionKey("workspace:nineyards").unwrap();
 const columns = () => ({ id: text().primaryKey(), body: text().notNull() });
 const support = pgSchema("support").table("messages", columns());

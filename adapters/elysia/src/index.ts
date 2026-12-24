@@ -1,7 +1,7 @@
-import type { Caller, Mounted, ProcedureCall, ProcedureRoute } from "@syncmesh/procedures";
+import type { Mounted, ProcedureRoute } from "@syncmesh/procedures";
 import type { RelayHost, SocketSession } from "@syncmesh/relay";
 
-import { REQUEST_ID_HEADER, httpAnswer, noteRemoteAddress } from "@syncmesh/procedures";
+import { noteRemoteAddress } from "@syncmesh/procedures";
 import { bunRelaySocket } from "@syncmesh/relay";
 import { panic } from "@syncmesh/result";
 import { Elysia } from "elysia";
@@ -23,26 +23,17 @@ import { websocket } from "elysia/websocket";
 /** The syncmesh server as this plugin mounts it: what `createServer` answers satisfies it. */
 export interface MountedServer {
   readonly routes: readonly ProcedureRoute[];
-  readonly call: ProcedureCall;
   readonly custody?: Pick<RelayHost, "gate" | "accept"> | undefined;
   /** The server's own handler: who is calling is what the server was told at construction. */
-  readonly handler?: ((request: Request) => Promise<Response>) | undefined;
+  readonly handler: (request: Request) => Promise<Response>;
   /**
-   * What `handler` answers beside the routes, the sync path of a server that keeps the door of
-   * its own rooms, and the door a request passes before this mount runs a procedure for it.
+   * What `handler` answers beside the routes, and the sync path of a server that keeps the door
+   * of its own rooms.
    */
   readonly "~mount"?: Partial<Mounted> | undefined;
 }
 
 export interface MountOptions {
-  /**
-   * Who a request is: the app's own sign-in, read off the request. `undefined` is nobody, who
-   * reads no rows and writes nothing.
-   *
-   * @deprecated Say it once, where the server is made (`authenticate`): absent here, every
-   * request is answered by the server's own handler, as whoever the server says it is from.
-   */
-  readonly caller?: (request: Request) => Promise<Caller | undefined> | Caller | undefined;
   /**
    * The path the sync rooms are served under: `"/sync"` serves a room at `/sync/<room>`.
    * Absent, a server given `auth` serves them under its own sync path, and any other adds no
@@ -71,18 +62,6 @@ interface Knocking {
 const located = (request: Request, server: Listening | null | undefined): Request => {
   noteRemoteAddress(request, server?.requestIP?.(request)?.address);
   return request;
-};
-
-/** What rides beside a call's input: who is asking, the id a retry is answered under, the trace. */
-const beside = async (request: Request, options: MountOptions) => {
-  const given = {};
-  const caller = await options.caller?.(request);
-  if (caller !== undefined) Object.assign(given, { caller });
-  const requestId = request.headers.get(REQUEST_ID_HEADER);
-  if (requestId !== null) Object.assign(given, { requestId });
-  const traceparent = request.headers.get("traceparent");
-  if (traceparent !== null) Object.assign(given, { traceparent });
-  return given;
 };
 
 /**
@@ -144,38 +123,14 @@ export function syncmesh(server: MountedServer, options: MountOptions = {}): Ely
   const { handler } = server;
   // syncmesh writes a path parameter as `{id}`, Elysia as `:id`
   const routed = (path: string): string => path.replaceAll(/\{(\w+)\}/g, ":$1");
-  for (const route of server.routes) {
-    const method =
-      METHODS.find((known) => known === route.method) ??
-      panic(`${route.name} is declared ${route.method}, which Elysia does not route`);
-    const path = routed(route.path);
-    if (options.caller === undefined && handler !== undefined) {
-      // the server reads the request itself: its body is left unparsed for it
-      app.route(method, path, { parse: "none" }, ({ request, server: bun }) =>
-        handler(located(request, bun)),
-      );
-      continue;
-    }
-    app.route(method, path, async ({ request, params, query, body, status }) => {
-      // the server's own handler asks its door itself; a call made past it is asked here
-      const refused = server["~mount"]?.door?.(request);
-      if (refused !== undefined) return refused;
-      // A GET carries its input in the query string, every other method in the body. A path
-      // parameter wins over both: the id a route was guarded by is the id the procedure is given.
-      const sent = route.method === "GET" ? query : body;
-      const input = route.params.length === 0 ? sent : Object.assign({}, sent, params);
-      const ended = await server.call(route.name, input, await beside(request, options));
-      const answer = httpAnswer(ended);
-      return status(answer.status, answer.body);
-    });
-  }
-  if (handler !== undefined)
-    for (const address of server["~mount"]?.served ?? [])
-      app.route(
-        address.method,
-        routed(address.path),
-        { parse: "none" },
-        ({ request, server: bun }) => handler(located(request, bun)),
-      );
+  for (const { method, path } of [...server.routes, ...(server["~mount"]?.served ?? [])])
+    // the server reads the request itself: its body is left unparsed for it
+    app.route(
+      METHODS.find((known) => known === method) ??
+        panic(`${path} is declared ${method}, which Elysia does not route`),
+      routed(path),
+      { parse: "none" },
+      ({ request, server: bun }) => handler(located(request, bun)),
+    );
   return app;
 }

@@ -1,5 +1,5 @@
 import { parsePartitionKey } from "@syncmesh/kernel";
-import { local, partition, syncSchema, t } from "@syncmesh/schema";
+import { deviceOnly, partition, syncSchema, t } from "@syncmesh/schema";
 import { describe, expect, test } from "bun:test";
 
 import { interestText } from "../interest.js";
@@ -208,7 +208,7 @@ describe("a local table never travels in a snapshot (gaps U36)", () => {
         partition: partition("org"),
         allow: ({ allow }) => ({ $default: allow }),
       },
-      drafts: { columns: { id: t.text().primaryKey(), title: t.text() }, partition: local },
+      drafts: { columns: { id: t.text().primaryKey(), title: t.text() }, partition: deviceOnly },
     },
   });
   const DRAFTS = schema.tables.drafts.name;

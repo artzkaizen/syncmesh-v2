@@ -6,11 +6,15 @@ import type { GrantRegistry } from "@syncmesh/wire";
 
 import { partitionKind } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
-import { global, local, user } from "@syncmesh/schema";
+import { everyone, deviceOnly, personal } from "@syncmesh/schema";
 import { detachScope } from "@syncmesh/storage";
 
 /** The three kinds every app has without a grant naming them — never granted, so never swept. */
-const RESERVED_KINDS: ReadonlySet<string> = new Set([global.name, user.name, local.name]);
+const RESERVED_KINDS: ReadonlySet<string> = new Set([
+  everyone.name,
+  personal.name,
+  deviceOnly.name,
+]);
 
 /**
  * Why an open store is one this device should not be holding.

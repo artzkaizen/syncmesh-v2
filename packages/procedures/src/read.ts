@@ -14,7 +14,7 @@ import type { QueryDef } from "./procedures.js";
 import type { servedLives } from "./served-live.js";
 
 import { deferredLive, deferredRunnable, deferredSubscribe } from "./deferred.js";
-import { AuthorityUnreachable, asError } from "./errors.js";
+import { ServerUnreachable, asError } from "./errors.js";
 import { failedLive } from "./served-live.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters -- `input` here is the call's own argument on its way to `validate`, which is the parser: the surface above (`Api<R>`) is typed per procedure, and parsing before the procedure that owns the schema has been chosen would be parsing twice */
@@ -69,7 +69,7 @@ export function createQueryCall<PC extends PresenceMap>(
   const servedLive = (query: Runnable<unknown>) =>
     windows?.live(path, input, query) ??
     failedLive<unknown>(
-      new AuthorityUnreachable({
+      new ServerUnreachable({
         path,
         message: `${path} reads a sync: "window" table, which the server serves, and no windows were configured`,
       }),

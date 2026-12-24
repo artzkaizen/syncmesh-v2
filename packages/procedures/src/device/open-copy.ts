@@ -8,7 +8,7 @@ import type { Router } from "../procedures.js";
 import type { Joining } from "./joining.js";
 import type { ClientOptions, InterimWiring } from "./options.js";
 
-import { createClient as openMesh } from "../client.js";
+import { openMesh } from "../client.js";
 import { asError } from "../errors.js";
 import { named } from "../options.js";
 

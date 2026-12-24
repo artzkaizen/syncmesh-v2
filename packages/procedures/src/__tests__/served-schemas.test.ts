@@ -1,4 +1,4 @@
-import { drizzleTable, ladder, partition, syncSchema } from "@syncmesh/schema";
+import { drizzleTable, ranked, partition, syncSchema } from "@syncmesh/schema";
 import { servedReadDdl } from "@syncmesh/storage";
 import { expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
@@ -7,9 +7,11 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { z } from "zod";
 
-import { query } from "../index.js";
 import { servedReads } from "../served.js";
 import { ALICE, POSTGRES_URL, SERVER, runId, served, urlAs } from "./served-fixtures.js";
+import { words } from "./words.js";
+
+const { query } = words;
 
 test.skipIf(!POSTGRES_URL)(
   "D43 checks the exact qualified source, even with a shadow on search_path",
@@ -24,7 +26,7 @@ test.skipIf(!POSTGRES_URL)(
     const missing = pgSchema("other").table("messages", columns());
     const bare = pgTable("messages", columns());
     const flat = pgTable("legacy_" + id, columns());
-    const room = partition("room", { roles: ladder("admin", "owner") });
+    const room = partition("room", { roles: ranked("admin", "owner") });
     const schema = syncSchema({
       tables: {
         supportMessages: drizzleTable(support, {

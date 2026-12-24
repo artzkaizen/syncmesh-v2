@@ -106,7 +106,6 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
         const about = bound.scope(def, sent, acting);
         return def.public === true ? undefined : outsiderRefusal(acting(about), about);
       },
-      // one input that names two partitions of the earlier grammar
       catch: (cause) => new InputInvalid({ message: asError(cause).message }),
     }).andThen((refused) => (refused === undefined ? Result.ok(undefined) : Result.err(refused)));
 
@@ -151,20 +150,6 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
     });
   };
 
-  /** The same for a gate of the earlier grammar: the caller as the host named it, and `read`. */
-  const gateFields = (def: ServerDef, parsed: never, caller?: Caller) => ({
-    input: parsed,
-    caller,
-    errors: createThrowers(def.errors),
-    files: options.files ?? NO_FILES,
-    get db() {
-      return open(def, parsed).unwrap().db;
-    },
-    get read() {
-      return open(def, parsed, (scope) => callerPrincipal(caller, scope)).unwrap().read;
-    },
-  });
-
   const decide = async (
     name: string,
     def: ServerDef,
@@ -185,10 +170,7 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
     const { sent, parsed } = call.value;
     const outside = refusedOutside(def, sent, caller);
     if (outside.isErr()) return Result.err(outside.error);
-    const fields =
-      def.legacy === true
-        ? Result.ok(gateFields(def, parsed, caller))
-        : serverFields(name, def, sent, parsed, given);
+    const fields = serverFields(name, def, sent, parsed, given);
     if (fields.isErr()) return Result.err(fields.error);
     const answered = await Result.tryPromise({
       try: async () => body(fields.value),
@@ -212,11 +194,8 @@ export function createCaller<R extends Router, PC extends PresenceMap = Record<s
         try: () => bound.write(name, def, input, given.requestId, acting, caller?.active),
         catch: asError,
       });
-      // a caller without the client is answered what the body returned; the earlier grammar
-      // answered the event's id beside it
-      return written
-        .andThen((result) => result)
-        .map((result) => (def.legacy === true ? result : result.data));
+      // a caller without the client is answered what the body returned
+      return written.andThen((result) => result).map((result) => result.data);
     }
     const call = parseCall<never>(name, def, input, caller?.active, caller?.partitions);
     if (call.isErr()) return Result.err(call.error);

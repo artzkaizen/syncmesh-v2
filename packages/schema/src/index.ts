@@ -103,17 +103,12 @@ export type {
 export {
   deviceOnly,
   everyone,
-  flat,
-  global,
   isPartition,
   isReserved,
-  ladder,
-  local,
   partition,
   personal,
   ranked,
   unranked,
-  user,
 } from "./partition.js";
 export type {
   AllowRules,

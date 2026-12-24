@@ -17,7 +17,6 @@ describe("const { query, mutation } = schema", () => {
   test("each line is on the procedure as data, and a procedure a device calls has no path", () => {
     expect(procedures.rooms.remove).toMatchObject({ kind: "mutation", partition: "organization" });
     expect(procedures.rooms.remove.http).toBeUndefined();
-    expect(procedures.rooms.remove.legacy).toBeUndefined();
     expect(procedures.rooms.add.http).toEqual({
       method: "POST",
       path: "/organizations/{organizationId}/rooms",

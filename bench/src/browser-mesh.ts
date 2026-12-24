@@ -1,7 +1,7 @@
-import { connectMesh, linkOver, serveMesh } from "@syncmesh/browser";
+import { followerMesh, linkOver, serveMesh } from "@syncmesh/browser";
 import { sqlite } from "@syncmesh/client";
 import { createMesh } from "@syncmesh/client/internal";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant } from "@syncmesh/wire";
@@ -23,7 +23,7 @@ import { sqliteTable, text } from "drizzle-orm/sqlite-core";
  */
 const book = sqliteTable("book", { id: text().primaryKey(), title: text().notNull() });
 
-const org = partition("org", { roles: ladder("owner", "member", "viewer") });
+const org = partition("org", { roles: ranked("owner", "member", "viewer") });
 const schema = syncSchema({
   tables: {
     book: {
@@ -90,15 +90,10 @@ const main = async (): Promise<void> => {
   const host = serveMesh(mesh);
   const channel = new MessageChannel();
   host.accept(channel.port2);
-  // no procedures: this measures the port, not an api, and `{}` is a router like any other
-  const follower = connectMesh({
-    link: linkOver(channel.port1, "follower"),
-    schema,
-    procedures: {},
-  });
+  const follower = followerMesh({ link: linkOver(channel.port1, "follower"), schema });
 
   const local = mesh.on(ACME).unwrap();
-  const remote = follower.$mesh.on(ACME).unwrap();
+  const remote = follower.on(ACME).unwrap();
 
   console.log(`empty round trip over a MessageChannel: ${(await roundTrip(2000)).toFixed(4)} ms`);
   console.log("");
@@ -121,7 +116,7 @@ const main = async (): Promise<void> => {
     );
   }
 
-  await follower.$close();
+  await follower.stop();
   host.stop();
   await mesh.stop();
 };

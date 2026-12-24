@@ -4,7 +4,7 @@ import type { SqlDriver } from "@syncmesh/storage";
 import { parsePartitionKey } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { relayTransport, startRelay, webSocketDial } from "@syncmesh/relay";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { blobHash, sqlBlobStore } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
@@ -24,7 +24,7 @@ import { sqlite } from "../options.js";
  */
 
 const notes = sqliteTable("notes", { id: text().primaryKey(), body: text() });
-const project = partition("project", { roles: ladder("owner", "member") });
+const project = partition("project", { roles: ranked("owner", "member") });
 const schema = () =>
   syncSchema({
     tables: {

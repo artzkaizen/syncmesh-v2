@@ -3,7 +3,7 @@ import type { Grant } from "@syncmesh/wire";
 
 import { createMemoryEventStore, createValidator, openEngine } from "@syncmesh/engine";
 import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
-import { ladder, local, partition, syncSchema, t, user } from "@syncmesh/schema";
+import { ranked, deviceOnly, partition, syncSchema, t, personal } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { installCapture } from "@syncmesh/storage";
 import { createWriter } from "@syncmesh/storage";
@@ -12,7 +12,7 @@ import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, verifyGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
-const org = partition("org", { roles: ladder("dispatcher", "viewer") });
+const org = partition("org", { roles: ranked("dispatcher", "viewer") });
 const schema = syncSchema({
   tables: {
     jobs: {
@@ -25,7 +25,7 @@ const schema = syncSchema({
       partition: org,
       allow: ({ role }) => ({ $default: role("viewer"), update: role("dispatcher") }),
     },
-    drafts: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: local },
+    drafts: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: deviceOnly },
   },
 });
 const tables = [schema.tables.jobs, schema.tables.drafts];
@@ -276,7 +276,7 @@ describe("a retired column (D31) through change capture", () => {
           body: t.text(),
           owner: t.text().nullable().retired(),
         },
-        partition: user,
+        partition: personal,
       },
     },
   });

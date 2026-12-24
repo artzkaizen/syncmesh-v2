@@ -9,7 +9,8 @@ import { describe, expect, test } from "bun:test";
 
 import type { LogEntry } from "../index.js";
 
-import { createServer, serverCallPath, sqlite } from "../index.js";
+import { serverCallPath } from "../http.js";
+import { createServer, sqlite } from "../index.js";
 import { SECRET, SYNC, ask, enrol, prove, rooms as custody } from "./access-fixtures.js";
 import { handlers, organization, procedures, schema } from "./fixtures.js";
 

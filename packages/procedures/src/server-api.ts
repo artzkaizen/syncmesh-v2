@@ -22,7 +22,7 @@ import { deviceApi } from "./device/api.js";
 import { createSettling } from "./device/settling.js";
 import { SignedOut, asError } from "./errors.js";
 import { findProcedure } from "./routes.js";
-import { procedureScope, scopeKinds } from "./scope.js";
+import { procedureScope } from "./scope.js";
 
 /** One thing the server holds and cannot apply, as `client.recovery` says it on a device. */
 export interface StuckEvent {
@@ -131,13 +131,12 @@ export function serverApi<R extends Router, PC extends PresenceMap>(
     return { caller: { ...principal, partitions, itself: true as const } };
   };
   const carry = ownLink(server.call, () => Promise.resolve(Result.ok(itself().caller)));
-  const kinds = scopeKinds(mesh.schema);
   return ownApi(mesh, procedures, server, {
     // the server belongs wherever its own code names: a partition it has not worked in is taken
     // up first, or its access would not name it yet and it would be refused as an outsider
     link: async (path, input, call) => {
       const def = findProcedure(procedures, path);
-      if (def !== undefined) await server["~serve"](procedureScope(kinds, def, input));
+      if (def !== undefined) await server["~serve"](procedureScope(def, input));
       return carry(path, input, call);
     },
   });

@@ -2,14 +2,12 @@ import type { Handle, Mesh, MeshSchema, OnOptions } from "@syncmesh/client";
 import type { LiveSource } from "@syncmesh/drizzle";
 import type { FoldBatch, Principal, ValidatorSchema } from "@syncmesh/engine";
 import type { EventId, InvalidPartitionKey, PeerId } from "@syncmesh/kernel";
-import type { Api, AuthorityLink, Router } from "@syncmesh/procedures";
 import type { AccessDesk, CaughtUp } from "@syncmesh/procedures/device";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { SqlRow, SqlValue } from "@syncmesh/storage";
 
 import { parsePartitionKey } from "@syncmesh/kernel";
-import { meshApi } from "@syncmesh/procedures/internal";
-import { Result, omitUndefined } from "@syncmesh/result";
+import { Result } from "@syncmesh/result";
 
 import type { RemoteDevice } from "./device.js";
 import type { RemoteInspect } from "./inspect.js";
@@ -127,22 +125,9 @@ export interface FollowerMesh extends Pick<
   readonly access: () => AccessDesk;
 }
 
-export interface ConnectOptions<R extends Router> {
+/** What {@link followerMesh} is built over: one link to the host, and the manifest. */
+export interface FollowerOptions {
   readonly link: MeshLink;
-  /**
-   * Where this tab's `authority` calls go — `httpLink(url)`, the same link the host was given.
-   * Absent, an authority procedure called from this tab fails as `AuthorityUnreachable`: the
-   * tab's api is built here, so its calls never cross the port to the host's link.
-   */
-  readonly authority?: AuthorityLink;
-  /**
-   * The app's procedures, so this returns the surface a component calls rather than the plumbing
-   * under it: `client.issues.list(…)`, the same names the leader's `createClient` hands back.
-   *
-   * Bundled like {@link ConnectOptions.schema} and for the same reason — procedures are code, and
-   * a tab that asked the host for them would be asking for the bundle it is already running.
-   */
-  readonly procedures: R;
   /**
    * The manifest this tab already bundles — the same value the host was built with.
    *
@@ -154,10 +139,8 @@ export interface ConnectOptions<R extends Router> {
   readonly schema: ValidatorSchema & MeshSchema;
 }
 
-/** The port half of {@link connectMesh}: everything a window can honestly answer, and no api. */
-export function followerMesh(
-  options: Pick<ConnectOptions<Router>, "link" | "schema">,
-): FollowerMesh {
+/** The origin's one mesh across one port: everything a window can honestly answer, and no api. */
+export function followerMesh(options: FollowerOptions): FollowerMesh {
   const { link, schema } = options;
   let alive = true;
   link.onLost(() => (alive = false));
@@ -172,7 +155,7 @@ export function followerMesh(
 /** What {@link followerMeshOver} is built over: a wire to the host, and what is known of the link under it. */
 export interface FollowerSeat {
   readonly wire: MeshWire;
-  readonly schema: ConnectOptions<Router>["schema"];
+  readonly schema: FollowerOptions["schema"];
   readonly role: () => MeshLink["role"];
   /** Whether this tab reaches a host now. */
   readonly running: () => boolean;
@@ -343,100 +326,3 @@ export function followerMeshOver(seat: FollowerSeat): FollowerMesh {
 /** A revert as it crossed the port: nothing for one that was made, or why it was not. */
 const revived = (refused: string | null): ResultType<void, Error> =>
   refused === null ? Result.ok(undefined) : Result.err(new Error(refused));
-
-/**
- * What a tab gets back: the app's procedures at the top level, and the few controls a *window* is
- * entitled to under `$`.
- *
- * The same shape `createClient` hands the leader (book ch. 30), which is the whole point — a
- * component calls `client.issues.list(…)` and cannot tell which tab holds the engine. It is
- * deliberately **not** the same list of controls: `$recovery`, `$accounts`, `$blobs`, `$presence`
- * and the toggles on `$transports` are settings of the **device**, and a window is not a device.
- * A radio toggled in tab three is the origin's radio, and that is a sentence a caller should have
- * to read — so those reach through {@link FollowerClient.$mesh} rather than sitting here. The
- * five `$` surfaces `@syncmesh/react`'s diagnostic hooks read — `$status`, `$transports`,
- * `$peers`, `$routes`, `$auth` — are here in their read-only form, because a header pill is drawn
- * in a window and nowhere else; each answers from the reading the device last pushed.
- */
-export type FollowerClient<R extends Router> = Api<R> & {
-  /** The window's own view of the origin's mesh, for what a `$` control here does not cover. */
-  readonly $mesh: FollowerMesh;
-  /** The origin's **one** write ledger: a write made in any window becomes the same row. */
-  readonly $operations: FollowerMesh["operations"];
-  /** Per-source condition and one overall health, as the device last said (ch. 18). */
-  readonly $status: FollowerMesh["status"];
-  /** The device's media as facts, with `onLinkEvent` and `forced` beside them; no toggles. */
-  readonly $transports: FollowerMesh["transports"];
-  /** Who the device can reach, over what (ch. 17). */
-  readonly $peers: FollowerMesh["peers"];
-  /** Every destination the device knows a way to, and how far (ch. 17). */
-  readonly $routes: FollowerMesh["routes"];
-  /** Who is signed in on the device, and until when (ch. 14). */
-  readonly $auth: FollowerMesh["auth"];
-  /** The device's own feeds, where the host was handed an inspector. */
-  readonly $inspect: FollowerMesh["inspect"];
-  readonly $flush: FollowerMesh["flush"];
-  /** Resolves when this window knows who the origin is — a query selecting `rowSyncState` needs it. */
-  readonly $ready: Promise<void>;
-  readonly $close: FollowerMesh["stop"];
-};
-
-/**
- * A tab's thin client of the origin's one mesh (`research/browser-durability.md` §4).
- *
- * Every tab calls this, the elected one included, so there is exactly one code path: the leader's
- * link is a port to its own worker and a follower's is a port the rendezvous forwarded, and
- * nothing here can tell which. That is what stops the two from drifting apart, which is the
- * failure a second implementation of a seventeen-surface client would eventually be.
- *
- * **It binds the router itself, and that is why it takes one.** An app used to be handed the mesh
- * and left to bind its own api, which put the builder — internal to `createClient` everywhere else
- * — in application code, and made the follower's surface a thing each app assembled by hand. One
- * call makes a client here exactly as one call makes one on the leader.
- *
- * No scope is bound at construction, here or there: a call carries the replica it is about in its
- * own input (book ch. 3), which is what lets one client answer for every workspace a window opens.
- *
- * @example
- * const client = connectMesh({ link: await meshLink(), schema, procedures });
- * client.issues.list({ workspaceId });   // the scope rides here, and nowhere else
- */
-export function connectMesh<R extends Router>(options: ConnectOptions<R>): FollowerClient<R> {
-  const mesh = followerMesh(options);
-  /**
-   * The api is built now and the peer id arrives later, which is the shape `meshApi` already has
-   * for `createClient`: a lazy source, so a component can hold a descriptor before the port has
-   * answered. Asking synchronously is not available — a window cannot know the origin's name
-   * without a round trip — and awaiting here would make every tab's boot wait on one.
-   */
-  let self: PeerId | undefined;
-  // and the device's first reading, so nothing drawn under `$ready` sees "not heard yet"
-  const ready = Promise.all([mesh.selfId(), mesh.heard()]).then(([id]) => {
-    self = id;
-  });
-  // a window that never awaits `$ready` still must not turn a dead port into an unhandled rejection
-  ready.catch(() => undefined);
-  const api = meshApi<R>(
-    {
-      current: () => (self === undefined ? undefined : { ...mesh, self }),
-      ready,
-      schema: options.schema,
-    },
-    options.procedures,
-    omitUndefined({ link: options.authority }),
-  );
-  return {
-    ...api,
-    $mesh: mesh,
-    $operations: mesh.operations,
-    $status: mesh.status,
-    $transports: mesh.transports,
-    $peers: mesh.peers,
-    $routes: mesh.routes,
-    $auth: mesh.auth,
-    $inspect: mesh.inspect,
-    $flush: mesh.flush,
-    $ready: ready,
-    $close: mesh.stop,
-  };
-}

@@ -4,7 +4,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { createValidator, openEngine } from "@syncmesh/engine";
 import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
 import { pgliteDriver } from "@syncmesh/postgres";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { openStores, type SqlDriver } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
@@ -31,7 +31,7 @@ const peoplePg = pg.pgTable("people", {
   salary: pg.integer(),
 });
 
-const workspace = partition("ws", { roles: ladder("admin", "hr", "member") });
+const workspace = partition("ws", { roles: ranked("admin", "hr", "member") });
 const schema = syncSchema({
   tables: {
     people: {

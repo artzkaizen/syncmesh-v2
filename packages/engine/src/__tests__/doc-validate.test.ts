@@ -7,7 +7,7 @@ import {
   type DocChange,
   type PeerId,
 } from "@syncmesh/kernel";
-import { ladder, local, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, deviceOnly, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, deriveLineage, issueGrant, verifyGrant, type Grant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
@@ -17,7 +17,7 @@ import type { ProbeEvent, StateLookup } from "../validate.js";
 import { createValidator } from "../validate.js";
 import { column, key, row, seq, table } from "./fixtures.js";
 
-const workspace = partition("workspace", { roles: ladder("owner", "editor", "viewer") });
+const workspace = partition("workspace", { roles: ranked("owner", "editor", "viewer") });
 const schema = syncSchema({
   tables: {
     notes: {
@@ -38,7 +38,7 @@ const schema = syncSchema({
     },
     drafts: {
       columns: { id: t.text().primaryKey(), content: t.blob().nullable() },
-      partition: local,
+      partition: deviceOnly,
     },
     boards: {
       columns: { id: t.text().primaryKey(), title: t.text(), content: t.blob().nullable() },

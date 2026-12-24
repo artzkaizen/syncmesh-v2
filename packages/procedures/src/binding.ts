@@ -19,7 +19,7 @@ import { createLazyApiMesh, notOpen } from "./deferred.js";
 import { packInput } from "./device/packed-input.js";
 import { NothingWritten, asError } from "./errors.js";
 import { createMove } from "./moves/ask.js";
-import { procedureScope, scopeKinds } from "./scope.js";
+import { procedureScope } from "./scope.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters -- every `input` below is the call's own argument on its way to `validate`, which is the parser: the surface above (`Api<R>`) is typed per procedure, and the server's `call` takes what a host parsed out of a request */
 
@@ -37,7 +37,6 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
   const lazy = createLazyApiMesh(source);
   /** The mesh, which a call inside a write or after `$ready` always has; a call before it does not. */
   const mesh = (): ApiMesh<PC> => lazy.current() ?? notOpen();
-  const kinds = scopeKinds(lazy.schema);
   /**
    * The partition one call is about. A procedure in no declared partition is about its caller's
    * own, where the schema has a table in `personal` and a person is calling: that is the one
@@ -45,8 +44,8 @@ export function bindMesh<PC extends PresenceMap = Record<string, never>>(
    * is no person: called as itself, such a procedure is about no partition at all.
    */
   const scope = (def: ProcedureDef, input: unknown, acting?: Acting): string | undefined => {
-    const named = procedureScope(kinds, def, input);
-    if (named !== undefined || def.partition !== undefined || def.legacy === true) return named;
+    const named = procedureScope(def, input);
+    if (named !== undefined || def.partition !== undefined) return named;
     const caller = acting === undefined ? lazy.current()?.auth.principal() : acting(undefined);
     return caller === undefined ? undefined : personalKey(lazy.schema, caller.account);
   };

@@ -1,7 +1,7 @@
 import { sqlite } from "@syncmesh/client";
 import { createMesh } from "@syncmesh/client/internal";
 import { Result } from "@syncmesh/result";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant } from "@syncmesh/wire";
@@ -12,8 +12,11 @@ import { z } from "zod";
 
 import type { AuthorityLink } from "../api.js";
 
-import { meshApi, mutation, query } from "../api.js";
-import { AuthorityUnreachable, InputInvalid, NothingWritten } from "../errors.js";
+import { meshApi } from "../api.js";
+import { ServerUnreachable, InputInvalid, NothingWritten } from "../errors.js";
+import { inOrg, words } from "./words.js";
+
+const { mutation, query } = words;
 
 const book = sqliteTable("book", {
   id: text().primaryKey(),
@@ -21,7 +24,7 @@ const book = sqliteTable("book", {
   shelf: text(),
 });
 
-const org = partition("org", { roles: ladder("owner", "member", "viewer") });
+const org = partition("org", { roles: ranked("owner", "member", "viewer") });
 const schema = syncSchema({
   tables: {
     book: {
@@ -41,9 +44,10 @@ const ACME = `org:${ORG}`;
 /** The one surface an app touches: a read that has not run, and a write that is one event. */
 const books = {
   list: query
+    .partition(inOrg)
     // `orgId` is not decoration: scope is input, never construction (ch. 3), and this is where
     // the binding reads which replica the call is about
-    .input(z.object({ orgId: z.string(), shelf: z.string().optional() }))
+    .input(z.object({ shelf: z.string().optional() }))
     .handler(({ input, db }) =>
       input.shelf === undefined
         ? db.select().from(book)
@@ -51,7 +55,8 @@ const books = {
     ),
 
   create: mutation
-    .input(z.object({ orgId: z.string(), id: z.string(), title: z.string().min(1) }))
+    .partition(inOrg)
+    .input(z.object({ id: z.string(), title: z.string().min(1) }))
     .handler(async ({ input, db }) => {
       await db.insert(book).values({ id: input.id, title: input.title });
       return { id: input.id };
@@ -59,7 +64,8 @@ const books = {
 
   /** Idempotent by construction: the second tap stages nothing, which is the point (§2.7). */
   ensure: mutation
-    .input(z.object({ orgId: z.string(), id: z.string(), title: z.string().min(1) }))
+    .partition(inOrg)
+    .input(z.object({ id: z.string(), title: z.string().min(1) }))
     .handler(async ({ input, db }) => {
       await db.insert(book).values({ id: input.id, title: input.title }).onConflictDoNothing();
       return { id: input.id };
@@ -74,7 +80,7 @@ const billing = {
   charge: mutation
     .input(z.object({ bookId: z.string(), cents: z.number().int().positive() }))
     .output(z.object({ receiptId: z.string() }))
-    .authority(),
+    .server(),
 };
 
 const open = async (role: string | undefined) => {
@@ -161,7 +167,7 @@ describe("api.books.* is the whole surface", () => {
       { ...mesh, self: device.peerId },
       {
         books: {
-          list: query.input(z.object({ orgId: z.string() })).handler(({ db }) => {
+          list: query.partition(inOrg).handler(({ db }) => {
             runs += 1;
             return db.select().from(book);
           }),
@@ -306,11 +312,11 @@ describe("the failures this layer mints carry a tag", () => {
     expect(failure(refused)).toBeInstanceOf(InputInvalid);
   });
 
-  test("AuthorityUnreachable: a gate with no link fails now, typed, naming the path", async () => {
+  test("ServerUnreachable: a gate with no link fails now, typed, naming the path", async () => {
     const { api } = await withAuthority();
     const answered = await api.billing.charge({ bookId: "b1", cents: 500 });
     const error = failure(answered);
-    expect(error).toBeInstanceOf(AuthorityUnreachable);
-    if (error instanceof AuthorityUnreachable) expect(error.path).toBe("billing.charge");
+    expect(error).toBeInstanceOf(ServerUnreachable);
+    if (error instanceof ServerUnreachable) expect(error.path).toBe("billing.charge");
   });
 });

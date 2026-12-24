@@ -1,6 +1,6 @@
 import { createLink } from "@syncmesh/engine";
 import { eventId } from "@syncmesh/kernel";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant } from "@syncmesh/wire";
@@ -11,7 +11,7 @@ import { createMesh } from "../mesh.js";
 import { sqlite } from "../options.js";
 
 const todos = sqliteTable("todos", { id: text().primaryKey(), title: text().notNull() });
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 const schema = () =>
   syncSchema({
     tables: {

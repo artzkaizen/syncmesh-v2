@@ -1,4 +1,3 @@
-import type { ReadCoverage } from "@syncmesh/client";
 import type { Engine } from "@syncmesh/engine";
 
 import { meshDrizzle } from "@syncmesh/drizzle";
@@ -9,7 +8,7 @@ import {
   openEngine,
 } from "@syncmesh/engine";
 import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { openStores } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
@@ -19,14 +18,9 @@ import { eq, gt } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { createComputed, createSignal, mapArray } from "solid-js";
 
-import type { LiveCall } from "../live-query.js";
-import type { OperationRecord } from "../operation.js";
-import type { QueryResult } from "../query.js";
+import type { LiveCall } from "../query.js";
 
-import { createCan } from "../can.js";
-import { createLiveQuery } from "../live-query.js";
-import { createOperation } from "../operation.js";
-import { createPresence } from "../presence.js";
+import { createPresence } from "../primitives.js";
 import { createQuery } from "../query.js";
 import { mount } from "./mount.js";
 
@@ -35,7 +29,7 @@ const jobs = sqliteTable("jobs", {
   title: text().notNull(),
   rank: integer().notNull(),
 });
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 const schema = syncSchema({
   tables: {
     jobs: {
@@ -77,14 +71,14 @@ const allJobs = (handle: Handle, key = "jobs-all"): LiveCall<{ id: string; title
   },
 });
 
-describe("createLiveQuery", () => {
+describe("createQuery", () => {
   test("rows arrive, one update per change, none for an untouched result, and a changed filter re-subscribes", async () => {
     const { handle } = await open();
     await handle.db.insert(jobs).values({ id: "j1", title: "one", rank: 1 });
     const [floor, setFloor] = createSignal(0);
     const runs: string[] = [];
     const { settle } = await mount(() => {
-      const result = createLiveQuery(() => ({
+      const result = createQuery(() => ({
         "~mesh": {
           key: `jobs>${floor()}`,
           live: () =>
@@ -135,7 +129,7 @@ describe("createLiveQuery", () => {
     const reads = new Map<string, number>();
     const nodes: { readonly id: string }[] = [];
     const { value: result, settle } = await mount(() => {
-      const result = createLiveQuery(() => allJobs(handle));
+      const result = createQuery(() => allJobs(handle));
       // what <For each={result.data}> does: one mapped item per row node, re-mapped only on change
       const items = mapArray(
         () => result.data,
@@ -178,27 +172,11 @@ describe("createLiveQuery", () => {
     expect(nodes.length).toBe(4);
   });
 
-  test("state is the rows keyed, diff names the delivery", async () => {
-    const { handle } = await open();
-    await handle.db.insert(jobs).values({ id: "j1", title: "one", rank: 1 });
-    const { value: last, settle } = await mount(() => createLiveQuery(() => allJobs(handle)));
-    expect([...last.state.keys()]).toEqual(["j1"]);
-    expect([...last.diff.added.keys()]).toEqual(["j1"]);
-    const held = last.state;
-
-    await handle.db.insert(jobs).values({ id: "j2", title: "two", rank: 3 });
-    await settle();
-    expect([...last.diff.added.keys()]).toEqual(["j2"]);
-    expect(last.diff.changed.size).toBe(0);
-    // the row the fold did not name is the object it already was, under the same key
-    expect(last.state.get("j1")).toBe(held.get("j1"));
-  });
-
   test("disposing the owner releases the query", async () => {
     const { handle } = await open();
     let released = 0;
     const { dispose } = await mount(() =>
-      createLiveQuery(() => ({
+      createQuery(() => ({
         "~mesh": {
           key: "jobs-released",
           live: () => {
@@ -215,105 +193,13 @@ describe("createLiveQuery", () => {
   });
 });
 
-describe("createCan", () => {
-  test("flips the moment a grant registers", async () => {
-    const listeners = new Set<() => void>();
-    let allowed = false;
-    const rehearsal = {
-      key: "jobs.create:{orgId:acme}",
-      run: () => Promise.resolve({ isOk: () => allowed }),
-      subscribe: (listener: () => void) => {
-        listeners.add(listener);
-        return () => void listeners.delete(listener);
-      },
-    };
-    const { value: can, settle } = await mount(() => createCan(() => rehearsal));
-    expect(can()).toBe(false);
-    allowed = true;
-    for (const listener of listeners) listener();
-    await settle();
-    expect(can()).toBe(true);
-  });
-
-  /** A rehearsal holds its handle until it rolls back: one per rebuild queues every write behind it. */
-  test("rehearses once per key, however many times the descriptor is rebuilt", async () => {
-    let runs = 0;
-    const descriptor = () => ({
-      key: "jobs.delete:{id:1}",
-      run: () => {
-        runs += 1;
-        return Promise.resolve({ isOk: () => true });
-      },
-      subscribe: () => () => undefined,
-    });
-    const [tick, setTick] = createSignal(0);
-    const { settle } = await mount(() =>
-      createCan(() => {
-        tick();
-        return descriptor();
-      }),
-    );
-    expect(runs).toBe(1);
-    for (let i = 1; i <= 5; i += 1) setTick(i);
-    await settle();
-    expect(runs).toBe(1);
-  });
-});
-
-describe("createOperation", () => {
-  test("one subscription per id however often the ref is rebuilt, and an unchanged record is not an update", async () => {
-    const listeners = new Set<() => void>();
-    let row: OperationRecord | undefined;
-    const ref = () => ({
-      id: "op-1",
-      status: () => row,
-      subscribe: (listener: () => void) => {
-        listeners.add(listener);
-        return () => void listeners.delete(listener);
-      },
-    });
-    const notify = () => {
-      for (const listener of listeners) listener();
-    };
-    const [tick, setTick] = createSignal(0);
-    const seen: (OperationRecord | undefined)[] = [];
-    await mount(() => {
-      const op = createOperation(() => {
-        tick();
-        return ref();
-      });
-      createComputed(() => seen.push(op()));
-    });
-    expect(seen.at(-1)).toBeUndefined();
-    for (let i = 1; i <= 5; i += 1) setTick(i);
-    expect(listeners.size).toBe(1);
-
-    row = { id: "op-1", label: "page.update", status: "applied" };
-    notify();
-    expect(seen.at(-1)?.status).toBe("applied");
-
-    const before = seen.length;
-    notify(); // the same record object: nothing moves
-    expect(seen.length).toBe(before);
-
-    row = { id: "op-1", label: "page.update", status: "superseded" };
-    notify();
-    expect(seen.at(-1)?.status).toBe("superseded");
-  });
-
-  test("no ref reads nothing and subscribes to nothing", async () => {
-    const { value: op } = await mount(() => createOperation(() => undefined));
-    expect(op()).toBeUndefined();
-  });
-});
-
 describe("the done-when", () => {
   test("200 live queries, a 5,000-event catch-up, one update each", async () => {
     const { engine, handle } = await open();
     const counts = Array.from({ length: 200 }, () => 0);
     await mount(() => {
       for (let index = 0; index < 200; index += 1) {
-        const result = createLiveQuery(() => ({
+        const result = createQuery(() => ({
           "~mesh": {
             key: `jobs>${index}`,
             live: () =>
@@ -419,98 +305,7 @@ describe("createPresence", () => {
   });
 });
 
-describe("createLiveQuery — coverage names a source (ch. 9)", () => {
-  test("local-only, then partial naming the near source, then caught-up naming the far one", async () => {
-    const { handle } = await open();
-    await handle.db.insert(jobs).values({ id: "j1", title: "one", rank: 1 });
-    const checkpoint = { at: T0, cursors: new Map() };
-    let reading: ReadCoverage = { kind: "local-only" };
-    const listeners = new Set<() => void>();
-    const move = (next: ReadCoverage) => {
-      reading = next;
-      for (const listener of listeners) listener();
-    };
-    const seen: string[] = [];
-    const { settle } = await mount(() => {
-      const result = createLiveQuery(() => ({
-        "~mesh": {
-          ...allJobs(handle)["~mesh"],
-          coverage: () => reading,
-          onCoverage: (listener: () => void) => {
-            listeners.add(listener);
-            return () => void listeners.delete(listener);
-          },
-        },
-      }));
-      createComputed(() => {
-        const { coverage } = result;
-        seen.push(
-          `${result.answered}/${coverage.kind}${coverage.kind === "local-only" ? "" : `@${coverage.source}`}`,
-        );
-      });
-    });
-    expect(seen.at(-1)).toBe("settled/local-only");
-
-    move({ kind: "partial", source: "nearby", checkpoint });
-    await settle();
-    expect(seen.at(-1)).toBe("settled/partial@nearby");
-
-    move({ kind: "caught-up", source: "internet", checkpoint });
-    await settle();
-    expect(seen.at(-1)).toBe("settled/caught-up@internet");
-
-    const runs = seen.length;
-    move(reading);
-    await settle();
-    expect(seen.length).toBe(runs);
-  });
-
-  test("a call carrying no coverage reads local-only", async () => {
-    const { handle } = await open();
-    const { value } = await mount(() => createLiveQuery(() => allJobs(handle, "jobs-bare")));
-    expect(value.coverage.kind).toBe("local-only");
-  });
-});
-
-describe("createQuery — the book's dialect (ch. 9)", () => {
-  const report = (r: QueryResult<{ readonly id: string }>) =>
-    `${r.status}/${r.isEnabled ? "on" : "off"}/${r.answered}/${r.coverage.kind}/${
-      r.data === undefined ? "∅" : r.data.map((row) => row.id).join(",")
-    }`;
-
-  test("disabled with no call, then local, then settled — one field walking the progression", async () => {
-    const { handle } = await open();
-    await handle.db.insert(jobs).values({ id: "j1", title: "one", rank: 1 });
-    let releaseSettled: () => void = () => undefined;
-    const settledGate = new Promise<void>((resolve) => {
-      releaseSettled = resolve;
-    });
-    const [on, setOn] = createSignal(false);
-    const { value: result, settle } = await mount(() =>
-      createQuery(() =>
-        on()
-          ? {
-              "~mesh": {
-                key: "jobs-all",
-                live: () =>
-                  handle.live(handle.db.select({ id: jobs.id }).from(jobs).orderBy(jobs.id)),
-                settled: () => settledGate,
-              },
-            }
-          : undefined,
-      ),
-    );
-    expect(report(result)).toBe("disabled/off/none/local-only/∅");
-
-    setOn(true);
-    await settle();
-    expect(report(result)).toBe("success/on/local/local-only/j1");
-
-    releaseSettled();
-    await settle();
-    expect(report(result)).toBe("success/on/settled/local-only/j1");
-  });
-
+describe("createQuery — a read that failed", () => {
   test("a read that threw never answers, so no empty state can be drawn over it", async () => {
     const { handle } = await open();
     const ghost = sqliteTable("ghost", { id: text().primaryKey() });
@@ -524,82 +319,7 @@ describe("createQuery — the book's dialect (ch. 9)", () => {
       })),
     );
     await settle();
-    expect(
-      `${result.status}/${result.answered}/${result.data === undefined ? "∅" : result.data.length}/${
-        result.error === undefined ? "-" : "error"
-      }`,
-    ).toBe("error/none/∅/error");
-  });
-
-  test("`enabled: false` opens and subscribes nothing, and flipping it true runs without re-creating", async () => {
-    const { handle } = await open();
-    await handle.db.insert(jobs).values({ id: "j1", title: "one", rank: 1 });
-    let opens = 0;
-    let subscribers = 0;
-    const call = {
-      "~mesh": {
-        key: "jobs-all",
-        live: () => {
-          opens += 1;
-          const inner = handle.live(handle.db.select({ id: jobs.id }).from(jobs).orderBy(jobs.id));
-          return {
-            ...inner,
-            subscribe: (listener: (rows: readonly { readonly id: string }[]) => void) => {
-              subscribers += 1;
-              const off = inner.subscribe(listener);
-              return () => {
-                subscribers -= 1;
-                off();
-              };
-            },
-          };
-        },
-        settled: () => Promise.resolve(),
-      },
-    };
-    const [on, setOn] = createSignal(false);
-    const { value: result, settle } = await mount(() =>
-      createQuery(
-        () => call,
-        () => ({ enabled: on() }),
-      ),
-    );
-    expect(report(result)).toBe("disabled/off/none/local-only/∅");
-    expect(opens).toBe(0);
-    expect(subscribers).toBe(0);
-
-    setOn(true);
-    await settle();
-    expect(report(result)).toBe("success/on/settled/local-only/j1");
-    expect(opens).toBe(1);
-    expect(subscribers).toBe(1);
-
-    setOn(false);
-    await settle();
-    expect(report(result)).toBe("disabled/off/none/local-only/∅");
-    expect(subscribers).toBe(0);
-  });
-
-  test("no call and `enabled: false` produce the same disabled result", async () => {
-    const { handle } = await open();
-    const reportOf = (r: QueryResult<{ readonly id: string }>) =>
-      [
-        r.data === undefined ? "∅" : String(r.data.length),
-        r.status,
-        r.answered,
-        r.isEnabled,
-        r.error === undefined ? "-" : "error",
-        r.state.size,
-        r.diff.added.size,
-      ].join("/");
-    const { value } = await mount(() => [
-      createQuery<{ readonly id: string }>(() => undefined),
-      createQuery(
-        () => allJobs(handle),
-        () => ({ enabled: false }),
-      ),
-    ]);
-    expect(reportOf(value[0]!)).toBe(reportOf(value[1]!));
-    expect(reportOf(value[0]!)).toBe("∅/disabled/none/false/-/0/0");
+    expect([result.isPending, result.answered, result.data.length]).toEqual([false, "none", 0]);
+    expect(result.error).toBeInstanceOf(Error);
   });
 });

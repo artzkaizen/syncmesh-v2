@@ -297,7 +297,7 @@ export function serveMesh(mesh: HostMesh, options: ServeOptions = {}): MeshHost 
     clients.add(client);
     windows.arrive(client);
     port.onmessage = (event) => {
-      // SAFETY: the only sender is `connectMesh`, whose every post is a `ClientMessage`
+      // SAFETY: the only sender is `openWire`, whose every post is a `ClientMessage`
       const message = event.data as ClientMessage;
       if (message.kind === "bye") {
         disconnect(client);

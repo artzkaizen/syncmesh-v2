@@ -4,7 +4,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { createValidator, openEngine } from "@syncmesh/engine";
 import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
 import { pgliteDriver } from "@syncmesh/postgres";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { installRls, openStores } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
@@ -24,7 +24,7 @@ const jobs = pgTable("jobs", {
 });
 
 // … and what syncing it means
-const org = partition("org", { roles: ladder("owner", "dispatcher", "tech", "viewer") });
+const org = partition("org", { roles: ranked("owner", "dispatcher", "tech", "viewer") });
 const schema = syncSchema({
   tables: {
     jobs: {

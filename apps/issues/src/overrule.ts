@@ -1,7 +1,7 @@
 /**
  * A write this screen was watching has been overruled, said once, over whatever is on screen.
  *
- * The record is `useOperation`'s; this reads it and nothing else. The store underneath is the
+ * It reads the write's status and nothing else. The store underneath is the
  * app's — a list of lines and who is watching it — because a toast is drawn above every route
  * and the record that caused it lives inside one.
  */

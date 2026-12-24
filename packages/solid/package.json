@@ -1,7 +1,7 @@
 {
   "name": "@syncmesh/solid",
   "version": "0.0.0",
-  "description": "Solid signals over a mesh: live queries, keyset windows and permissions",
+  "description": "Solid primitives over a syncmesh client: live reads, writes, permissions, presence, files and documents",
   "license": "MIT",
   "files": [
     "dist"
@@ -16,16 +16,15 @@
     }
   },
   "dependencies": {
-    "@syncmesh/client": "workspace:*",
     "@syncmesh/drizzle": "workspace:*",
-    "@syncmesh/result": "workspace:*",
-    "@syncmesh/transport": "workspace:*"
+    "@syncmesh/procedures": "workspace:*",
+    "@syncmesh/result": "workspace:*"
   },
   "devDependencies": {
+    "@syncmesh/client": "workspace:*",
     "@syncmesh/config": "workspace:*",
     "@syncmesh/engine": "workspace:*",
     "@syncmesh/kernel": "workspace:*",
-    "@syncmesh/procedures": "workspace:*",
     "@syncmesh/schema": "workspace:*",
     "@syncmesh/sqlite-bun": "workspace:*",
     "@syncmesh/storage": "workspace:*",

@@ -101,22 +101,16 @@ const REFUSALS = new Set([
 
 /** Whether a failure is the procedure saying no, and as which error. */
 const refusal = (error: Error, def: ProcedureDef): Error | undefined => {
-  if (def.legacy === true) {
-    const denied = policyRefusal(error);
-    if (denied !== undefined) return denied;
-  }
   if (!isTaggedError(error)) return undefined;
   const tag = String(error._tag);
-  // the earlier grammar let only a gate declare failures
-  const declared = def.legacy === true && def.kind !== "authority" ? undefined : def.errors;
-  return REFUSALS.has(tag) || (declared !== undefined && tag in declared) ? error : undefined;
+  return REFUSALS.has(tag) || (def.errors !== undefined && tag in def.errors) ? error : undefined;
 };
 
 /** How one call ended: answered, refused by the procedure, or failed. */
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- an answer is whatever the procedure returned
 export const ended = (answered: Result<unknown, Error>, def: ProcedureDef): CallOutcome => {
   if (answered.isOk()) return { outcome: "answered", data: answered.value };
-  const error = def.legacy === true ? answered.error : appError(answered.error);
+  const error = appError(answered.error);
   const refused = refusal(error, def);
   return refused === undefined
     ? { outcome: "failed", error }

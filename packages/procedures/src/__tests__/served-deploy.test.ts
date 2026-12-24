@@ -11,7 +11,6 @@ import { z } from "zod";
 
 import type { Router } from "../procedures.js";
 
-import { query } from "../index.js";
 import { servedReads } from "../served.js";
 import {
   ALICE,
@@ -23,6 +22,9 @@ import {
   runId,
   createServedSchema,
 } from "./served-fixtures.js";
+import { words } from "./words.js";
+
+const { query } = words;
 
 const suite = POSTGRES_URL === undefined ? describe.skip : describe;
 

@@ -1,23 +1,11 @@
-import type { ReadCoverage } from "@syncmesh/client";
-import type { Live, LiveSnapshot } from "@syncmesh/drizzle";
+import type { Live } from "@syncmesh/drizzle";
+import type { Answered } from "@syncmesh/procedures/device";
 
-import { LOCAL_ONLY } from "@syncmesh/client";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "octane";
 
-import type { Answered } from "./answered.js";
-
-import { answeredFrom } from "./answered.js";
-
-/** What one delivery changed, keyed by primary key — the snapshot's own diff (book ch. 9). */
-export type LiveDiff<T> = Extract<LiveSnapshot<T>, { readonly answered: true }>["diff"];
-
 /**
- * The slice of a bound call these hooks need. `@syncmesh/procedures`'s `QueryCall` satisfies it
- * structurally and is not imported: the same reason `@syncmesh/ble` takes a `BleRadio` rather
- * than the module that supplies one — a test can drive this hook with three functions.
- *
- * Read under `~mesh` because that is where a descriptor keeps its adapter surface (book ch. 9):
- * a hook is an adapter, and a screen holding the same descriptor sees only `then`.
+ * The slice of a bound call this hook reads. A read of a client satisfies it structurally, and a
+ * test can drive the hook with three functions.
  */
 export interface LiveCall<T> {
   readonly "~mesh": {
@@ -30,137 +18,55 @@ export interface LiveCall<T> {
      * Absent on a call that settles once and for good.
      */
     readonly onUnsettled?: (listener: () => void) => () => void;
-    /**
-     * Optional so a test can still drive this hook with three functions; a call that carries
-     * neither reads as `local-only`, which is the honest word for "nothing here can say more".
-     */
-    readonly coverage?: () => ReadCoverage;
-    readonly onCoverage?: (listener: () => void) => () => void;
   };
 }
 
-/**
- * React Query's `enabled`, for a query that *could* run and should not yet.
- *
- * There is no other option here and there is deliberately no dependency array: a descriptor's
- * `key` is the subscription's identity, so the only thing left for a caller to say is whether the
- * question should be put at all. `undefined` and `true` both mean run it.
- *
- * Why both this and passing no call is in {@link useQuery}'s own comment, which is where the
- * distinction bites.
- */
-export interface QueryOptions {
-  /**
-   * Defaults to `true`. `false` is **exactly** what passing no call is: nothing is opened, nothing
-   * is subscribed, and an open subscription from a previous render is released.
-   *
-   * Identical by construction rather than by agreement — `enabled: false` is turned into no call
-   * on the first line of this hook, so there is one disabled path and not two that match today.
-   */
-  readonly enabled?: boolean;
-}
-
-/** React Query's names, minus what a live query makes meaningless (D26). */
-export interface LiveResult<T> {
-  /** The rows as of the last run; empty while pending, so a list never has to null-check. */
+/** What `useQuery` returns: the rows, live, and how far the question has been answered. */
+export interface QueryReading<T> {
+  /** The rows as last read; empty until this device's copy has answered. */
   readonly data: readonly T[];
-  /**
-   * The same rows keyed by primary key — the identity the live layer diffs by (book ch. 9).
-   * Built once per delivery in the subscription layer, never per render; empty until answered.
-   */
-  readonly state: ReadonlyMap<string, T>;
-  /** What the last delivery changed, by key; every map empty until answered. */
-  readonly diff: LiveDiff<T>;
-  readonly status: "pending" | "error" | "success";
+  /** No read has completed yet, or no call was passed. */
   readonly isPending: boolean;
-  readonly isError: boolean;
-  readonly isSuccess: boolean;
+  readonly error: Error | undefined;
   /**
-   * **How far this question has been answered** — and the only fact that licenses an empty state.
-   *
-   * One ordered value rather than two booleans, because two booleans describe four states for a
-   * three-state progression and the fourth one lies. It used to be `hasAnswered` beside
-   * `isSettled`, and a device with no transport has `isSettled: true` **before the first read has
-   * run** — sources answer nearest first, and with no far sources there is nothing to wait for.
-   * A screen reading `isSettled` alone drew a confident "nothing here" over a store it had not
-   * asked yet.
-   *
-   * They were never two subjects either. This device's storage *is* the first source, so
-   * `isSettled` was about a set that contains what `hasAnswered` was about — a subset, not a
-   * sibling, which is why no pair of names for them ever read correctly.
-   *
-   * - `"none"` — no read has completed. `data` is `[]` and carries **no information**; the only
-   *   honest UI is a skeleton. On a phone this is the whole cold start, because the client is a
-   *   value and the database opens underneath it.
-   * - `"local"` — this device's storage answered and `data` is what it returned. Empty means *not
-   *   on this device yet*, never *nothing exists*. Survives a failed re-run: the last good rows
-   *   stand, and `status` carries the error.
-   * - `"settled"` — the storage and every other source that could fill this scope have each
-   *   finished a first pass. **Empty means empty**, and this is the only state where it does.
-   *
-   * `none → local → settled`, and a device with no transports skips the middle. Never backwards
-   * within one subscription; a changed input is a new question and starts again at `"none"`.
+   * - `"none"`: no read has completed, and `data` says nothing.
+   * - `"local"`: this device's copy answered. Empty means *not on this device yet*.
+   * - `"settled"`: the server's last word is on this device too. Only here does an empty list mean
+   *   there is nothing.
    */
   readonly answered: Answered;
-  /**
-   * How much of the **world** has answered — the word an HTTP-born library cannot have (book
-   * ch. 9). `answered` says whether this device's read has stabilised; this says which source
-   * the rows are good to, and to what checkpoint. They are different facts: a query over an
-   * empty local store is `answered: "local"` instantly while coverage is still `local-only`, and
-   * conflating them is how offline apps draw confident empty states.
-   */
-  readonly coverage: ReadCoverage;
-  readonly error: Error | undefined;
 }
 
 const EMPTY: readonly never[] = [];
-const NONE: ReadonlyMap<string, never> = new Map<string, never>();
-const NO_DIFF: LiveDiff<never> = { added: NONE, removed: NONE, changed: NONE };
-export { LOCAL_ONLY, NONE, NO_DIFF };
 
 const asError = (cause: unknown): Error =>
   cause instanceof Error ? cause : new Error(String(cause));
 
 /**
- * A procedure's read as React state: one subscription per distinct question, one render per fold
- * batch that changed the rows — whether the change came from this device, another device over
- * BLE, or the relay.
+ * How far a question has been answered, decided in one place.
+ *
+ * `settled` alone is not enough to reach `"settled"`: a device with nothing far to wait for has
+ * settled before its own copy has spoken.
+ */
+const answeredFrom = (read: boolean, settled: boolean): Answered =>
+  !read ? "none" : settled ? "settled" : "local";
+
+/**
+ * A read as Octane state: one subscription per distinct question, one render per batch of changes
+ * that changed the rows, whichever device they came from. With no call nothing is opened and
+ * nothing is subscribed.
  *
  * `useSyncExternalStore` over the query's own cached snapshot, so a concurrent render can never
- * tear and an unrelated table's fold costs no render at all: the snapshot keeps its identity
- * unless the rows actually changed, and unchanged rows keep theirs inside it.
- *
- * There is no provider and nothing to thread: `api` is already bound to its mesh, so the
- * descriptor carries everything the subscription needs.
- *
- * ```tsx
- * const { data, answered } = useLiveQuery(api.books.list({ page: 1 }));
- * if (answered === "none") return <Spinner />;
- * if (data.length === 0) return answered === "settled" ? <NoBooks /> : <StillSyncing />;
- * ```
- *
- * A query can be held back two ways, and they collapse onto one path here: no call at all, or
- * `{ enabled: false }` beside a call that could have run. Either way `key` is `undefined`, so
- * nothing is opened and nothing is subscribed; flipping `enabled` back to `true` is a changed key
- * and subscribes exactly as a changed filter does, without the component remounting.
- *
- * ```tsx
- * // the poll is paused, not gone: the descriptor is still the identity when it resumes
- * const { data } = useLiveQuery(api.books.list({ page }), { enabled: tabVisible });
- * ```
+ * tear and a change to an unrelated table costs no render: the snapshot keeps its identity unless
+ * the rows changed, and unchanged rows keep theirs inside it.
  */
-export function useLiveQuery<T>(
-  call: LiveCall<T> | undefined,
-  options?: QueryOptions,
-): LiveResult<T> {
-  // one disabled path: `enabled: false` *is* the no-call case from here down
-  const asked = options?.enabled === false ? undefined : call?.["~mesh"];
+export function useLiveQuery<T>(call: LiveCall<T> | undefined): QueryReading<T> {
+  const asked = call?.["~mesh"];
   const key = asked?.key;
   const current = useRef(asked);
   current.current = asked;
 
-  // building the query runs the input schema: a refusal is this render's error, not a throw;
-  // no call at all — the conditional-query case — opens nothing and subscribes to nothing
+  // building the query runs the input schema: a refusal is this render's error, not a throw
   const opened = useMemo((): Live<T> | Error | undefined => {
     if (key === undefined) return undefined;
     try {
@@ -198,19 +104,6 @@ export function useLiveQuery<T>(
   );
   const snap = useSyncExternalStore(subscribe, read, read);
 
-  const subscribeCoverage = useCallback(
-    (notify: () => void) =>
-      key === undefined
-        ? () => undefined
-        : (current.current?.onCoverage?.(notify) ?? (() => undefined)),
-    [key],
-  );
-  const readCoverage = useCallback(
-    () => (key === undefined ? LOCAL_ONLY : (current.current?.coverage?.() ?? LOCAL_ONLY)),
-    [key],
-  );
-  const coverage = useSyncExternalStore(subscribeCoverage, readCoverage, readCoverage);
-
   const [settledFor, setSettledFor] = useState<string>();
   useEffect(() => {
     if (key === undefined) return undefined;
@@ -235,19 +128,13 @@ export function useLiveQuery<T>(
     };
   }, [key]);
 
-  return useMemo(() => {
-    const status = snap?.status ?? "pending";
-    return {
+  return useMemo(
+    () => ({
       data: snap?.data ?? EMPTY,
-      state: snap?.answered ? snap.state : NONE,
-      diff: snap?.answered ? snap.diff : NO_DIFF,
-      status,
-      isPending: status === "pending",
-      isError: status === "error",
-      isSuccess: status === "success",
+      isPending: (snap?.status ?? "pending") === "pending",
       answered: answeredFrom(snap?.answered ?? false, key !== undefined && settledFor === key),
-      coverage,
       error: snap?.error,
-    };
-  }, [snap, settledFor, key, coverage]);
+    }),
+    [snap, settledFor, key],
+  );
 }

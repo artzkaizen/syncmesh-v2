@@ -1,6 +1,6 @@
 import type { Result } from "@syncmesh/result";
 
-import { useEffect, useState } from "octane";
+import { useEffect, useState } from "react";
 
 /** The slice of an open document the hook reads: `@syncmesh/docs`'s `OpenDoc`. */
 export interface OpenedDoc<D> {
@@ -11,7 +11,7 @@ export interface OpenedDoc<D> {
   readonly close: () => Promise<object>;
 }
 
-/** What `useDoc` opens: a `DocRef` from `mesh.docs.ref(address)`, stable for one address. */
+/** What `useDocument` opens: a reference from `client.documents`, stable for one address. */
 export interface DocSource<D, E> {
   readonly open: () => Promise<Result<OpenedDoc<D>, E>>;
 }
@@ -21,7 +21,7 @@ export interface DocSource<D, E> {
  * own status (RFC-0023 §4.3), or `failed` with the reason it could not open. `revision` moves on
  * every remote update or status change, since the document object itself keeps its identity.
  */
-export type UseDoc<D, E> =
+export type UseDocument<D, E> =
   | { readonly status: "opening"; readonly doc?: undefined; readonly revision: number }
   | {
       readonly status: "failed";
@@ -42,14 +42,14 @@ export type UseDoc<D, E> =
  * `invalidated` status means the app reopens (a new ref, or remount).
  *
  * ```tsx
- * const note = useDoc(mesh.docs.ref<LoroDoc>({ table, key, column }));
+ * const note = useDocument(client.documents.ref<LoroDoc>({ table, key, column }));
  * if (note.status === "opening") return <Spinner />;
  * if (note.status === "failed") return <Error error={note.error} />;
  * return <Editor doc={note.doc} />;
  * ```
  */
-export function useDoc<D, E>(ref: DocSource<D, E> | undefined): UseDoc<D, E> {
-  const [state, setState] = useState<UseDoc<D, E>>({ status: "opening", revision: 0 });
+export function useDocument<D, E>(ref: DocSource<D, E> | undefined): UseDocument<D, E> {
+  const [state, setState] = useState<UseDocument<D, E>>({ status: "opening", revision: 0 });
   useEffect(() => {
     if (ref === undefined) return undefined;
     let live = true;

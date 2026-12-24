@@ -1,7 +1,7 @@
 import type { PeerId, SyncEvent } from "@syncmesh/kernel";
 
 import { parsePartitionKey, parseSchemaVersion } from "@syncmesh/kernel";
-import { syncSchema, t, user } from "@syncmesh/schema";
+import { syncSchema, t, personal } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { describe, expect, test } from "bun:test";
 
@@ -106,14 +106,14 @@ describe("oldestSchema: which builds are still writing (D31)", () => {
   test("a parked write is still a build writing: a dropped table's old writer is in it", async () => {
     const v1 = syncSchema({
       tables: {
-        memos: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: user },
+        memos: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: personal },
       },
     });
     const v3 = syncSchema({
       schemaVersion: 3,
       dropped: ["memos"],
       tables: {
-        notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: user },
+        notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: personal },
       },
     });
     const b = author(PEER_B, { validate: createValidator({ schema: v1, getGrant: null }) });

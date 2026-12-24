@@ -25,7 +25,7 @@ import {
   useStatus,
   useSuspenseQuery,
   useWrite,
-} from "../device/index.js";
+} from "../index.js";
 import { mount } from "./mount.js";
 
 const notes = sqliteTable("notes", {

@@ -9,8 +9,6 @@ import {
   dutyAsks,
   dutyOperations,
   mounted,
-  openRequestDoor,
-  filesPath,
 } from "@syncmesh/procedures/internal";
 import { bunWebSocket, streamPath } from "@syncmesh/relay";
 import { Result } from "@syncmesh/result";
@@ -68,19 +66,12 @@ export async function openSeveral<R extends Router, B extends Opened>(deps: Seve
     const routed = { turn, ask, procedures };
     return routedApi<R>(as === undefined ? routed : { ...routed, as });
   };
-  const door = await openRequestDoor({
-    custody: undefined,
-    guarded: true,
-    files: filesPath(path),
-    log,
-  });
   const mount = mounted({
     path,
     access: accessPath(path),
     inline: true,
     documents: [...face.documents.served.keys()],
     files: deps.files,
-    door,
   });
   const status = passedStatus(turn, ask, timing.beat);
 

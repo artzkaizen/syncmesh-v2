@@ -1,7 +1,7 @@
 {
   "name": "@syncmesh/octane",
   "version": "0.0.0",
-  "description": "Octane hooks over a mesh: the @syncmesh/react surface (live queries, keyset windows, permissions on useSyncExternalStore), compiled by Octane",
+  "description": "Octane hooks over a syncmesh client: the @syncmesh/react surface, compiled by Octane",
   "license": "MIT",
   "files": [
     "dist"
@@ -16,10 +16,9 @@
     }
   },
   "dependencies": {
-    "@syncmesh/client": "workspace:*",
     "@syncmesh/drizzle": "workspace:*",
-    "@syncmesh/result": "workspace:*",
-    "@syncmesh/transport": "workspace:*"
+    "@syncmesh/procedures": "workspace:*",
+    "@syncmesh/result": "workspace:*"
   },
   "devDependencies": {
     "@syncmesh/config": "workspace:*",

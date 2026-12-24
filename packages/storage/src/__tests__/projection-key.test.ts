@@ -2,7 +2,7 @@ import type { RowWrite } from "@syncmesh/engine";
 import type { Cell, ColumnName, RowKey, RowRecord, Stamp, TableName } from "@syncmesh/kernel";
 
 import { parsePeerId } from "@syncmesh/kernel";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { describe, expect, test } from "bun:test";
 
@@ -10,7 +10,7 @@ import { installCapture } from "../capture.js";
 import { tablesProjection } from "../projection.js";
 import { openPair } from "./pair.js";
 
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 const schema = syncSchema({
   tables: {
     page: {

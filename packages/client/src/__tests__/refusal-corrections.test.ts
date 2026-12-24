@@ -1,7 +1,7 @@
 import { createLink, revokeDevice } from "@syncmesh/engine";
 import { parsePartitionKey } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, type Identity } from "@syncmesh/wire";
@@ -17,7 +17,7 @@ const tasks = sqliteTable("tasks", {
   body: text().notNull(),
   stage: text().notNull(),
 });
-const org = partition("org", { roles: ladder("admin", "member") });
+const org = partition("org", { roles: ranked("admin", "member") });
 const schema = () =>
   syncSchema({
     tables: {

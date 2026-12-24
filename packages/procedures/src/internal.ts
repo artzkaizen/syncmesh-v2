@@ -6,10 +6,11 @@
  * entry once and the cost was not theoretical — a follower tab assembled by hand the surface the
  * leader is handed, so an app had two ways to get a client and only one of them was specified.
  *
- * The two legitimate callers are the two constructors that turn a mesh into a client:
- * `createClient` in this package, and `connectMesh` in `@syncmesh/browser`.
+ * Its callers are what stands under a client without being one: `openMesh` in this package, and
+ * the tests of the packages that carry an api across a port or into a component.
  */
 export { meshApi } from "./api.js";
+export { procedureHeads } from "./heads.js";
 export { watchMoves } from "./moves/watch.js";
 export type { ServerStatus, StuckEvent } from "./server-api.js";
 export { serverApi, serverApiAs, serverStatus } from "./server-api.js";

@@ -4,7 +4,8 @@ import { z } from "zod";
 
 import type { LogEntry } from "../index.js";
 
-import { RoutesRefused, createServer, resolveRoutes, sqlite } from "../index.js";
+import { RoutesRefused, createServer, sqlite } from "../index.js";
+import { resolveRoutes } from "../routes.js";
 import {
   ACME,
   organization,

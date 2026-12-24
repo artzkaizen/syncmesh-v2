@@ -2,7 +2,7 @@ import type { Change, SyncEvent } from "@syncmesh/kernel";
 
 import { parsePartitionKey, parseSchemaVersion } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
-import { syncSchema, t, user } from "@syncmesh/schema";
+import { syncSchema, t, personal } from "@syncmesh/schema";
 import { decodeCbor, decodeEventCore, encodeEventCore } from "@syncmesh/wire";
 import { grownCore } from "@syncmesh/wire/wire-tests";
 import { describe, expect, test } from "bun:test";
@@ -31,7 +31,7 @@ const USER = parsePartitionKey("user:acct_a").unwrap();
 /** The build that shipped first: one table, two columns. */
 const oldSchema = syncSchema({
   tables: {
-    notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: user },
+    notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: personal },
   },
 });
 
@@ -40,9 +40,9 @@ const newSchema = syncSchema({
   tables: {
     notes: {
       columns: { id: t.text().primaryKey(), body: t.text(), pinned: t.boolean().nullable() },
-      partition: user,
+      partition: personal,
     },
-    memos: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: user },
+    memos: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: personal },
   },
 });
 
@@ -519,9 +519,9 @@ const shipped = {
     tables: {
       notes: {
         columns: { id: t.text().primaryKey(), body: t.text(), owner: t.text().nullable() },
-        partition: user,
+        partition: personal,
       },
-      memos: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: user },
+      memos: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: personal },
     },
   }),
   v2: syncSchema({
@@ -533,11 +533,11 @@ const shipped = {
           body: t.text(),
           owner: t.text().nullable().retired(),
         },
-        partition: user,
+        partition: personal,
       },
       memos: {
         columns: { id: t.text().primaryKey(), body: t.text() },
-        partition: user,
+        partition: personal,
         retired: true,
       },
     },
@@ -546,15 +546,15 @@ const shipped = {
     schemaVersion: 3,
     dropped: ["memos"],
     tables: {
-      notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: user },
+      notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: personal },
     },
   }),
   v4: syncSchema({
     schemaVersion: 4,
     dropped: ["memos"],
     tables: {
-      notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: user },
-      tasks: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: user },
+      notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: personal },
+      tasks: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: personal },
     },
   }),
 };

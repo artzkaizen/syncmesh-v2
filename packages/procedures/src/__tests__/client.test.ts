@@ -1,18 +1,22 @@
-import { local, syncSchema, t } from "@syncmesh/schema";
+import { deviceOnly, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { createIdentity } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
 
-import { createClient, mutation, query, sqlite } from "../index.js";
+import { openMesh } from "../client.js";
+import { sqlite } from "../index.js";
+import { words } from "./words.js";
+
+const { mutation, query } = words;
 
 const book = sqliteTable("book", { id: text().primaryKey(), title: text().notNull() });
 
 /** `local`: this device only, so one noun is the whole story — no grants, no authority. */
 const schema = syncSchema({
   tables: {
-    book: { columns: { id: t.text().primaryKey(), title: t.text() }, partition: local },
+    book: { columns: { id: t.text().primaryKey(), title: t.text() }, partition: deviceOnly },
   },
 });
 
@@ -30,9 +34,9 @@ const procedures = {
 
 const identity = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 21 + i)).unwrap();
 
-describe("createClient — the client is the api (book ch. 8)", () => {
+describe("openMesh — the client is the api (book ch. 8)", () => {
   test("procedures sit at the top level and the machinery sits beside them under $", async () => {
-    const client = createClient({
+    const client = openMesh({
       schema,
       procedures,
       identity,
@@ -57,7 +61,7 @@ describe("createClient — the client is the api (book ch. 8)", () => {
   });
 
   test("$close is the mesh's stop: a second open of the same file proves it let go", async () => {
-    const client = createClient({
+    const client = openMesh({
       schema,
       procedures,
       identity,

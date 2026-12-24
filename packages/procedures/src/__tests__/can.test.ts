@@ -1,4 +1,4 @@
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant } from "@syncmesh/wire";
@@ -6,11 +6,15 @@ import { describe, expect, test } from "bun:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
 
-import { createClient, mutation, query, sqlite } from "../index.js";
+import { openMesh } from "../client.js";
+import { sqlite } from "../index.js";
+import { inShop, words } from "./words.js";
+
+const { mutation, query } = words;
 
 const products = sqliteTable("products", { id: text().primaryKey(), name: text().notNull() });
 
-const shop = partition("shop", { roles: ladder("editor", "viewer") });
+const shop = partition("shop", { roles: ranked("editor", "viewer") });
 const schema = syncSchema({
   tables: {
     products: {
@@ -25,7 +29,8 @@ const procedures = {
   products: {
     list: query.handler(({ db }) => db.select().from(products)),
     create: mutation
-      .input(z.object({ shopId: z.string(), id: z.string(), name: z.string().min(1) }))
+      .partition(inShop)
+      .input(z.object({ id: z.string(), name: z.string().min(1) }))
       .handler(async ({ input, db }) => {
         await db.insert(products).values(input);
         return input;
@@ -49,7 +54,7 @@ const grant = (role: "editor" | "viewer") =>
   });
 
 const open = async () => {
-  const client = createClient({
+  const client = openMesh({
     schema,
     procedures,
     identity: device,

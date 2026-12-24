@@ -63,7 +63,7 @@ export const askedBy = (
     return [null, asking === undefined ? null : [asking.account, asking.role ?? null]];
   const chosen = active[partitionField(partition)];
   const fallback = keyFrom(partitionKinds(def), active);
-  const about = procedureScope([partition], def, input) ?? fallback;
+  const about = procedureScope(def, input) ?? fallback;
   const within = asking && principalWithin(asking, about);
   const who = within && [
     within.account,

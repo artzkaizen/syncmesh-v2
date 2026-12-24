@@ -3,7 +3,7 @@ import type { Grant } from "@syncmesh/wire";
 
 import { parsePartitionKey } from "@syncmesh/kernel";
 import { NO_ROLES, allow, deny, role } from "@syncmesh/policy";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, verifyGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
@@ -19,7 +19,7 @@ const ACME = parsePartitionKey("org:acme").unwrap();
 const UPDATE = procedure("notes.update");
 const DELETE = procedure("notes.delete");
 
-const org = partition("org", { roles: ladder("admin", "member") });
+const org = partition("org", { roles: ranked("admin", "member") });
 const schema = syncSchema({
   tables: {
     notes: {

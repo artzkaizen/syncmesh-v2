@@ -2,12 +2,10 @@ import type { Logger } from "@syncmesh/engine";
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
 
 import type { Router } from "./api.js";
-import type { ContractJsonOptions, OpenApiInfo } from "./contract.js";
 import type { ProcedureRoute } from "./routes.js";
 import type { ServedDocuments } from "./served-face.js";
 import type { ServerOpenApi, ServerOptions } from "./server.js";
 
-import { contractJson, openApi } from "./contract.js";
 import { leaves, resolveRoutes } from "./routes.js";
 import { serveDocuments } from "./served-face.js";
 
@@ -43,17 +41,9 @@ export function resolveFace<
   const { routes, unserved } = resolved.value;
   const documents = serveDocuments(routes, http);
   const names = leaves(procedures).flatMap(([name, def]) =>
-    def.kind === "authority" && def.legacy !== true ? [name] : [],
+    def.kind === "authority" ? [name] : [],
   );
-  // SAFETY: the two signatures differ in their first argument, told apart by the title only the
-  // earlier one carries
-  const openapi = ((
-    asked: OpenApiInfo | { readonly version?: number } = {},
-    described: ContractJsonOptions = {},
-  ) =>
-    "title" in asked
-      ? openApi(contractJson(procedures, described), asked)
-      : documents.document(asked.version)) as ServerOpenApi;
+  const openapi: ServerOpenApi = (asked = {}) => documents.document(asked.version);
   return { path, routes, unserved, names: new Set(names), documents, openapi };
 }
 

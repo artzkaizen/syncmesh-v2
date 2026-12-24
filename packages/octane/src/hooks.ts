@@ -8,13 +8,13 @@ import type {
   Write,
   WriteStatus,
 } from "@syncmesh/procedures/device";
-import type { ReactNode } from "react";
+import type { OctaneNode } from "octane";
 
-import { createElement, useCallback, useSyncExternalStore } from "react";
+import { createElement, useCallback, useSyncExternalStore } from "octane";
 
-import { useCan as useRehearsal } from "../use-can.js";
-import { usePresence as useTopic } from "../use-presence.js";
+import { useCan as useRehearsal } from "./use-can.js";
 import { FilesContext } from "./use-file.js";
+import { usePresence as useTopic } from "./use-presence.js";
 
 /**
  * Whether this person may make a write, kept current: asked again when access arrives or the
@@ -89,10 +89,10 @@ export interface SyncProviderProps {
   /** The client. Its files are what `useFile` fetches through, under this provider. */
   readonly client: Pick<ClientCore<Router>, "status"> & { readonly files?: Files };
   /** Drawn until the device's copy is open. */
-  readonly fallback?: ReactNode;
+  readonly fallback?: OctaneNode;
   /** Drawn while nobody is signed in. */
-  readonly signedOut?: ReactNode;
-  readonly children?: ReactNode;
+  readonly signedOut?: OctaneNode;
+  readonly children?: OctaneNode;
 }
 
 /**
@@ -100,10 +100,10 @@ export interface SyncProviderProps {
  * signed in, the children otherwise. No hook needs it; on a page with more than one client it
  * says which one `useFile` fetches through.
  */
-export function SyncProvider(props: SyncProviderProps): ReactNode {
+export function SyncProvider(props: SyncProviderProps): OctaneNode {
   const { state } = useStatus(props.client);
   const gate = useCallback(
-    (): ReactNode =>
+    (): OctaneNode =>
       state === "opening"
         ? (props.fallback ?? null)
         : state === "signed-out" && props.signedOut !== undefined
@@ -111,5 +111,5 @@ export function SyncProvider(props: SyncProviderProps): ReactNode {
           : (props.children ?? null),
     [state, props.fallback, props.signedOut, props.children],
   );
-  return createElement(FilesContext.Provider, { value: props.client.files }, gate());
+  return createElement(FilesContext, { value: props.client.files }, gate());
 }

@@ -1,6 +1,6 @@
 /**
  * The policy vectors' fixtures (gap U3): who writes, where, and the manifest every rung of the
- * ladder has a table in. Fixed seeds, so every signature is deterministic.
+ * ranked has a table in. Fixed seeds, so every signature is deterministic.
  */
 import type {
   ColumnName,
@@ -12,7 +12,16 @@ import type {
 } from "@syncmesh/kernel";
 
 import { parseAdapterId } from "@syncmesh/kernel";
-import { flat, from, ladder, local, partition, syncSchema, t, user } from "@syncmesh/schema";
+import {
+  unranked,
+  from,
+  ranked,
+  deviceOnly,
+  partition,
+  syncSchema,
+  t,
+  personal,
+} from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
 import { z } from "zod";
@@ -62,8 +71,8 @@ export const STRICT = part("org:strict");
 export const TEAM = part("team:t1");
 export const LORO = parseAdapterId("loro@1").unwrap();
 
-const org = partition("org", { roles: ladder("admin", "member", "viewer") });
-const team = partition("team", { roles: flat("lead", "ops") });
+const org = partition("org", { roles: ranked("admin", "member", "viewer") });
+const team = partition("team", { roles: unranked("lead", "ops") });
 
 /** Every rung of the ladder has a table here that reaches it. */
 export const policySchema = syncSchema({
@@ -206,8 +215,8 @@ export const policySchema = syncSchema({
       }),
     },
     settings: { columns: { id: t.text().primaryKey(), value: t.text() } },
-    profiles: { columns: { id: t.text().primaryKey(), name: t.text() }, partition: user },
-    drafts: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: local },
+    profiles: { columns: { id: t.text().primaryKey(), name: t.text() }, partition: personal },
+    drafts: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: deviceOnly },
     feed: { columns: { id: t.text().primaryKey(), line: t.text() }, visibility: "authority" },
   },
 });

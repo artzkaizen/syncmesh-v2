@@ -10,7 +10,7 @@ import {
   createValidator,
 } from "@syncmesh/engine";
 import { createHlcClock, createHlc, parseAdapterId } from "@syncmesh/kernel";
-import { flat, local, partition, syncSchema, t } from "@syncmesh/schema";
+import { unranked, deviceOnly, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import {
   createJoinExchange,
@@ -94,10 +94,10 @@ export const SNAPSHOT_SCHEMA = syncSchema({
   tables: {
     notes: {
       columns: { id: t.text().primaryKey(), title: t.text().nullable(), body: t.text().nullable() },
-      partition: partition("org", { roles: flat("member") }),
+      partition: partition("org", { roles: unranked("member") }),
       allow: ({ allow }) => ({ $default: allow }),
     },
-    drafts: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: local },
+    drafts: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: deviceOnly },
   },
 });
 

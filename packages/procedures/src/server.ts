@@ -11,13 +11,13 @@ import type { Api, Router, ServerHandlers } from "./api.js";
 import type { AccessOptions, Auth, ServerAccess } from "./auth.js";
 import type { ProcedureCall } from "./call.js";
 import type { Client } from "./client.js";
-import type { ContractJsonOptions, OpenApiDocument, OpenApiInfo } from "./contract.js";
 import type { Custody, Serving, Upgrading } from "./custody.js";
 import type { ServerFiles, ServerFilesOptions } from "./files/server-files.js";
 import type { HandlerOptions } from "./http.js";
 import type { IdempotencyStore } from "./idempotency.js";
 import type { Signer } from "./keys/signer.js";
 import type { Mounted } from "./mount.js";
+import type { OpenApiDocument } from "./openapi.js";
 import type { OperatedLends } from "./operations/lends.js";
 import type { ClientOptions } from "./options.js";
 import type { HttpFace, ProcedureRoute } from "./routes.js";
@@ -25,7 +25,7 @@ import type { ServerAuth } from "./server-auth.js";
 
 import { answerCalls } from "./answering.js";
 import { noteRemoteAddress } from "./auth.js";
-import { createClient } from "./client.js";
+import { openMesh } from "./client.js";
 import { openCustody } from "./custody.js";
 import { filesPath } from "./files/address.js";
 import { serveFiles } from "./files/serve.js";
@@ -41,7 +41,7 @@ import { resolveFace, sayUnserved } from "./server-face.js";
 
 /**
  * A server is a node with extra duties, not a different world (book ch. 19): it folds events and
- * holds partitions like any device, and on top of that it runs the router's `.authority()`
+ * holds partitions like any device, and on top of that it runs the router's `.server()`
  * bodies, answers callers who hold no replica, and hosts the watchdogs whose reactions are
  * corrections.
  *
@@ -199,20 +199,13 @@ export type Server<R extends Router, PC extends PresenceMap = Record<string, nev
   readonly serving?: Serving;
   /** Stops cleanly: the watchers, the rooms it serves, then the mesh. */
   readonly close: () => Promise<void>;
-  /** @deprecated Use {@link Server.close}. */
-  readonly stop: () => Promise<void>;
 };
 
-/** `server.openapi`, as it is asked for now and as the earlier surface asked. */
-export interface ServerOpenApi {
-  /**
-   * The document for one version of the HTTP face. On a server that serves versions and is asked
-   * for none, the latest.
-   */
-  (asked?: { readonly version?: number }): OpenApiDocument;
-  /** @deprecated Say the title once, in `http.info`, and ask for a version. */
-  (info: OpenApiInfo, options?: ContractJsonOptions): OpenApiDocument;
-}
+/**
+ * The document for one version of the HTTP face. On a server that serves versions and is asked
+ * for none, the latest.
+ */
+export type ServerOpenApi = (asked?: { readonly version?: number }) => OpenApiDocument;
 
 /** What `call` is built from: the server's own mesh, with the bodies, log and trace hook it was given. */
 const clock = (now: (() => Temporal.Instant) | undefined): (() => Temporal.Instant) =>
@@ -257,7 +250,7 @@ export async function createServer<
   const signs = { secret, log, now, auth, schema: options.schema };
   const { options: clientOptions, ...signed } = await keyed(withoutOwnLinks(meshOptions), signs);
   // the same construction a device makes: a server is a node with extra duties (ch. 19)
-  const client = createClient({ ...clientOptions, server: true });
+  const client = openMesh({ ...clientOptions, server: true });
   await client.$ready;
   sayUnserved(unserved, log);
 
@@ -375,7 +368,6 @@ export async function createServer<
       inline: inline !== undefined,
       documents: [...documents.served.keys()],
       files: files.any,
-      door,
     }),
     files: files.files,
     "~serve": signing.serve,
@@ -384,7 +376,6 @@ export async function createServer<
     "~callerNamed": signing.callerNamed,
     openapi,
     close,
-    stop: close,
   });
   if (serving !== undefined) Object.assign(built, { serving });
   if (inline !== undefined)

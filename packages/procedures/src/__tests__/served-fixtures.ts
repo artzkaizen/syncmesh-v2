@@ -3,7 +3,7 @@ import type { PageSource } from "@syncmesh/window";
 
 import { resumableCommitFeed } from "@syncmesh/cdc";
 import { postgresChangeSource } from "@syncmesh/postgres";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { servedReadDdl } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
 import { createServerWindows, createWindowClient } from "@syncmesh/window";
@@ -13,8 +13,10 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { z } from "zod";
 
-import { query } from "../index.js";
 import { servedReads } from "../served.js";
+import { words } from "./words.js";
+
+const { query } = words;
 
 /**
  * A real Postgres with `wal_level = logical`, as the change-feed suite in `@syncmesh/postgres`
@@ -67,7 +69,7 @@ export const MAIL_DDL = (name: string) => `
   CREATE INDEX ${name}_page ON ${name} (owner, folder, received, id);
 `;
 
-const mailbox = partition("mailbox", { roles: ladder("owner") });
+const mailbox = partition("mailbox", { roles: ranked("owner") });
 
 const mailColumns = {
   id: t.text().primaryKey(),

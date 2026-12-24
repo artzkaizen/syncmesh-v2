@@ -8,7 +8,8 @@ import { createWindowClient } from "@syncmesh/window";
 import { createIdentity } from "@syncmesh/wire";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-import { AuthorityUnreachable, createClient, sqlite } from "../index.js";
+import { openMesh } from "../client.js";
+import { ServerUnreachable, sqlite } from "../index.js";
 import {
   ALICE,
   POSTGRES_URL,
@@ -77,7 +78,7 @@ suite("useLiveQuery's read of a served table, over a real socket, from Postgres 
     };
     await new Promise((resolve) => (socket.onopen = resolve));
     windows.attach((frame) => socket.send(frame));
-    const client = createClient({
+    const client = openMesh({
       schema: fx.schema,
       procedures: fx.router,
       identity,
@@ -145,7 +146,7 @@ suite("useLiveQuery's read of a served table, over a real socket, from Postgres 
   });
 
   test("a one-shot read with no socket fails as unreachable instead of waiting forever", async () => {
-    const client = createClient({
+    const client = openMesh({
       schema: fx.schema,
       procedures: fx.router,
       identity,
@@ -155,7 +156,7 @@ suite("useLiveQuery's read of a served table, over a real socket, from Postgres 
     });
     await client.$ready;
     const answer = await client.mail.inbox({ folder: "inbox", limit: 2 });
-    expect(answer.isErr() && answer.error).toBeInstanceOf(AuthorityUnreachable);
+    expect(answer.isErr() && answer.error).toBeInstanceOf(ServerUnreachable);
     await client.$close();
   });
 
@@ -163,7 +164,7 @@ suite("useLiveQuery's read of a served table, over a real socket, from Postgres 
     const windows = createWindowClient();
     // a socket that takes the desire and never answers, then goes
     windows.attach(() => undefined);
-    const client = createClient({
+    const client = openMesh({
       schema: fx.schema,
       procedures: fx.router,
       identity,
@@ -178,12 +179,12 @@ suite("useLiveQuery's read of a served table, over a real socket, from Postgres 
     );
     windows.detach();
     const answer = await pending;
-    expect(answer.isErr() && answer.error).toBeInstanceOf(AuthorityUnreachable);
+    expect(answer.isErr() && answer.error).toBeInstanceOf(ServerUnreachable);
     await client.$close();
   });
 
   test("a client with no windows configured fails the read by name instead of showing nothing", async () => {
-    const client = createClient({
+    const client = openMesh({
       schema: fx.schema,
       procedures: fx.router,
       identity,

@@ -14,5 +14,5 @@ export {
   useStatus,
   useSuspenseQuery,
   useWrite,
-} from "@syncmesh/react/device";
-export type { FileReading, QueryReading, SyncProviderProps } from "@syncmesh/react/device";
+} from "@syncmesh/react";
+export type { FileReading, QueryReading, SyncProviderProps } from "@syncmesh/react";

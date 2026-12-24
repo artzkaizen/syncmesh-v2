@@ -9,5 +9,5 @@ import { scopedBroker } from "./scoped-broker.js";
 
 // SAFETY: this module is only ever a shared worker's entry, where `globalThis` is a
 // `SharedWorkerGlobalScope`, whose one member this file uses is `onconnect`
-/* oxlint-disable-next-line anti-slop/no-chained-type-assertions -- as in rendezvous-worker.ts: the DOM library does not declare this scope, and `onconnect` is the whole of what is claimed */
+/* oxlint-disable-next-line anti-slop/no-chained-type-assertions -- the DOM library does not declare this scope, and `onconnect` is the whole of what is claimed */
 scopedBroker(globalThis as unknown as ConnectScope);

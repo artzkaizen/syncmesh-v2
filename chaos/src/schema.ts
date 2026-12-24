@@ -2,7 +2,7 @@ import type { OpLog } from "@syncmesh/docs/testing";
 
 import {
   drizzleTable,
-  ladder,
+  ranked,
   partition,
   syncSchema,
   t,
@@ -26,7 +26,7 @@ export const NOTE = "note";
 export const PAGE = "page";
 export const CONTENT = "content";
 
-const workspace = partition("workspace", { roles: ladder("admin", "member") });
+const workspace = partition("workspace", { roles: ranked("admin", "member") });
 
 const pages = sqliteTable(PAGE, { id: text().primaryKey(), content: blob({ mode: "buffer" }) });
 

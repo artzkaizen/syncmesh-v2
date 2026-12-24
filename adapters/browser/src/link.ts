@@ -5,7 +5,7 @@ import type { WirePort } from "@syncmesh/sqlite-wasm";
  *
  * The seam between finding the host and talking to it. A leader tab's link is a port to its own
  * dedicated worker; a follower's is a port the origin's rendezvous forwarded to the elected tab's
- * worker. Nothing on this side of it can tell, which is the point: {@link connectMesh} is the
+ * worker. Nothing on this side of it can tell, which is the point: {@link followerMesh} is the
  * same code either way, and every test of it runs over a plain `MessageChannel`.
  *
  * `role` is for the screen, not for the protocol — a header says which mode this tab is in, the

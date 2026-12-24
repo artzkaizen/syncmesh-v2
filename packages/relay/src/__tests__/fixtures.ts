@@ -23,7 +23,7 @@ import {
 } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { omitUndefined } from "@syncmesh/result";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { openServerRooms, openStores } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
@@ -51,7 +51,7 @@ import { proveJoin } from "../proof.js";
 import { openRelayRoom } from "../room.js";
 import { isHello, secureLink } from "../secure.js";
 
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 export const schema = syncSchema({
   tables: {
     notes: {
