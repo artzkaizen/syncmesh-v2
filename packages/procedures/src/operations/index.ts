@@ -9,6 +9,7 @@ import { Result } from "@syncmesh/result";
 import type { AdoptionCount } from "../data/adopt.js";
 import type { KnownDevice } from "../data/devices.js";
 import type { Exported, Subject } from "../data/export.js";
+import type { GroupImport, GroupImported } from "../data/import-group.js";
 import type { ImportBatch, Imported } from "../data/import.js";
 import type { ActAsked, ActReading, ReadRows } from "../duties/act-types.js";
 import type { DutyAsks, DutyOperations } from "../duties/surface.js";
@@ -21,6 +22,7 @@ import type { PublishedRules, RuledSchema } from "./rules.js";
 import { countUnadopted } from "../data/adopt.js";
 import { forgetDevice, listDevices } from "../data/devices.js";
 import { exportRows } from "../data/export.js";
+import { importGroup } from "../data/import-group.js";
 import { openImportJobs } from "../data/import-jobs.js";
 import { importBatch } from "../data/import.js";
 import { dutyOperations } from "../duties/surface.js";
@@ -40,6 +42,8 @@ export interface Operations {
     readonly answer: void;
   };
   readonly "rows.import": { readonly given: ImportBatch; readonly answer: Imported };
+  /** Takes in the rows of a group that had no server. */
+  readonly "groups.import": { readonly given: GroupImport; readonly answer: GroupImported };
   /** How many rows a named import had come through when it stopped; 0 for one nobody began. */
   readonly "rows.progress": { readonly given: { readonly job: string }; readonly answer: number };
   readonly "rows.export": { readonly given: Subject; readonly answer: Exported };
@@ -104,6 +108,7 @@ const ANSWERS: Answers = {
   "rules.set": (server, { partition, doc }) => publishRules(server, partition, doc),
   "rows.import": importBatch,
   "rows.export": exportRows,
+  "groups.import": importGroup,
   "rows.progress": ({ driver }, { job }) => openImportJobs(driver).at(job),
   "rows.adoption": countUnadopted,
   "devices.list": (server, only) => Promise.resolve(Result.ok(listDevices(server, only))),
@@ -132,6 +137,7 @@ export const REPEATABLE: ReadonlySet<Operation> = new Set<Operation>([
   "rules.set",
   "rows.import",
   "rows.export",
+  "groups.import",
   "rows.progress",
   "rows.adoption",
   "devices.list",
@@ -207,6 +213,26 @@ export interface ServerOperations<C extends ColumnsMap, U> extends DutyOperation
     options?: ImportOptions,
   ) => Promise<ResultType<Imported, Error>>;
   /**
+   * Takes the rows of a group that had no server into one of this server's partitions, from what
+   * an owner's phone wrote with `client.access.export`. They become the server's own rows, so
+   * nothing here ever believes a key on a phone. Whoever may do that to a partition is the app's
+   * to decide: ask it before calling this.
+   *
+   * `users` says who each of the group's people is here, by the id the group knew them by, and
+   * every value that names one is written with the other. Asked again with a later copy, it takes
+   * what changed on the phones since and leaves the rest as it is here.
+   *
+   * @example
+   * const taken = await server.importGroup(bytes, {
+   *   into: site.of(siteId),
+   *   users: { [memberId]: user.id },
+   * });
+   */
+  readonly importGroup: (
+    bytes: Uint8Array,
+    options: { readonly into: PartitionRef; readonly users: Readonly<Record<string, string>> },
+  ) => Promise<ResultType<GroupImported, Error>>;
+  /**
    * The rows that are one user's, by each table's `userData` and their own `personal` rows, or
    * every row of one partition and of the ones within it.
    *
@@ -266,6 +292,8 @@ export function serverOperations<C extends ColumnsMap, U>(
         }),
     },
     import: (table, rows, options) => runImport(schema, operate, table, rows, options),
+    importGroup: (bytes, { into, users }) =>
+      operate("groups.import", { bytes, into: partitionRefKey(into), users }),
     export: (about) =>
       operate(
         "rows.export",

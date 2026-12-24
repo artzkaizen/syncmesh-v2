@@ -25,6 +25,7 @@ import {
   rememberBelieved,
   writeBelieved,
 } from "./believed.js";
+import { heldGroup } from "./group-record.js";
 
 /** Runs something later; answers what cancels it. */
 export type Schedule = (run: () => void, after: Temporal.Duration) => () => void;
@@ -100,6 +101,11 @@ export function enrolling(deps: EnrollingDeps) {
     // unread is not "never recorded": asking again here would believe whichever key answers
     if (kept.isErr()) throw new Error(UNREAD, { cause: kept.error });
     if (kept.value !== undefined) return kept.value;
+    const group = await heldGroup(memory);
+    if (group !== undefined)
+      throw new Error(
+        `This device's copy is the one of ${group}, a group with no server, and opening it for a server would mix the two. Give the client with a \`url\` a \`name\` or a \`storage\` of its own: the group's rows go over with \`client.access.export\` and \`server.importGroup\`.`,
+      );
     if (deps.server !== undefined) return record(readBelieved(deps.server));
     for (let failures = 1; !stopped; failures += 1) {
       const answered = await carrier.ask({});

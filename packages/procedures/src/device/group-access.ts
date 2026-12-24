@@ -17,6 +17,7 @@ import type {
 } from "./group-types.js";
 
 import { topRole } from "../access/choice.js";
+import { writeGroupRows } from "../data/group-bytes.js";
 import { asError } from "../errors.js";
 import { createEntrance } from "./group-entrance.js";
 import { createOwners } from "./group-owners.js";
@@ -112,6 +113,20 @@ const createOwnership = (seat: GroupSeat) => {
       return signMember(seat, own.value.mesh, own.value.record, { account, device, role, user })
         .map(() => undefined)
         .mapError(({ message }) => refused(message).error);
+    },
+    export: async (group) => {
+      const own = ownedBy(seat, group);
+      if (own.isErr()) return own;
+      const { record, mesh, standing, about } = own.value;
+      const signer = standing.trust.issuerKey;
+      if (seat.read === undefined || signer === undefined)
+        return refused("this device has no database, so it holds no rows to hand over");
+      const read = await seat.read(mesh, about);
+      if (read.isErr()) return refused(read.error.message);
+      const { partition, id, name, records } = record;
+      const people = [...new Set(mesh.grants.all().map(({ account }) => account))];
+      const rows = { partition, id, name, at: seat.clock(), people, ...read.value };
+      return Result.ok(writeGroupRows(rows, signer, records));
     },
     members: (group) => {
       const [record, mesh] = [seat.record(), seat.mesh()];

@@ -95,6 +95,7 @@ export function remoteGroup(
         ...(partition !== undefined && { partition: plain(partition) }),
       }),
     own: (group) => call("own", group),
+    export: (group) => call("export", group),
     invite: (group, { expiresIn, ...options }) =>
       call("invite", group, {
         ...options,

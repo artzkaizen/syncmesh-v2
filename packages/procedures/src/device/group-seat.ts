@@ -7,6 +7,7 @@ import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { AccessSchema } from "../access/choice.js";
+import type { GroupRows } from "../data/group-bytes.js";
 import type { GroupRecord, rememberGroup } from "./group-record.js";
 import type { GroupStanding } from "./group-standing.js";
 import type { Group, GroupRequest, VouchedFields } from "./group-types.js";
@@ -16,7 +17,16 @@ import { personalKey } from "../access/choice.js";
 import { asError } from "../errors.js";
 import { refused } from "./group-types.js";
 
-export type OpenMesh = Pick<Mesh, "grants" | "auth" | "transports" | "engine" | "requestGrant">;
+export type OpenMesh = Pick<
+  Mesh,
+  "grants" | "auth" | "transports" | "engine" | "requestGrant" | "docs"
+>;
+
+/** Reads what a device holds of one partition. */
+export type GroupReading = (
+  mesh: OpenMesh,
+  partition: string,
+) => Promise<ResultType<Pick<GroupRows, "tables" | "documents">, Error>>;
 
 /** How long the access a group signs is good for. */
 export const LIFETIME = Temporal.Duration.from({ hours: 24 * 30 });
@@ -33,6 +43,8 @@ export interface GroupSeat {
   /** What this device believes of its group as its copy is open; `undefined` in none, or in one that shares a key. */
   readonly standing: () => GroupStanding | undefined;
   readonly mesh: () => OpenMesh | undefined;
+  /** Every row of the group's partition on this device; absent on one with no database. */
+  readonly read?: GroupReading | undefined;
   /** This install's own key: what a device signs with that no invite brought another. */
   readonly self: () => Promise<Identity>;
   /** Takes a place in a group, kept across restarts, and resolves once this device acts in it. */

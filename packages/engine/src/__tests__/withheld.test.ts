@@ -23,7 +23,7 @@ const holding = (acts: readonly (readonly [kind: string, at: number])[]): TableS
             key: key(`${kind}-${at}`),
             row: row({ id: `${kind}-${at}`, kind, at, rows: { notes: ["n1"] } }),
           },
-          [hlcAt(at), PEER_A],
+          { hlc: hlcAt(at), peer: PEER_A },
           undefined,
           SITE,
         ),

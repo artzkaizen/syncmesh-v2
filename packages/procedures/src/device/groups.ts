@@ -29,7 +29,8 @@ import { readStanding } from "./group-standing.js";
 import { namedGroup } from "./invite.js";
 import { createListeners } from "./listeners.js";
 
-export interface GroupDeps extends Pick<GroupSeat, "schema" | "shared" | "clock">, AskingDeps {
+export interface GroupDeps
+  extends Pick<GroupSeat, "schema" | "shared" | "clock" | "read">, AskingDeps {
   readonly memory: DeviceMemory;
   readonly vault: SeedVault | undefined;
   /** What this device reaches the others over, once it knows which group it is in. */
@@ -94,6 +95,8 @@ const actAs = (
     ...(partition !== undefined && { active: workingIn(partition) }),
   };
 };
+
+const seatParts = ({ schema, shared, clock, read }: GroupDeps) => ({ schema, shared, clock, read });
 
 /** A promise of something, and what settles it. */
 const awaited = <T>() => {
@@ -235,9 +238,7 @@ export function grouping(deps: GroupDeps) {
 
   const desk: AccessDesk = { ...STILL, get: () => held.reading, subscribe: listeners.add };
   const seat: GroupSeat = {
-    schema,
-    shared,
-    clock,
+    ...seatParts(deps),
     record: () => held.record,
     standing: () => held.standing,
     mesh: () => held.mesh,

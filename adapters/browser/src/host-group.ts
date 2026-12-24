@@ -57,7 +57,8 @@ export async function answerGroup(
     return resultWire(await access.replaceKey(first, { ...options, ...at }));
   }
   if (verb === "linkDevice") return resultWire(await access.linkDevice());
-  if (verb === "accept" || verb === "own") return resultWire(await access[verb](first));
+  if (verb === "accept" || verb === "own" || verb === "export")
+    return resultWire(await access[verb](first));
   if (verb === "setRole") return resultWire(await access.setRole(first, second, third));
   if (verb === "addOwner") return resultWire(await access.addOwner(first, second, third));
   if (fourth !== undefined) return absent(verb);

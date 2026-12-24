@@ -173,6 +173,7 @@ export const followingAccess = <K extends { readonly access: GroupAccess }>(
     replaceKey: settled((access) => access.replaceKey),
     restore: settled((access) => access.restore),
     own: settled((access) => access.own),
+    export: settled((access) => access.export),
   };
 };
 

@@ -148,6 +148,13 @@ export interface GroupAccess {
     options?: RestoreOptions,
   ) => Promise<ResultType<Group, GroupRefused>>;
   /**
+   * The group's rows and documents as bytes this owner signs, for a server that is to take them:
+   * `server.importGroup`. The group goes on as it was, and a later copy brings what changed since.
+   * Files are not in it: the rows name them, and their bytes are put again from a phone that has
+   * them.
+   */
+  readonly export: (owned: Group) => Promise<ResultType<Uint8Array, GroupRefused>>;
+  /**
    * Makes this device the owner of the group it shares a key with. The others go on as they are
    * until each accepts an invite, and their status reads `group-moved` meanwhile.
    */
@@ -170,6 +177,7 @@ export const NO_GROUP: GroupAccess = {
   create: elsewhere,
   restore: elsewhere,
   own: elsewhere,
+  export: elsewhere,
   invite: elsewhere,
   linkDevice: elsewhere,
   accept: elsewhere,

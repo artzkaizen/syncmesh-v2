@@ -27,6 +27,17 @@ const KEPT = "group";
 const CLAIMS = "group.claims";
 const HEARD = "group.heard";
 
+/** The name of the group a database is the copy of; nothing where it is no group's. */
+export const heldGroup = async (
+  memory: Pick<DeviceMemory, "read">,
+): Promise<string | undefined> => {
+  const kept = (await memory.read(KEPT)).unwrapOr(undefined);
+  // SAFETY: only `rememberGroup` writes this key, in this form
+  return kept === undefined || kept === ""
+    ? undefined
+    : (JSON.parse(kept) as Pick<GroupRecord, "name">).name;
+};
+
 /** Records as text, two pieces of base64 each: what is kept, and what an invite carries. */
 export const writeRecordText = (records: readonly SignedRecord[]): string =>
   records.map(({ core, sig }) => `${toBase64(core)}.${toBase64(sig)}`).join(" ");

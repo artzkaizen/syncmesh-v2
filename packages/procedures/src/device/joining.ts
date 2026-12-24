@@ -4,13 +4,16 @@ import type { Identity, SeedVault } from "@syncmesh/wire";
 
 import { deviceIdentity } from "@syncmesh/client";
 import { createLogger } from "@syncmesh/engine";
+import { parsePartitionKey } from "@syncmesh/kernel";
 import { Temporal } from "@syncmesh/temporal";
 import { bytesToHex, sha256 } from "@syncmesh/wire";
 
 import type { Router } from "../procedures.js";
 import type { HttpCarrierOptions } from "./carrier.js";
+import type { GroupReading } from "./group-seat.js";
 import type { ClientOptions, InterimWiring } from "./options.js";
 
+import { readGroup } from "../data/export-group.js";
 import { openMemory } from "../install-memory.js";
 import { roomSealed } from "../sealed-room.js";
 import { httpCarrier } from "./carrier.js";
@@ -39,6 +42,16 @@ export const meetsOthers = <R extends Router, C extends ColumnsMap, PC extends P
   const meets = access !== undefined || nearby !== false || relay !== undefined;
   return url === undefined && !handed && interim.refusal === undefined && meets;
 };
+
+/** What an owner's phone reads its group from; nothing on a device with no database. */
+const groupReading = (
+  schema: Parameters<typeof readGroup>[0]["schema"],
+  driver: SqlDriver | undefined,
+): GroupReading | undefined =>
+  driver === undefined
+    ? undefined
+    : (mesh, partition) =>
+        readGroup({ schema, driver, mesh }, parsePartitionKey(partition).unwrap());
 
 /** This install's own key, as the copy that opens over the same database reads it. */
 const installKey = (driver: SqlDriver | undefined, vault: SeedVault | undefined) => {
@@ -69,6 +82,7 @@ export const createGroup = <R extends Router, C extends ColumnsMap, PC extends P
     choice: nearbyChoice(nearby),
     self: installKey(options.storage?.driver, interim.vault),
     clock: options.clock ?? (() => Temporal.Now.instant()),
+    read: groupReading(options.schema, options.storage?.driver),
     reach: async (partition, mesh) => {
       if (relay === undefined) return [];
       const { relayTransport, sealedRoomName, webSocketDial } = await import("@syncmesh/relay");
