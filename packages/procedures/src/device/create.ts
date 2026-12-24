@@ -3,6 +3,7 @@ import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
 
 import { createLogger } from "@syncmesh/engine";
 
+import type { DutyOperations } from "../duties/surface.js";
 import type { Router } from "../procedures.js";
 import type { AccessDesk } from "./access.js";
 import type { ActiveKeep } from "./active.js";
@@ -22,6 +23,7 @@ import { serverLink } from "../link.js";
 import { watchMoves } from "../moves/watch.js";
 import { tabKeep } from "./active.js";
 import { assembleClient } from "./client.js";
+import { openDeviceDuties } from "./duties.js";
 import { NO_GROUP } from "./group-types.js";
 import { bearer, createEnrolment, createGroup, meetsOthers } from "./joining.js";
 import {
@@ -45,7 +47,7 @@ export interface Client<
   PC extends PresenceMap = Record<string, never>,
   M extends ActiveMode = "ambient",
 >
-  extends ClientCore<R, M>, Members<PC> {
+  extends ClientCore<R, M>, Members<PC>, DutyOperations {
   /** With no server: starting a group, letting devices in, and who is in it. */
   readonly access: GroupAccess;
   /** The radios this device reaches others over, and asking its owner to allow them. */
@@ -128,6 +130,7 @@ function openOnce<
   const kept = openFiles(opened, options, interim, headers);
   const files = deviceFiles(kept, options.schema.entries);
   const forget = rememberFiles(files.surface);
+  const duties = openDeviceDuties(group, opened, options);
   const core = assembleClient<R, PC, M>({
     seat: {
       lazy: { current: self, ready: opened.then(() => undefined), schema: options.schema },
@@ -161,8 +164,10 @@ function openOnce<
   acting.catch(() => undefined);
   return {
     ...core,
+    ...duties.members,
     close: () => {
       forget();
+      duties.close();
       nearby.close();
       return core.close();
     },

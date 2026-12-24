@@ -48,4 +48,4 @@ export type { Imported } from "./data/import.js";
 export { ImportError } from "./data/import.js";
 export type { OperatedSchema } from "./operations/index.js";
 export type { OperatedServer } from "./operations/node.js";
-export { REPEATABLE, operator, serverOperations } from "./operations/index.js";
+export { dutyAsks, REPEATABLE, operator, serverOperations } from "./operations/index.js";

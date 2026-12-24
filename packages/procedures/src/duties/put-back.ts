@@ -5,7 +5,7 @@ import type { Act, ActStore } from "@syncmesh/storage";
 import { isVisible, recordRow } from "@syncmesh/kernel";
 import { loadRows } from "@syncmesh/storage";
 
-import type { OperatedServer } from "../operations/node.js";
+import type { DutyServer } from "./duty-server.js";
 
 import { asError } from "../errors.js";
 import { writeKeys } from "./collect.js";
@@ -17,7 +17,7 @@ const cellName = (name: string) => name as ColumnName;
 /* oxlint-enable anti-slop/require-safety-comment-for-type-assertion */
 
 /** The clears of an act in one partition, each row's columns by their database names. */
-const clearsIn = ({ schema }: OperatedServer, act: Act, partition: PartitionKey | undefined) =>
+const clearsIn = ({ schema }: DutyServer, act: Act, partition: PartitionKey | undefined) =>
   act.clears
     .filter((each) => each.partition === partition)
     .map(({ table, key, columns }) => {
@@ -28,7 +28,7 @@ const clearsIn = ({ schema }: OperatedServer, act: Act, partition: PartitionKey 
 
 /** The server's own writes over the columns an act empties, or puts back. */
 export async function writeClears(
-  server: OperatedServer,
+  server: DutyServer,
   act: Act,
   value: (row: string, column: ColumnName, name: string, emptied: CellValue) => CellValue,
 ): Promise<void> {
@@ -64,7 +64,7 @@ export async function writeClears(
 }
 
 /** What the server keeps of an act's rows. */
-export const kept = async (server: OperatedServer, act: Act): Promise<readonly RowWrite[]> => {
+export const kept = async (server: DutyServer, act: Act): Promise<readonly RowWrite[]> => {
   const keys = new Map<string, string[]>();
   for (const { keys: named } of act.rows)
     for (const [table, set] of Object.entries(named))
@@ -73,7 +73,7 @@ export const kept = async (server: OperatedServer, act: Act): Promise<readonly R
 };
 
 /** Brings back what a restriction set aside, as the server's own inserts. */
-export async function putBack(server: OperatedServer, store: ActStore, act: Act): Promise<void> {
+export async function putBack(server: DutyServer, store: ActStore, act: Act): Promise<void> {
   const erased = new Set(
     (await store.all())
       .filter((each) => each.kind === "erased" && each.state !== "ended")

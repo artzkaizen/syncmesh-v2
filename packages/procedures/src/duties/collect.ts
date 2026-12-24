@@ -4,10 +4,12 @@ import type { Act } from "@syncmesh/storage";
 
 import { eachFollower, indexFollowers, loadRows, readStanding } from "@syncmesh/storage";
 
-import type { OperatedServer } from "../operations/node.js";
+import type { DutyServer } from "./duty-server.js";
 
 /** What an erasure or a restriction is asked about. */
 export type What =
+  /** Rows already known by their keys, by table. */
+  | { readonly keys: Readonly<Record<string, readonly string[]>> }
   | { readonly user: string }
   | { readonly partition: PartitionKey }
   | {
@@ -35,7 +37,7 @@ export const writeKeys = (keys: Iterable<readonly [string, Iterable<string>]>): 
 
 /** The rows that belong with some rows, and with those, added to them. */
 export async function withFollowers(
-  { schema, driver }: Pick<OperatedServer, "schema" | "driver">,
+  { schema, driver }: Pick<DutyServer, "schema" | "driver">,
   keys: Keys,
 ): Promise<void> {
   const followers = indexFollowers(schema.entries);
@@ -67,13 +69,14 @@ const byPartition = (rows: readonly RowWrite[]): Act["rows"] => {
 
 /** Every row an act is about, those that belong with them included, and the columns it only empties. */
 export async function collect(
-  server: OperatedServer,
+  server: Pick<DutyServer, "schema" | "driver">,
   what: What,
 ): Promise<Pick<Act, "rows" | "clears">> {
   const { schema, driver } = server;
   const keys: Keys = new Map();
   const clears: Act["clears"][number][] = [];
-  if ("rows" in what) {
+  if ("keys" in what) for (const [table, some] of Object.entries(what.keys)) add(keys, table, some);
+  else if ("rows" in what) {
     const { table, sql, params } = what.rows;
     const found = await driver.all(sql, [...params]);
     add(

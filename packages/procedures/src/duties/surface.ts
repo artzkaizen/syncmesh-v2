@@ -9,9 +9,8 @@ import { getColumns, getTableUniqueName, is, sql } from "drizzle-orm";
 import { PgTable, QueryBuilder as PgQuery } from "drizzle-orm/pg-core";
 import { QueryBuilder as SqliteQuery, SQLiteTable } from "drizzle-orm/sqlite-core";
 
-import type { Operate } from "../operations/index.js";
 import type { RuledSchema } from "../operations/rules.js";
-import type { ActReading, ReadRows } from "./act-types.js";
+import type { ActAsked, ActReading, ReadRows } from "./act-types.js";
 import type { What } from "./collect.js";
 
 import { partitionRefKey } from "../operations/partition-ref.js";
@@ -152,7 +151,7 @@ const restriction = (act: ActReading): Restriction => ({
 
 /** A query over a table that answers the keys of some of its rows, as text and what it binds. */
 function selectKeys(
-  schema: RuledSchema,
+  schema: Pick<RuledSchema, "entries">,
   { table, where }: { readonly table: DrizzleTable; readonly where: SQL | undefined },
 ): What {
   const unique = getTableUniqueName(table);
@@ -190,8 +189,20 @@ function selectKeys(
   };
 }
 
-/** The duties over any way of asking the server, as its own members. */
-export function dutyOperations(schema: RuledSchema, operate: Operate): DutyOperations {
+/** What the duties are asked of: wherever the server runs, or the phone that owns a group. */
+export interface DutyAsks {
+  readonly make: (asked: ActAsked) => Promise<ResultType<ActReading, Error>>;
+  readonly get: (id: string) => Promise<ResultType<ActReading | undefined, Error>>;
+  readonly list: (kind: ActReading["kind"]) => Promise<ResultType<readonly ActReading[], Error>>;
+  readonly end: (id: string) => Promise<ResultType<ActReading, Error>>;
+  readonly read: (id: string, reason: string) => Promise<ResultType<ReadRows, Error>>;
+}
+
+/** The duties over whoever sees to them, as members of a server or a client. */
+export function dutyOperations(
+  schema: Pick<RuledSchema, "entries">,
+  asks: DutyAsks,
+): DutyOperations {
   const what = (subject: Subject): What =>
     "user" in subject
       ? subject
@@ -206,21 +217,20 @@ export function dutyOperations(schema: RuledSchema, operate: Operate): DutyOpera
   return {
     erase: async (subject, { after = SEVEN_DAYS } = {}) =>
       (
-        await operate("acts.make", {
+        await asks.make({
           kind: "erased",
           what: what(subject),
           after: Temporal.Duration.from(after).total("milliseconds"),
         })
       ).map(erasure),
     erasures: {
-      get: (id) => read(operate("acts.get", { id }), erasure),
-      list: async () =>
-        (await operate("acts.list", { kind: "erased" })).map((all) => all.map(erasure)),
-      rescind: async (id) => (await operate("acts.end", { id })).map(erasure),
+      get: (id) => read(asks.get(id), erasure),
+      list: async () => (await asks.list("erased")).map((all) => all.map(erasure)),
+      rescind: async (id) => (await asks.end(id)).map(erasure),
     },
     restrict: async (subject, { reason, until, then }) =>
       (
-        await operate("acts.make", {
+        await asks.make({
           kind: "restricted",
           what: what(subject),
           after: 0,
@@ -230,11 +240,10 @@ export function dutyOperations(schema: RuledSchema, operate: Operate): DutyOpera
         })
       ).map(restriction),
     restrictions: {
-      get: (id) => read(operate("acts.get", { id }), restriction),
-      list: async () =>
-        (await operate("acts.list", { kind: "restricted" })).map((all) => all.map(restriction)),
-      read: (id, { reason }) => operate("acts.read", { id, reason }),
-      lift: async (id) => (await operate("acts.end", { id })).map(restriction),
+      get: (id) => read(asks.get(id), restriction),
+      list: async () => (await asks.list("restricted")).map((all) => all.map(restriction)),
+      read: (id, { reason }) => asks.read(id, reason),
+      lift: async (id) => (await asks.end(id)).map(restriction),
     },
   };
 }

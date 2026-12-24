@@ -4,8 +4,8 @@ import type { Act } from "@syncmesh/storage";
 import { recordRow } from "@syncmesh/kernel";
 import { Temporal } from "@syncmesh/temporal";
 
-import type { OperatedServer } from "../operations/node.js";
 import type { ActReading, ReadRows } from "./act-types.js";
+import type { DutyServer } from "./duty-server.js";
 
 import { listDevices } from "../data/devices.js";
 
@@ -27,7 +27,7 @@ export const count = ({ rows, clears }: Pick<Act, "rows" | "clears">): number =>
   );
 
 /** An act as it is told: what it came to, and which devices hold the server's last word on it. */
-export function readAct(server: OperatedServer, act: Act): ActReading {
+export function readAct(server: DutyServer, act: Act): ActReading {
   const { mesh, now } = server;
   const { peerId } = mesh.engine;
   const places = [...act.rows, ...act.clears].flatMap(({ partition }) => partition ?? []);

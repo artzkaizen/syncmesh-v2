@@ -6,9 +6,9 @@ import { Result } from "@syncmesh/result";
 import { loadRows, openActs } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
 
-import type { OperatedServer } from "../operations/node.js";
 import type { ActAsked, ActReading, ReadRows } from "./act-types.js";
 import type { What } from "./collect.js";
+import type { DutyServer } from "./duty-server.js";
 
 import { asError } from "../errors.js";
 import { ActRefused } from "./act-types.js";
@@ -20,7 +20,11 @@ import { count, plainRows, readAct } from "./reading.js";
 import { announce } from "./withhold.js";
 
 const about = (what: What, rows: number): Act["about"] =>
-  "rows" in what ? { rows: { table: what.rows.table, count: rows } } : what;
+  "keys" in what
+    ? { rows: { table: Object.keys(what.keys).join(), count: rows } }
+    : "rows" in what
+      ? { rows: { table: what.rows.table, count: rows } }
+      : what;
 
 const refused = (message: string): ResultType<never, ActRefused> =>
   Result.err(new ActRefused({ message }));
@@ -29,7 +33,7 @@ const refused = (message: string): ResultType<never, ActRefused> =>
 const LOOK_EVERY = Temporal.Duration.from({ minutes: 1 });
 
 /** The server's erasures and restrictions: made, told, carried out when they are due, and taken back. */
-export async function openDuties(server: OperatedServer) {
+export async function openDuties(server: DutyServer) {
   const store = await openActs(server.driver);
   const { mesh, now, log } = server;
   const { peerId } = mesh.engine;
@@ -77,7 +81,8 @@ export async function openDuties(server: OperatedServer) {
     if ("partition" in what && server.schema.sealedKinds.has(what.partition.split(":")[0] ?? ""))
       return refused("the rows of a sealed partition are not opened by the server");
     const found = await collect(server, what);
-    if ("rows" in what && count(found) === 0) return refused("no row is that one");
+    if (("rows" in what || "keys" in what) && count(found) === 0)
+      return refused("no row is that one");
     const madeAt = now().epochMilliseconds;
     const planned: Act = {
       id: crypto.randomUUID(),

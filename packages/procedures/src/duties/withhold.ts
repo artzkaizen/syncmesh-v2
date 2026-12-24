@@ -4,7 +4,7 @@ import type { Act } from "@syncmesh/storage";
 import { RESERVED } from "@syncmesh/schema";
 import { encodeCbor } from "@syncmesh/wire";
 
-import type { OperatedServer } from "../operations/node.js";
+import type { DutyServer } from "./duty-server.js";
 
 import { asError } from "../errors.js";
 
@@ -81,7 +81,7 @@ const placesIn = (act: Act, blanks: Blanks = new Map()) => {
  * what it holds of them once it says `destroyed`.
  */
 export async function announce(
-  { mesh, serve }: OperatedServer,
+  { mesh, serve }: DutyServer,
   act: Act,
   said: Said = {},
 ): Promise<void> {

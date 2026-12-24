@@ -67,6 +67,7 @@ interface Held {
   standing?: GroupStanding | undefined;
   vouched?: VouchedFields | undefined;
   mesh?: OpenMesh | undefined;
+  self?: Identity;
   reading: AccessReading;
   /** What this device kept was read, and names no group: only a call can change that. */
   alone: boolean;
@@ -176,7 +177,7 @@ export function grouping(deps: GroupDeps) {
     const identity =
       here.device === undefined ? await deps.self() : createIdentity(here.device).unwrap();
     const standing = readStanding(here, identity);
-    held.standing = standing;
+    Object.assign(held, { standing, self: identity });
     return {
       identity,
       trust: { ...standing.trust, keys: () => held.record?.records ?? [], onKeys },
@@ -258,6 +259,8 @@ export function grouping(deps: GroupDeps) {
     desk,
     /** What the devices of this one's group find each other by; `undefined` before it is in one. */
     meets: (): string | undefined => held.record?.mesh ?? shared?.signs.peerId,
+    /** The key this device settles what others wrote with, where it owns the group. */
+    owner: (): Identity | undefined => (held.standing?.mine === undefined ? undefined : held.self),
     /** Why the copy is not open: a device in no group has no key to believe yet. */
     waitingOn: (): string | undefined => (held.alone ? IN_NONE : undefined),
     acting: (): Promise<void> => acting.promise,

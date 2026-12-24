@@ -19,6 +19,7 @@ import {
   perUserClient,
   rememberFiles,
   tabKeep,
+  NO_DUTIES,
   NO_GROUP,
   openNearby,
 } from "@syncmesh/procedures/device";
@@ -288,6 +289,7 @@ function tabCopyOver<
       return core.close();
     },
     access: NO_GROUP,
+    ...NO_DUTIES,
     nearby: { status: nearby.status, request: nearby.request },
     presence: createPresence<PC>({
       topics: schema.presence,

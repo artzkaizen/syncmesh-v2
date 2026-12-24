@@ -77,6 +77,7 @@ export type {
   StartedGroup,
 } from "./group-types.js";
 export type { InspectDoor, InspectedElsewhere } from "./inspect-door.js";
+export { NO_DUTIES } from "./duties.js";
 export { GroupRefused, NO_GROUP } from "./group-types.js";
 export type { SharedAccess } from "./shared-key.js";
 export { sharedKey } from "./shared-key.js";

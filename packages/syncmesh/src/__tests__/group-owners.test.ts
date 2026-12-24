@@ -1,11 +1,12 @@
 import { openClient } from "@syncmesh/procedures/device";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { sharedKey } from "syncmesh";
 
 import type { Device } from "./groups-world.js";
 
 import { until } from "./fixtures.js";
-import { site } from "./groups-schema.js";
+import { notes, site } from "./groups-schema.js";
 import {
   ids,
   meet,
@@ -231,5 +232,56 @@ describe("a group that shared a key", () => {
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(await ids(ada)).toEqual([]);
     await Promise.all([ada.close(), ben.close(), late.close()]);
+  });
+});
+
+describe("erasing in a group with no server", () => {
+  const row = (id: string) => ({ rows: { table: notes, where: eq(notes.id, id) } });
+  const now = { after: { seconds: 0 } };
+
+  test("an owner's phone does it as a server does, and takes one back until it has", async () => {
+    const [ada, cat] = [phone(), phone()];
+    const crew = await started(ada);
+    await joined(ada, crew, cat);
+    for (const id of ["n1", "n2", "n3"]) (await cat.api.add({ id })).unwrap();
+    expect(await near([[ada, cat]], () => has(ada, "n3"))).toBe(true);
+    const erased = (await ada.erase(row("n1"), now)).unwrap();
+    expect(erased).toMatchObject({ state: "done", rows: 1, events: 1 });
+    const hidden = (await ada.erase(row("n2"))).unwrap();
+    expect(await near([[ada, cat]], async () => (await ids(cat)).join() === "n3")).toBe(true);
+    // nothing of what was erased is left in the log of the phone that wrote it
+    const { engine } = await cat["~mesh"].opened;
+    const log = (await engine.eventsSince(new Map())).unwrap();
+    const touched = log.flatMap(({ event }) => event.changes.map(({ key }) => String(key)));
+    expect(touched).toContain("n3");
+    expect(touched).not.toContain("n1");
+    (await ada.erasures.rescind(hidden.id)).unwrap();
+    expect(await near([[ada, cat]], () => has(cat, "n2"))).toBe(true);
+    (await ada.restrict(row("n3"), { reason: "in dispute" })).unwrap();
+    expect(await near([[ada, cat]], async () => !(await has(cat, "n3")))).toBe(true);
+    await Promise.all([ada.close(), cat.close()]);
+  });
+
+  test("another phone asks by deleting what it may, and an owner's does the rest", async () => {
+    const [ada, ben, cat] = [phone(), phone(), phone()];
+    const crew = await started(ada);
+    const bens = await joined(ada, crew, ben);
+    (await ada.access.setRole(crew, bens, "owner")).unwrap();
+    await joined(ada, crew, cat);
+    (await cat.api.add({ id: "n1" })).unwrap();
+    const all: (readonly [Device, Device])[] = [
+      [ada, ben],
+      [ada, cat],
+    ];
+    expect(await near(all, () => has(ben, "n1"))).toBe(true);
+    // Cat may not delete a note here, and so has none erased either
+    expect((await cat.erase(row("n1"), now)).isErr()).toBe(true);
+    expect((await cat.restrict(row("n1"), { reason: "mine" })).isErr()).toBe(true);
+    (await ben.erase(row("n1"), now)).unwrap();
+    expect(await ids(ben)).toEqual([]);
+    const done = async () =>
+      (await ada.erasures.list()).unwrapOr([]).some((each) => each.state === "done");
+    expect(await near(all, done)).toBe(true);
+    await Promise.all([ada, ben, cat].map((each) => each.close()));
   });
 });

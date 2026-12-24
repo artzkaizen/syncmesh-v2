@@ -11,7 +11,7 @@ import type { KnownDevice } from "../data/devices.js";
 import type { Exported, Subject } from "../data/export.js";
 import type { ImportBatch, Imported } from "../data/import.js";
 import type { ActAsked, ActReading, ReadRows } from "../duties/act-types.js";
-import type { DutyOperations } from "../duties/surface.js";
+import type { DutyAsks, DutyOperations } from "../duties/surface.js";
 import type { FilesMoved } from "../files/server-files.js";
 import type { Settlement } from "../recovery/unsettled.js";
 import type { ImportOptions, ImportTable } from "./import-run.js";
@@ -157,6 +157,15 @@ export const operator =
   (operation, given) =>
     ANSWERS[operation](server, given);
 
+/** The duties, asked of wherever the server runs. */
+export const dutyAsks = (operate: Operate): DutyAsks => ({
+  make: (asked) => operate("acts.make", asked),
+  get: (id) => operate("acts.get", { id }),
+  list: (kind) => operate("acts.list", { kind }),
+  end: (id) => operate("acts.end", { id }),
+  read: (id, reason) => operate("acts.read", { id, reason }),
+});
+
 /** What {@link serverOperations} reads off a schema. */
 export type OperatedSchema = RuledSchema;
 
@@ -248,7 +257,7 @@ export function serverOperations<C extends ColumnsMap, U>(
   operate: Operate,
 ): ServerOperations<C, U> {
   return {
-    ...dutyOperations(schema, operate),
+    ...dutyOperations(schema, dutyAsks(operate)),
     rules: {
       set: (partition, rules) =>
         operate("rules.set", {

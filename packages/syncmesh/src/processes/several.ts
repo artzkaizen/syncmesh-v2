@@ -6,6 +6,7 @@ import { accessPath } from "@syncmesh/procedures";
 import {
   MESH_SURFACES,
   authHooks,
+  dutyAsks,
   dutyOperations,
   mounted,
   openRequestDoor,
@@ -97,7 +98,9 @@ export async function openSeveral<R extends Router, B extends Opened>(deps: Seve
     log,
     recheck,
     erase: async (user) =>
-      (await dutyOperations(deps.schema, passedOperate(ask)).erase({ user })).map(() => undefined),
+      (await dutyOperations(deps.schema, dutyAsks(passedOperate(ask))).erase({ user })).map(
+        () => undefined,
+      ),
   });
 
   const close = async (): Promise<void> => {

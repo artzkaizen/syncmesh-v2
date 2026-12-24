@@ -14,7 +14,7 @@ import { readFileRef } from "@syncmesh/schema";
 import { forgetRows, loadRows } from "@syncmesh/storage";
 import { issueBlank } from "@syncmesh/wire";
 
-import type { OperatedServer } from "../operations/node.js";
+import type { DutyServer } from "./duty-server.js";
 import type { Blanks } from "./withhold.js";
 
 import { asError } from "../errors.js";
@@ -36,7 +36,7 @@ export interface Doomed {
 
 /** The writes of one partition that touched an act's rows, or are its person's own. */
 export async function findDoomed(
-  { mesh }: OperatedServer,
+  { mesh }: DutyServer,
   act: Pick<Act, "rows" | "clears" | "about">,
   partition: PartitionKey | undefined,
 ): Promise<Doomed> {
@@ -85,7 +85,7 @@ export async function findDoomed(
 
 /** What stays of rows whose writes go: the cells those writes wrote, by row, as they now stand. */
 async function restated(
-  { driver, schema }: OperatedServer,
+  { driver, schema }: DutyServer,
   { events, staying }: Doomed,
 ): Promise<readonly (readonly [RowWrite, ReadonlyMap<ColumnName, CellValue>])[]> {
   if (staying.length === 0) return [];
@@ -114,7 +114,7 @@ async function restated(
 }
 
 /** Takes a file the erased rows named from a partition, where no row left there names it. */
-async function dropFiles(server: OperatedServer, rows: readonly RowWrite[]): Promise<number> {
+async function dropFiles(server: DutyServer, rows: readonly RowWrite[]): Promise<number> {
   const refs = new Map<string, readonly [PartitionKey, string]>();
   for (const { table, record } of rows) {
     const files = server.schema.entries.find((each) => each.table.name === table)?.files;
@@ -136,7 +136,7 @@ async function dropFiles(server: OperatedServer, rows: readonly RowWrite[]): Pro
  * stay is said again by the server, and the kept rows, their documents and their files go.
  */
 export async function destroy(
-  server: OperatedServer,
+  server: DutyServer,
   act: Act,
   options: { readonly files: boolean },
 ): Promise<Pick<Act, "events" | "files">> {
