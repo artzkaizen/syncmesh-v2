@@ -11,7 +11,8 @@ concurrency:
 jobs:
   ci:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # a whole run takes some 23: every suite, the browsers and the processes that are killed
+    timeout-minutes: 35
     # a real Postgres for @syncmesh/postgres's logical-replication suite (PGlite has no
     # replication) and its store contract. A service cannot be given server flags, so wal_level
     # is set and the container restarted in the first step.

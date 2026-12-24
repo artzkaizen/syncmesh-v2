@@ -1,9 +1,11 @@
 import type { Socket } from "bun";
 
+import { createSignIn } from "./scram.js";
+
 /**
  * A transaction pooler, as small as one can be and still be one: it gives each transaction, and
- * each statement outside one, whichever of its connections to Postgres is free. It speaks to a
- * server that asks for no password, and to a client that prepares nothing.
+ * each statement outside one, whichever of its connections to Postgres is free. It proves the
+ * password to Postgres itself, asks its clients for none, and speaks to ones that prepare nothing.
  */
 interface Backend {
   socket: Socket;
@@ -18,6 +20,7 @@ interface Seat {
 }
 
 const READY = 0x5a; // 'Z'
+const PASSWORD = 0x52; // 'R'
 const IDLE = 0x49; // 'I'
 /** What a server answers with one `Z`: a sync, and a simple query. */
 const ASKS = new Set([0x53, 0x51]);
@@ -70,10 +73,14 @@ export async function startPooler(url: string, size: number) {
       const heard: Uint8Array[] = [];
       // SAFETY: its socket is put on it as it opens, before anything is heard on it
       const backend: Backend = { socket: undefined as never, user: undefined, asked: 0 };
+      const signIn = createSignIn(decodeURIComponent(target.password));
       const split = createSplitter((message) => {
         const ready = message[0] === READY;
         if (!greeted) {
-          heard.push(message);
+          const said = message[0] === PASSWORD ? signIn(message) : undefined;
+          if (said !== undefined) return void backend.socket.write(said);
+          // what is left of the sign-in is between this and Postgres, but for "you are in"
+          if (message[0] !== PASSWORD || message[8] === 0) heard.push(message);
           if (!ready) return;
           greeted = true;
           if (greeting.length === 0) greeting = heard;
