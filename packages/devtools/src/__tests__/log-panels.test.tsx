@@ -11,9 +11,10 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 
 import type { DevtoolsEvent, DevtoolsStore, DevtoolsStranded, DevtoolsWrite } from "../contract.js";
+import type { DevtoolsReceipt } from "../contract.js";
 import type { EventsSource } from "../panels/events.js";
 import type { StorageSource } from "../panels/storage.js";
-import type { DevtoolsReceipt, WritesSource } from "../panels/writes.js";
+import type { WritesSource } from "../panels/writes.js";
 
 import { QueryFailed } from "../contract.js";
 import { Events } from "../panels/events.js";

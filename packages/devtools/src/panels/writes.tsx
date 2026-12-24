@@ -12,7 +12,6 @@ import type {
 import type { StatProps } from "../react/primitives/index.js";
 import type { DevtoolsTab, DevtoolsTabProps } from "../tabs.js";
 import type { Severity } from "../tokens.js";
-import type { DevtoolsReceipt } from "./custody.js";
 import type { Bar } from "./format.js";
 
 import { Icon } from "../react/icons.js";
@@ -49,36 +48,16 @@ import { Stranded, useStranded } from "./stranded.js";
  * rather than a note in a log — and why its count rides in the band beside the one above it.
  */
 
-export type { DevtoolsReceipt } from "./custody.js";
-
-/** One `_corrections` row as fields: which write, which row, and the reason given for overruling it. */
-export interface DevtoolsCorrection {
-  readonly event: string;
-  readonly table: string;
-  readonly key: string;
-  readonly reason: string;
-}
-
 /**
- * The slice of {@link DevtoolsSource} this panel reads, plus the two facts the contract does not
- * carry yet.
+ * The slice of {@link DevtoolsSource} this panel reads.
  *
  * `links` is here for one number: custody coverage is *holders out of the peers this device knows*,
- * and a count of holders with no denominator cannot tell "one of one" from "one of nine". Both
- * extras are optional, so a plain `DevtoolsSource` satisfies this type and the panel renders
- * without them — with a sentence in each place, because a custody list that is empty because
- * nobody holds the write and one that is empty because nothing here can ask are different findings.
+ * and a count of holders with no denominator cannot tell "one of one" from "one of nine".
  */
-export interface WritesSource extends Pick<
+export type WritesSource = Pick<
   DevtoolsSource,
-  "writes" | "stranded" | "onChange" | "links"
-> {
-  readonly receipts?:
-    | ((write: DevtoolsWrite) => Promise<Result<readonly DevtoolsReceipt[], StoreFailure>>)
-    | undefined;
-  /** Corrections against this device's own writes, as `mesh.internal.corrections.mine()` holds them. */
-  readonly corrections?: (() => readonly DevtoolsCorrection[]) | undefined;
-}
+  "writes" | "stranded" | "onChange" | "links" | "receipts" | "corrections"
+>;
 
 /** More than a screenful, few enough that a `LEFT JOIN` with no `LIMIT` cannot become the panel. */
 const LIMIT = 200;

@@ -1,40 +1,19 @@
-import type { StoreFailure } from "@syncmesh/engine";
-import type { PeerId } from "@syncmesh/kernel";
-import type { Result } from "@syncmesh/result";
-import type { Temporal } from "@syncmesh/temporal";
-
 import { useEffect, useState } from "react";
 
-import type { DevtoolsSource, DevtoolsWrite } from "../contract.js";
+import type { DevtoolsReceipt, DevtoolsSource, DevtoolsWrite } from "../contract.js";
 
 import { Panel, Ring, Row } from "../react/primitives/index.js";
 import { SPACE } from "../tokens.js";
 import { note } from "./format.js";
 import { FONT_MONO, shortPeer, since } from "./link-kit.js";
 
-/**
- * Who holds a write, and since when.
- *
- * Not on {@link DevtoolsSource} yet: `$operations.receipts(peer, seq)` is the read behind it and
- * the contract carries no member for it, so the panel takes it as an optional extra and says so
- * where the table would have been rather than drawing an empty one.
- */
-export interface DevtoolsReceipt {
-  readonly holder: PeerId;
-  readonly at: Temporal.Instant;
-}
-
 const CANNOT_ASK = note(
   "Custody cannot be read here",
-  "This source carries no reader for receipts, so who holds a write cannot be shown. The read behind it is $operations.receipts(peer, seq); a host that wires it in gets this table.",
+  "This mesh keeps no write ledger, so nothing here records who holds a write.",
 );
 
 export interface CustodyProps {
-  readonly source: Pick<DevtoolsSource, "links"> & {
-    readonly receipts?:
-      | ((write: DevtoolsWrite) => Promise<Result<readonly DevtoolsReceipt[], StoreFailure>>)
-      | undefined;
-  };
+  readonly source: Pick<DevtoolsSource, "links" | "receipts">;
   readonly chosen: DevtoolsWrite | undefined;
   readonly nowMs: number;
 }

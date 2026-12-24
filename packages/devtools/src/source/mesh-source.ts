@@ -18,7 +18,12 @@ import { createSqlDoor } from "./sql.js";
 import { createStoreReader } from "./store.js";
 import { syncSnapshot } from "./sync.js";
 import { linkSnapshot, schemaSnapshot } from "./topology.js";
-import { createWritesReader, strandedRows } from "./writes.js";
+import {
+  correctionRows,
+  createReceiptsReader,
+  createWritesReader,
+  strandedRows,
+} from "./writes.js";
 
 /**
  * One live mesh, as much of it as a panel may see, behind one set of subscriptions.
@@ -111,6 +116,8 @@ export function createMeshSource(mesh: Mesh, options: MeshSourceOptions = {}): D
     },
     storage: query === undefined ? undefined : createStoreReader(query, options.dialect),
     writes: ledger === undefined ? undefined : createWritesReader(ledger),
+    receipts: ledger === undefined ? undefined : createReceiptsReader(ledger),
+    corrections: () => correctionRows(mesh),
     stranded: async () => (await mesh.recovery.stranded()).map(strandedRows),
     grants: () => grantSnapshot(mesh, now),
     timings: timings.stats,

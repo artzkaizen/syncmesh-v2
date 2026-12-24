@@ -31,6 +31,7 @@ export const SNAPSHOTS = [
   "schema",
   "grants",
   "timings",
+  "corrections",
 ] as const;
 
 export type SnapshotName = (typeof SNAPSHOTS)[number];
@@ -119,7 +120,7 @@ export const revive = (value: unknown): unknown => {
   return mapValues(value, revive);
 };
 
-/** The seven cached readers, named once so both ends read the same list. */
+/** The cached readers, named once so both ends read the same list. */
 export const SNAPSHOT_READERS = {
   identity: (source: DevtoolsSource) => source.identity(),
   overview: (source: DevtoolsSource) => source.overview(),
@@ -128,6 +129,7 @@ export const SNAPSHOT_READERS = {
   schema: (source: DevtoolsSource) => source.schema(),
   grants: (source: DevtoolsSource) => source.grants(),
   timings: (source: DevtoolsSource) => source.timings(),
+  corrections: (source: DevtoolsSource) => source.corrections?.() ?? null,
 } satisfies Record<SnapshotName, (source: DevtoolsSource) => unknown>;
 
 /** Which channels a cached reader answers for, so a window can re-announce a change it caught up to. */
@@ -139,6 +141,7 @@ const SNAPSHOT_CHANNELS = {
   schema: [],
   grants: ["grant"],
   timings: ["fold"],
+  corrections: ["fold"],
 } satisfies Record<SnapshotName, readonly DevtoolsChannel[]>;
 
 /** A `Result` on its way out: the value flattened, the failure reduced to its tag and fields. */

@@ -8,10 +8,12 @@ import { StoreFailure } from "@syncmesh/engine";
 
 import type {
   DevtoolsChannel,
+  DevtoolsCorrection,
   DevtoolsGrants,
   DevtoolsIdentity,
   DevtoolsLinks,
   DevtoolsOverview,
+  DevtoolsReceipt,
   DevtoolsSchema,
   DevtoolsSource,
   DevtoolsStore,
@@ -48,11 +50,6 @@ import { snapshotChannels, plain, revive, uncarry } from "./inspect-wire.js";
  * here whose subject is a thread rather than the device: live queries opened in *this* tab are
  * this tab's, and they are not in that tally. The leak check it exists for still works — it is
  * just a leak check for the tab holding the engine.
- *
- * What is deliberately **not** served is the Writes panel's two optional extras. `receipts` and
- * `corrections` reach `mesh.internal`, which is the engine's own door and is not on this port; a
- * window renders the sentence it renders for any absent capability rather than an empty custody
- * list that would read as *nobody holds this write*.
  */
 
 /** What a window needs to build one: the inspector door onto the origin's own source. */
@@ -207,6 +204,16 @@ export async function createRemoteSource(mesh: RemoteSourceMesh): Promise<Devtoo
     writes: served.writes
       ? (limit: number) => asked<DevtoolsWrites, StoreFailure>("writes", [limit], lost(HOST_GONE))
       : undefined,
+    // a mesh that keeps a write ledger keeps who holds each write beside it
+    receipts: served.writes
+      ? (write) =>
+          asked<readonly DevtoolsReceipt[], StoreFailure>(
+            "receipts",
+            [plain(write)],
+            lost(HOST_GONE),
+          )
+      : undefined,
+    corrections: () => read<readonly DevtoolsCorrection[] | null>("corrections") ?? [],
     stranded: () =>
       asked<readonly DevtoolsStranded[], StoreFailure>("stranded", [], lost(HOST_GONE)),
     sql: served.sql ? sql : undefined,

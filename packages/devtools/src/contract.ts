@@ -429,6 +429,20 @@ export interface DevtoolsSql {
   ) => Promise<Result<readonly SqlRow[], QueryRefused | QueryFailed>>;
 }
 
+/** One device that holds a write, and since when. */
+export interface DevtoolsReceipt {
+  readonly holder: PeerId;
+  readonly at: Temporal.Instant;
+}
+
+/** One `_corrections` row as fields: which write, which row, and the reason given for overruling it. */
+export interface DevtoolsCorrection {
+  readonly event: string;
+  readonly table: string;
+  readonly key: string;
+  readonly reason: string;
+}
+
 export interface DevtoolsSource {
   readonly identity: () => DevtoolsIdentity;
   readonly overview: () => DevtoolsOverview;
@@ -462,6 +476,12 @@ export interface DevtoolsSource {
    * between processes, never during one, so the set is fixed before the first frame is drawn.
    */
   readonly stranded: () => Promise<Result<readonly DevtoolsStranded[], StoreFailure>>;
+  /** Who holds one of this device's writes; absent on a mesh that keeps no write ledger. */
+  readonly receipts?:
+    | ((write: DevtoolsWrite) => Promise<Result<readonly DevtoolsReceipt[], StoreFailure>>)
+    | undefined;
+  /** What an authority overruled of this device's own writes; absent where a source cannot say. */
+  readonly corrections?: (() => readonly DevtoolsCorrection[]) | undefined;
   readonly grants: () => DevtoolsGrants;
   /**
    * The shared inspector's aggregates, busiest first. **Poll this; never subscribe.** A device
