@@ -1,4 +1,4 @@
-import type { Logger } from "@syncmesh/engine";
+import type { Logger, Principal } from "@syncmesh/engine";
 import type { Result as ResultType } from "@syncmesh/result";
 import type { PresenceMap } from "@syncmesh/schema";
 import type { WindowClient } from "@syncmesh/window";
@@ -19,6 +19,7 @@ import type { StatusSource } from "./write.js";
 
 import { parseCall } from "../acting.js";
 import { bindMesh } from "../binding.js";
+import { outsiderRefusal } from "../caller.js";
 import { deferredSubscribe } from "../deferred.js";
 import { asError } from "../errors.js";
 import { partitionField, partitionKinds } from "../partition-path.js";
@@ -80,6 +81,30 @@ const calledPartition = (def: ProcedureDef, sent: unknown): Readonly<Record<stri
   );
 };
 
+/** Calls a listener when what a call with no id is about, or who is asking, changes. */
+const watchAsker =
+  (active: Pick<ApiDeps["active"], "subscribe">, lazy: Parameters<typeof deferredSubscribe>[0]) =>
+  (listener: () => void): (() => void) => {
+    const offActive = active.subscribe(listener);
+    const offActing = deferredSubscribe(
+      lazy,
+      (m) => m.auth.subscribe?.(listener) ?? (() => undefined),
+    );
+    return () => {
+      offActive();
+      offActing();
+    };
+  };
+
+/**
+ * Why whoever is signed in may not write where a call is about: their access names no such
+ * partition, or ended there. Asked before the body runs, since a body that finds no row there
+ * writes none, and there is then nothing a rule could refuse. One whose access says nothing of
+ * partitions is held to the rules alone.
+ */
+const outside = (who: Principal | undefined, partition: string | undefined) =>
+  who?.partitions === undefined ? undefined : outsiderRefusal(who, partition);
+
 /**
  * The app's procedures over one device: a read is a descriptor, a write resolves to the write, a
  * `.server()` call to its answer.
@@ -97,6 +122,8 @@ export function deviceApi<
     const principal = deps.named?.principal ?? lazy.current()?.auth.principal();
     return principal === undefined || principal.account === "" ? undefined : principal;
   };
+  /** The same, where it is this device's own person: whoever a server names was settled already. */
+  const whoActs = () => (deps.named === undefined ? acting() : undefined);
   const open = createOpening(deps.named, usable);
   /** Who one call is made as, once it may be made here at all. */
   const opening = (path: string, def: ProcedureDef, input: unknown) =>
@@ -104,18 +131,7 @@ export function deviceApi<
   /** The key of one question: the procedure, what was passed, and {@link askedBy}. */
   const key = (path: string, def: ProcedureDef, input: unknown): string =>
     JSON.stringify([path, input ?? null, ...askedBy(acting(), def, input, active())]);
-  /** Calls `listener` when what a call with no id is about, or who is asking, changes. */
-  const onMoved = (listener: () => void): (() => void) => {
-    const offActive = deps.active.subscribe(listener);
-    const offActing = deferredSubscribe(
-      lazy,
-      (m) => m.auth.subscribe?.(listener) ?? (() => undefined),
-    );
-    return () => {
-      offActive();
-      offActing();
-    };
-  };
+  const onMoved = watchAsker(deps.active, lazy);
   /** A failed call on this device, as the value its result names. */
   const failed = <E extends Error>(
     path: string,
@@ -127,8 +143,13 @@ export function deviceApi<
     return named(def, unsigned ?? error, bodyFailed(path, deps.log));
   };
   /** The partition one call is about, once its input is settled; none where the input was refused. */
-  const about = (path: string, def: ProcedureDef, input: unknown): string | undefined =>
-    parseCall<never>(path, def, input, active(), known())
+  const about = (
+    path: string,
+    def: ProcedureDef,
+    input: unknown,
+    working = active(),
+  ): string | undefined =>
+    parseCall<never>(path, def, input, working, known())
       .map((call) => scope(def, call.sent))
       .unwrapOr(undefined);
 
@@ -189,6 +210,8 @@ export function deviceApi<
       if (call.isErr()) return failed(path, def, call.error);
       const who = await opening(path, def, input);
       if (who.isErr()) return failed(path, def, who.error);
+      const refused = outside(whoActs(), scope(def, call.value.sent));
+      if (refused !== undefined) return failed(path, def, refused);
       const rehearsed = await Result.tryPromise({
         try: () => {
           const held = handle(def, call.value.sent, who.value);
@@ -213,6 +236,8 @@ export function deviceApi<
     if (Object.keys(before).length === 0 && Object.keys(active()).length === 0)
       await deps.answered?.();
     const chosen = Object.keys(before).length === 0 ? active() : before;
+    const refused = outside(whoActs(), about(path, def, input, chosen));
+    if (refused !== undefined) return failed<WriteError>(path, def, refused);
     const committed = await Result.tryPromise({
       try: () => write(path, def, input, crypto.randomUUID(), who.value, chosen),
       catch: asError,

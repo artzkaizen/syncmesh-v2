@@ -204,6 +204,16 @@ describe("a write judged by what its author was when it was made", () => {
       expect(
         await until(async () => (await hers.api.notes.remove.can({ ...acme, id: "n2" })).isErr()),
       ).toBe(true);
+      await server.settled();
+      // and it stays so once her copy of the rows is gone, for the write as for the question
+      const refusals = [
+        await hers.api.notes.remove.can({ ...acme, id: "n2" }),
+        await hers.api.notes.remove({ ...acme, id: "n2" }),
+      ];
+      expect(refusals.map((each) => each.isErr() && each.error._tag)).toEqual([
+        "NotAllowed",
+        "NotAllowed",
+      ]);
 
       time.advance(hours(1));
       // Carol's device meets Bob's and no server: she is sent the events, and judges each herself

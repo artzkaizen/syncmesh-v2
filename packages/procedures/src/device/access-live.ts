@@ -27,8 +27,8 @@ export function createLiveAccess(mesh: Pick<Mesh, "engine">, server: PeerId) {
   return {
     partitions,
     /**
-     * Whoever an access names, as who a device acts as under it: the role held in each partition
-     * it still gives them, and none where it has ended.
+     * Whoever an access names, as who a device acts as under it: the partitions it still gives
+     * them, with the role held in each, and nothing of one where it has ended.
      */
     principal: (grant: Grant): Principal => {
       const { account, claims, role } = grant;
@@ -53,8 +53,8 @@ export function createLiveAccess(mesh: Pick<Mesh, "engine">, server: PeerId) {
         }));
       const ended = grant.partitions.length > 0 && live.size === 0;
       return role === undefined || ended
-        ? { account, claims, roles, abilities, outer, within }
-        : { account, claims, role, roles, abilities, outer, within };
+        ? { account, claims, partitions: [...live], roles, abilities, outer, within }
+        : { account, claims, partitions: [...live], role, roles, abilities, outer, within };
     },
     /**
      * Folds the server's signed word that this device's access ended somewhere. From then on the
