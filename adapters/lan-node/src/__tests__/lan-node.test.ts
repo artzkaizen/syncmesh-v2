@@ -41,7 +41,9 @@ describe("the LAN network on Node's sockets", () => {
     await a.start(peers[0]);
     await b.start(peers[1]);
 
-    for (let round = 0; round < 25 && (a.reaches?.().size ?? 0) === 0; round += 1) await settle(20);
+    // each end proves the other by itself, so one may be there a moment before the other is
+    const linked = () => [a, b].every((each) => (each.reaches?.().size ?? 0) > 0);
+    for (let round = 0; round < 250 && !linked(); round += 1) await settle(20);
     expect(a.reaches?.()).toEqual(new Set([peers[1].identity.peerId]));
     expect(b.reaches?.()).toEqual(new Set([peers[0].identity.peerId]));
 

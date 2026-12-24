@@ -75,8 +75,7 @@ describe("relayTransport", () => {
     await ta.stop();
     await tb.stop();
     room.close();
-    // six hundred writes, each signed and checked by the room and the joiner
-  }, 30_000);
+  });
 
   test("a hang-up reconnects with a fresh join and resumes; a version refusal never reconnects", async () => {
     const room = await openRoom();

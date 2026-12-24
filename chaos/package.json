@@ -7,7 +7,7 @@
   "scripts": {
     "run": "bun run src/run.ts",
     "soak": "bun run src/soak.ts",
-    "test": "bun test"
+    "test": "bun test --timeout 30000"
   },
   "devDependencies": {
     "@syncmesh/ble": "workspace:*",

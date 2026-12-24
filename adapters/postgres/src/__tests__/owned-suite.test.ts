@@ -1,10 +1,7 @@
 import { captureTests, storeTests } from "@syncmesh/storage/driver-tests";
-import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 
 import { PG, createDatabases } from "./owned.js";
-
-// each case opens a Postgres of its own and goes through every arrival order: seconds on a shared runner
-setDefaultTimeout(30_000);
 
 /**
  * Every write path the stores have, on a database that refuses a write whose transaction did not

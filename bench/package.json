@@ -11,7 +11,7 @@
     "scale": "bun run src/scale/index.ts",
     "scale-tenant": "bun run src/scale-tenant/index.ts",
     "storage": "bun run src/storage.ts",
-    "test": "bun test"
+    "test": "bun test --timeout 30000"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.7",

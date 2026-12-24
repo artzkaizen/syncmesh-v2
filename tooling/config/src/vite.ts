@@ -13,7 +13,9 @@ const tasks = (testEnv: readonly string[]) => ({
     dependsOn: [{ task: "build", from: "dependencies" as const }],
   },
   test: {
-    command: "bun test",
+    // bun's own five seconds are too few on a shared runner, where a case that signs hundreds of
+    // writes or opens a Postgres takes four times what it does here; one that hangs still ends
+    command: "bun test --timeout 30000",
     dependsOn: [{ task: "build", from: "dependencies" as const }],
     env: [...testEnv],
   },

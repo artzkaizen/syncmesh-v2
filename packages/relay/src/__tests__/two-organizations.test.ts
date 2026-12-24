@@ -329,6 +329,5 @@ describe("two organizations on one server (15.1 T3)", () => {
     );
     await reader.stop();
     room.close();
-    // five hundred writes, each signed and checked by the room and the reader
-  }, 30_000);
+  });
 });

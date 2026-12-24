@@ -17,7 +17,7 @@ export default defineConfig({
         dependsOn: [{ task: "build", from: "dependencies" }],
       },
       test: {
-        command: "bun test",
+        command: "bun test --timeout 30000",
         dependsOn: [{ task: "build", from: "dependencies" }],
         env: ["NOTES_TEST_PG_URL"],
       },
