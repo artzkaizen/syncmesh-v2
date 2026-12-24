@@ -392,6 +392,56 @@ in seconds for a twentieth of what we use today. A reason is: the app was opened
 written that has nobody to go to, a link ended, the system woke us. These are minutes of listening
 and not milliamperes: I found no well measured figure for those.
 
+### Energy belongs to each radio, and not to one switch
+
+A radio has no single cost. It searches, waits with a link up, is raised, and sends, and each costs
+something else. Bluetooth waits cheaply and is dear for a big file, because it sends for so long.
+Wi-Fi is dear to wait with and to raise, and cheap for each megabyte once it is up. So every radio
+gets a job, and "save" or "fast" only says how much a second of waiting is worth.
+
+5,000 made-up days, two radios (`plan/tool/energy-simulation.ts`). The costs are wide guesses around
+old published figures, so the order counts and not the size:
+
+| Rule | Energy, typical | Worst tenth | A file takes |
+| --- | --- | --- | --- |
+| Everything always on (today) | 119x | 289x | 0.7 s |
+| One switch for all, "balanced" | 18x | 40x | 0.7 s |
+| One switch for all, "save" | 8x | 20x | 0.7 s |
+| **Each radio its own job** | **1x** | **1x** | **5 s** |
+| Each its own job, but the wrong one waits | 11x | 26x | 0.7 s |
+
+The last line matters most: the client has to know which radio is cheap to wait with.
+
+**What a transport adds: how to do less.** No numbers, only what its radio can do. The client says
+how hard to search, and the transport puts that into its radio's own words.
+
+```ts
+open: (medium) => {
+  // "off": nothing to look for. "wait": as cheap as it gets. "look": find somebody now
+  medium.onSearch((how) => radio.setScanMode({ off: null, wait: "lowPower", look: "lowLatency" }[how]));
+  ...
+}
+```
+
+One that leaves it out can still be turned on and off as a whole, because every transport already
+says how to stop. That is the least any radio can do, and enough for one that only carries big files.
+
+**Where the costs come from. Measured, and never typed:**
+
+1. *Our own radios:* measured once on real phones, and shipped as a table.
+2. *Somebody's own radio:* a bench in the library runs it in each state for some minutes and reads
+   the phone's battery gauge. Android gives the charge left; an iPhone needs Xcode's profiler.
+3. *Nothing measured:* it counts as dear. It never waits while another radio can, and is raised
+   only for something to send. Wrong in the safe direction.
+
+**What the client works out from it**, each time something changes:
+
+- Who waits: the cheapest radio that everybody in the partition has.
+- Whether to raise a dearer one: what waits, at the speed that was measured, against what raising
+  costs. The rule in "When to raise it" becomes a rule about energy too.
+- When to let it go: after the last big thing, and not at once, since raising it again costs too.
+- What the phone says: charging, battery saver, in the background, the app open.
+
 **What a developer sets.** A goal, and no seconds: an iPhone ignores seconds, and what is right on
 one phone is wrong on the next.
 
