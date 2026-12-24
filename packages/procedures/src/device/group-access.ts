@@ -4,7 +4,7 @@ import type { Result as ResultType } from "@syncmesh/result";
 import { isWithdrawn, revokeDevices } from "@syncmesh/engine";
 import { parsePartitionKey } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
-import { Temporal } from "@syncmesh/temporal";
+import { Temporal, addToInstant } from "@syncmesh/temporal";
 import { bytesToHex, createIdentity, randomBytes } from "@syncmesh/wire";
 
 import type { GroupSeat, OpenMesh, OwnedGroup } from "./group-seat.js";
@@ -71,7 +71,7 @@ const createOwnership = (seat: GroupSeat) => {
     const { peerId } = createIdentity(device).unwrap();
     const access = signMember(seat, own.mesh, own.record, { account, device: peerId, role, user });
     if (access.isErr()) return refused(access.error.message);
-    const until = seat.clock().add(Temporal.Duration.from(expiresIn));
+    const until = addToInstant(seat.clock(), Temporal.Duration.from(expiresIn));
     const { records } = own.record;
     return Result.ok(writeInvite({ records, account, device, access: access.value, until }));
   };

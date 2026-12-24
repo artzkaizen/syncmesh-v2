@@ -4,7 +4,7 @@ import type { SQL, Table as DrizzleTable } from "drizzle-orm";
 
 import { panic } from "@syncmesh/result";
 import { rowKeySql } from "@syncmesh/storage";
-import { Temporal } from "@syncmesh/temporal";
+import { Temporal, durationMs } from "@syncmesh/temporal";
 import { getColumns, getTableUniqueName, is, sql } from "drizzle-orm";
 import { PgTable, QueryBuilder as PgQuery } from "drizzle-orm/pg-core";
 import { QueryBuilder as SqliteQuery, SQLiteTable } from "drizzle-orm/sqlite-core";
@@ -226,7 +226,7 @@ export function dutyOperations(
         await asks.make({
           kind: "erased",
           what: what(subject),
-          after: Temporal.Duration.from(after).total("milliseconds"),
+          after: durationMs(Temporal.Duration.from(after)),
           openSealed,
         })
       ).map(erasure),

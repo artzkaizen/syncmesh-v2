@@ -5,7 +5,7 @@ import type { OperationRow, VouchRow } from "@syncmesh/storage";
 
 import { createLatestRead } from "@syncmesh/client";
 import { Result } from "@syncmesh/result";
-import { Temporal } from "@syncmesh/temporal";
+import { Temporal, durationMs } from "@syncmesh/temporal";
 import { decodeEventCore } from "@syncmesh/wire";
 
 import type { MovesAsked } from "../moves/pending.js";
@@ -148,7 +148,7 @@ export function watchStatus(source: StatusSource, id: string, files: readonly Fi
         resolve(
           Result.err(new NotYet({ message: `${what} within ${within.toString()}: not yet` })),
         );
-      }, within.total("milliseconds"));
+      }, durationMs(within));
       stop = subscribe((status) => {
         const answer = done(status);
         if (answer === undefined) return;

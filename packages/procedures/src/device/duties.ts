@@ -59,7 +59,7 @@ interface DutyGroup {
   readonly access: { readonly group: { readonly name: string } | undefined };
 }
 
-const NONE = { members: NO_DUTIES, close: (): void => undefined };
+const NONE = { members: NO_DUTIES, asks: undefined, close: (): void => undefined };
 
 /** {@link deviceDuties} for a client that may be in a group, and none for any other. */
 export const openDeviceDuties = (
@@ -221,6 +221,8 @@ function deviceDuties(group: DutyGroup, opened: Promise<OpenMesh>, options: Duty
 
   return {
     members: dutyOperations(schema, asks),
+    /** The same, before the schema's tables are read into them: what crosses a port. */
+    asks,
     close: (): void => {
       closed = true;
       stop();

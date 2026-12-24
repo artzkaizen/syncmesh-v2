@@ -15,10 +15,12 @@ import {
 } from "@syncmesh/docs";
 import { StrandedWrites } from "@syncmesh/engine";
 import {
+  ActRefused,
   FileFailed,
   FileNotAccepted,
   FileTooLarge,
   FileUnavailable,
+  GroupRefused,
 } from "@syncmesh/procedures/device";
 import { ForeignTagged, Result, createTaggedCatalog } from "@syncmesh/result";
 import {
@@ -56,6 +58,8 @@ const memberFailures = createTaggedCatalog([
   HandleInvalidated,
   BlobUnavailable,
   StrandedWrites,
+  GroupRefused,
+  ActRefused,
 ]);
 
 /** An error as the host sent it, back as what it was: the declared class, or its sentence. */

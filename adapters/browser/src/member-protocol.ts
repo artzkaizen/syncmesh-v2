@@ -1,13 +1,22 @@
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type -- the thread boundary, as in protocol.ts: a `postMessage` hands over `unknown` and the `kind` is the parse */
 
 import type { CellValue, PeerId } from "@syncmesh/kernel";
-import type { DocumentAddress, FileStanding } from "@syncmesh/procedures/device";
+import type {
+  DocumentAddress,
+  DutyAsks,
+  FileStanding,
+  Group,
+  GroupAccess,
+  GroupMember,
+  GroupRequest,
+} from "@syncmesh/procedures/device";
 import type { AnyTaggedError, Result as ResultType } from "@syncmesh/result";
 
 import { Result, serializeTagged } from "@syncmesh/result";
 
 /**
- * What a tab asks of the device beyond its tables: presence, files, documents and what is stuck.
+ * What a tab asks of the device beyond its tables: presence, files, documents, what is stuck, the
+ * group it is in and what is erased.
  * Each is one message kind with a verb, answered by the host that holds the copy.
  */
 
@@ -54,7 +63,31 @@ export interface RecoveryBody {
   readonly args: readonly unknown[];
 }
 
-export type MemberBody = PresenceBody | FileBody | DocBody | RecoveryBody;
+/** One call of `client.access`, by its own name; its arguments cross as plain data (`remote-group.ts`). */
+export interface GroupBody {
+  readonly kind: "group";
+  readonly verb:
+    | "reading"
+    | Exclude<keyof GroupAccess, "group" | "subscribe" | "members" | "requests">;
+  readonly args: readonly unknown[];
+}
+
+/** One ask of the device's erasures and restrictions. */
+export interface DutyBody {
+  readonly kind: "duty";
+  readonly verb: keyof DutyAsks;
+  readonly args: readonly unknown[];
+}
+
+/** The group a device is in, whole, as its host pushes it to every tab. */
+export interface GroupReading {
+  readonly group: Group | undefined;
+  readonly members: readonly GroupMember[];
+  /** Who asks to be let in, each instant as epoch nanoseconds. */
+  readonly requests: readonly (Omit<GroupRequest, "at"> & { readonly at: bigint })[];
+}
+
+export type MemberBody = PresenceBody | FileBody | DocBody | RecoveryBody | GroupBody | DutyBody;
 
 /** A person at a topic as they cross a port: the instant as epoch nanoseconds. */
 export interface PeerReading {

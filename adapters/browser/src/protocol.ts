@@ -34,6 +34,7 @@ import type {
   PeerReading,
   ResultWire,
   FileReading,
+  GroupReading,
 } from "./member-protocol.js";
 import type { RecoveryReading } from "./recovery-reading.js";
 
@@ -72,6 +73,8 @@ export type Topic =
   | "access"
   /** What is stuck on the device, re-sent whole when it changes. */
   | "recovery"
+  /** The group the device is in, re-sent whole when it, who is in it or who asks to be changes. */
+  | "group"
   /**
    * A partition the server had finished sending, and no longer has: its key, or `null` for what
    * belongs to none. The connection it came over dropped, so no read of it says `settled`.
@@ -336,6 +339,7 @@ export type MemberAnswer =
   | ResultWire
   | DocOpened
   | RecoveryReading
+  | GroupReading
   | Uint8Array
   | FileReading
   | boolean

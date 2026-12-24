@@ -1,5 +1,5 @@
 import type { Mesh } from "@syncmesh/client";
-import type { Files } from "@syncmesh/procedures/device";
+import type { DutyAsks, Files, GroupAccess } from "@syncmesh/procedures/device";
 
 import { Temporal, durationMs } from "@syncmesh/temporal";
 
@@ -10,6 +10,7 @@ import type { MemberAnswer } from "./protocol.js";
 
 import { hostDocs } from "./host-docs.js";
 import { hostFiles } from "./host-files.js";
+import { answerDuty, answerGroup } from "./host-group.js";
 import { hostPresence } from "./host-presence.js";
 import { MeshCallFailed } from "./protocol.js";
 import { answerRecovery } from "./recovery-reading.js";
@@ -26,6 +27,10 @@ export interface ServedMembers extends Pick<HostDocsDeps, "adapterAt"> {
   };
   /** The device's own `client.files`; absent, a tab's are refused. */
   readonly files?: Files;
+  /** The device's own `client.access`; absent, its tabs are told of no group. */
+  readonly group?: GroupAccess | undefined;
+  /** What the device's own `client.erase` and `client.restrict` are asked of. */
+  readonly duties?: DutyAsks | undefined;
 }
 
 /** How often a tab waiting on something slow is told its host is still there. */
@@ -59,6 +64,8 @@ export function hostMembers<Owner>(
     if (body.kind === "presence") return presence.answer(owner, body);
     if (body.kind === "file") return files.answer(owner, body);
     if (body.kind === "doc") return docs.answer(owner, body);
+    if (body.kind === "group") return answerGroup(served.group, body);
+    if (body.kind === "duty") return answerDuty(served.duties, body);
     return answerRecovery(mesh.recovery, body.verb, body.args);
   };
 

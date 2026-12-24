@@ -19,6 +19,7 @@ import type {
   HostMessage,
   OpenHandleBody,
   Topic,
+  TopicBody,
   WirePort,
 } from "./protocol.js";
 
@@ -124,6 +125,10 @@ interface Client {
   /** Pairs `mesh.on` refused for this tab, kept so the statement that follows says why. */
   readonly refused: Map<number, AnyTaggedError>;
 }
+
+/** Whether a tab says what it wants told of, or no longer does. */
+const isInterest = (message: Ask): message is TopicBody =>
+  message.kind === "subscribe" || message.kind === "unsubscribe";
 
 /** A tagged failure keeps its tag across the port; anything else becomes one that names the call. */
 const wrap =
@@ -265,10 +270,7 @@ export function serveMesh(mesh: HostMesh, options: ServeOptions = {}): MeshHost 
       if (message.kind === "enter") client.numbers.set(entry, message.handle);
       return onHandle(entry, client, message);
     }
-    if (message.kind === "presence" || message.kind === "file")
-      return members.answer(client, message);
-    if (message.kind === "doc" || message.kind === "recovery")
-      return members.answer(client, message);
+    if (!isInterest(message)) return members.answer(client, message);
     if (message.kind === "subscribe") subscribe(client, message.topic);
     else unsubscribe(client, message.topic);
     return null;

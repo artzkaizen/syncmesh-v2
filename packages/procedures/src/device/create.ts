@@ -3,7 +3,7 @@ import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
 
 import { createLogger } from "@syncmesh/engine";
 
-import type { DutyOperations } from "../duties/surface.js";
+import type { DutyAsks, DutyOperations } from "../duties/surface.js";
 import type { Router } from "../procedures.js";
 import type { AccessDesk } from "./access.js";
 import type { ActiveKeep } from "./active.js";
@@ -72,6 +72,8 @@ export interface DeviceClient<
     readonly acting: Promise<void>;
     /** The keeper of this device's access, for a host that serves its tabs; none on a device handed its session. */
     readonly access: AccessDesk | undefined;
+    /** What `erase` and `restrict` are asked of, for the same host; none outside a group. */
+    readonly duties: DutyAsks | undefined;
   };
 }
 
@@ -89,8 +91,11 @@ const keeping = (
   restored: keep === undefined ? enrolment?.restored : undefined,
 });
 
-/** A device's client over one opening of its copy. */
-function openOnce<
+/**
+ * A device's client over one opening of its copy, for a host that opens it again by itself: what
+ * its keeper of access says of that is `reopen`.
+ */
+export function openClientOnce<
   R extends Router = Record<never, never>,
   C extends ColumnsMap = ColumnsMap,
   PC extends PresenceMap = Record<string, never>,
@@ -195,7 +200,7 @@ function openOnce<
     recovery: deviceRecovery(mesh, opened),
     // SAFETY: an inspector reads the names of topics and nothing else of what the app declared
     "~inspect": { here: opened as Promise<Mesh> },
-    "~mesh": { opened, acting, access: enrolment?.desk },
+    "~mesh": { opened, acting, access: enrolment?.desk, duties: duties.asks },
   };
 }
 
@@ -213,13 +218,13 @@ export function openClient<
   options: ClientOptions<R, C, PC> & { readonly active?: M },
   interim: InterimWiring<R, C, PC> = {},
 ): DeviceClient<R, PC, M> {
-  if (!meetsOthers(options, interim)) return openOnce(options, interim);
+  if (!meetsOthers(options, interim)) return openClientOnce(options, interim);
   return perUserClient<R, PC, M, DeviceClient<R, PC, M>>({
     // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
     procedures: options.procedures ?? ({} as R),
     last: { read: () => undefined, write: () => undefined },
     open: () => {
-      const client = openOnce(options, interim);
+      const client = openClientOnce(options, interim);
       const { access, acting } = client["~mesh"];
       return { client, access: access && reopeningOnly(access), ready: acting };
     },

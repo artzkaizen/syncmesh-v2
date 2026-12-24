@@ -23,7 +23,8 @@ export type {
 export type { RecordedWrite, Writes } from "./writes.js";
 export { assembleClient } from "./client.js";
 export type { Client, ClientOptions, DeviceClient, InterimWiring } from "./create.js";
-export { bearer, createClient, openClient } from "./create.js";
+export { bearer, createClient, openClient, openClientOnce } from "./create.js";
+export { meetsOthers } from "./joining.js";
 export type {
   DocumentAddress,
   DocumentRef,
@@ -59,7 +60,7 @@ export {
   StoreFailed,
 } from "./errors.js";
 export type { CopyOpening, KnownOpening, OpenCopy, PerUserDeps } from "./per-user.js";
-export { perUserClient } from "./per-user.js";
+export { perUserClient, reopeningOnly } from "./per-user.js";
 export type { CaughtUp } from "./settling.js";
 export { watchCaughtUp } from "./settling.js";
 export type { ClientStatus } from "./status-reading.js";
@@ -73,10 +74,14 @@ export type {
   Group,
   GroupAccess,
   GroupMember,
+  GroupRequest,
   InviteOptions,
   StartedGroup,
 } from "./group-types.js";
 export type { InspectDoor, InspectedElsewhere } from "./inspect-door.js";
+export { ActRefused } from "../duties/act-types.js";
+export type { DutyAsks } from "../duties/surface.js";
+export { dutyOperations } from "../duties/surface.js";
 export { NO_DUTIES } from "./duties.js";
 export { GroupRefused, NO_GROUP } from "./group-types.js";
 export type { SharedAccess } from "./shared-key.js";

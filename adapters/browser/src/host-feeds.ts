@@ -9,6 +9,7 @@ import type { Topic } from "./protocol.js";
 
 import { deviceFeed } from "./device.js";
 import { accessFeed, uncaughtFeed } from "./host-calls.js";
+import { groupFeed } from "./host-group.js";
 import { recoveryFeed } from "./recovery-reading.js";
 
 /** A feed this host cannot supply: subscribed, counted and silent, so nothing else has to branch. */
@@ -38,7 +39,7 @@ const ackFeed = (
 /** A feed of the mesh itself, by its topic. */
 const meshFeed = (
   { mesh, inspector }: FeedSource,
-  topic: Exclude<Topic, "access" | "recovery" | "uncaught">,
+  topic: Exclude<Topic, "access" | "recovery" | "uncaught" | "group">,
   emit: (payload: unknown) => void,
 ): Unsubscribe => {
   if (topic === "fold") return mesh.engine.onFoldBatch(emit);
@@ -67,9 +68,10 @@ export const openFeed = (
   topic: Topic,
   emit: (payload: unknown) => void,
 ): Unsubscribe => {
-  // the two feeds that are the device's own and not the mesh's: its access, and what is stuck
+  // the feeds that are the device's own and not the mesh's: its access, what is stuck, its group
   if (topic === "access") return accessFeed(source.access, emit);
   if (topic === "recovery") return recoveryFeed(source.members?.mesh, emit);
+  if (topic === "group") return groupFeed(source.members?.group, emit);
   if (topic === "uncaught") return uncaughtFeed(source.mesh, source.access, emit);
   return meshFeed(source, topic, emit);
 };
