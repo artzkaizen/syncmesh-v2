@@ -17,6 +17,7 @@ import { destroy, findDoomed } from "./destroy.js";
 import { openOutside } from "./outside.js";
 import { kept, putBack, writeClears } from "./put-back.js";
 import { count, plainRows, readAct } from "./reading.js";
+import { collectSealed, isSealed, sayUnopened } from "./sealed.js";
 import { announce } from "./withhold.js";
 
 const about = (what: What, rows: number): Act["about"] =>
@@ -78,9 +79,16 @@ export async function openDuties(server: DutyServer) {
 
   const make = async (asked: ActAsked): Promise<ResultType<ActReading, Error>> => {
     const { kind, what, after, reason, until, then } = asked;
-    if ("partition" in what && server.schema.sealedKinds.has(what.partition.split(":")[0] ?? ""))
-      return refused("the rows of a sealed partition are not opened by the server");
-    const found = await collect(server, what);
+    if (kind === "restricted" && "partition" in what && isSealed(server, what.partition))
+      return refused(
+        "a restriction sets rows aside, and the server holds none of a sealed partition's: it can only erase it",
+      );
+    const open = await collect(server, what);
+    const sealed = asked.openSealed === true ? await collectSealed(server, what) : [];
+    if (sealed.length > 0 && kind === "restricted")
+      return refused("rows in a sealed partition can be erased, and not set aside");
+    if (asked.openSealed !== true) sayUnopened(server, what);
+    const found = { ...open, rows: [...open.rows, ...sealed] };
     if (("rows" in what || "keys" in what) && count(found) === 0)
       return refused("no row is that one");
     const madeAt = now().epochMilliseconds;

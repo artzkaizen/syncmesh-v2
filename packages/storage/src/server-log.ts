@@ -8,6 +8,7 @@ import { encodeEventCore, unpackRecord } from "@syncmesh/wire";
 
 import type { SqlDriver, SqlRow, SqlValue } from "./driver.js";
 
+import { driverDialect } from "./dialect.js";
 import { insertRows } from "./many-rows.js";
 import { serverLogSql } from "./server-log-sql.js";
 import { attempt, inTransaction, onConnection, parseSeqCell } from "./sql.js";
@@ -134,6 +135,32 @@ export function loadTables(
       ),
     );
     return Result.all(rows.map(decodeRow));
+  });
+}
+
+/** Every kept row of one partition: what an act over the whole of it hides, or brings back. */
+export function loadPartition(
+  driver: SqlDriver,
+  partition: PartitionKey,
+): Promise<Result<readonly RowWrite[], StoreFailure | StateCorrupt>> {
+  const { selectRowsAfter } = driverDialect(driver).state;
+  const page = 1000;
+  return Result.gen(async function* () {
+    const found: RowWrite[] = [];
+    let after: readonly [string, string] = ["", ""];
+    for (let read = page; read === page;) {
+      const rows = yield* Result.await(
+        attempt("the kept rows could not be read", () =>
+          driver.all(selectRowsAfter, [...after, page]),
+        ),
+      );
+      read = rows.length;
+      const last = rows.at(-1);
+      after = [String(last?.[0] ?? ""), String(last?.[1] ?? "")];
+      for (const row of yield* Result.all(rows.map(decodeRow)))
+        if (row.record.partition === partition) found.push(row);
+    }
+    return Result.ok(found);
   });
 }
 

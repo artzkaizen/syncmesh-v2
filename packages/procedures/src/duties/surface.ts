@@ -55,6 +55,12 @@ export interface Restriction extends Omit<Erasure, "takesEffect" | "files"> {
 export interface EraseOptions {
   /** How long the rows are only hidden before they are destroyed. Seven days; zero destroys at once. */
   readonly after?: Temporal.Duration | Temporal.DurationLike;
+  /**
+   * The server may open the sealed partitions the rows may be in, in memory and for this one
+   * erasure. Without it only a whole sealed partition can be erased, and `{ user }` leaves what
+   * is theirs in one where it is, which the log says.
+   */
+  readonly openSealed?: boolean;
 }
 
 export interface RestrictOptions {
@@ -215,12 +221,13 @@ export function dutyOperations(
   ): Promise<ResultType<T | undefined, Error>> =>
     (await asked).map((act) => (act === undefined ? undefined : as(act)));
   return {
-    erase: async (subject, { after = SEVEN_DAYS } = {}) =>
+    erase: async (subject, { after = SEVEN_DAYS, openSealed } = {}) =>
       (
         await asks.make({
           kind: "erased",
           what: what(subject),
           after: Temporal.Duration.from(after).total("milliseconds"),
+          openSealed,
         })
       ).map(erasure),
     erasures: {

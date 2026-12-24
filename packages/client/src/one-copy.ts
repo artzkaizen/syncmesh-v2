@@ -5,7 +5,7 @@ import type { Table } from "@syncmesh/schema";
 import { PartitionNotGranted } from "@syncmesh/engine";
 import { partitionKind } from "@syncmesh/kernel";
 import { Result, omitUndefined } from "@syncmesh/result";
-import { signEvent } from "@syncmesh/wire";
+import { decodeEventCore, signEvent } from "@syncmesh/wire";
 
 import type { BootOptions } from "./boot.js";
 
@@ -22,11 +22,19 @@ export const storeSettings = (
  * nothing else would ever seal it and its rooms serve only what is signed.
  */
 const signing =
-  ({ identity, sealedKinds, keys }: Pick<BootOptions, "identity" | "sealedKinds" | "keys">) =>
+  ({
+    identity,
+    sealedKinds,
+    keys,
+    lent,
+  }: Pick<BootOptions, "identity" | "sealedKinds" | "keys" | "lent">) =>
   (event: SyncEvent): Result<StoredEvent, ValidationError> => {
     const { partition } = event;
     const sealed = partition !== undefined && sealedKinds?.has(partitionKind(partition)) === true;
-    if (sealed && keys?.currentKey(partition) === undefined)
+    const ring = sealed
+      ? [keys, lent].find((each) => each?.currentKey(partition) !== undefined)
+      : undefined;
+    if (sealed && ring === undefined)
       return Result.err(
         new PartitionNotGranted({
           table: event.changes[0]?.table ?? "",
@@ -34,8 +42,10 @@ const signing =
           message: `${partition} is sealed and this server holds no key for it: the key arrives inside its own access`,
         }),
       );
-    const { core, sig } = signEvent(event, identity, sealed ? keys?.crypto() : undefined);
-    return Result.ok({ event, core, sig });
+    const { core, sig } = signEvent(event, identity, ring?.crypto());
+    // what it was only lent a key for it holds as it holds a member's write there: unread
+    const held = ring !== undefined && ring === lent ? decodeEventCore(core).unwrap() : event;
+    return Result.ok({ event: held, core, sig });
   };
 
 /**
@@ -46,7 +56,7 @@ const signing =
  * as much as by the fold. Nothing for any other node.
  */
 export const oneCopyEngine = (
-  options: Pick<BootOptions, "oneCopy" | "identity" | "sealedKinds" | "keys">,
+  options: Pick<BootOptions, "oneCopy" | "identity" | "sealedKinds" | "keys" | "lent">,
 ): Pick<EngineOptions, "rows" | "sign" | "parks"> =>
   options.oneCopy === true ? { rows: "on-demand", sign: signing(options), parks: "caller" } : {};
 

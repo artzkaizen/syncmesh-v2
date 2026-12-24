@@ -10,6 +10,7 @@ import type { ServerAccess } from "../auth.js";
 import type { Duties } from "../duties/acts.js";
 import type { OutsideStore } from "../files/served-bytes.js";
 import type { OpenServerFiles } from "../files/server-files.js";
+import type { SealedKeys } from "../keys/sealed-keys.js";
 import type { Recovery } from "../recovery/recovery.js";
 import type { RuledSchema } from "./rules.js";
 
@@ -30,11 +31,13 @@ export interface OperatedServer {
   readonly signer: Identity;
   /** Every partition the server's own node holds. */
   readonly places: () => readonly PartitionKey[];
-  readonly files: Pick<OpenServerFiles, "release" | "share" | "move">;
+  readonly files: Pick<OpenServerFiles, "release" | "releaseAll" | "share" | "move">;
   /** Calls back with each device's write the server refused for good. */
   readonly onRefused: ServerRooms["onRefused"];
   /** Which organizations the server only listens to, after a restore. */
   readonly recovery: Recovery | undefined;
+  /** The content keys of the sealed partitions, on a server whose schema has any. */
+  readonly sealedKeys: SealedKeys | undefined;
   readonly stolenSince: Temporal.Instant | undefined;
   /** The database went back to a backup, and this is the first start since. */
   readonly restored: boolean;

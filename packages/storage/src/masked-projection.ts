@@ -1,4 +1,5 @@
-import type { RowWrite, Withheld } from "@syncmesh/engine";
+import type { RowWrite, Withheld, WriteKeys } from "@syncmesh/engine";
+import type { PartitionKey, RowKey, TableName } from "@syncmesh/kernel";
 
 import { readPlacedRows, readWithheld } from "@syncmesh/engine";
 import { isVisible, recordRow } from "@syncmesh/kernel";
@@ -7,7 +8,7 @@ import { RESERVED } from "@syncmesh/schema";
 import type { SqlDriver } from "./driver.js";
 import type { Projection } from "./projection.js";
 
-import { loadTables } from "./server-log.js";
+import { loadPartition, loadTables } from "./server-log.js";
 
 const slot = (table: string, key: string): string => `${table}\u0000${key}`;
 
@@ -29,6 +30,19 @@ const withoutLeaving = (rows: readonly RowWrite[]): readonly RowWrite[] => {
       );
 };
 
+/** An act, and the partition it was said in. */
+interface HeldAct extends Withheld {
+  readonly partition: PartitionKey | undefined;
+}
+
+const RESERVED_TABLES: ReadonlySet<TableName> = new Set(Object.values(RESERVED));
+
+const byTable = (rows: readonly RowWrite[]): WriteKeys => {
+  const keys = new Map<TableName, Set<RowKey>>();
+  for (const { table, key } of rows) keys.set(table, (keys.get(table) ?? new Set()).add(key));
+  return keys;
+};
+
 /**
  * A projection that leaves out the rows the key holder put out of use
  * (plan/api-redesign.md, 15.5 and 15.14): the store keeps what it knows of them, and no table the
@@ -43,10 +57,17 @@ export function maskedProjection(
   driver: SqlDriver,
   { keepsMoved = false }: { readonly keepsMoved?: boolean } = {},
 ): Projection {
-  const acts = new Map<string, Withheld>();
+  const acts = new Map<string, HeldAct>();
   let hidden = new Set<string>();
+  /** The partitions that are out of use whole, whatever rows of theirs an act could name. */
+  let gone = new Set<string>();
   let reading: Promise<void> | undefined;
   const settle = (): void => {
+    gone = new Set(
+      [...acts.values()].flatMap(({ whole, ended, partition }) =>
+        whole && !ended && partition !== undefined ? [partition] : [],
+      ),
+    );
     hidden = new Set(
       [...acts.values()].flatMap(({ ended, rows }) =>
         ended ? [] : [...rows].flatMap(([table, keys]) => [...keys].map((key) => slot(table, key))),
@@ -54,11 +75,13 @@ export function maskedProjection(
     );
   };
   /** Takes in the acts among some rows; answers whether there were any. */
-  const learn = (rows: readonly RowWrite[]): readonly Withheld[] => {
-    const learned = rows.flatMap(({ table, key, record }) => {
+  const learn = (rows: readonly RowWrite[]): readonly HeldAct[] => {
+    const learned = rows.flatMap(({ table, key, record }): readonly HeldAct[] => {
       const act = table === RESERVED.withheld ? readWithheld(recordRow(record)) : undefined;
-      if (act !== undefined) acts.set(key, act);
-      return act ?? [];
+      if (act === undefined) return [];
+      const held = { ...act, partition: record.partition };
+      acts.set(key, held);
+      return [held];
     });
     if (learned.length > 0) settle();
     return learned;
@@ -69,17 +92,29 @@ export function maskedProjection(
       // a failure is the commit's: rows that may be hidden are not written as if they were not
       (rows) => void learn(rows.unwrap()),
     ));
+  const isHidden = ({ table, key, record }: RowWrite): boolean =>
+    hidden.has(slot(table, key)) || (record.partition !== undefined && gone.has(record.partition));
+  /** Takes a whole partition's rows out of the app's tables, or puts them back. */
+  const turn = async ({ ended, partition }: HeldAct): Promise<void> => {
+    if (partition === undefined) return;
+    const rows = (await loadPartition(driver, partition)).unwrap();
+    const own = rows.filter(({ table }) => !RESERVED_TABLES.has(table));
+    if (ended) await projection.apply(own.filter((row) => !isHidden(row)));
+    else await projection.remove(byTable(own));
+  };
   return {
     ...projection,
     apply: async (written) => {
       await ready();
       const rows = keepsMoved ? withoutLeaving(written) : written;
       const learned = learn(rows);
-      if (hidden.size === 0) return projection.apply(rows);
+      // an act over a partition its maker does not read names no row of it
+      for (const act of learned) if (act.whole && act.rows.size === 0) await turn(act);
+      if (hidden.size === 0 && gone.size === 0) return projection.apply(rows);
       await projection.apply(
         rows.map((row) =>
           // a record with no cells is no row yet, which is what an app's table has of a hidden one
-          hidden.has(slot(row.table, row.key)) ? { ...row, record: { cells: new Map() } } : row,
+          isHidden(row) ? { ...row, record: { cells: new Map() } } : row,
         ),
       );
       // rows an act names that are not among these: written by a commit before this one

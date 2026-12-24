@@ -378,7 +378,7 @@ export async function createServer<
     files: files.files,
     "~serve": signing.serve,
     "~signer": clientOptions.identity,
-    "~lent": lends(files, oneCopy, recovery, signed.keys),
+    "~lent": lends(files, oneCopy, recovery, signed),
     "~callerNamed": signing.callerNamed,
     openapi,
     close,

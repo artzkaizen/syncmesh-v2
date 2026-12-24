@@ -43,7 +43,10 @@ export const keyed = async <O extends { readonly identity?: Identity; readonly t
   const settled = { ...options, ...signed };
   if (sealedKeys === undefined) return { options: settled, keys, sealedKeys };
   return {
-    options: { ...settled, trust: { ...signed.trust, partitionKeys: sealedKeys } },
+    options: {
+      ...settled,
+      trust: { ...signed.trust, partitionKeys: sealedKeys, lent: sealedKeys.lent },
+    },
     keys,
     sealedKeys,
   };

@@ -91,6 +91,8 @@ export interface BootOptions {
    * with as it is written. A device seals as an event leaves, and reads none of this.
    */
   readonly keys?: Pick<KeyRing, "currentKey" | "crypto">;
+  /** Keys it seals with and does not read by (`Trust.lent`). */
+  readonly lent?: Pick<KeyRing, "currentKey" | "crypto">;
   /** Threaded to `EngineOptions.person`: whoever this node's own writes are made for. */
   readonly person?: EngineOptions["person"];
   /** Install RLS from the read rules on boot; postgres drivers only. */

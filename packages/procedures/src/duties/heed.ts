@@ -1,10 +1,14 @@
 import type { Mesh } from "@syncmesh/client";
 import type { Logger, StoredEvent } from "@syncmesh/engine";
+import type { TableName } from "@syncmesh/kernel";
 
 import { readWithheld } from "@syncmesh/engine";
 import { recordRow } from "@syncmesh/kernel";
 import { RESERVED } from "@syncmesh/schema";
 import { decodeAndVerify, decodeCbor } from "@syncmesh/wire";
+
+/** syncmesh's own tables, which hold what is known of the app's. */
+const OWN: ReadonlySet<TableName> = new Set(Object.values(RESERVED));
 
 /** The signed blanks an act carries, each as the log takes it in. */
 const readBlanks = (packed: Uint8Array | undefined): readonly StoredEvent[] => {
@@ -48,14 +52,25 @@ export function heedActs(mesh: Pick<Mesh, "engine" | "operations">, log: Logger)
       const blanks = readBlanks(act.blanks);
       if (blanks.length > 0) (await engine.receiveJudged(blanks)).unwrap();
       await forgetWrites(mesh, blanks);
-      const here = [...act.rows].some(([table, keys]) =>
-        [...keys].some((key) => engine.state().get(table)?.has(key) === true),
-      );
+      const { partition } = record;
+      const state = engine.state();
+      const here = act.whole
+        ? [...state].some(
+            ([table, rows]) =>
+              !OWN.has(table) && [...rows.values()].some((row) => row.partition === partition),
+          )
+        : [...act.rows].some(([table, keys]) =>
+            [...keys].some((key) => state.get(table)?.has(key) === true),
+          );
       if (here)
         (
           await engine.purge({
             events: () => false,
-            rows: (_record, table, key) => act.rows.get(table)?.has(key) === true,
+            // of a partition that is gone the acts themselves stay, which say that it is
+            rows: (row, table, key) =>
+              act.whole
+                ? row.partition === partition && !OWN.has(table)
+                : act.rows.get(table)?.has(key) === true,
           })
         ).unwrap();
     }

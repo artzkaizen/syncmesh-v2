@@ -93,7 +93,9 @@ function deviceDuties(group: DutyGroup, opened: Promise<OpenMesh>, options: Duty
     serve: () => Promise.resolve(),
     places: () => mesh.grants.latest(mesh.engine.peerId)?.partitions ?? [],
     // a phone sweeps the files no row names by itself
-    files: { release: () => Promise.resolve(false) },
+    files: { release: () => Promise.resolve(false), releaseAll: () => Promise.resolve(0) },
+    // a member of a sealed partition reads it, and so does its owner
+    sealedKeys: undefined,
     restored: false,
     fileStore: undefined,
   });

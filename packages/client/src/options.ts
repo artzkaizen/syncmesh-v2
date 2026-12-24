@@ -24,6 +24,7 @@ import type {
   Entropy,
   GrantRegistryOptions,
   Identity,
+  KeyRing,
   PartitionKeys,
   LocalProtection,
 } from "@syncmesh/wire";
@@ -219,6 +220,11 @@ export interface Trust {
    * `held()`: it is the only copy.
    */
   readonly partitionKeys?: PartitionKeys;
+  /**
+   * Content keys a server seals its own writes with in a partition it does not read: what it
+   * writes there is stored sealed, as a member's is, and is folded into nothing.
+   */
+  readonly lent?: Pick<KeyRing, "currentKey" | "crypto">;
   /** The account's private half. Only a device vouching for itself holds this; it unlocks `accounts.link`. */
   readonly accountKey?: Identity;
   /**

@@ -1,9 +1,23 @@
 import type { Logger } from "@syncmesh/engine";
 import type { PartitionKey, PeerId } from "@syncmesh/kernel";
 import type { SqlDriver } from "@syncmesh/storage";
-import type { ContentKey, Grant, KeyEpoch, PartitionKeys } from "@syncmesh/wire";
+import type {
+  ContentKey,
+  EventCrypto,
+  Grant,
+  KeyEpoch,
+  KeyRing,
+  PartitionKeys,
+} from "@syncmesh/wire";
 
-import { bytesToHex, sha256, wrapKey } from "@syncmesh/wire";
+import {
+  bytesToHex,
+  openPayload,
+  payloadEpoch,
+  sealPayload,
+  sha256,
+  wrapKey,
+} from "@syncmesh/wire";
 
 import { openMemory } from "../install-memory.js";
 import { roomSealed } from "../sealed-room.js";
@@ -20,6 +34,14 @@ export interface SealedKeys extends PartitionKeys {
   readonly current: (held: Grant, partitions: readonly string[]) => boolean;
   /** The partitions whose newest key came from a sealing key this server no longer signs with. */
   readonly stale: () => readonly PartitionKey[];
+  /** What the server's own node seals with, in the partitions it was lent the key of for now. */
+  readonly lent: Pick<KeyRing, "currentKey" | "crypto">;
+  /** Runs something while the server's own node may write in a sealed partition. */
+  readonly lend: <T>(partition: PartitionKey, run: () => Promise<T>) => Promise<T>;
+  /** What opens a sealed partition's events, for the one act that was told to open them. */
+  readonly opener: () => EventCrypto;
+  /** Every key a partition has had that this server can still make. */
+  readonly made: (partition: PartitionKey) => readonly ContentKey[];
 }
 
 export interface SealedKeysDeps {
@@ -85,8 +107,41 @@ export async function openSealedKeys(deps: SealedKeysDeps): Promise<SealedKeys |
       return key === undefined ? [] : [{ partition, epoch: at + 1, key }];
     });
 
+  /** The partitions the server's own node may write in for now, by how many acts asked for each. */
+  const lending = new Map<PartitionKey, number>();
+  const newestKey = (partition: PartitionKey): ContentKey | undefined =>
+    lending.has(partition) ? make(partition, epoch(partition) ?? 0) : undefined;
+
   return {
     sealed,
+    lent: {
+      currentKey: newestKey,
+      crypto: () => ({
+        seal: (partition, plain, aad) => {
+          const key = newestKey(partition);
+          return key && sealPayload(key, plain, aad, epoch(partition));
+        },
+      }),
+    },
+    lend: async (partition, run) => {
+      if (epoch(partition) === undefined) rotate(partition);
+      lending.set(partition, (lending.get(partition) ?? 0) + 1);
+      try {
+        return await run();
+      } finally {
+        const left = (lending.get(partition) ?? 1) - 1;
+        if (left === 0) lending.delete(partition);
+        else lending.set(partition, left);
+      }
+    },
+    opener: () => ({
+      open: (partition, payload, aad) => {
+        const at = payloadEpoch(payload);
+        const key = at === undefined ? undefined : make(partition, at);
+        return key && openPayload(key, payload, aad).unwrapOr(undefined);
+      },
+    }),
+    made: (partition) => keys(partition).map(({ key }) => key),
     epoch,
     rotate,
     wrap: (device, partitions) =>

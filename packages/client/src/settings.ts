@@ -85,6 +85,7 @@ export function bootSettings<C extends ColumnsMap, D extends SqlDialect, PC exte
       oneCopy: storage?.oneCopy,
       sealedKinds: options.schema.sealedKinds,
       keys: opened.keys,
+      lent: trust.lent,
       person: opened.person,
       undoDepth: options.undoDepth,
       lineageSettleAfter: options.lineageSettleAfter,

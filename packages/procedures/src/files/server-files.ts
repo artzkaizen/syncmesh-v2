@@ -206,6 +206,15 @@ export async function openServerFiles(deps: ServerFilesDeps) {
       await kept.forget(partition, hash);
       return true;
     },
+    /** Takes every file from one partition, which is gone; answers how many there were. */
+    releaseAll: async (partition: string): Promise<number> => {
+      const here = (await kept.all()).filter((each) => each.partition === partition);
+      for (const { ref } of here) {
+        await bytes.remove(keptName(partition, ref.hash));
+        await kept.forget(partition, ref.hash);
+      }
+      return here.length;
+    },
     /** Lets other devices fetch a file whose column asks for a review first. */
     approve: ({ hash }: Pick<FileRef, "hash">): Promise<void> => kept.approve(hash),
     sweep,

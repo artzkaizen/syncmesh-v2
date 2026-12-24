@@ -7,6 +7,7 @@ import { encodeCbor } from "@syncmesh/wire";
 import type { DutyServer } from "./duty-server.js";
 
 import { asError } from "../errors.js";
+import { writeIn } from "./sealed.js";
 
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- a procedure is a `table.op` label, and the reserved table's own columns and keys are fixed by this module */
 const WITHHOLD = "_withheld.write" as Procedure;
@@ -80,11 +81,8 @@ const placesIn = (act: Act, blanks: Blanks = new Map()) => {
  * each takes the rows out of use as it arrives, brings them back once it says `ended`, and drops
  * what it holds of them once it says `destroyed`.
  */
-export async function announce(
-  { mesh, serve }: DutyServer,
-  act: Act,
-  said: Said = {},
-): Promise<void> {
+export async function announce(server: DutyServer, act: Act, said: Said = {}): Promise<void> {
+  const { mesh, serve } = server;
   for (const [partition, keys] of placesIn(act, said.blanks)) {
     const rows = batches(keys);
     const blanks = parts(said.blanks?.get(partition) ?? []);
@@ -92,10 +90,11 @@ export async function announce(
     for (let at = 0; at < Math.max(rows.length, blanks.length, 1); at += 1) {
       const id = `${act.id}/${partition ?? ""}/${at}`;
       const cells = cellsOf(act, id, rows[at] ?? {}, said, blanks[at]);
-      const written = await mesh.engine.mutate(
-        WITHHOLD,
-        (tx) => tx.insert(RESERVED.withheld, rowKey(id), cells),
-        { server: true, ...(partition !== undefined && { partition }) },
+      const written = await writeIn(server, partition, () =>
+        mesh.engine.mutate(WITHHOLD, (tx) => tx.insert(RESERVED.withheld, rowKey(id), cells), {
+          server: true,
+          ...(partition !== undefined && { partition }),
+        }),
       );
       if (written.isErr()) throw asError(written.error);
     }

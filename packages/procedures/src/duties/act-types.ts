@@ -17,6 +17,8 @@ export interface ActAsked {
   readonly reason?: string | undefined;
   readonly until?: number | undefined;
   readonly then?: Act["then"];
+  /** The server may open the sealed partitions the rows may be in, for this one act. */
+  readonly openSealed?: boolean | undefined;
 }
 
 /** An act as it is told: what it came to, and which devices have heard. Plain data, times in milliseconds. */
