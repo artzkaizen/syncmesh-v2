@@ -8,9 +8,13 @@ import {
   createIdentity,
   groupRecords,
   issueGrant,
+  joinGrant,
+  keyRecords,
+  mergeGrantWires,
   readGroups,
   signEndedOwner,
   signGroupOwner,
+  splitGrant,
 } from "../index.js";
 
 const at = (ms: number) => Temporal.Instant.fromEpochMilliseconds(ms);
@@ -57,6 +61,28 @@ describe("who owns a group with no server", () => {
     const [read] = readGroups([signGroupOwner(WORDS, { ...owner(ADA, 1), before })]);
     expect(read?.owners[0]?.before).toEqual(before);
   });
+});
+
+test("a relay that joins two grants of one device keeps what it takes to believe them", () => {
+  const said = signGroupOwner(WORDS, owner(ADA, 1));
+  const more = signGroupOwner(WORDS, owner(BEN, 2));
+  const grantAt = (when: number, keys: readonly (typeof said)[]) => {
+    const wire = issueGrant(ADA, {
+      account: "ben",
+      device: BEN.peerId,
+      partitions: [parsePartitionKey("site:12").unwrap()],
+      validFor: Temporal.Duration.from({ hours: 1 }),
+      now: at(when),
+    });
+    return joinGrant([...splitGrant(wire).unwrap(), ...keys]);
+  };
+  const held = grantAt(10, [said]);
+  const newer = mergeGrantWires(held, grantAt(20, []));
+  expect(newer === undefined ? [] : keyRecords(newer)).toEqual([said]);
+  // a new word on the keys is news, though the access beside it is not
+  const word = mergeGrantWires(held, grantAt(10, [said, more]));
+  expect(word === undefined ? [] : keyRecords(word)).toEqual([said, more]);
+  expect(mergeGrantWires(held, held)).toBeUndefined();
 });
 
 test("a key believed about some devices lets nobody else in", () => {
