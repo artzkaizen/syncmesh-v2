@@ -32,6 +32,19 @@ export const leave = async (): Promise<void> => {
   await client.auth.signOut();
 };
 
+/**
+ * Has the browser drop every copy it keeps for this app, of everybody who worked in it, and starts
+ * over. What was not sent is gone.
+ *
+ * @returns What to say where it was not done: only the server's answer can ask it of the browser.
+ */
+export const forgetBrowser = async (): Promise<string | undefined> => {
+  const answered = await fetch("/forget", { method: "POST" }).catch(() => undefined);
+  if (answered?.ok !== true) return "The server did not answer, so nothing was wiped.";
+  location.assign("/");
+  return undefined;
+};
+
 const watching = (listener: () => void): (() => void) => {
   const off = [client.status.subscribe(listener), client.active.subscribe(listener)];
   return () => {

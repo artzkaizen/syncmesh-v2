@@ -7,9 +7,10 @@ import { useStatus } from "syncmesh/react";
 
 import { Avatar } from "./atoms.js";
 import { useCatalog } from "./context.js";
-import { leave, useMe } from "./session.js";
+import { forgetBrowser, leave, useMe } from "./session.js";
 import { client } from "./sync.js";
 import { BUTTON, CAPTION, COLOR, HAIRLINE, SPACE, TEXT } from "./ui.js";
+import { useKept } from "./use-kept.js";
 
 /**
  * What is about this browser rather than about the workspace: who is working in it, whether it
@@ -60,11 +61,42 @@ const useUnsent = (state: string): readonly RecordedWrite[] | undefined => {
   return unsent;
 };
 
+/** Empties this browser of the app, once it is asked again with what that loses. */
+const Wipe = ({ unsent }: { readonly unsent: number | undefined }) => {
+  const [said, setSaid] = useState<string>();
+  const wipe = async (): Promise<void> => {
+    const lost =
+      unsent === undefined
+        ? "What was not sent, if anything, is lost."
+        : unsent === 0
+          ? "Everything here is on the server."
+          : `${unsent.toLocaleString()} change(s) not on the server yet will be lost.`;
+    if (!window.confirm(`Wipe this browser? ${lost}`)) return;
+    setSaid(await forgetBrowser());
+  };
+  return (
+    <div style={{ display: "grid", gap: SPACE.sm, padding: SPACE.md }}>
+      <button
+        onClick={() => void wipe()}
+        style={{ ...BUTTON, color: COLOR.textDim, justifySelf: "start" }}
+        type="button"
+      >
+        Wipe this browser
+      </button>
+      <Caption>
+        {said ??
+          "Removes every copy kept here, of everybody who worked in this browser. For a computer that is not yours."}
+      </Caption>
+    </div>
+  );
+};
+
 export function Settings() {
   const { account, role } = useMe();
   const catalog = useCatalog();
   const status = useStatus(client);
   const unsent = useUnsent(status.state);
+  const kept = useKept();
   const me = catalog.member.get(account);
   return (
     <>
@@ -119,6 +151,11 @@ export function Settings() {
           label="Not on the server yet"
           value={unsent === undefined ? "reading…" : unsent.length.toLocaleString()}
         />
+      </Section>
+
+      <Section title="This browser">
+        <Detail label="Kept here" value={kept} />
+        <Wipe unsent={unsent?.length} />
       </Section>
     </>
   );

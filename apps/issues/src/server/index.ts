@@ -3,6 +3,7 @@
  *
  *   sync           /sync/…              every browser and phone connects here
  *   the sign-in    /enter, /leave       says who a browser is (`seats.ts`)
+ *   a wipe         /forget              has the browser drop everything it keeps for the app
  *   the app        everything else      the built page
  *
  * A browser that cannot reach it goes on: it files, edits, comments and drags on its own copy,
@@ -54,6 +55,7 @@ const listening = Bun.serve({
     if (request.method === "POST" && pathname === "/enter")
       return seats.enter(request, server.access.refresh);
     if (request.method === "POST" && pathname === "/leave") return seats.leave();
+    if (request.method === "POST" && pathname === "/forget") return seats.forget();
     const asset = Bun.file(`${WEB}${pathname}`);
     return new Response((await asset.exists()) ? asset : Bun.file(`${WEB}/index.html`));
   },

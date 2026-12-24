@@ -23,6 +23,9 @@ const claimed = (request: Request): string | undefined => {
   return held === null || held === "" ? undefined : held;
 };
 
+const gone = (): string =>
+  new Bun.Cookie(COOKIE, "", { httpOnly: true, path: "/", maxAge: 0 }).toString();
+
 /**
  * This tracker's sign-in, which is a question and not a proof: whoever reaches the port says who
  * they are and in what role. An app whose people sign in hands `auth` its own library in place of
@@ -62,9 +65,13 @@ export const createSeats = (db: Db) => {
     },
 
     /** `POST /leave`. */
-    leave: () => {
-      const gone = new Bun.Cookie(COOKIE, "", { httpOnly: true, path: "/", maxAge: 0 });
-      return new Response(null, { status: 204, headers: { "set-cookie": gone.toString() } });
-    },
+    leave: () => new Response(null, { status: 204, headers: { "set-cookie": gone() } }),
+
+    /** `POST /forget`: leaves, and has the browser drop all it keeps for this app, in every tab. */
+    forget: () =>
+      new Response(null, {
+        status: 204,
+        headers: { "set-cookie": gone(), "clear-site-data": '"storage"' },
+      }),
   };
 };
