@@ -46,6 +46,7 @@ const ENTRIES = {
   "syncmesh/node": ["syncmesh"],
   "syncmesh/cloudflare": ["syncmesh"],
   "syncmesh/relay": ["createRelay"],
+  "syncmesh/transports": ["createTransport"],
   "syncmesh/better-auth": ["betterAuthAdapter", "syncmeshClient"],
   "syncmesh/vite": ["syncmesh"],
   "syncmesh/worker": ["provideWorker", "serveClient"],

@@ -142,7 +142,8 @@ const survivesLoss = (openNetwork: Open): readonly SuiteCase[] => [
       (await write(a, "n2", "two")).unwrap();
       (await write(a, "n3", "three")).unwrap();
       await network.settle();
-      check(noteBody(b, "n3") === undefined, "n3 held out behind the lost n2");
+      // a medium that sends what was lost again by itself may have brought both by now
+      check(!noteBody(b, "n3") || !!noteBody(b, "n2"), "n3 held out behind the lost n2");
       network.chaos.resyncAll();
       await network.settle();
       equal(noteBody(b, "n2"), "two", "n2 after resync");

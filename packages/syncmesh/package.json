@@ -64,6 +64,11 @@
       "types": "./dist/relay.d.ts",
       "default": "./dist/relay.js"
     },
+    "./transports": {
+      "@syncmesh/source": "./src/transports.ts",
+      "types": "./dist/transports.d.ts",
+      "default": "./dist/transports.js"
+    },
     "./expo": {
       "types": "./dist/expo.d.ts",
       "react-native": "./dist/expo.js",

@@ -27,7 +27,7 @@ import {
 import { bytesToHex } from "@syncmesh/wire";
 
 import { ACME, frameInputs } from "./frame-inputs.js";
-import { FILE_CASE, VERSION_CASE, versionGate } from "./frame-version-cases.js";
+import { ALIVE_CASES, FILE_CASE, VERSION_CASE, versionGate } from "./frame-version-cases.js";
 import { sessionAnswerWire } from "./generate-answer-vectors.js";
 
 const ACME_ONLY = { partitions: [ACME] } as const;
@@ -192,7 +192,7 @@ function frameCases(fx: ReturnType<typeof frameInputs>) {
 
 export function frameVectors() {
   const fx = frameInputs();
-  const cases = [...frameCases(fx), VERSION_CASE, FILE_CASE];
+  const cases = [...frameCases(fx), VERSION_CASE, FILE_CASE, ...ALIVE_CASES];
   const { device, other } = fx;
   const example = grantRequestFrame(device.peerId, "inv-7");
   return {

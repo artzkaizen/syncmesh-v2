@@ -160,6 +160,24 @@
       "kind": "unknown",
       "tag": 13,
       "wireHex": "820d5845830278406162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616200"
+    },
+    {
+      "description": "alive, asking whether what went before it arrived",
+      "kind": "unknown",
+      "tag": 14,
+      "wireHex": "830e0007"
+    },
+    {
+      "description": "alive, answering that it did",
+      "kind": "unknown",
+      "tag": 14,
+      "wireHex": "830e0107"
+    },
+    {
+      "description": "alive, naming another link nothing is heard on",
+      "kind": "unknown",
+      "tag": 14,
+      "wireHex": "830e0263626c65"
     }
   ],
   "versionGate": {

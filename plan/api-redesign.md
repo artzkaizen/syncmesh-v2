@@ -490,6 +490,7 @@ They stay in the engine, where they mean one thing each.
 | `syncmesh/otel` | `otelLog`, `otelMetrics` | server |
 | `syncmesh/devtools` | what is on this device, who it reaches, why a write was refused | development |
 | `syncmesh/relay` | `createRelay`: a forwarder with no database | operators |
+| `syncmesh/transports` | `createTransport`: a way of the app's own to reach a device, over a radio or a library in Rust | client apps |
 | `syncmesh/testing` | `createTestServer`, `createTestDevice` | tests |
 | `syncmesh/advanced` | the engine, wire and storage pieces an expert reaches for | rare |
 
@@ -853,6 +854,7 @@ const client = createClient(options); // synchronous; usable at once
 | `url` | no | | The server's sync path. Absent: a client with no server (section 5.9) |
 | `auth` | no | the browser's cookies | `{ token: () => string }` for apps that hold a token instead |
 | `nearby` | no | `false` | `true`: every radio this device has. Or `{ bluetooth, lan, wifi }` to choose |
+| `transports` | no | `[]` | More ways to reach a device, of the app's own: `[zigbee(stick)]`, each made with `createTransport` from `syncmesh/transports` (`plan/transports.md`) |
 | `access` | no | from the server | `sharedKey(secret)` for a closed group with no server |
 | `storage` | no | by platform | SQLite in the origin's private files in a browser; the phone's SQLite on Expo; a file on Bun and Node |
 | `name` | no | from the schema | Two independent copies in one origin |

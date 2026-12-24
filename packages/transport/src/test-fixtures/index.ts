@@ -123,3 +123,6 @@ export const write = (p: Pick<Peer, "engine">, id: string, body: string, partiti
 export const peerNoteBody = (p: Peer, id: string) => p.engine.row(NOTES, key(id))?.get(BODY);
 
 export * from "./gated.js";
+
+export type { Air } from "./air.js";
+export { AIR_BYTES, airTransport, createAir } from "./air.js";

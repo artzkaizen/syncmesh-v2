@@ -3,6 +3,7 @@ import type { Log } from "@syncmesh/engine";
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
 import type { FileStore } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
+import type { Transport } from "@syncmesh/transport";
 
 import type { ClientOptions as MeshClientOptions } from "../options.js";
 import type { Router } from "../procedures.js";
@@ -48,6 +49,13 @@ export interface ClientOptions<R extends Router, C extends ColumnsMap, PC extend
    * has, or the ones named. Where a runtime has no radio it does nothing and `client.nearby` says so.
    */
   readonly nearby?: boolean | NearbyChoice;
+  /**
+   * More ways to reach other devices: a radio or a network of the app's own, each written with
+   * `createTransport` (`syncmesh/transports`). Used beside `nearby`, the server and the relay, and
+   * one link to a device is as good as another: whichever suits what is being sent carries it. A
+   * transport belongs to one client.
+   */
+  readonly transports?: readonly Transport[];
   /**
    * A relay the devices of a group with no server meet at (`syncmesh/relay`): it forwards and
    * keeps what they signed, and judges none of it.

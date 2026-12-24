@@ -43,8 +43,11 @@ pub mod tag {
     /// One message of two devices about a file's bytes (plan/api-redesign.md, 15.4): additive, and
     /// never the session's, which decodes it as [`super::Frame::Unknown`].
     pub const FILE: u8 = 13;
+    /// Whether what was sent on one link arrived: asked and answered between two sessions, and
+    /// read before either. Additive, so an older peer ignores it.
+    pub const ALIVE: u8 = 14;
 
-    pub const ALL: [u8; 14] = [
+    pub const ALL: [u8; 15] = [
         GRANT,
         GRANT_REQUEST,
         CURSORS,
@@ -59,6 +62,7 @@ pub mod tag {
         ANSWER,
         VERSION,
         FILE,
+        ALIVE,
     ];
 }
 
@@ -687,6 +691,43 @@ pub fn read_file_frame(frame: &[u8]) -> Option<Vec<u8>> {
     }
     match decode(frame).ok()?.as_array()?.get(1) {
         Some(Value::Bytes(wire)) => Some(wire.clone()),
+        _ => None,
+    }
+}
+
+/// What one end of a link says of whether it still carries ([`tag::ALIVE`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Alive {
+    /// Did what went before this arrive?
+    Ask(i64),
+    /// It did: the answer to the question of that number.
+    Arrived(i64),
+    /// Nothing is heard on another link between the two, by its name.
+    Dead(String),
+}
+
+pub fn alive_frame(said: &Alive) -> Vec<u8> {
+    let (kind, about) = match said {
+        Alive::Ask(id) => (0, Value::Int(*id)),
+        Alive::Arrived(id) => (1, Value::Int(*id)),
+        Alive::Dead(name) => (2, Value::Text(name.clone())),
+    };
+    encode(&Value::Array(vec![
+        Value::Int(i64::from(tag::ALIVE)),
+        Value::Int(kind),
+        about,
+    ]))
+}
+
+/// What a frame says of its link; `None` for any other frame.
+pub fn read_alive_frame(frame: &[u8]) -> Option<Alive> {
+    if class_of(frame) != Some(tag::ALIVE) {
+        return None;
+    }
+    match decode(frame).ok()?.as_array()? {
+        [_, Value::Int(0), Value::Int(id)] => Some(Alive::Ask(*id)),
+        [_, Value::Int(1), Value::Int(id)] => Some(Alive::Arrived(*id)),
+        [_, Value::Int(2), Value::Text(name)] => Some(Alive::Dead(name.clone())),
         _ => None,
     }
 }

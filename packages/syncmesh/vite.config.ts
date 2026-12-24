@@ -15,6 +15,7 @@ export default library({
     "src/node.ts",
     "src/cloudflare.ts",
     "src/relay.ts",
+    "src/transports.ts",
     "src/expo.ts",
     "src/better-auth.ts",
     "src/testing.ts",

@@ -51,6 +51,11 @@ export const KIND = {
    * a file never holds up a row; additive, so an older peer ignores it.
    */
   file: 13,
+  /**
+   * Whether what was sent on one link arrived: asked and answered between two sessions, and read
+   * before either (`link-health.ts`). Additive, so an older peer ignores it and is not judged.
+   */
+  alive: 14,
 } as const;
 
 /**

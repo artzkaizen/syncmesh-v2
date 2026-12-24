@@ -137,3 +137,12 @@ export { createReadGate } from "./read-gate.js";
 export type { Withheld } from "./withheld.js";
 export { openDigests, servable, withholds } from "./withheld.js";
 export { fileFrame } from "./file-frame.js";
+export { arrivedFrame, askFrame, deadFrame } from "./link-health.js";
+export type {
+  LinkFacts,
+  LinkTo,
+  Medium,
+  MediumLink,
+  TransportDefinition,
+} from "./create-transport.js";
+export { createTransport } from "./create-transport.js";

@@ -72,6 +72,8 @@ export const createRequests = (deps: {
 export interface AskingDeps {
   readonly radios: OpenRadios | undefined;
   readonly choice: NearbyChoice | undefined;
+  /** The app's own ways to reach a device. */
+  readonly transports: readonly Transport[];
   readonly self: () => Promise<Identity>;
   readonly clock: () => Temporal.Instant;
 }
@@ -81,15 +83,16 @@ export interface AskingDeps {
  * to believe: it stands at each door it meets, says who it is, and takes the first access an
  * owner of a group of that kind signs for it.
  */
-export function createAsking({ radios, choice, self, clock }: AskingDeps) {
+export function createAsking({ radios, choice, transports, self, clock }: AskingDeps) {
   let end = (_why: string): void => undefined;
   const ask = async (partition: string, name: string): Promise<ResultType<GroupRecord, Error>> => {
     end("it asked again since");
-    if (radios === undefined || choice === undefined)
+    const has = radios !== undefined && choice !== undefined;
+    if (!has && transports.length === 0)
       return Result.err(
         new GroupRefused({
           message:
-            "asking to be let in takes a radio: make the client with `nearby` on a phone, or take an invite with client.access.accept",
+            "asking to be let in takes a radio: make the client with `nearby` on a phone or with `transports`, or take an invite with client.access.accept",
         }),
       );
     const identity = await self();
@@ -124,15 +127,17 @@ export function createAsking({ radios, choice, self, clock }: AskingDeps) {
       asks: () => writeRequest(partition, name),
     } satisfies TransportContext;
     const started: Transport[] = [];
-    const opened = await radios(choice, undefined, (transport) => {
+    const use = (transport: Transport): void => {
       started.push(transport);
       // a radio that will not start is said by `client.nearby`, and the others go on
       void Result.tryPromise(() => transport.start(context)).then(() => undefined);
-    });
+    };
+    const opened = has ? await radios(choice, undefined, use) : undefined;
+    transports.forEach(use);
     const place = await answered;
     // the radio is one, and the copy that opens next joins the group over it
     for (const transport of started) await transport.stop();
-    opened.close();
+    opened?.close();
     return place;
   };
   return { ask, stop: (): void => end("the client was closed") };

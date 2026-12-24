@@ -1,0 +1,517 @@
+# Transports: an array anybody can add to, and nobody has to describe
+
+Status, 2026-12-24. **Built:** `createTransport`, `createClient({ transports })`, the repair layer
+for radios that lose packets, checking and measuring each link, a file that goes on when a link
+dies or a better one turns up, and sending a note once. **Designed and not built:** `host` and
+`join`, `nearby` and `relay` moving into the array, `url` becoming `server`, an announcement that
+changes, a file waiting for a free link. Our own Bluetooth and Wi-Fi do not use `createTransport`
+yet. Nothing here has run on two real phones.
+
+It replaces D-19 of `api-redesign.md`
+(`nearby: true`) and goes back to D12: "SyncMesh does not ship radios; it ships a contract
+anything can implement."
+
+## The rule
+
+1. **You pass transports in an array.** Ours, or your own.
+2. **A transport passes on what the device says about it, while it runs.** It never states an
+   opinion. There is no field for speed, power or cost, so nobody can type a wrong one.
+3. **The client checks everything it can, by measuring what it really sends.**
+
+## The API
+
+```ts
+import { ble, awdl, wifiAware, lan, relay } from "syncmesh/transports";
+
+// the goal. Built today: `transports` with transports of your own, beside `url` and `nearby`
+const client = createClient({
+  schema,
+  procedures,
+  server: "https://myapp.com/sync",
+  transports: [ble(), awdl(), wifiAware(), lan(), zigbee(stick)],
+});
+```
+
+Writing one:
+
+```ts
+import { createTransport } from "syncmesh/transports";
+
+export const zigbee = (stick: ZigbeeStick) =>
+  createTransport({
+    name: "zigbee",
+    open: (medium) => {
+      stick.onDevice((device) => {
+        const link = medium.link({ send: (frame) => device.write(frame) });
+        device.onData(link.received);
+        device.onGone(link.closed);
+        // straight from the chip, each time it has something new
+        device.onQuality((q) => link.report({ signal: q.rssi, capacity: q.bitrate }));
+      });
+      return () => stick.close();
+    },
+  });
+```
+
+That is a whole transport. The library cuts messages to size, repeats what was lost, encrypts,
+decides who connects to whom, and picks the link.
+
+Two things to keep: a device that announces itself again is handed to `found` each time, and
+`close` in `medium.link({ send, close })` says that the library is done with that device, so a
+transport that keeps links in a map takes it out there.
+
+Three things more, for radios that need them:
+
+```ts
+open: (medium) => {
+  // the radio has to announce itself, and somebody has to connect
+  radio.advertise(medium.announcement);
+  radio.onHeard((device) => medium.found(device.bytes, () => radio.connect(device.id)));
+
+  // the channel is a socket: bytes arrive in order and none is lost
+  socket.onOpen((s) => medium.link({ send: s.write, stream: true }));
+},
+// it can only be reached after somebody says how (see "Found on one, moved to another")
+host: async () => ({ invitation, close }),
+join: async (invitation) => { ... },
+```
+
+`report` takes facts, each optional: `capacity`, `delay`, `signal`, `packetBytes`, `metered`,
+`suspended`. Each does something: the first two are where measuring begins, a falling signal has
+the link checked early, a metered link is used only while no free one is there, and a suspended one
+not at all. A transport that reports nothing still works: it is measured.
+
+`report` is a call and not a property on purpose. Android's own documentation says a capability
+that was read once "can go stale immediately" and tells apps to register a callback. A figure
+also ages: one that is not repeated counts for less and less against what is measured.
+
+## Who knows what
+
+| Fact | Who says it | Can the client check it? |
+| --- | --- | --- |
+| Speed, delay, failures | The client, from its own traffic | It is the check |
+| Live speed and delay between frames | The device: `WAPerformanceReport` on iOS, `getLinkUpstreamBandwidthKbps` on Android | Yes. It learns how far off the figure is and corrects it |
+| Signal | The device: `readRemoteRssi`, a Zigbee chip's LQI | Partly. It only says a link is getting weaker |
+| Bytes cost money | The system: `isExpensive`, `NET_CAPABILITY_NOT_METERED` | **No** |
+| Charging, battery saver | The phone, once, and not any transport | No need |
+| Power a radio uses | Nobody types it. The library knows the common radios, and counts how long each is on the air | Partly |
+
+## What is wrong today
+
+- Every speed is a constant in our source: Bluetooth 24 kbit/s, phone-to-phone Wi-Fi 8 Mbit/s,
+  local network 20 Mbit/s, everything else 1 Mbit/s. Nothing is measured.
+- `costly: true` is typed in by whoever wrote the transport.
+- A route is scored **per radio and not per device**. Bluetooth to a phone beside you and to one
+  30 metres away get the same score.
+- The Bluetooth port leaves signal strength out "because a transport that carries frames has no
+  use for them". Which neighbour to keep is meant to use link quality, and it is always 0.
+- iOS reports live throughput and delay for Wi-Fi Aware. We do not read it.
+- A dead link is noticed after 12.5 seconds of silence.
+- The kinds of transport are a closed list, so any new one is `"unknown"`.
+
+## A protocol written in native code
+
+The five things a radio does are the same in every language: **heard a device, connect, send bytes,
+bytes came in, gone**. So native code carries only those, and the rest stays in one place.
+
+| The radio is written in | How it reaches the app |
+| --- | --- |
+| Swift or Kotlin | A native module (Expo). Bytes cross as `Uint8Array`, with no base64. Ours for iPhone Wi-Fi is written this way |
+| Rust or C, called from the app | C functions, or bindings made by [UniFFI](https://mozilla.github.io/uniffi-rs/latest/foreign_traits.html) for React Native |
+| Rust, and the whole device is Rust | The trait `PeerMedium` in `crates/syncmesh-client`: `read`, `write`, `close` |
+| Swift or Kotlin, under a Rust device | UniFFI "foreign traits": the phone's code implements the Rust trait |
+
+**Proved here.** `plan/tool/demo-radio` is a small driver in Rust with its own thread and five C
+functions. `rust-radio.test.ts` runs two whole clients over it with one packet in five lost.
+
+Three rules came out of it:
+
+1. **Take everything that came in with one call**, and not one call per packet.
+2. **`send` returns at once.** When the radio is full it says no, and the library sends it again.
+3. **The native side holds what arrives until somebody reads.** Otherwise the first message, the
+   handshake, is lost.
+
+Two gaps: Rust's `PeerMedium` has no `found` and no `report` yet, so a Rust device cannot use the
+same radio driver without extra code. And the React Native bindings for Rust have an
+[open report](https://github.com/jhugman/uniffi-bindgen-react-native/issues/548) of crashes when a
+background thread calls into JavaScript during a reload.
+
+## Noise
+
+There are three kinds, and each has another answer.
+
+**1. Packets get lost in the air.** Bluetooth already checks each packet, sends a bad one again and
+jumps between channels, and avoids bad ones. An app cannot do that better.
+([study](https://arxiv.org/abs/2112.03046)) What we must do is repair what is still lost, on radios
+that repair nothing.
+
+Today a message is cut into pieces, and if one piece is lost, the whole message is. A 64 KB message
+on Bluetooth is 364 pieces. With 1% lost, 97 of 100 such messages never arrive. The new layer
+(`packet-link.ts`) sends only the missing pieces again.
+
+**A lost packet must not slow us down.** TCP slows down at each loss, because on the internet a
+loss means a full line. On a radio it is mostly noise. The same layer with both rules, 2 MB at
+4 Mbit/s:
+
+| Packets lost | Slows down at each loss | Goes by what arrives | Best possible |
+| --- | --- | --- | --- |
+| none | 4.3 s | 4.2 s | 4.1 s |
+| 1% | 12.1 s | 4.4 s | 4.1 s |
+| 5% | 32.4 s | 4.5 s | 4.3 s |
+| 20% | not done after 40 s | 5.4 s | 5.1 s |
+| 40% | not done after 40 s | 10.0 s | 6.8 s |
+
+One run each. A small note written during it took about 0.1 s, and 1.2 s at 40%.
+
+**2. The signal reading jumps.** A phone that does not move reads 1.3 to 5.8 dB up and down
+([one of the measurements](https://pmc.ncbi.nlm.nih.gov/articles/PMC5461075/)). Two devices 3 dB
+apart, ten readings a second (`plan/tool/transport-decisions.ts`):
+
+| Reading | Changes its mind | Notices somebody walking away |
+| --- | --- | --- |
+| As it comes | 252 times a minute | after 0.2 s |
+| Averaged | 4 times a minute | after 3.2 s |
+| Averaged, and only on a 6 dB difference | never | after 9.3 s |
+
+So signal is never what moves traffic. It is averaged, it helps to pick a neighbour, and a falling
+one is a reason to ask the link a question early. The answer to that question decides.
+
+**3. A crowded room.** Many strangers advertise. The scan asks only for our service, and a device
+with another partition tag is ignored before anybody connects. Both are built.
+
+## Found on one, moved to another
+
+How the others do it:
+
+- **Quick Share** connects on whatever works first. Then one phone sends the Wi-Fi details over
+  that link, the other joins, and both say "last message on the old one". (Google's public source,
+  `bwu_manager.h` and `offline_wire_formats.proto`.)
+- **AirDrop** is found over Bluetooth and moves over Apple's own Wi-Fi.
+- **Xender, SHAREit, Zapya**: "BT scan" or a QR code, then one phone becomes a Wi-Fi access point.
+  In the versions studied the files themselves were not encrypted, and the study reads:
+  "applications rely on the link layer for confidentiality".
+  ([source, 2018-2020 versions](https://arxiv.org/html/2002.03144v2))
+
+Ours:
+
+1. **Find on the cheap radio.** Bluetooth announces and listens. Wi-Fi stays off.
+2. **Connect and prove who it is.** Notes already flow.
+3. **Something big waits.** The client compares what waits with how long this phone usually takes to
+   raise Wi-Fi.
+4. **Invite.** One side calls `host()`. The invitation (network name, password, address) goes over
+   the link that is already encrypted. The other side calls `join(invitation)`.
+5. **Both links stay.** The big file moves, notes keep using what is best.
+6. **Nothing big for a while:** `close()`, and Bluetooth carries on.
+
+There is no pairing screen, because membership of the partition already says who may connect. A
+hotspot with a bad password does not leak a file, because everything is encrypted above it.
+
+Tried with the real client over simulated links, Bluetooth at 200 kbit/s and 3 s to raise Wi-Fi:
+
+| File | Wi-Fi raised | Done after | Bluetooth alone |
+| --- | --- | --- | --- |
+| 10 MB | yes, ready at 3.2 s | 3.8 to 5.0 s | 400 s |
+| 20 KB | no | 1.2 s | 1 s |
+
+The invitation in that test is written into the test. `host` and `join` are not in the library.
+
+**When to raise it.** 20,000 random cases, against a phone that knows everything:
+
+| Rule | Average | Worst tenth |
+| --- | --- | --- |
+| Never | 10.3 | 24.0 |
+| Always | 2.4 | 6.1 |
+| When it saves any time | 1.30 | 1.48 |
+| **When it saves twice the wait** | **1.13** | **1.10** |
+| Files over 1 MB | 1.13 | 1.05 |
+
+The fixed limit is as good, and that is luck: 1 MB happens to fit the speeds I assumed. The rule
+follows the phone and needs no number, so I pick it.
+
+**Which phone can host:**
+
+| Pair | Way |
+| --- | --- |
+| iPhone and iPhone | Apple's own Wi-Fi (`awdl`). The system finds and connects, no invitation |
+| Android and Android | Wi-Fi Aware, or one opens a [local-only hotspot](https://developer.android.com/develop/connectivity/wifi/localonlyhotspot) |
+| Android and iPhone | Bluetooth, or the same Wi-Fi. For big files the Android phone hosts, and the iPhone asks its owner before it joins. Not Wi-Fi Aware, see below |
+| iPhone hosts | Not possible. Apple staff: Personal Hotspot ["has no developer API at all"](https://developer.apple.com/forums/thread/113933?page=2) |
+| Same Wi-Fi already | `lan`. Nothing to raise |
+
+**Wi-Fi Aware between an iPhone and an Android phone does not work today.** Checked 2026-12-24.
+
+- Apple connects only devices that were paired before, each pair once, with a PIN a person types.
+  Its framework never shows an app a device that is not paired.
+- Android phones need no PIN between each other. The pairing Apple asks for is
+  `isAwarePairingSupported()`, from Android 14 and only where the maker built it in.
+- Where it is built in, it still fails: the iPhone ignores Android's announcement, shows no PIN, or
+  refuses it. Nobody in [Apple's thread](https://developer.apple.com/forums/thread/801280) got
+  through, and [a library for both](https://github.com/mahdidavoodi7/react-native-wifi-aware) says
+  the same. One project claimed that it works; it is not online any more.
+- Between iPhones it works after the PIN, and `awdl` needs none. So on an iPhone it brings us nothing.
+- Our `WifiAwareEngine.swift` only answers with an error. It was never a working radio.
+
+So: `wifiAware()` is for Android phones, `awdl()` for Apple's, and `ble()` and `lan()` for both.
+
+**Problems in finding that are open today:**
+
+- **Our Bluetooth announcement never changes**, so a stranger can follow a phone from place to place.
+  It should change every 15 minutes, made from the partition's key, so that only members know it.
+- **An iPhone in the background** no longer announces its name, and only another iPhone that asks
+  for our service sees it. Our hint travels in that name. It has to be read after connecting.
+- **Android allows five scan starts in 30 seconds**, then finds nothing. Scanning has to be one long
+  scan, slower when nothing changes.
+
+## A better network in the middle of a file
+
+A file is asked for in parts of 256 KB, each by its place in the file. So there is no "move the
+transfer". **The next part is simply asked for on the better link.** That was already built. What
+was missing is everything around it. The real client with simulated links, 10 MB:
+
+| What happens | Before | Now |
+| --- | --- | --- |
+| A better link turns up | moves over, nothing sent twice | the same |
+| A better link nobody knows is better | never noticed | tried with one part, then used |
+| The link dies and says nothing | stuck, not done after 50 s | goes on by itself: done 3.4 s later, 3.0 s is the least possible |
+| A note written just after that | not there after 40 s | 0.6 to 1.0 s |
+| 160 Mbit/s with 20 ms delay | 2.6 s | 0.7 s (0.5 s is the least possible) |
+| Only a slow link (24 kbit/s stated) | never starts, says `slow-link` | the same. With `host` and `join` it would raise Wi-Fi |
+
+What makes it work:
+
+1. **Each link is asked "did that arrive?"** right after something was sent. No answer in three times
+   the usual time, and at least 0.4 s, means lost. An idle link is asked nothing.
+2. **The answer also tells the speed**, so what a medium states is only where it begins.
+3. **Whoever notices a dead link tells the other over one that works.** Without that the other
+   phone kept sending into it, and the file came 2 s later.
+4. **A link nobody knows gets one part to try**, at most every 10 s and only when a big file is
+   under way. Without that, a better link is never found out.
+5. **Six parts are asked for at once**, so a long delay costs little.
+
+One cost: a small note on a quiet link now has a question and an answer behind it, two tiny messages
+more. They could ride along with the next message instead.
+
+## What breaking it on purpose found
+
+Seventy-two pairs of phones over radios that lose packets and go out of reach. The first version
+left ten pairs stuck for good. After the fixes, none in five more runs of 36 pairs.
+
+- **A later message could arrive before the hello**, because a piece of the hello was lost. Small
+  messages now keep their order, and a file never overtakes them.
+- **One side hung up and the other never knew.** Ending a link now says goodbye, and a device that
+  starts over is shown the access record again.
+- **A phone whose app restarted** was taken for its old self, and its packets for old ones. Each
+  opening of a link now has its own number.
+- **Two phones that refuse each other knocked 1,314 times in a second.** Late packets of a link that
+  is over no longer open a new one, and a refusal is remembered.
+- **The first message was cut for the wrong size**, because it left before the radio had reported
+  one.
+
+## What we waste
+
+Every message between two phones was opened before it was encrypted, and counted. A note
+"Buy milk" is 54 bytes of content.
+
+**The big one was a mistake, and not overhead.** After each note it takes in, a phone says where it
+stands, and the other one then sent everything after that again, also what was already on its way.
+So `n` notes at once cost about `n²/2`:
+
+| Notes at once, phone to phone | Before | With the fix |
+| --- | --- | --- |
+| 1 | 1.1 KB | 1.1 KB |
+| 100 | 1,257 KB, 5,050 copies of a note | 74 KB, 100 |
+| 300, at a first meeting | 11,109 KB, 45,450 copies | 298 KB, 600 |
+| 20 edits of one title | 56 KB | 15 KB |
+
+The old rule was in `bridge.ts` since 25 August, and the Rust peer had the same one. Both are fixed. The path to a server has its
+own code and does not do it: about 1 KB for each note, at 1, 100 and 300.
+
+The fix (`offered.ts`): a note leaves once. It goes again when nothing was confirmed for 2 seconds,
+when the other phone asks, or when the link under it changed.
+
+**What is left, for one note: 1,090 bytes in 12 messages.**
+
+| Part | Bytes | Needed? |
+| --- | --- | --- |
+| The signed note | 236 | Yes |
+| The receipt | 266 | Yes, but it names both phones in full, and holds one id as text at twice the size |
+| "I stand here" | 115 | Can go in one message with the receipt |
+| "My copy looks like this", to compare | 113 | Only now and then, not after each note |
+| "Did that arrive?", 8 of them | 360 | Can ride in the messages above |
+
+Encryption is 41 bytes on each message, so 492 of the 1,090. 24 of the 41 are a random number,
+where a counter of a few bytes would do. **Few and full messages are what saves**: one note and one
+answer would come to about 400 bytes in 2 messages. That is an estimate.
+
+**Other waste, not fixed:**
+
+- **100 notes are confirmed 100 times**: 50 of the 74 KB. One confirmation for all brought it to
+  25 KB in an experiment, but a timer did it, and it broke 12 tests that expect an answer at once.
+- **At a first meeting each note goes twice**, it seems because a phone says where it stands twice, and that
+  counts as asking again.
+- **Each meeting starts with 3.7 KB** when nothing is new, before the two hellos. 2.8 KB of it are six
+  access records for two phones, so most are repeats. "You have these already" would do. On
+  Bluetooth, where links drop often, this is paid again and again.
+- **Three phones that all see each other** send three times as much for one note.
+- **CPU, for files:** about a third is the checksum and a third the encryption, both in JavaScript.
+
+## Battery and the background
+
+Nothing in this section is built.
+
+**What we do today.** On Android the search runs in the most expensive mode there is, listening all
+the time, and never stops. Announcing runs in the fastest mode too (`rn-ble` picks both where nobody
+says otherwise, and nobody does). Every idle link is checked every 5 seconds, and the local network
+is announced on every 2. None of it knows whether the app is in front, or the battery is low.
+
+**What the systems allow.**
+
+| | iPhone | Android |
+| --- | --- | --- |
+| Bluetooth in the background | Yes, declared. The app sleeps and is woken for a message, with ["around 10 seconds"](https://developer.apple.com/library/archive/documentation/NetworkingInternetWeb/Conceptual/CoreBluetooth_concepts/CoreBluetoothBackgroundProcessingForIOSApps/PerformingTasksWhileYourAppIsInTheBackground.html) to act | Yes. The system [can wake the app](https://developer.android.com/develop/connectivity/bluetooth/ble/background) when a device is seen; staying connected takes a permanent notification |
+| Who sets how often it searches | The system alone. An app cannot | The app picks one of a few modes |
+| Wi-Fi in the background | Stops when the app sleeps. A file somebody started may go on (iOS 26, `BGContinuedProcessingTask`); for phone-to-phone Wi-Fi unproven | Goes on while the notification is there |
+| Closed by swiping it away | [Nothing runs](https://developer.apple.com/forums/thread/685525) until it is opened again | Differs by maker |
+| Seen by the other kind | An iPhone in the background is found only by iPhones | Found by both |
+
+So two sleeping phones, one of each kind, do not find each other for sure. One that was linked
+before the app went to sleep stays linked.
+
+**How often to search.** One day of 5,000 made-up people (`plan/tool/battery-simulation.ts`):
+
+| Rule | Listens a day | Finds somebody after (middle, worst tenth) | Missed |
+| --- | --- | --- | --- |
+| All the time (Android today) | 1,440 min | 0 s, 1 s | none |
+| Android's low power | 144 min | 4 s, 15 s | none |
+| 10 s every 5 minutes | 48 min | 2.7 min, 5 min | 0.2% |
+| 10 s every 15 minutes | 16 min | 8 min, 15 min | 4.2% |
+| **Little, and 10 s when there is a reason; rests while linked** | **67 min** | **8 s, 30 s** | none |
+
+A fixed interval saves the most and makes people wait minutes. Searching for a reason finds somebody
+in seconds for a twentieth of what we use today. A reason is: the app was opened, something was
+written that has nobody to go to, a link ended, the system woke us. These are minutes of listening
+and not milliamperes: I found no well measured figure for those.
+
+**What a developer sets.** A goal, and no seconds: an iPhone ignores seconds, and what is right on
+one phone is wrong on the next.
+
+```ts
+createClient({ schema, procedures, transports: [ble(), lan(), awdl()],
+  battery: "balanced",   // or "save", or "fast"
+});
+client.battery.set("save");   // the app's own switch for its users
+```
+
+Whether the app may work in the background is already a setting of the Expo plugin (`background`, on
+by default), because the phone has to be told when the app is built. Today it declares Bluetooth on
+the iPhone. For Android the service with its notification is missing.
+
+The phone's own battery saver always wins and means `"save"`. While it charges, `"fast"` costs
+nobody anything.
+
+**The rules under it.**
+
+1. Bluetooth does the waiting. Wi-Fi is up only for something big, and goes down after it.
+2. An idle link is asked nothing. A check every 5 seconds is about 35,000 messages a day, and on an
+   iPhone each one wakes the app.
+3. Small notes wait a moment for each other and leave together, unless somebody has the app open.
+4. A big file waits for the app to be open, or for a charger, unless a person asked for it.
+5. What is missed in the background is caught up when the app is opened.
+
+## What others do
+
+- **Tailscale** "switched from a hardcoded preference order to round-trip latency". It starts on
+  the relay so that something works at once, tries every path, and moves over when a better one is
+  found. ([source](https://tailscale.com/blog/how-nat-traversal-works))
+- **Reticulum** runs over LoRa, serial and Wi-Fi. It uses "interface speeds reported by hardware,
+  or try to guess a suitable rate", and lets a person override that.
+  ([source](https://reticulum.network/manual/interfaces.html))
+- **Meshtastic** measures how busy its channel is and waits longer when it is busier.
+  ([source](https://meshtastic.org/docs/overview/mesh-algo/))
+- **ICE** (video calls) fixes a preference per type of address and then tests which ones work.
+  ([source](https://www.rfc-editor.org/rfc/rfc8445))
+- **Briar** has each transport state a maximum delay and idle time by hand.
+  ([source](https://github.com/briar/briar/blob/master/bramble-api/src/main/java/org/briarproject/bramble/api/plugin/Plugin.java))
+- **Ditto** has four fixed peer-to-peer transports that are switched on or off. Its documentation
+  shows no way to add one. ([source](https://docs.ditto.live/sdk/latest/sync/customizing-transport-configurations))
+- **Apple** on power: "Low network throughput means radios have to stay on longer to perform
+  transactions." So time on the air, which we can count, says much of what a radio costs.
+  ([source](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/EnergyGuide-iOS/EnergyandNetworking.html))
+
+## The argument
+
+**A. The developer types the numbers in (today).** Simple, and works the same everywhere. It is
+wrong as soon as a wall is in the way, and nothing notices.
+
+**B. The transport reports facts, and the client believes them.** Nobody types anything. But many
+radios report nothing, some report the best case, and a wrong driver is believed for ever.
+
+**C. The client measures, and asks for nothing.** Cannot be lied to. But it knows nothing at the
+start, learns nothing while idle, and can never find out that bytes cost money.
+
+**D. Facts first, then corrected by measuring.** Picked. It has C's safety, starts better, and is
+the only one that can know about money.
+
+## The simulation
+
+`bun plan/tool/transport-simulation.ts`; output in `transport-simulation.out.md`. 600 random
+situations of 15 minutes: one phone, three neighbours, two to seven radios. Speeds drift, people
+walk away, links die without saying so. Each way of choosing sees only what a phone would see. The
+cost of waiting, of energy and of paid data is added up and divided by that of a chooser that knows
+the truth. "Today" is our real `scoreRoute`.
+
+| Way of choosing | Cost, typical (1.0 is perfect) | Worst tenth |
+| --- | --- | --- |
+| Today | 3.1 | 11.2 |
+| Believes the device, never checks | 2.3 | 10.0 |
+| Speed measured, power typed in | 1.75 | 4.4 |
+| Today, but notices a lost message quickly | 1.5 | 5.3 |
+| Measures everything, asks nothing | 1.5 | 3.4 |
+| Device facts, corrected by measuring | 1.5 | 3.1 |
+| **The same, and sends a small note twice when unsure** | **1.3** | **2.8** |
+
+What it changed in the design:
+
+1. **Noticing a dead link is worth more than choosing well.** That alone halves the cost of
+   today's code. It is the first thing to build.
+2. **A typed-in power figure makes things worse than none** (1.75 against 1.5).
+3. **A power figure read from the chip changed nothing** (1.33 against 1.32). So the contract has
+   no field for power at all.
+4. **Facts nobody checks are nearly as bad as typed ones.**
+5. **Knowing whether the phone is charging matters** (1.5 without it, 1.3 with). The phone says
+   that, not a transport.
+6. **Sending twice when unsure is the cheapest gain left.** It is safe: a second copy of a write
+   is already ignored.
+
+What it does not show: the ranges for speed and energy are my estimates, redrawn in every
+situation. It says the order of the options does not hang on them. It says nothing about how a
+real phone behaves. Every way of choosing that learns also uses about half as much energy again as
+the perfect one, and I have no answer to that yet.
+
+## Problems this has to handle
+
+| Problem | Answer |
+| --- | --- |
+| A link dies silently | No answer in three times the usual time means lost, and it goes another way |
+| Two links are equally good and it flips between them | Stay, unless the other is clearly better |
+| A big file blocks small notes | Files leave in pieces, and a note goes between them. Built |
+| Every message goes out on every radio | Only when unsure, and only small ones |
+| Tiny packets (Zigbee, LoRa) | `packetBytes` is reported, messages are cut to fit and only lost pieces go again. Tried with 80 bytes |
+| A link works in one direction only | The question gets no answer, so it counts as lost on both sides |
+| Both phones turn on Wi-Fi for each other | **Open.** One rule has to pick the host: who can, then the smaller id |
+| Joining the hotspot cuts the phone off from the internet | **Open.** `host` and `join` must say so, and a phone that is syncing with the server waits |
+| A radio holds only a few links | Which neighbours to keep is built, and gets real link quality |
+| Paid data | `metered` is reported. Files wait for a free link unless the app says otherwise |
+| Two transports share one antenna | Measured as they are, so each slows as the other is used. Not modelled |
+| A legal limit on airtime (LoRa) | **Open.** The transport knows it and can report `suspended`; the client cannot plan around it |
+| The app is in the background | The transport reports `suspended` |
+| A transport lies | About speed: corrected. About money: believed. It can never read or forge a note, because each link is encrypted and each write signed above it |
+
+## Not known
+
+- Real speeds, delays and battery use on two phones. No radio code here has run on one.
+- Whether iOS and Android give these readings often enough to be worth reading.
+- How to use less energy without waiting longer.
+- Whether the repair layer helps our own Bluetooth transport. It has its own cutting and does not use
+  the new layer yet.
+- How three or more phones share one hotspot. All tests here are with two.

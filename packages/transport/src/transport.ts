@@ -20,7 +20,7 @@ import type { PeerSessions, SessionLink } from "./peer-session.js";
 import type { ReadGate } from "./read-gate.js";
 import type { RouteMessage, RouteProfile } from "./route-scorer.js";
 import type { RouteTable } from "./routes.js";
-import type { Upgrader } from "./upgrade.js";
+import type { LinkSays, Upgrader } from "./upgrade.js";
 
 import { bridgeFramedLink } from "./bridge.js";
 import { reportingUpgrader } from "./link-events.js";
@@ -460,7 +460,7 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
       const { admits, asks, grants, onGrantRequest } = ctx;
       const at = ctx.now ?? (() => Temporal.Now.instant());
       const note = (fact: LinkFact): void => links.emit({ ...fact, transport: name, at: at() });
-      const attach = (link: FrameLink, peer?: PeerId): Bridge => {
+      const attach = (link: FrameLink, peer?: PeerId, says?: LinkSays): Bridge => {
         const bridgeOptions: BridgeOptions = {
           engine: ctx.engine,
           identity: ctx.identity,
@@ -521,7 +521,8 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
           return { ...bridge, close: release };
         };
         if (ctx.sessions === undefined || peer === undefined) return own();
-        const member: SessionLink = { id: name, link, ...omitUndefined({ route: options.route }) };
+        const medium = omitUndefined({ route: options.route, ...says });
+        const member: SessionLink = { id: name, link, ...medium };
         const leave = ctx.sessions.join(peer, member, build);
         const session = ctx.sessions.get(peer);
         if (session === undefined) return own();
@@ -542,7 +543,7 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
         createUpgrader({
           identity: ctx.identity,
           transport: name,
-          attach: (link, peer) => attach(link, peer),
+          attach,
           // one decision per peer is the door's own property, not this transport's: see
           // `oneSeatPerPeer`, which is what the mesh wraps its gate in
           ...omitUndefined({ admits, asks, grants, onGrantRequest, version: options.version }),

@@ -21,17 +21,24 @@ export interface Direct {
   /** Sends one message; answers whether it left. */
   readonly send: (peer: PeerId, wire: Uint8Array) => boolean;
   readonly onMessage: (listener: (message: DirectMessage) => void) => Unsubscribe;
+  /** Told that a link to a device stopped answering while it has another: what was asked over it is asked again. */
+  readonly onRerouted: (listener: (peer: PeerId) => void) => Unsubscribe;
 }
 
 /** A mesh's peer sessions, and the direct channel over them. */
 export function openDirect() {
   const messages = createHub<DirectMessage>();
-  const sessions = createPeerSessions((from, wire) => messages.emit({ from, wire }));
+  const rerouted = createHub<PeerId>();
+  const sessions = createPeerSessions(
+    (from, wire) => messages.emit({ from, wire }),
+    (peer) => rerouted.emit(peer),
+  );
   const direct: Direct = {
     peers: sessions.peers,
     bandwidth: (peer) => sessions.get(peer)?.bandwidth(),
     send: (peer, wire) => sessions.get(peer)?.sendFile(wire) ?? false,
     onMessage: messages.subscribe,
+    onRerouted: rerouted.subscribe,
   };
   return { sessions, direct };
 }

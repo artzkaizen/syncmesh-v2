@@ -9,6 +9,7 @@ import type { Bridge, BridgeOptions } from "./bridge.js";
 import type { ByteStream } from "./framing.js";
 import type { AdmissionAsk } from "./gate.js";
 import type { FrameLink } from "./link.js";
+import type { SessionLink } from "./peer-session.js";
 
 import { decodeFrame, grantFrame, grantRequestFrame } from "./frame.js";
 import { framed } from "./framing.js";
@@ -32,6 +33,9 @@ import { createVersionGate, type VersionGate, type VersionMismatch } from "./ver
  * over bytes, and the length prefix puts boundaries back. A radio that fragments below this line
  * hands over whole frames already, and framing them again would be paying twice.
  */
+
+/** What a medium says of one link, as it is now. */
+export type LinkSays = Pick<SessionLink, "route" | "onWeak">;
 
 export interface Upgraded {
   /** Who the handshake proved is there; `undefined` until it has, and after a refusal. */
@@ -74,6 +78,8 @@ export interface UpgradeOptions {
    * {@link onRefused} and {@link onClosed} follow.
    */
   readonly onOutdated?: (peer: PeerId, theirs: number) => void;
+  /** What the medium says of this one link, where it can tell them apart. */
+  readonly says?: LinkSays;
   /** A per-link frame cap, where the medium wants one tighter than the default. */
   readonly maxFrameBytes?: number;
 }
@@ -89,7 +95,7 @@ export interface UpgraderDeps {
   readonly identity: Identity;
   /** The transport's name, for the door's ask and for a log a person reads. */
   readonly transport: string;
-  readonly attach: (link: FrameLink, peer: PeerId) => Bridge;
+  readonly attach: (link: FrameLink, peer: PeerId, says?: LinkSays) => Bridge;
   /** The door, asked once the handshake has named the peer (book ch. 14). */
   readonly admits?: (ask: AdmissionAsk) => Promise<boolean>;
   /**
@@ -126,6 +132,8 @@ export interface UpgraderDeps {
  * door would not; a stranger's grant does not verify and is refused at once.
  */
 export const PRESENTATION_WAIT = Temporal.Duration.from({ seconds: 1 });
+/** What a grant and the hellos before it come to, generously. */
+const GRANT_BYTES = 4096;
 
 /**
  * A link that holds what arrives until somebody is listening, then hands it over in order.
@@ -212,6 +220,8 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
         onSuperseded: (again: PeerId) => {
           // the far side started over, and its new session waits to hear our version as its first did
           gate?.announce();
+          // and its door, which stands before a new session, hears once more who we are
+          present();
           options.onSuperseded?.(again);
         },
       }),
@@ -307,7 +317,10 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
     /** Whether the peer presented a grant that verifies, before {@link PRESENTATION_WAIT} ran out. */
     const presentation = (): Promise<boolean> =>
       new Promise((resolve) => {
-        const timer = setTimeout(() => settle(false), durationMs(PRESENTATION_WAIT));
+        const bits = options.says?.route?.().bandwidthBps;
+        // a radio that says it is slow is given the time a grant takes on it
+        const more = bits === undefined ? 0 : (GRANT_BYTES * 8000) / bits;
+        const timer = setTimeout(() => settle(false), durationMs(PRESENTATION_WAIT) + more);
         const settle = (registered: boolean): void => {
           clearTimeout(timer);
           presented = undefined;
@@ -346,7 +359,7 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
         options.onRefused?.(proven);
         return close(`${proven.slice(0, 8)} was not admitted here`);
       }
-      bridge = deps.attach(buffered, proven);
+      bridge = deps.attach(buffered, proven, options.says);
     };
 
     const begin = (proven: PeerId): void => {

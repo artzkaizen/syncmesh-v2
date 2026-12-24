@@ -1,4 +1,12 @@
-import { KIND, PROTOCOL_VERSION, fileFrame, versionFrame } from "@syncmesh/transport";
+import {
+  KIND,
+  PROTOCOL_VERSION,
+  arrivedFrame,
+  askFrame,
+  deadFrame,
+  fileFrame,
+  versionFrame,
+} from "@syncmesh/transport";
 import { bytesToHex, encodeCbor } from "@syncmesh/wire";
 
 /** A message about a file's bytes: no part of the session beside it, which ignores it (15.4). */
@@ -9,6 +17,13 @@ export const FILE_CASE = {
   tag: 13,
   wire: FILE_WIRE,
 };
+
+/** Whether a link still carries: asked and answered between two sessions, and no part of either. */
+export const ALIVE_CASES = [
+  { description: "alive, asking whether what went before it arrived", wire: askFrame(7) },
+  { description: "alive, answering that it did", wire: arrivedFrame(7) },
+  { description: "alive, naming another link nothing is heard on", wire: deadFrame("ble") },
+].map((each) => ({ ...each, kind: "unknown", tag: KIND.alive }));
 
 /** The frame that opens every proven link: the tag the version exchange below reads. */
 export const VERSION_CASE = {

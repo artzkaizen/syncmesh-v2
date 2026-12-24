@@ -69,12 +69,20 @@ export const nearbyChoice = (asked: boolean | NearbyChoice): NearbyChoice | unde
   return asked === true ? { bluetooth: true, lan: true, wifi: true } : asked;
 };
 
+/** Which of the app's own transports a copy uses, and when that copy lets go of it. */
+const held = new WeakMap<Transport, Promise<void>>();
+
 /** `client.nearby` over whatever radios there are, and the way they join a mesh once it is open. */
-export function openNearby(asked: boolean | NearbyChoice, open: OpenRadios | undefined) {
+export function openNearby(
+  asked: boolean | NearbyChoice,
+  open: OpenRadios | undefined,
+  transports: readonly Transport[] = [],
+) {
   const choice = nearbyChoice(asked);
   const listeners = createListeners();
   let radios: Radios | undefined;
   let closed = false;
+  const letGo = Promise.withResolvers<void>();
   const resting = choice === undefined ? OFF : open === undefined ? NO_RADIOS : STARTING;
   return {
     status: {
@@ -87,7 +95,6 @@ export function openNearby(asked: boolean | NearbyChoice, open: OpenRadios | und
       mesh: Pick<Mesh, "transports" | "engine">,
       issuer: string | undefined,
     ): Promise<void> => {
-      if (choice === undefined || open === undefined || issuer === undefined || closed) return;
       const use = (transport: Transport): void =>
         void mesh.transports.add(transport).then((added) => {
           if (added.isErr())
@@ -95,6 +102,15 @@ export function openNearby(asked: boolean | NearbyChoice, open: OpenRadios | und
               cause: added.error,
             });
         });
+      if (issuer === undefined || closed) return;
+      for (const transport of transports) {
+        // the copy before this one lets go of it first: it is one radio, whoever's copy is open
+        await held.get(transport);
+        if (closed) return;
+        held.set(transport, letGo.promise);
+        use(transport);
+      }
+      if (choice === undefined || open === undefined) return;
       const opened = await open(choice, issuer, use);
       if (closed) return opened.close();
       radios = opened;
@@ -105,5 +121,7 @@ export function openNearby(asked: boolean | NearbyChoice, open: OpenRadios | und
       closed = true;
       radios?.close();
     },
+    /** The copy it was used by is closed, and with it every link of its own. */
+    released: letGo.resolve,
   };
 }

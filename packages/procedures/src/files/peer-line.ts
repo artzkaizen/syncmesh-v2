@@ -17,6 +17,8 @@ const FAST = 1_000_000;
 const SMALL = 1024 * 1024;
 const SLOW_PART = 16 * 1024;
 
+/** A part not here after this long, with nothing else coming either, is asked for again. */
+const QUIET = Temporal.Duration.from({ seconds: 1 });
 const PATIENCE = Temporal.Duration.from({ seconds: 20 });
 
 /** What one device got from another: the next part, that it has none, or nothing at all. */
@@ -37,12 +39,20 @@ export interface PeerLineDeps {
  */
 export function openPeerLine({ direct, find }: PeerLineDeps) {
   const waiting = new Map<string, (got: Got) => void>();
+  /** The same questions as they were asked, for a link that died with one on it. */
+  const open = new Map<string, () => void>();
+  /** When each device last handed over anything of a file. */
+  const heard = new Map<string, number>();
+  const offRerouted = direct.onRerouted((peer) => {
+    for (const [name, again] of open) if (name.startsWith(`${peer} `)) again();
+  });
   const slot = (peer: PeerId, hash: string, at: number): string => `${peer} ${hash} ${at}`;
 
   const off = direct.onMessage(({ from, wire }) => {
     const said = decodeCbor(wire).unwrapOr(undefined);
     if (!Array.isArray(said)) return;
     const [kind, hash, third, fourth, fifth] = said;
+    if (kind !== ASK) heard.set(from, performance.now());
     /* oxlint-disable anti-slop/no-runtime-typeof -- another device's message, read field by field */
     if (typeof hash !== "string") return;
     if (kind === ASK && typeof third === "string" && isSafeNonNegative(fourth)) {
@@ -67,15 +77,31 @@ export function openPeerLine({ direct, find }: PeerLineDeps) {
   const ask = (peer: PeerId, hash: string, partition: string, at: number): Promise<Got> =>
     new Promise((resolve) => {
       const name = slot(peer, hash, at);
+      let stop = (): void => undefined;
       const timer = setTimeout(() => settle(undefined), PATIENCE.total("milliseconds"));
       const settle = (got: Got): void => {
         clearTimeout(timer);
+        stop();
         waiting.delete(name);
+        open.delete(name);
         resolve(got);
       };
       waiting.set(name, settle);
       const length = (direct.bandwidth(peer) ?? 0) >= FAST ? FILE_PART : SLOW_PART;
-      if (!direct.send(peer, encodeCbor([ASK, hash, partition, at, length]))) settle(undefined);
+      const send = (): void => {
+        if (!direct.send(peer, encodeCbor([ASK, hash, partition, at, length]))) settle(undefined);
+      };
+      open.set(name, send);
+      send();
+      const quiet = QUIET.total("milliseconds");
+      let asked = performance.now();
+      const again = setInterval(() => {
+        const since = performance.now() - Math.max(asked, heard.get(peer) ?? 0);
+        if (since < quiet) return;
+        asked = performance.now();
+        send();
+      }, quiet / 4);
+      stop = () => clearInterval(again);
     });
 
   return {
@@ -89,8 +115,11 @@ export function openPeerLine({ direct, find }: PeerLineDeps) {
       return { peers: able.map(({ peer }) => peer), slow: able.length < reached.length };
     },
     ask,
+    /** How much is asked for at once over the link there is now. */
+    part: (peer: PeerId): number => ((direct.bandwidth(peer) ?? 0) >= FAST ? FILE_PART : SLOW_PART),
     close: (): void => {
       off();
+      offRerouted();
       for (const settle of [...waiting.values()]) settle(undefined);
     },
   };

@@ -49,7 +49,7 @@ fn session_frames_decode_to_their_kind_and_reencode_byte_for_byte() {
     assert_eq!(doc["otherId"].as_str(), Some(other.peer_id().as_str()));
 
     let list = doc["vectors"].as_array().unwrap();
-    assert_eq!(list.len(), 25);
+    assert_eq!(list.len(), 28);
     let mut tags: Vec<u8> = Vec::new();
     for v in list {
         let what = v["description"].as_str().unwrap();
@@ -62,10 +62,12 @@ fn session_frames_decode_to_their_kind_and_reencode_byte_for_byte() {
         let frame = frames::decode_frame(&wire).unwrap_or_else(|e| panic!("{what}: {e}"));
         assert_eq!(frame.kind(), v["kind"].as_str().unwrap(), "{what}");
         // a file's bytes are not the session's to read: it passes them by
-        let again = match frames::read_file_frame(&wire) {
-            Some(file) => frames::file_frame(&file),
-            None => frame.encode().expect("known"),
-        };
+        let file = frames::read_file_frame(&wire).map(|file| frames::file_frame(&file));
+        // nor is what a link says of itself
+        let alive = frames::read_alive_frame(&wire).map(|said| frames::alive_frame(&said));
+        let again = file
+            .or(alive)
+            .unwrap_or_else(|| frame.encode().expect("known"));
         assert_eq!(to_hex(&again), to_hex(&wire), "{what}");
         if !tags.contains(&tag) {
             tags.push(tag);

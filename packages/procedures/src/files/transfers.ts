@@ -25,6 +25,9 @@ export interface TransferDeps {
   readonly signal: AbortSignal;
 }
 
+/** How many parts of a file are under way at once. */
+const AHEAD = 6;
+
 /** Who a file comes from. */
 type Sender = PeerId | "server";
 
@@ -88,10 +91,23 @@ export function createTransfers(deps: TransferDeps) {
     from: number,
   ): ReadableStream<Uint8Array> => {
     let at = from;
+    /** Parts asked for ahead, by where each begins: a link is kept full while the last is written down. */
+    const ahead = new Map<number, ReturnType<typeof peers.ask>>();
+    const next = (): ReturnType<typeof peers.ask> => {
+      const length = peers.part(peer);
+      for (let n = 0; n < AHEAD; n += 1) {
+        const begin = at + n * length;
+        if (begin < ref.size && !ahead.has(begin))
+          ahead.set(begin, peers.ask(peer, ref.hash, partition, begin));
+      }
+      const first = ahead.get(at);
+      ahead.delete(at);
+      return first ?? peers.ask(peer, ref.hash, partition, at);
+    };
     return new ReadableStream<Uint8Array>({
       pull: async (controller) => {
         if (at >= ref.size) return controller.close();
-        const got = signal.aborted ? undefined : await peers.ask(peer, ref.hash, partition, at);
+        const got = signal.aborted ? undefined : await next();
         if (got === "none" || got === undefined || got.bytes.byteLength === 0)
           return controller.error(new Error("the device has no more of this file"));
         const part = got.bytes.subarray(0, ref.size - at);

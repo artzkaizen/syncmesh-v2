@@ -112,7 +112,7 @@ export function openClientOnce<
   const group = createGroup(options, interim);
   const enrolment = group ?? createEnrolment(options, interim, headers);
   const copy = openCopy<C, PC>(meshOptions(options, handed, session), enrolment, refusal);
-  const nearby = openNearby(options.nearby ?? false, interim.radios);
+  const nearby = openNearby(options.nearby ?? false, interim.radios, options.transports);
   const { opened } = copy;
   // whoever a radio reaches is of the same mesh: the key that signs access is what they share
   void opened
@@ -174,7 +174,7 @@ export function openClientOnce<
       forget();
       duties.close();
       nearby.close();
-      return core.close();
+      return core.close().finally(nearby.released);
     },
     access: group?.access ?? NO_GROUP,
     nearby: { status: nearby.status, request: nearby.request },
