@@ -8,6 +8,7 @@ import type { Identity } from "@syncmesh/wire";
 
 import type { ServerAccess } from "../auth.js";
 import type { Duties } from "../duties/acts.js";
+import type { OutsideStore } from "../files/served-bytes.js";
 import type { OpenServerFiles } from "../files/server-files.js";
 import type { Recovery } from "../recovery/recovery.js";
 import type { RuledSchema } from "./rules.js";
@@ -35,6 +36,10 @@ export interface OperatedServer {
   /** Which organizations the server only listens to, after a restore. */
   readonly recovery: Recovery | undefined;
   readonly stolenSince: Temporal.Instant | undefined;
+  /** The database went back to a backup, and this is the first start since. */
+  readonly restored: boolean;
+  /** Where whole files are kept, when not in the database: what outlives it. */
+  readonly fileStore: OutsideStore | undefined;
   /** The server's erasures and restrictions, once they are open. */
   readonly duties: () => Duties;
 }

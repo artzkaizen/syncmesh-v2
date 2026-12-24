@@ -177,6 +177,7 @@ export type { HeldFile, HeldFiles } from "./held-files.js";
 export { openHeldFiles } from "./held-files.js";
 export type { Act, ActAbout, ActStore } from "./acts.js";
 export { forgetRows, openActs } from "./acts.js";
+export { skipSequences } from "./skip-sequences.js";
 export { clearMesh, type ClearedMesh } from "./clear-mesh.js";
 export { forgetAccepted } from "./answer-store.js";
 export { lastWrite, openIssuedAccess, type IssuedAccess } from "./issued-access.js";

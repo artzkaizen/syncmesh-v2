@@ -21,6 +21,7 @@ import type { CarrierLog } from "./carrier-log.js";
 import type { Outcome } from "./room-slice.js";
 import type { WaitingStore } from "./waiting-store.js";
 
+import { createClash } from "./clash.js";
 import { createAnswers } from "./room-answers.js";
 import { createBlanker, insertedRows } from "./room-blanker.js";
 import { createReferences } from "./room-references.js";
@@ -99,6 +100,7 @@ export function createJudge(deps: JudgeDeps) {
   const references = createReferences(deps);
   const { answer, accepted, answered, derived } = createAnswers(deps);
   const blank = createBlanker(deps);
+  const clash = createClash(deps, { blank, answer, freed: (taken) => again([], [taken]) });
 
   /** What the key holder rules on one write its engine did not take. */
   const rule = async (entry: StoredEvent, verdict: ValidationError): Promise<Ruling> => {
@@ -180,6 +182,15 @@ export function createJudge(deps: JudgeDeps) {
     return hold({ entry, from }, ruling, batch, verdict);
   };
 
+  /** One event the database will not take must not fail the events queued beside it. */
+  const apart = async (items: readonly Arriving[], failure: StoreFailure): Promise<Outcome[]> => {
+    const [only] = items;
+    if (only !== undefined && items.length === 1) return [await clash(only, failure)];
+    const each: Outcome[] = [];
+    for (const item of items) each.push(...(await judge([item])));
+    return each;
+  };
+
   const judge = async (items: readonly Arriving[]): Promise<readonly Outcome[]> => {
     // a blank is the key holder's to issue: one signed by anybody else never reaches the engine
     const forged = (event: SyncEvent) =>
@@ -191,13 +202,7 @@ export function createJudge(deps: JudgeDeps) {
       err: (failure) => Promise.resolve(Result.err(failure)),
       ok: (lacks) => engine.receiveJudged(judged.filter(({ event }) => !lacks.has(event.id))),
     });
-    if (taken.isErr()) {
-      if (items.length === 1) return [Result.err(taken.error)];
-      // one event the database will not take must not fail the events queued beside it
-      const each: Outcome[] = [];
-      for (const item of items) each.push(...(await judge([item])));
-      return each;
-    }
+    if (taken.isErr()) return apart(items, taken.error);
     const stored = new Set(taken.value.stored);
     const verdicts = new Map(taken.value.refused.map(({ event, reason }) => [event.id, reason]));
     const batch: Settling = { said: [], refused: [], settled: [], landed: [] };

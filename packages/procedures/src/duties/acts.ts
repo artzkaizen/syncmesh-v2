@@ -14,8 +14,9 @@ import { asError } from "../errors.js";
 import { ActRefused } from "./act-types.js";
 import { collect, writeKeys } from "./collect.js";
 import { destroy, findDoomed } from "./destroy.js";
+import { openOutside } from "./outside.js";
 import { kept, putBack, writeClears } from "./put-back.js";
-import { count, readAct } from "./reading.js";
+import { count, plainRows, readAct } from "./reading.js";
 import { announce } from "./withhold.js";
 
 const about = (what: What, rows: number): Act["about"] =>
@@ -32,6 +33,7 @@ export async function openDuties(server: OperatedServer) {
   const store = await openActs(server.driver);
   const { mesh, now, log } = server;
   const { peerId } = mesh.engine;
+  const outside = await openOutside(server.fileStore, server);
   const position = (): number => mesh.engine.coverage().synced.get(peerId) ?? 0;
 
   /** Carries an act out: its rows are destroyed, or set aside, everywhere. */
@@ -42,6 +44,32 @@ export async function openDuties(server: OperatedServer) {
     const done = { ...act, ...went, state: "done", said: position() } satisfies Act;
     await store.put(done);
     return done;
+  };
+
+  /** Tells of an act that was planned, and carries it out where nothing is to be waited for. */
+  const begin = async (planned: Act): Promise<Act> => {
+    let events = 0;
+    const places = [...planned.rows, ...planned.clears].map((each) => each.partition);
+    for (const partition of new Set(places))
+      events += (await findDoomed(server, planned, partition)).events.length;
+    await store.put(planned);
+    // what a column held is kept until the act can no longer be taken back
+    const cleared = new Map<string, string[]>();
+    for (const { table, key } of planned.clears)
+      cleared.set(table, [...(cleared.get(table) ?? []), key]);
+    await store.setAside(planned.id, (await loadRows(server.driver, writeKeys(cleared))).unwrap());
+    await announce(server, planned);
+    await writeClears(server, planned, (_row, _column, _name, emptied) => emptied);
+    const made = { ...planned, events, said: position() };
+    await store.put(made);
+    const due = made.takesEffect <= now().epochMilliseconds;
+    const stands = due ? await finish(made) : made;
+    if (stands.kind === "erased")
+      log.info("storage.notice", "rows were erased", {
+        fields: { erasure: stands.id, rows: count(stands) },
+      });
+    await outside.say(await store.all());
+    return stands;
   };
 
   const make = async (asked: ActAsked): Promise<ResultType<ActReading, Error>> => {
@@ -66,20 +94,7 @@ export async function openDuties(server: OperatedServer) {
       files: 0,
       said: 0,
     };
-    let events = 0;
-    for (const partition of new Set([...found.rows, ...found.clears].map((each) => each.partition)))
-      events += (await findDoomed(server, planned, partition)).events.length;
-    await store.put(planned);
-    // what a column held is kept until the act can no longer be taken back
-    const cleared = new Map<string, string[]>();
-    for (const { table, key } of found.clears)
-      cleared.set(table, [...(cleared.get(table) ?? []), key]);
-    await store.setAside(planned.id, (await loadRows(server.driver, writeKeys(cleared))).unwrap());
-    await announce(server, planned);
-    await writeClears(server, planned, (_row, _column, _name, emptied) => emptied);
-    const made = { ...planned, events, said: position() };
-    await store.put(made);
-    return Result.ok(readAct(server, after <= 0 ? await finish(made) : made));
+    return Result.ok(readAct(server, await begin(planned)));
   };
 
   const end = async (id: string): Promise<ResultType<ActReading, Error>> => {
@@ -99,6 +114,7 @@ export async function openDuties(server: OperatedServer) {
     await store.drop(id);
     const ended = { ...act, state: "ended", said: position() } satisfies Act;
     await store.put(ended);
+    await outside.say(await store.all());
     return Result.ok(readAct(server, ended));
   };
 
@@ -119,6 +135,7 @@ export async function openDuties(server: OperatedServer) {
       await store.drop(act.id);
       await store.put({ ...erased, said: position() });
     }
+    await outside.say(await store.all());
   };
   const attempt = async (): Promise<void> => {
     const worked = await Result.tryPromise({ try: work, catch: asError });
@@ -131,6 +148,8 @@ export async function openDuties(server: OperatedServer) {
         },
       );
   };
+  if (server.restored)
+    for (const erasure of await outside.unknown(await store.all())) await begin(erasure);
   await attempt();
   const timer = setInterval(() => void attempt(), LOOK_EVERY.total("milliseconds"));
 
@@ -157,14 +176,7 @@ export async function openDuties(server: OperatedServer) {
           fields: { restriction: id },
         });
         const rows = act.state === "done" ? await store.aside(id) : await kept(server, act);
-        return Result.ok(
-          rows.map(({ table, key, record }) => ({
-            table: String(table),
-            key: String(key),
-            partition: record.partition,
-            row: Object.fromEntries(recordRow(record)),
-          })),
-        );
+        return Result.ok(plainRows(rows));
       }),
     /** Carries out what is due now, without waiting for the next look. */
     work,

@@ -7,7 +7,8 @@ import type { Recovery } from "./recovery.js";
 import { parseCall } from "../acting.js";
 import { findProcedure } from "../routes.js";
 import { procedureScope, scopeKinds } from "../scope.js";
-import { Recovering, organizationIn } from "./recovery.js";
+import { organizationIn } from "./organization.js";
+import { Recovering } from "./recovery.js";
 
 /**
  * Answers a call about an organization that is recovering with `Recovering`, to be made again,

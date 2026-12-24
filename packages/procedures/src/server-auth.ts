@@ -122,7 +122,7 @@ export interface ServerAuthDeps {
   /** The content keys of the sealed partitions, on a server whose schema has any. */
   readonly sealedKeys?: SealedKeys | undefined;
   /** Which organizations the server only listens to, after a restore. */
-  readonly recovery?: Pick<Recovery, "listening"> | undefined;
+  readonly recovery?: Pick<Recovery, "listening" | "unsettled"> | undefined;
   /** The sync path: where devices connect and ask for their access. */
   readonly path: string;
   /** Joins the server's own node to a partition's room, once rooms are open. */
@@ -200,6 +200,7 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
     keep,
     acts,
     noted: deps.keys?.issued.note,
+    keptOut: deps.recovery?.unsettled,
     waits: (partitions) => anyListening(deps.recovery, partitions),
   });
   const self = deps.mesh.engine.peerId;
@@ -252,6 +253,7 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
       if (served.length > 0) await opened.serve(served);
       // the secret these were made from was stolen: what is written from now on has another key
       await opened.renewKeys(deps.sealedKeys?.stale() ?? []);
+      deps.recovery?.unsettled.follow(opened.facts);
       const facts = { log, recheck: opened.recheck };
       stopListening = (await authHooks(auth).listen?.(opened.access, facts)) ?? stopListening;
     },

@@ -18,6 +18,7 @@ const sameStatus = (a: ServerStatus, b: ServerStatus): boolean =>
   a.state === b.state &&
   a.message === b.message &&
   JSON.stringify(a.recovering) === JSON.stringify(b.recovering) &&
+  JSON.stringify(a.unsettled) === JSON.stringify(b.unsettled) &&
   a.stuck.length === b.stuck.length &&
   a.stuck.every((each, at) => each.event === b.stuck[at]?.event);
 

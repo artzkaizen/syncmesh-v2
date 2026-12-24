@@ -48,7 +48,24 @@ export async function adopt(_words: readonly string[], flags: Flags): Promise<st
   }
 }
 
-const describe = ({ state, message, stuck, recovering = [] }: ServerStatus): string =>
+const unsettledLine = (each: NonNullable<ServerStatus["unsettled"]>[number]): string => {
+  if (each.what === "conflict")
+    return `  conflict    ${each.organization}  ${each.table} ${each.key}: a row that came back has a key or a unique value another took since`;
+  const why =
+    each.what === "removed"
+      ? "removed after the backup, a member again in the sign-in tables, and kept out until you say"
+      : "let in after the backup, and not in the sign-in tables";
+  return `  mismatch    ${each.organization}  ${each.user}: ${why}
+              bunx syncmesh resolve ${each.organization} ${each.user} --removed | --member`;
+};
+
+const describe = ({
+  state,
+  message,
+  stuck,
+  recovering = [],
+  unsettled = [],
+}: ServerStatus): string =>
   [
     `${state}  ${message}`,
     ...recovering.map(({ organization, devices, releases }) =>
@@ -56,6 +73,7 @@ const describe = ({ state, message, stuck, recovering = [] }: ServerStatus): str
         ? `  paused      ${organization}`
         : `  recovering  ${organization}  ${String(devices.back)} of ${String(devices.of)} devices back; released when all are, or at ${releases.toString()}`,
     ),
+    ...unsettled.map(unsettledLine),
     ...stuck.map((each) => `  ${each.event}  ${each.tag}  ${each.message}`),
   ].join("\n");
 

@@ -11,7 +11,7 @@ import { files } from "./files.js";
 import { generate } from "./generate.js";
 import { adopt, status } from "./look.js";
 import { Misused, parseCommand } from "./options.js";
-import { pause, restored, resume } from "./restored.js";
+import { pause, resolve, restored, resume } from "./restored.js";
 import { secret } from "./secret.js";
 import { token } from "./token.js";
 
@@ -23,6 +23,8 @@ const HELP = `syncmesh <command>
   secret reset                   a new secret with no word of the old one: every device must accept it
   restored --backup-time <time>  says the database went back to a backup, before the server starts
   restored --release [<id>]      answers an organization again before all its devices are back
+  resolve <id> <user>            settles what a restore left: --removed keeps somebody out, --member takes the sign-in
+        --removed | --member     tables at their word; with no user, the conflicts of <id> leave the list
   pause [<id>]                   has the server only listen to an organization, or to every one
   resume [<id>]                  ends that
   token --allow <what>           a token for a script; "token list" and "token revoke <id>"
@@ -43,6 +45,7 @@ const COMMANDS = new Map<string, Command<Flags>>(
   Object.entries({
     secret,
     restored,
+    resolve,
     pause,
     resume,
     token,

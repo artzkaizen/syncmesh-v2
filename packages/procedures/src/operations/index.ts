@@ -13,6 +13,7 @@ import type { ImportBatch, Imported } from "../data/import.js";
 import type { ActAsked, ActReading, ReadRows } from "../duties/act-types.js";
 import type { DutyOperations } from "../duties/surface.js";
 import type { FilesMoved } from "../files/server-files.js";
+import type { Settlement } from "../recovery/unsettled.js";
 import type { ImportOptions, ImportTable } from "./import-run.js";
 import type { OperatedServer } from "./node.js";
 import type { PublishedRules, RuledSchema } from "./rules.js";
@@ -71,6 +72,14 @@ export interface Operations {
     };
     readonly answer: void;
   };
+  /** Settles what a restore left about one person, or an organization's conflicts; answers how many. */
+  readonly "recovery.resolve": {
+    readonly given: {
+      readonly organization: string;
+      readonly about?: { readonly user: string; readonly as: Settlement } | undefined;
+    };
+    readonly answer: number;
+  };
   /** Moves the files the server keeps into the store it was given, or back into its database. */
   readonly "files.move": {
     readonly given: { readonly to: "database" | "store" };
@@ -108,6 +117,11 @@ const ANSWERS: Answers = {
       try: async () => recovery?.[how](organization),
       catch: asError,
     }),
+  "recovery.resolve": async ({ recovery }, { organization, about }) =>
+    Result.tryPromise({
+      try: async () => recovery?.unsettled.resolve(organization, about) ?? 0,
+      catch: asError,
+    }),
   "files.move": ({ files }, { to }) =>
     Result.tryPromise({ try: async () => files.move(to), catch: asError }),
   "acts.read": ({ duties }, { id, reason }) => duties().read(id, reason),
@@ -127,6 +141,7 @@ export const REPEATABLE: ReadonlySet<Operation> = new Set<Operation>([
   "acts.end",
   "acts.read",
   "recovery.steer",
+  "recovery.resolve",
   "files.move",
 ]);
 
@@ -202,6 +217,19 @@ export interface ServerOperations<C extends ColumnsMap, U> extends DutyOperation
     /** Has the server only listen to one, or to every one, until `resume`. */
     readonly pause: (organization?: string) => Promise<ResultType<void, Error>>;
     readonly resume: (organization?: string) => Promise<ResultType<void, Error>>;
+    /**
+     * Settles what the restore left, as `status` lists it under `unsettled`; answers how much of it
+     * this was. About a person: `as: "removed"` keeps them out until the app's own tables agree,
+     * and `as: "member"` takes those tables at their word. With nobody named, an organization's
+     * conflicts are seen and leave the list.
+     *
+     * @example
+     * await server.recovery.resolve("acme", { user: "ada", as: "removed" });
+     */
+    readonly resolve: (
+      organization: string,
+      about?: { readonly user: string; readonly as: Settlement },
+    ) => Promise<ResultType<number, Error>>;
   };
   /** The devices the server has signed access for. */
   readonly devices: {
@@ -237,6 +265,7 @@ export function serverOperations<C extends ColumnsMap, U>(
     recovery: {
       release: (organization) => operate("recovery.steer", { how: "release", organization }),
       pause: (organization) => operate("recovery.steer", { how: "pause", organization }),
+      resolve: (organization, about) => operate("recovery.resolve", { organization, about }),
       resume: (organization) => operate("recovery.steer", { how: "resume", organization }),
     },
     devices: {

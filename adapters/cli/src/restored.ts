@@ -46,6 +46,26 @@ export async function restored(
   }
 }
 
+/** `bunx syncmesh resolve`: settles what a restore left, as `syncmesh status` lists it. */
+export const resolve: Command<Flags> = async ([organization, user], flags, parts) => {
+  if (organization === undefined)
+    throw new Misused("which organization? As in `syncmesh resolve acme ada --removed`");
+  if (user !== undefined && (flags.removed === true) === (flags.member === true))
+    throw new Misused(
+      `is ${user} out, or a member as the sign-in tables say? Pass --removed or --member`,
+    );
+  const as = flags.removed === true ? "removed" : "member";
+  const about = user === undefined ? undefined : ({ user, as } as const);
+  const settled = await reachServer(flags, parts).recovery.resolve(organization, about);
+  if (settled.isErr()) throw settled.error;
+  if (settled.value === 0) return `Nothing about ${user ?? organization} was left to settle.`;
+  if (user === undefined)
+    return `${String(settled.value)} conflict(s) in ${organization} are off the list.`;
+  return as === "removed"
+    ? `${user} stays out of ${organization}, whatever the sign-in tables say, until they say the same.`
+    : `${user} is a member of ${organization} again.`;
+};
+
 /** `bunx syncmesh pause`: has the server only listen to an organization, or to every one. */
 export const pause: Command<Flags> = ([organization], flags, parts) =>
   steer("pause", organization, flags, parts);

@@ -23,6 +23,8 @@ const FLAGS = {
   "backup-time": { type: "string" },
   release: { type: "boolean" },
   yes: { type: "boolean" },
+  removed: { type: "boolean" },
+  member: { type: "boolean" },
   help: { type: "boolean", short: "h" },
 } as const;
 

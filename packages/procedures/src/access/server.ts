@@ -6,6 +6,7 @@ import type { Grant } from "@syncmesh/wire";
 import { Result, TaggedError } from "@syncmesh/result";
 
 import type { Auth, AuthUser, ServerAccess } from "../auth.js";
+import type { AccessFacts, OpenUnsettled } from "../recovery/unsettled.js";
 import type { SignerDeps } from "./sign.js";
 
 import { authHooks } from "../auth.js";
@@ -24,6 +25,8 @@ export interface AccessDeps extends SignerDeps {
   readonly auth: Auth;
   /** Hangs up on one device in the rooms named, so the join it makes next is judged again. */
   readonly hangUp: (device: PeerId, rooms: readonly string[]) => Promise<void>;
+  /** Who a restore left out of a partition its app's tables list them in, until somebody says. */
+  readonly keptOut?: Pick<OpenUnsettled, "isOut" | "agreed"> | undefined;
 }
 
 /** `revoke(userId, { device })` named a device the server holds no access on for that user. */
@@ -72,7 +75,7 @@ export function openAccess(deps: AccessDeps) {
    * What somebody belongs to, as far as the schema declares it. Where every partition is
    * everyone's (`devAuth()`), that is whatever was asked for and whatever the server serves.
    */
-  const belongs = async (user: AuthUser, asked: readonly string[]): Promise<Membership[]> => {
+  const listed = async (user: AuthUser, asked: readonly string[]): Promise<Membership[]> => {
     const said =
       hooks.everyPartition === true
         ? [...new Set([...asked, ...signer.served])].map((key) => {
@@ -93,6 +96,17 @@ export function openAccess(deps: AccessDeps) {
           );
         return fits;
       });
+  };
+
+  /** The same, less where a removal that came back after a restore still stands. */
+  const belongs = async (user: AuthUser, asked: readonly string[]): Promise<Membership[]> => {
+    const all = await listed(user, asked);
+    const { keptOut } = deps;
+    if (keptOut === undefined) return all;
+    const keys = new Set(all.map(membershipKey));
+    for (const partition of asked)
+      if (!keys.has(partition)) await keptOut.agreed(partition, user.id);
+    return all.filter((each) => !keptOut.isOut(membershipKey(each), user.id));
   };
 
   /** What the schema says is known about a user, checked: what every device will judge rules by. */
@@ -205,6 +219,15 @@ export function openAccess(deps: AccessDeps) {
     belongs,
     vouch,
     sign,
+    /** What holds what comes back after a restore against the app's own tables. */
+    facts: {
+      memberships: (held) => listed({ ...held.claims, id: held.account }, held.partitions),
+      end: async (device, partitions) => {
+        const left = await signer.end(device, partitions, "removed before the restore");
+        if (left.length > 0) await deps.hangUp(device, left);
+      },
+      refresh: access.refresh,
+    } satisfies AccessFacts,
     /** Whether the server ended one device's access to a partition and has not signed it back in. */
     withdrawn: signer.withdrawn,
   };

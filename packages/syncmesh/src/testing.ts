@@ -24,6 +24,7 @@ import {
   serverApi,
   serverApiAs,
   serverOperations,
+  serverStatus,
   sqlWriteGuard,
 } from "@syncmesh/procedures/internal";
 import { Temporal, durationMs } from "@syncmesh/temporal";
@@ -141,6 +142,7 @@ export async function createTestServer<
           await stop();
         },
         api: serverApi(server.$mesh, procedures, server),
+        status: serverStatus(server.$mesh, recovery),
       },
       serverOperations<C, UserFields<S>>(options.schema, operator(operated.server)),
     );

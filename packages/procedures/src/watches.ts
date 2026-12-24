@@ -12,10 +12,11 @@ import { Temporal, durationMs } from "@syncmesh/temporal";
 import { getTableUniqueName } from "drizzle-orm";
 
 import type { ServerFiles } from "./files/server-files.js";
+import type { Recovery } from "./recovery/recovery.js";
 
 import { asError } from "./errors.js";
 import { partitionFields } from "./partition-path.js";
-import { type Recovery, organizationIn } from "./recovery/recovery.js";
+import { organizationIn } from "./recovery/organization.js";
 import { type ReadsRows, keyIs, schemaTable } from "./watched-row.js";
 
 /** One row the server took a change to, as `server.watch` hands it over. */

@@ -1,7 +1,17 @@
-import type { AuthUser, Router, Server, ServerOptions } from "@syncmesh/procedures";
-import type { Signer } from "@syncmesh/procedures";
-import type { Carrier, DeviceApi, DeviceClient, InterimWiring } from "@syncmesh/procedures/device";
-import type { OutsideStore, ServerOperations, Watch } from "@syncmesh/procedures/internal";
+import type { AuthUser, Router, Server, ServerOptions, Signer } from "@syncmesh/procedures";
+import type {
+  Carrier,
+  DeviceApi,
+  DeviceClient,
+  InterimWiring,
+  Watched,
+} from "@syncmesh/procedures/device";
+import type {
+  OutsideStore,
+  ServerOperations,
+  ServerStatus,
+  Watch,
+} from "@syncmesh/procedures/internal";
 import type { ColumnsMap, Membership, PresenceMap } from "@syncmesh/schema";
 import type { SqlDriver } from "@syncmesh/storage";
 
@@ -50,6 +60,8 @@ export type TestServer<
   F = unknown,
 > = Omit<Server<R, PC>, "api"> &
   ServerOperations<C, F> & {
+    /** What the server is doing, what is stuck, and what a restore left to settle. */
+    readonly status: Watched<ServerStatus>;
     /** The procedures, run as the server itself. */
     readonly api: DeviceApi<R, "explicit">;
     /** Runs a function for each row change the server takes in. */

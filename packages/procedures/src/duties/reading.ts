@@ -1,11 +1,22 @@
+import type { RowWrite } from "@syncmesh/engine";
 import type { Act } from "@syncmesh/storage";
 
+import { recordRow } from "@syncmesh/kernel";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { OperatedServer } from "../operations/node.js";
-import type { ActReading } from "./act-types.js";
+import type { ActReading, ReadRows } from "./act-types.js";
 
 import { listDevices } from "../data/devices.js";
+
+/** Rows as an operator reads them: plain values, by table and key. */
+export const plainRows = (rows: readonly RowWrite[]): ReadRows =>
+  rows.map(({ table, key, record }) => ({
+    table: String(table),
+    key: String(key),
+    partition: record.partition,
+    row: Object.fromEntries(recordRow(record)),
+  }));
 
 /** How many rows an act names. */
 export const count = ({ rows, clears }: Pick<Act, "rows" | "clears">): number =>

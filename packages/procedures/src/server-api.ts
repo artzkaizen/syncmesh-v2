@@ -14,6 +14,7 @@ import type { DeviceApi } from "./device/call-types.js";
 import type { Watched } from "./device/client.js";
 import type { AuthorityLink, Router } from "./procedures.js";
 import type { Recovery, RecoveringOrganization } from "./recovery/recovery.js";
+import type { Unsettled } from "./recovery/unsettled.js";
 import type { ServerAuth } from "./server-auth.js";
 
 import { callerPrincipal } from "./caller.js";
@@ -39,6 +40,8 @@ export interface ServerStatus {
   readonly stuck: readonly StuckEvent[];
   /** The organizations the server only listens to for now, after a restore or by an operator's word. */
   readonly recovering?: readonly RecoveringOrganization[];
+  /** What a restore left that a person has to settle, with `server.recovery.resolve`. */
+  readonly unsettled?: readonly Unsettled[];
 }
 
 const RUNNING = "The server is running, and nothing it holds is stuck.";
@@ -46,7 +49,7 @@ const RUNNING = "The server is running, and nothing it holds is stuck.";
 /** `server.status`: read from the server's own node, as a device's status is read from its own. */
 export function serverStatus(
   mesh: Pick<Mesh, "status" | "recovery">,
-  recovery?: Pick<Recovery, "status" | "onMoved">,
+  recovery?: Pick<Recovery, "status" | "onMoved" | "unsettled">,
 ): Watched<ServerStatus> {
   let held: ServerStatus = { state: "running", message: RUNNING, stuck: [] };
   const read = (): ServerStatus => {
@@ -64,7 +67,8 @@ export function serverStatus(
   };
   /** The same, with the organizations it only listens to named beside it. */
   const reading = (): ServerStatus => {
-    const said = read();
+    const unsettled = recovery?.unsettled.list() ?? [];
+    const said = unsettled.length === 0 ? read() : { ...read(), unsettled };
     const recovering = recovery?.status() ?? [];
     if (recovering.length === 0) return said;
     const message = `The server is taking in what the devices of ${String(recovering.length)} organization(s) hold, and answers them after.`;
@@ -78,6 +82,7 @@ export function serverStatus(
       const same =
         next.state === held.state &&
         JSON.stringify(next.recovering) === JSON.stringify(held.recovering) &&
+        JSON.stringify(next.unsettled) === JSON.stringify(held.unsettled) &&
         next.stuck.length === held.stuck.length &&
         next.stuck.every((each, at) => each.event === held.stuck[at]?.event);
       if (!same) held = next;

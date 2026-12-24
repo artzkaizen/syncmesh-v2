@@ -4,11 +4,14 @@ import type { PartitionKey, PeerId } from "@syncmesh/kernel";
 import type { SqlDriver } from "@syncmesh/storage";
 
 import { TaggedError } from "@syncmesh/result";
+import { skipSequences } from "@syncmesh/storage";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 
 import type { DeviceMemory } from "../install-memory.js";
 
 import { openMemory } from "../install-memory.js";
+import { organizationIn } from "./organization.js";
+import { openUnsettled, type OpenUnsettled } from "./unsettled.js";
 
 /**
  * The call is about an organization whose data is coming back from its devices after a restore.
@@ -38,16 +41,12 @@ export interface Recovery extends RecoveryControls {
   /** Whether the server only listens to the organization a partition is in, for now. */
   readonly listening: (partition: string | undefined) => boolean;
   readonly status: () => readonly RecoveringOrganization[];
+  /** What a restore left that a person has to settle. */
+  readonly unsettled: OpenUnsettled;
   /** Calls `listener` whenever an organization is released, paused or resumed. */
   readonly onMoved: (listener: () => void) => () => void;
   readonly close: () => void;
 }
-
-/** A partition's outermost id: `acme` for `organization:acme` and for `workspace:acme/design`. */
-export const organizationIn = (partition: string): string =>
-  partition.startsWith("user:")
-    ? partition
-    : (partition.slice(partition.indexOf(":") + 1).split("/")[0] ?? "");
 
 const KEPT = "server.recovery";
 const EVERY = "*";
@@ -143,6 +142,17 @@ export async function openRecovery(deps: RecoveryDeps): Promise<Recovery> {
       });
     await keep({ ...kept, released: [...kept.released, ...whole] });
   };
+  const unsettled = await openUnsettled({
+    mesh,
+    memory,
+    log,
+    now,
+    backup: () => (kept.since === undefined ? undefined : kept.backup),
+    since: () => kept.since,
+    told: () => {
+      for (const listener of listeners) listener();
+    },
+  });
   const timer = setInterval(
     () =>
       void look().catch((cause: unknown) =>
@@ -152,6 +162,7 @@ export async function openRecovery(deps: RecoveryDeps): Promise<Recovery> {
   );
 
   return {
+    unsettled,
     listening: (partition) => {
       if (partition === undefined) return false;
       const organization = organizationIn(partition);
@@ -188,7 +199,10 @@ export async function openRecovery(deps: RecoveryDeps): Promise<Recovery> {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    close: () => clearInterval(timer),
+    close: () => {
+      clearInterval(timer);
+      unsettled.close();
+    },
   };
 }
 
@@ -201,8 +215,14 @@ export const anyListening = (
 /** {@link openRecovery} over the server's own database; nothing for a server that has none. */
 export const startRecovery = async (
   storage: { readonly driver?: SqlDriver; readonly oneCopy?: boolean } | undefined,
-  deps: Omit<RecoveryDeps, "memory">,
-): Promise<Recovery | undefined> =>
-  storage?.driver === undefined || storage.oneCopy !== true
-    ? undefined
-    : openRecovery({ ...deps, memory: openMemory(storage.driver) });
+  deps: Omit<RecoveryDeps, "memory"> & { readonly mesh: Pick<Mesh, "schema"> },
+): Promise<Recovery | undefined> => {
+  const driver = storage?.oneCopy === true ? storage.driver : undefined;
+  if (driver === undefined) return undefined;
+  if (deps.restored !== undefined)
+    await skipSequences(
+      driver,
+      deps.mesh.schema.entries.map(({ table }) => table.relation ?? String(table.name)),
+    );
+  return openRecovery({ ...deps, memory: openMemory(driver) });
+};

@@ -43,6 +43,7 @@ export async function serveFiles(deps: ServeFilesDeps) {
   if (driver === undefined || entries.every(({ files }) => files === undefined))
     return {
       any: false,
+      fileStore: deps.fileStore,
       files: NO_FILES,
       release: () => Promise.resolve(false),
       share: () => Promise.resolve(false),
@@ -64,6 +65,7 @@ export async function serveFiles(deps: ServeFilesDeps) {
   });
   return {
     any: true,
+    fileStore: deps.fileStore,
     files,
     release: files.release,
     share: files.share,

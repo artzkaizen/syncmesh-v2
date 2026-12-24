@@ -299,7 +299,7 @@ export function createSigner(deps: SignerDeps) {
       return { recorded, left } satisfies Revoking;
     });
 
-  return { serve, sign, served, revoke, withdrawn, revokedUser: revoked.hasUser };
+  return { serve, sign, served, revoke, end, withdrawn, revokedUser: revoked.hasUser };
 }
 
 /** What a revocation did: whether it was kept, and where each device was cut off. */

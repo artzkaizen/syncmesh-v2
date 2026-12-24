@@ -99,6 +99,19 @@ const world = async (secret: string | Signer, driver?: SqlDriver) => {
   };
   return { time, server, device };
 };
+/** A database in memory as it is now, for a server that is started over it later. */
+const copy = (from: Database): Database => Database.deserialize(from.serialize(), { strict: true });
+/** A server's one database, with its log beside its tables, as `file.db` is. */
+const driver = (database: Database) => ({
+  ...sqliteDriver({
+    exec: (statement) => database.run(statement),
+    run: (statement, params) => void database.run(statement, [...params]),
+    // SAFETY: SQLite hands back text, numbers, blobs and NULL, which is what a row is
+    all: (statement, params) => database.query(statement).values(...params) as readonly SqlRow[],
+    close: () => undefined,
+  }),
+  log: "inline" as const,
+});
 const holds = (from: Reader, wanted: string) =>
   until(async () => (await read(from)).join() === wanted);
 
@@ -251,21 +264,6 @@ describe("replacing a server's signing key", () => {
 });
 
 describe("a server whose database went back to a backup", () => {
-  /** A database in memory as it is now, for a server that is started over it later. */
-  const copy = (from: Database): Database =>
-    Database.deserialize(from.serialize(), { strict: true });
-  /** A server's one database, with its log beside its tables, as `file.db` is. */
-  const driver = (database: Database) => ({
-    ...sqliteDriver({
-      exec: (statement) => database.run(statement),
-      run: (statement, params) => void database.run(statement, [...params]),
-      // SAFETY: SQLite hands back text, numbers, blobs and NULL, which is what a row is
-      all: (statement, params) => database.query(statement).values(...params) as readonly SqlRow[],
-      close: () => undefined,
-    }),
-    log: "inline" as const,
-  });
-
   test("takes back from devices what it lost, and speaks once they are back", async () => {
     const database = new Database(":memory:", { strict: true });
     const { secret } = makeSecret();
@@ -302,6 +300,90 @@ describe("a server whose database went back to a backup", () => {
     online = true;
     expect(await holds(bob, "a1,a2,s1,s2")).toBe(true);
     expect(await holds(ada, "a1,a2,s1,s2")).toBe(true);
+  }, 30_000);
+});
+
+describe("what a restore leaves to settle", () => {
+  test("somebody removed after the backup stays out until an operator says otherwise", async () => {
+    const database = new Database(":memory:", { strict: true });
+    const { server, device, time } = await world(makeSecret().secret, driver(database));
+    const ada = await device("ada");
+    const bob = await device("bob");
+    (await ada.api.add({ ...acme, id: "a1" })).unwrap();
+    expect(await holds(bob, "a1")).toBe(true);
+    await server.settled();
+    const backup = copy(database);
+    time.advance(Temporal.Duration.from({ minutes: 5 }));
+    // removed in the app's tables, which the backup has as they were
+    const { members } = server["~testing"];
+    const bobs = [...members].find(([, member]) => member.user.id === "bob");
+    if (bobs === undefined) return;
+    members.delete(bobs[0]);
+    await server.access.refresh("bob");
+    expect(await until(async () => (await bob.api.add.can({ ...acme, id: "b1" })).isErr())).toBe(
+      true,
+    );
+    members.set(...bobs);
+
+    const before = driver(backup);
+    await declareRestored(before, T0);
+    time.advance(Temporal.Duration.from({ minutes: 5 }));
+    await server["~testing"].restart({ driver: before });
+    expect(await until(() => (server.status.get().unsettled?.length ?? 0) === 1)).toBe(true);
+    expect(server.status.get().unsettled).toMatchObject([
+      { what: "removed", organization: "acme", user: "bob" },
+    ]);
+    (await server.recovery.release("acme")).unwrap();
+    await bob.auth.refresh();
+    expect((await bob.api.add.can({ ...acme, id: "b2" })).isErr()).toBe(true);
+
+    expect((await server.recovery.resolve("acme", { user: "bob", as: "member" })).unwrap()).toBe(1);
+    expect(server.status.get().unsettled ?? []).toEqual([]);
+    await bob.auth.refresh();
+    expect(await until(async () => (await bob.api.add({ ...acme, id: "b3" })).isOk())).toBe(true);
+    expect((await server.recovery.resolve("acme", { user: "bob", as: "removed" })).unwrap()).toBe(
+      0,
+    );
+  }, 30_000);
+});
+
+describe("an erasure made since the backup", () => {
+  test("is made again from the file store, before anybody is served", async () => {
+    const objects = new Map<string, Uint8Array>();
+    const fileStore = {
+      upload: async (key: string, body: ReadableStream<Uint8Array>) => {
+        objects.set(key, new Uint8Array(await new Response(body).arrayBuffer()));
+      },
+      download: (key: string) => {
+        const held = objects.get(key);
+        return held === undefined
+          ? Promise.reject(new Error(`NotFound: ${key}`))
+          : Promise.resolve({ stream: () => new Blob([Uint8Array.from(held)]).stream() });
+      },
+      delete: (key: string) => Promise.resolve(void objects.delete(key)),
+    };
+    const database = new Database(":memory:", { strict: true });
+    const server = await createTestServer(
+      { schema, procedures, log: () => undefined },
+      { secret: makeSecret().secret, driver: driver(database), fileStore },
+    );
+    closing.push(() => server.close());
+    for (const id of ["a1", "a2", "a3"]) (await server.api.add({ ...acme, id })).unwrap();
+    const backup = copy(database);
+    const row = (id: string) => ({ rows: { table: notes, where: eq(notes.id, id) } });
+    (await server.erase(row("a1"), { after: { seconds: 0 } })).unwrap();
+    const undone = (await server.erase(row("a2"))).unwrap();
+    (await server.erasures.rescind(undone.id)).unwrap();
+    // the store says which rows, and nothing of what they held
+    expect([...objects.values()].map((each) => new TextDecoder().decode(each)).join()).toContain(
+      "a1",
+    );
+
+    const before = driver(backup);
+    await declareRestored(before, Temporal.Now.instant());
+    await server["~testing"].restart({ driver: before });
+    expect(await read(server)).toEqual(["a2", "a3"]);
+    expect((await server.erasures.list()).unwrap()).toMatchObject([{ state: "done", rows: 1 }]);
   }, 30_000);
 });
 
