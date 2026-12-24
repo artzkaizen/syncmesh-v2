@@ -161,10 +161,10 @@ export interface DeclaredPartition<
    */
   readonly membership: (...args: MembershipArgs<R, N, O>) => Membership<N, R>;
   /**
-   * One partition of this kind, by its id: `organization.of("acme")`, and
-   * `workspace.of({ organizationId: "acme", workspaceId: "design" })`.
+   * One partition of this kind, by its id: `organization.withId("acme")`, and
+   * `workspace.withId({ organizationId: "acme", workspaceId: "design" })`.
    */
-  readonly of: (id: PartitionIds<N, O>) => PartitionRef<N>;
+  readonly withId: (id: PartitionIds<N, O>) => PartitionRef<N>;
   /**
    * The same partition, for a table whose column for it has another name than `<partition>Id`.
    *
@@ -288,7 +288,7 @@ export function partition(
       held instanceof Object
         ? { partition: name, id: id(given), role: held.role, abilities: held.abilities }
         : { partition: name, id: id(given), role: held },
-    of: (given) => ({ partition: name, id: id(given) }),
+    withId: (given) => ({ partition: name, id: id(given) }),
     column: (column) => ({ ...kind, placed: { partition: declared, column } }),
     through: (table, column) => ({ ...kind, pointed: { partition: declared, table, column } }),
   };

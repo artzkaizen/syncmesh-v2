@@ -303,7 +303,7 @@ describe("server.restrict", () => {
     (await ada.api.page({ ...acme, id: "p1", title: "Plan" })).unwrap();
     await server.settled();
     const held = (
-      await server.restrict({ partition: organization.of("acme") }, { reason: "unpaid" })
+      await server.restrict({ partition: organization.withId("acme") }, { reason: "unpaid" })
     ).unwrap();
     expect(await reads(ada, [])).toBe(true);
     const refused = await ada.api.page({ ...acme, id: "p2", title: "More" });

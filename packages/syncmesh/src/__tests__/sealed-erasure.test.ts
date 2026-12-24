@@ -93,7 +93,7 @@ test("what is one person's there goes with them, and is named when it was left",
 
 test("a whole sealed partition is erased with none of it opened", async () => {
   const { server, ada, bob } = await world();
-  const about = { partition: embargo.of("cve") };
+  const about = { partition: embargo.withId("cve") };
   const hidden = (await server.erase(about)).unwrap();
   for (const each of [ada, bob]) expect(await holds(each, "")).toBe(true);
   (await server.erasures.rescind(hidden.id)).unwrap();

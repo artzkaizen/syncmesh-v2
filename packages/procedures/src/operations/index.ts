@@ -185,7 +185,7 @@ export interface ServerOperations<C extends ColumnsMap, U> extends DutyOperation
      * again replaces what was published before.
      *
      * @example
-     * await server.rules.set(organization.of(id), {
+     * await server.rules.set(organization.withId(id), {
      *   invoices: { delete: ({ never }) => never },
      * });
      */
@@ -224,7 +224,7 @@ export interface ServerOperations<C extends ColumnsMap, U> extends DutyOperation
    *
    * @example
    * const taken = await server.importGroup(bytes, {
-   *   into: site.of(siteId),
+   *   into: site.withId(siteId),
    *   users: { [memberId]: user.id },
    * });
    */

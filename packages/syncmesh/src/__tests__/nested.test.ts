@@ -145,7 +145,7 @@ describe("a workspace inside an organization", () => {
     expect(transports.list().some(({ name }) => name.includes("workspace"))).toBe(false);
     expect(engine.state().get(schema.tables.pages.name)?.size ?? 0).toBe(0);
 
-    await root.keep(workspace.of(about));
+    await root.keep(workspace.withId(about));
     expect(await sees(root, "design", "Logo")).toBe(true);
     // the rule asks for their role in the organization by name
     expect((await ada.api.pages.remove.can({ workspaceId: "design", id: "p1" })).isErr()).toBe(
@@ -155,7 +155,7 @@ describe("a workspace inside an organization", () => {
     expect((await removed.accepted({ within: { seconds: 5 } })).isOk()).toBe(true);
     expect(await until(async () => (await titles(ada, "design")).length === 0)).toBe(true);
 
-    await root.release(workspace.of(about));
+    await root.release(workspace.withId(about));
     expect(
       await until(() => !transports.list().some(({ name }) => name.includes("workspace"))),
     ).toBe(true);

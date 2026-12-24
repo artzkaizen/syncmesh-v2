@@ -29,7 +29,7 @@ const crew = async () => {
   const known = { ada: ada.auth.user?.id ?? "", ben: ben.auth.user?.id ?? "" };
   return { ada, ben, group, known };
 };
-const into = site.of("hq");
+const into = site.withId("hq");
 
 describe("a group's rows on a server", () => {
   test("are its own, in the partition named, under the names its people have there", async () => {
@@ -70,7 +70,7 @@ describe("a group's rows on a server", () => {
     const refused = async (bytes: Uint8Array, place = into) =>
       (await server.importGroup(bytes, { into: place, users: {} })).isErr();
     expect(await refused(first)).toBe(true);
-    expect(await refused(later, site.of("elsewhere"))).toBe(true);
+    expect(await refused(later, site.withId("elsewhere"))).toBe(true);
     // and one that somebody changed is nobody's
     const changed = Uint8Array.from(later);
     changed[changed.length >> 1] = (changed[changed.length >> 1] ?? 0) ^ 1;

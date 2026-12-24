@@ -231,7 +231,7 @@ describe("what is one person's", () => {
     const found = (await server.export({ user: "ada" })).unwrap();
     expect(Object.keys(found).toSorted()).toEqual(["drafts", "notes"]);
     expect(found["notes"]?.map((each) => each.key)).toEqual(["hers"]);
-    const whole = (await server.export({ partition: organization.of("acme") })).unwrap();
+    const whole = (await server.export({ partition: organization.withId("acme") })).unwrap();
     expect(whole["notes"]?.map((each) => each.key).toSorted()).toEqual(["hers", "his"]);
     expect(whole["drafts"]).toBeUndefined();
     await server.close();

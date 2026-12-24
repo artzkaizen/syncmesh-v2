@@ -2451,7 +2451,7 @@ one wasted transfer before it is found. It does not resize or transcode; a `serv
 **The API.**
 
 ```ts
-await server.erase({ partition: organization.of("acme") });   // and every partition within it
+await server.erase({ partition: organization.withId("acme") });   // and every partition within it
 await server.erase({ rows: { table: patients, where: eq(patients.id, patientId) } });
 await server.erase({ user: userId });
 ```
@@ -3185,7 +3185,7 @@ Every name section 15 puts in front of an app developer or an operator, checked 
 | `writes: "server"` | Who may write the table | Beside `visibility: "server"`, which is who decides what each device is sent |
 | `follows: { table, column }` | This row goes where that row goes | |
 | `allow.move`, and `to` in a rule | Who may move a row, and where it is going | Not a required operation: a table with none cannot be moved |
-| `organization.of(id)`, `workspace.of({ organizationId, workspaceId })` | One partition, by its ids | |
+| `organization.withId(id)`, `workspace.withId({ organizationId, workspaceId })` | One partition, by its ids | |
 | `partition: organization.through(table, column)` | The partition of the row this one points at | Server-written tables only |
 | `limits` | Every size limit, on the server and on the client: `limits.file`, `limits.write`, `limits.files.onDevice`, `limits.files.perOrganization`, `limits.carry` | 5.5 gains `limits` as a client option. Sizes are bytes; `MB`, `GB`, `FileRef` and `fileRef()` are exported from `syncmesh`, which 5.1 has to list |
 | `retention.history` | How long the server keeps events | |

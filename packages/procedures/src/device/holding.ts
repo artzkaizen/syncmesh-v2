@@ -15,7 +15,7 @@ export interface Holding {
    * they were added to by name is always held.
    *
    * @example
-   * await client.keep(workspace.of({ organizationId, workspaceId }));
+   * await client.keep(workspace.withId({ organizationId, workspaceId }));
    */
   readonly keep: (partition: PartitionRef) => Promise<void>;
   /** Lets one go again: its rows leave this device, except what only this device has. */

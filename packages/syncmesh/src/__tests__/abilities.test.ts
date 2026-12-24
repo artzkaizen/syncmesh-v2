@@ -207,7 +207,7 @@ describe("rules published for one organization", () => {
     const drafts = { ...acme, net: 100, total: 120 };
     (await hers.api.invoices.draft({ ...drafts, id: "i1" })).unwrap();
     (
-      await server.rules.set(organization.of("acme"), {
+      await server.rules.set(organization.withId("acme"), {
         invoices: { insert: ({ never }) => never },
       })
     ).unwrap();
@@ -217,7 +217,7 @@ describe("rules published for one organization", () => {
     expect(await statuses(hers)).toEqual(["i1:draft"]);
     // an admin's editor saves rules as data, and they are published the same way
     const saved = schema.parseRules({ invoices: { $default: { kind: "deny" } } });
-    expect((await server.rules.set(organization.of("acme"), saved.unwrap())).isOk()).toBe(true);
+    expect((await server.rules.set(organization.withId("acme"), saved.unwrap())).isOk()).toBe(true);
     expect(await until(async () => (await statuses(hers)).length === 0)).toBe(true);
     await server.close();
   });
