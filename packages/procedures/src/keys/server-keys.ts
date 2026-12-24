@@ -26,6 +26,7 @@ import type { ServerSecret } from "./secret.js";
 
 import { fromBase64, toBase64 } from "../bytes.js";
 import { openMemory } from "../install-memory.js";
+import { expectKey } from "./detach.js";
 
 /** Where a server keeps which key it writes with, beside its own data. */
 const KEPT = "server.keys";
@@ -246,6 +247,7 @@ export async function settleServerKeys(given: {
   const memory = openMemory(driver);
   const issued = await openIssuedAccess(driver);
   const now = given.now();
+  await expectKey(memory, signing);
   const read = readKept((await memory.read(KEPT)).unwrap());
   const restored = readRestored((await memory.read(RESTORED)).unwrap());
   let kept: KeptKeys = read ?? {

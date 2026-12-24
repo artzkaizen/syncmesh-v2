@@ -98,7 +98,7 @@ export {
   splitGrant,
 } from "./grant-bundle.js";
 export type { BelievedKeys, RetiredKey, ServerKeyRecord, SigningKeyRecord } from "./key-chain.js";
-export { followKeys, signServerKey, signSigningKey } from "./key-chain.js";
+export { followKeys, signServerKey, signSigningKey, signingKeyCore } from "./key-chain.js";
 export type { EndedOwner, GroupKeys, GroupName, GroupOwner, SharedBefore } from "./group-keys.js";
 export { groupRecords, readGroups, signEndedOwner, signGroupOwner } from "./group-keys.js";
 export { isKeyRecord } from "./key-fields.js";

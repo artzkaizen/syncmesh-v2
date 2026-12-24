@@ -29,7 +29,13 @@ import {
 import { Temporal, durationMs } from "@syncmesh/temporal";
 import { bytesToHex, randomBytes } from "@syncmesh/wire";
 
-import type { TestMember, TestServer, TestServerOptions, TestWiring } from "./test-device.js";
+import type {
+  TestMember,
+  TestRestart,
+  TestServer,
+  TestServerOptions,
+  TestWiring,
+} from "./test-device.js";
 
 import { openTestDevice } from "./test-device.js";
 
@@ -83,7 +89,7 @@ export async function createTestServer<
   const watches = createWatches();
   const heard = { recheck: (_userId: string): Promise<void> => Promise.resolve() };
   /** One start of the server over a database: a restart is another over the same one. */
-  const start = async (database: SqlDriver, secret: string) => {
+  const start = async (database: SqlDriver, secret: NonNullable<TestWiring["secret"]>) => {
     // one object for everything over it, since turns on a connection are taken per driver
     const driver = { ...database, close: () => Promise.resolve() };
     const server = await createServer({
@@ -174,9 +180,11 @@ export async function createTestServer<
       options,
       memory,
       recheck,
-      restart: async (next: TestWiring = {}): Promise<void> => {
+      restart: async ({ before, ...next }: TestRestart = {}): Promise<void> => {
         await server.close();
         running = { ...running, ...next };
+        const secret = await before?.(running.driver);
+        if (secret !== undefined) running = { ...running, secret };
         server = await start(running.driver, running.secret);
         // the devices and the test go on holding the one object they were given
         Object.assign(handle, server);

@@ -31,6 +31,8 @@ export type {
   ServerAccess,
 } from "./auth.js";
 export { devAuth, noteRemoteAddress } from "./auth.js";
+export type { Signer } from "./keys/signer.js";
+export { signer } from "./keys/signer.js";
 export { accessPath } from "./access/http.js";
 export type { AccessAnswer } from "./access/http.js";
 export { SECRET_VARIABLE } from "./server-key.js";

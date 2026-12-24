@@ -5,6 +5,7 @@ import type { SqlDriver, SqlRow } from "@syncmesh/storage";
 import { createHlc, eventId, parsePartitionKey, parseSeqNum } from "@syncmesh/kernel";
 import {
   declareRestored,
+  detachDatabase,
   makeSecret,
   readSecret,
   replaceSecret,
@@ -14,8 +15,10 @@ import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, sha256, signEvent } from "@syncmesh/wire";
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { partition, ranked, syncSchema } from "syncmesh";
+import { signer, type Signer } from "syncmesh/server";
 import { createTestServer } from "syncmesh/testing";
 import { z } from "zod";
 
@@ -76,7 +79,7 @@ const person = (account: string) => ({
   roles: { "organization:acme": "member" },
 });
 
-const world = async (secret: string, driver?: SqlDriver) => {
+const world = async (secret: string | Signer, driver?: SqlDriver) => {
   const time = createTime();
   const options = { schema, procedures, now: time.now, log: () => undefined };
   const server = await createTestServer(options, {
@@ -98,6 +101,45 @@ const world = async (secret: string, driver?: SqlDriver) => {
 };
 const holds = (from: Reader, wanted: string) =>
   until(async () => (await read(from)).join() === wanted);
+
+describe("a server whose key is in a key service", () => {
+  const service = () => {
+    const key = createIdentity(sha256(new TextEncoder().encode("in the service"))).unwrap();
+    const asked: Uint8Array[] = [];
+    const sign = (bytes: Uint8Array): Promise<Uint8Array> => {
+      asked.push(bytes);
+      return Promise.resolve(key.sign(bytes));
+    };
+    return { asked, secret: signer({ publicKey: key.peerId, sign }) };
+  };
+
+  test("asks it at each start and not while it runs, and is the same server afterwards", async () => {
+    const { asked, secret } = service();
+    const { server, device } = await world(secret);
+    const ada = await device("ada");
+    (await ada.api.add({ ...acme, id: "a1" })).unwrap();
+    await server.settled();
+    expect(asked).toHaveLength(3);
+    await server["~testing"].restart();
+    expect(asked).toHaveLength(4);
+    (await ada.api.add({ ...acme, id: "a2" })).unwrap();
+    expect(await holds(server, "a1,a2")).toBe(true);
+    // the same keys: a device has nothing to follow, and nothing to ask anybody about
+    expect(ada.status.get().state).not.toBe("keys-changed");
+  });
+
+  test("refuses one that would answer another key after a restart", async () => {
+    const { secret } = service();
+    let turn = 0;
+    const other = createIdentity(sha256(new TextEncoder().encode("another"))).unwrap();
+    const odd = signer({
+      publicKey: secret.publicKey,
+      sign: (bytes) => ((turn += 1) > 1 ? other.sign(bytes) : secret.sign(bytes)),
+    });
+    expect(world(odd)).rejects.toThrow("no signature of those bytes");
+    expect(() => signer({ publicKey: "not a key", sign: secret.sign })).toThrow("32 bytes");
+  });
+});
 
 describe("replacing a server's signing key", () => {
   test("a device follows a replacement the recovery key signed, and keeps what it had", async () => {
@@ -261,4 +303,33 @@ describe("a server whose database went back to a backup", () => {
     expect(await holds(bob, "a1,a2,s1,s2")).toBe(true);
     expect(await holds(ada, "a1,a2,s1,s2")).toBe(true);
   }, 30_000);
+});
+
+describe("a copy of a server's database, detached", () => {
+  test("is no server to the devices it was copied with, and keeps what was restricted", async () => {
+    const { secret } = makeSecret();
+    const { server, device } = await world(secret);
+    const ada = await device("ada");
+    for (const id of ["a1", "a2", "a3"]) (await ada.api.add({ ...acme, id })).unwrap();
+    await server.settled();
+    const row = (id: string) => ({ rows: { table: notes, where: eq(notes.id, id) } });
+    const held = (await server.restrict(row("a1"), { reason: "in dispute" })).unwrap();
+    (await server.erase(row("a2"))).unwrap();
+    // the server stops, and what is copied is the database as it left it
+    await server["~testing"].restart({
+      before: async (driver) => {
+        const made = await detachDatabase(driver);
+        expect(made.restrictions).toBe(1);
+        return made.secret;
+      },
+    });
+    // an erasure that had days left is final, and a restriction still holds
+    expect(await read(server)).toEqual(["a3"]);
+    expect((await server.erasures.list()).unwrap()).toEqual([]);
+    (await server.restrictions.lift(held.id)).unwrap();
+    expect(await read(server)).toEqual(["a1", "a3"]);
+    // and a device of the first server takes nothing from this one
+    await ada.auth.refresh();
+    expect(ada.status.get().state).toBe("keys-changed");
+  });
 });

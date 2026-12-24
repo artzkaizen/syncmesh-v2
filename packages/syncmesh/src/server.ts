@@ -54,7 +54,8 @@ export type { Database } from "./database.js";
 
 export { connectServer } from "./remote/connect.js";
 export type { ConnectOptions, ConnectedServer } from "./remote/connect.js";
-export { devAuth } from "@syncmesh/procedures";
+export { devAuth, signer } from "@syncmesh/procedures";
+export type { Signer } from "@syncmesh/procedures";
 export type {
   AccessOptions,
   Auth,

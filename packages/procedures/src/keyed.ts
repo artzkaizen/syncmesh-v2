@@ -4,6 +4,8 @@ import type { SqlDriver } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
 import type { Identity } from "@syncmesh/wire";
 
+import type { Signer } from "./keys/signer.js";
+
 import { openSealedKeys } from "./keys/sealed-keys.js";
 import { signingTrust } from "./server-auth.js";
 
@@ -11,7 +13,7 @@ import { signingTrust } from "./server-auth.js";
 export const keyed = async <O extends { readonly identity?: Identity; readonly trust?: Trust }>(
   options: O & { readonly storage?: { readonly driver?: SqlDriver } },
   found: {
-    readonly secret: string | undefined;
+    readonly secret: string | Signer | undefined;
     readonly log: Logger;
     readonly now: () => Temporal.Instant;
     /** Absent on a server that signs nothing by itself. */

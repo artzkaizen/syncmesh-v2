@@ -20,8 +20,9 @@ import { serverPrincipal } from "./access/issuing.js";
 import { openRevocationKeep } from "./access/revoked.js";
 import { openAccess } from "./access/server.js";
 import { authHooks } from "./auth.js";
-import { ownSealing } from "./keys/secret.js";
+import { ownSealing, type ServerSecret } from "./keys/secret.js";
 import { settleServerKeys, type ServerKeys } from "./keys/server-keys.js";
+import { openSigner, type Signer } from "./keys/signer.js";
 import { anyListening, type Recovery } from "./recovery/recovery.js";
 import { configuredSecret, inProduction, resolveServerKey } from "./server-key.js";
 
@@ -38,6 +39,19 @@ export const NO_ACCESS: ServerAccess = {
     ),
 };
 
+/** What an operator gave the server to sign with, read or asked of their key service. */
+const foundSecret = (given: {
+  readonly secret?: string | Signer | undefined;
+  readonly driver?: SqlDriver | undefined;
+  readonly now: () => Temporal.Instant;
+}): Promise<ServerSecret | undefined> | ServerSecret | undefined => {
+  const { secret, driver, now } = given;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the option is a text or an object, and says which
+  return typeof secret === "object"
+    ? openSigner(secret, { driver, now: now() })
+    : configuredSecret(secret);
+};
+
 /**
  * The identity and trust of a server that was given `auth`: the key that signs access, and the one
  * the server writes with, which every device takes corrections and withdrawals from. They are one
@@ -46,7 +60,7 @@ export const NO_ACCESS: ServerAccess = {
 export async function signingTrust(given: {
   readonly identity?: Identity | undefined;
   readonly trust?: Trust | undefined;
-  readonly secret?: string | undefined;
+  readonly secret?: string | Signer | undefined;
   readonly driver?: SqlDriver | undefined;
   readonly now: () => Temporal.Instant;
   readonly log: Logger;
@@ -59,8 +73,8 @@ export async function signingTrust(given: {
   readonly sealing: readonly Uint8Array[];
 }> {
   const { identity, driver, trust, now, log } = given;
-  const secret = identity === undefined ? configuredSecret(given.secret) : undefined;
-  const key = identity ?? secret?.signing ?? (await resolveServerKey(given));
+  const secret = identity === undefined ? await foundSecret(given) : undefined;
+  const key = identity ?? secret?.signing ?? (await resolveServerKey({ driver, log }));
   const sealing = secret?.sealing ?? ownSealing(key);
   const single = { issuer: key.peerId, issuerKey: key, authority: key.peerId };
   if (identity !== undefined || driver === undefined)

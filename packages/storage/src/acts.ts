@@ -56,7 +56,10 @@ export interface ActStore {
   readonly all: () => Promise<readonly Act[]>;
   readonly setAside: (act: string, rows: readonly RowWrite[]) => Promise<void>;
   readonly aside: (act: string) => Promise<readonly RowWrite[]>;
+  /** Lets go of the rows an act set aside. */
   readonly drop: (act: string) => Promise<void>;
+  /** Forgets an act and what it set aside. */
+  readonly forget: (act: string) => Promise<void>;
 }
 
 /** {@link ActStore} in the server's own database. */
@@ -107,6 +110,10 @@ export async function openActs(connection: SqlDriver): Promise<ActStore> {
           : [],
       ),
     drop: (act) => driver.run(`DELETE FROM ${ASIDE} WHERE act = ${p(1)}`, [act]),
+    forget: async (act) => {
+      await driver.run(`DELETE FROM ${ASIDE} WHERE act = ${p(1)}`, [act]);
+      await driver.run(`DELETE FROM ${ACTS} WHERE id = ${p(1)}`, [act]);
+    },
   };
 }
 

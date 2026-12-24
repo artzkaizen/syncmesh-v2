@@ -16,6 +16,7 @@ import type { Custody, Serving, Upgrading } from "./custody.js";
 import type { ServerFiles, ServerFilesOptions } from "./files/server-files.js";
 import type { HandlerOptions } from "./http.js";
 import type { IdempotencyStore } from "./idempotency.js";
+import type { Signer } from "./keys/signer.js";
 import type { Mounted } from "./mount.js";
 import type { OperatedLends } from "./operations/lends.js";
 import type { ClientOptions } from "./options.js";
@@ -67,9 +68,10 @@ export interface ServerOptions<
   /**
    * The server's signing key, 32 bytes as hex, when it should not come from `SYNCMESH_SECRET`.
    * With neither, a development server makes one and keeps it in its database, and a production
-   * server refuses to start. Read only on a server given `auth` and no `identity`.
+   * server refuses to start. `signer(…)` keeps the key in a key service instead. Read only on a
+   * server given `auth` and no `identity`.
    */
-  readonly secret?: string;
+  readonly secret?: string | Signer;
   /**
    * Where the `.http` routes are mounted, which versions are served, and the title of the
    * OpenAPI document: `{ base: "/api", versions: [1, 2], info: { title: "Notes" } }`. Absent, the

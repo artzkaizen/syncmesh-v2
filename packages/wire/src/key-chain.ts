@@ -5,6 +5,7 @@ import type { CborValue } from "./cbor.js";
 import type { SignedRecord } from "./grant-bundle.js";
 import type { Identity } from "./identity.js";
 
+import { encodeCbor } from "./cbor.js";
 import { hexToBytes } from "./hex.js";
 import {
   KEY_RECORD,
@@ -57,17 +58,20 @@ export interface ServerKeyRecord {
   readonly restored?: Temporal.Instant | undefined;
 }
 
-export const signSigningKey = (
-  recovery: Identity,
-  { n, key, at, overlap }: SigningKeyRecord,
-): SignedRecord =>
-  signRecord(recovery, [
+/** The bytes of a {@link SigningKeyRecord}, for a recovery key that is not here to sign them. */
+export const signingKeyCore = ({ n, key, at, overlap }: SigningKeyRecord): Uint8Array =>
+  encodeCbor([
     SIGNING,
     n,
     hexToBytes(key).unwrap(),
     at.epochMilliseconds,
     overlap.epochMilliseconds,
   ]);
+
+export const signSigningKey = (recovery: Identity, record: SigningKeyRecord): SignedRecord => {
+  const core = signingKeyCore(record);
+  return { core, sig: recovery.sign(core) };
+};
 
 export const signServerKey = (
   signing: Identity,

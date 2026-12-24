@@ -108,6 +108,31 @@ describe.skipIf(ROOT === undefined)("bunx syncmesh", () => {
     expect(await cli("token")).toMatchObject({ code: 2 });
   });
 
+  test("detach makes a copy its own: the rows stay, and the old secret does not start it", async () => {
+    expect(await cli("detach")).toMatchObject({ code: 2 });
+    const detached = await cli("detach", "--yes");
+    expect(detached).toMatchObject({ code: 0 });
+    const events = async () => client.unsafe("SELECT 1 FROM syncmesh.events");
+    expect(await events()).toHaveLength(0);
+    const secret = /^SYNCMESH_SECRET=(\S+)$/m.exec(detached.out)?.[1] ?? "";
+    const start = (given: string) =>
+      createServer({
+        schema,
+        procedures,
+        secret: given,
+        database: drizzle({ client }),
+        auth: { user: () => null, memberships: () => [] },
+        log: () => undefined,
+      });
+    expect(start("5e".repeat(32))).rejects.toThrow("syncmesh detach");
+    const server = await start(secret);
+    const listed = (await server.api.list({ organizationId: "acme" })).unwrap().data;
+    expect(listed.map((note) => note.body).sort()).toEqual(["by SQL", "was here"]);
+    // taken in again, as the first start does
+    expect((await events()).length).toBeGreaterThan(0);
+    await server.close();
+  });
+
   test("a command nobody knows says what there is", async () => {
     expect(
       (await run(["frobnicate"], { connectServer, openTokens, purposes: PURPOSES })).out,

@@ -1,4 +1,5 @@
 import type { AuthUser, Router, Server, ServerOptions } from "@syncmesh/procedures";
+import type { Signer } from "@syncmesh/procedures";
 import type { Carrier, DeviceApi, DeviceClient, InterimWiring } from "@syncmesh/procedures/device";
 import type { OutsideStore, ServerOperations, Watch } from "@syncmesh/procedures/internal";
 import type { ColumnsMap, Membership, PresenceMap } from "@syncmesh/schema";
@@ -31,8 +32,14 @@ export type TestServerOptions<
 /** What a test of the library itself starts a server with: a database, and a secret. */
 export interface TestWiring {
   readonly driver?: SqlDriver;
-  readonly secret?: string;
+  readonly secret?: string | Signer;
   readonly fileStore?: OutsideStore;
+}
+
+/** What changes about a test server between two starts of it. */
+export interface TestRestart extends TestWiring {
+  /** Runs on its database while it is stopped; answers the secret it starts with next, where that is another. */
+  readonly before?: (driver: SqlDriver) => Promise<string | undefined>;
 }
 
 /** A server in memory, and what its devices are made from. */
@@ -61,7 +68,7 @@ export type TestServer<
       /** Says a user's sessions changed, as an auth adapter that heard it would. */
       readonly recheck: (userId: string) => Promise<void>;
       /** Stops the server and starts it again over its database, or over another. */
-      readonly restart: (next?: TestWiring) => Promise<void>;
+      readonly restart: (next?: TestRestart) => Promise<void>;
     };
   };
 

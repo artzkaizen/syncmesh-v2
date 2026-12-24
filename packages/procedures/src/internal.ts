@@ -23,6 +23,7 @@ export { announceAuth } from "./server-auth.js";
 export { authHooks } from "./auth.js";
 export { SECRET_VARIABLE, configuredKey, environment } from "./server-key.js";
 export { makeSecret, readSecret, replaceSecret } from "./keys/secret.js";
+export { detachDatabase } from "./keys/detach.js";
 export { declareRestored } from "./keys/server-keys.js";
 export { openRequestDoor } from "./origin.js";
 export { mounted } from "./mount.js";

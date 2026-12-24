@@ -6,6 +6,7 @@
 import type { Flags } from "./options.js";
 import type { CliParts, Command } from "./parts.js";
 
+import { detach } from "./detach.js";
 import { files } from "./files.js";
 import { generate } from "./generate.js";
 import { adopt, status } from "./look.js";
@@ -28,6 +29,8 @@ const HELP = `syncmesh <command>
         [--name <name>]
   status [--url <address>]       what the running server is doing, and what is stuck
   adopt --dry-run --schema <f>   the rows a first start would take in, with nothing done
+  detach --yes                   makes a copy of a database another server's: its rows stay, and its devices, access
+                                 and history go
   files move [--to database]     moves the server's files to its fileStore, or back
   generate [--out <directory>]   syncmesh's own tables as a Drizzle schema, and its triggers as SQL; --schema <f> also
                                  warns about rows no erasure of a user would find
@@ -37,7 +40,18 @@ const HELP = `syncmesh <command>
   --json                         the answer as JSON`;
 
 const COMMANDS = new Map<string, Command<Flags>>(
-  Object.entries({ secret, restored, pause, resume, token, status, adopt, files, generate }),
+  Object.entries({
+    secret,
+    restored,
+    pause,
+    resume,
+    token,
+    status,
+    adopt,
+    files,
+    generate,
+    detach,
+  }),
 );
 
 /** Runs one command, and answers with what to print and how the process ends. */

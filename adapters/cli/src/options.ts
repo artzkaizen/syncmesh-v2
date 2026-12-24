@@ -22,6 +22,7 @@ const FLAGS = {
   since: { type: "string" },
   "backup-time": { type: "string" },
   release: { type: "boolean" },
+  yes: { type: "boolean" },
   help: { type: "boolean", short: "h" },
 } as const;
 
