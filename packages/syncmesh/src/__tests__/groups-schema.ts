@@ -23,3 +23,19 @@ export const schema = syncSchema({
     },
   },
 });
+
+/** The same notes, changed by whoever wrote them: a rule that reads the row it is about. */
+export const authored = syncSchema({
+  tables: {
+    notes: {
+      table: notes,
+      partition: site,
+      allow: ({ user, row, eq: same }) => ({
+        read: user.role("member"),
+        insert: user.role("member"),
+        update: same(row.authorId, user.id),
+        delete: user.role("owner"),
+      }),
+    },
+  },
+});

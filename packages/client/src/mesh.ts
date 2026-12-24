@@ -200,6 +200,7 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
     ...omitUndefined({
       shaping: options.mesh,
       onGrantRequest: options.admission,
+      asks: options.asks,
       // the same anchor grants are checked against: a snapshot is state nobody signed per event, so
       // the certificate over it is the only thing that can make it more than provisional
       trust: trust?.issuer,

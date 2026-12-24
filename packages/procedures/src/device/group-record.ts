@@ -1,40 +1,59 @@
 import type { PeerId } from "@syncmesh/kernel";
 import type { Result } from "@syncmesh/result";
-import type { SeedVault } from "@syncmesh/wire";
+import type { GroupName, SeedVault, SignedRecord } from "@syncmesh/wire";
 
 import type { DeviceMemory } from "../install-memory.js";
 
 import { fromBase64, toBase64 } from "../bytes.js";
 
 /** The group a device is in, as it is kept beside its key across restarts. */
-export interface GroupRecord {
-  /** `owner` holds the group's signing key; `member` was let in by whoever does. */
-  readonly standing: "owner" | "member";
-  readonly partition: string;
-  readonly id: string;
-  readonly name: string;
-  /** The key that signs access in the group. */
-  readonly issuer: PeerId;
-  /** The device whose word settles a disagreement: the owner's. */
-  readonly authority: PeerId;
+export interface GroupRecord extends GroupName {
+  /** The key the group's words are: it alone says who owns the group. */
+  readonly recovery: PeerId;
+  /** What that key signed about who owns it, as far as this device has heard. */
+  readonly records: readonly SignedRecord[];
   readonly account: string;
-  /** This device's own key, as its seed. */
-  readonly device: Uint8Array;
-  /** The group's signing key, as its seed, on an owner's device. */
+  /** This device's own key, as its seed, where an invite brought one; absent, the install's. */
+  readonly device?: Uint8Array | undefined;
+  /** The key this device signs access with, as its seed, where that is not the device's own. */
   readonly signs?: Uint8Array | undefined;
   /** The access this device was let in with. */
   readonly access?: Uint8Array | undefined;
+  /** This owner has yet to sign again for everybody whose access an earlier key signed. */
+  readonly adopts?: boolean | undefined;
 }
 
 const KEPT = "group";
+const CLAIMS = "group.claims";
+const HEARD = "group.heard";
+
+/** Records as text, two pieces of base64 each: what is kept, and what an invite carries. */
+export const writeRecordText = (records: readonly SignedRecord[]): string =>
+  records.map(({ core, sig }) => `${toBase64(core)}.${toBase64(sig)}`).join(" ");
+
+export const readRecordText = (text: string): readonly SignedRecord[] =>
+  text
+    .split(" ")
+    .filter((each) => each !== "")
+    .map((each) => {
+      const [core = "", sig = ""] = each.split(".");
+      return { core: fromBase64(core), sig: fromBase64(sig) };
+    });
 
 /** As it is written down: every secret sealed by the platform's own store where there is one. */
-interface WrittenRecord extends Omit<GroupRecord, "device" | "signs" | "access"> {
-  readonly v: 1;
+interface WrittenRecord extends Omit<GroupRecord, "device" | "signs" | "access" | "records"> {
+  readonly v: 2;
   readonly sealed: boolean;
-  readonly device: string;
+  readonly records: string;
+  readonly device?: string;
   readonly signs?: string;
   readonly access?: string;
+}
+
+/** When this device first heard of another's access, and whose it was. */
+export interface HeardDevice {
+  readonly at: number;
+  readonly account: string;
 }
 
 /**
@@ -48,29 +67,52 @@ export function rememberGroup(memory: DeviceMemory, vault: SeedVault | undefined
     const bytes = fromBase64(text);
     return sealed && vault !== undefined ? vault.open(bytes) : bytes;
   };
+  const readJson = async <T>(key: string, none: T): Promise<T> => {
+    const kept = (await memory.read(key)).unwrap();
+    // SAFETY: only this module writes these keys, each in the one form it reads
+    return kept === undefined || kept === "" ? none : (JSON.parse(kept) as T);
+  };
   return {
     read: async (): Promise<GroupRecord | undefined> => {
-      const kept = (await memory.read(KEPT)).unwrap();
-      if (kept === undefined || kept === "") return undefined;
-      // SAFETY: only `keep` below writes this value, in this form
-      const { v: _v, sealed, device, signs, access, ...said } = JSON.parse(kept) as WrittenRecord;
+      const kept = await readJson<WrittenRecord | undefined>(KEPT, undefined);
+      if (kept === undefined) return undefined;
+      const { v: _v, sealed, device, signs, access, records, ...said } = kept;
       return {
         ...said,
-        device: await open(device, sealed),
+        records: readRecordText(records),
+        device: device === undefined ? undefined : await open(device, sealed),
         signs: signs === undefined ? undefined : await open(signs, sealed),
         access: access === undefined ? undefined : fromBase64(access),
       };
     },
-    keep: async ({ device, signs, access, ...said }: GroupRecord): Promise<Result<void, Error>> => {
+    keep: async (record: GroupRecord): Promise<Result<void, Error>> => {
+      const { device, signs, access, records, ...said } = record;
       const written = {
-        v: 1,
+        v: 2,
         ...said,
+        records: writeRecordText(records),
         sealed: vault !== undefined,
-        device: await seal(device),
+        ...(device !== undefined && { device: await seal(device) }),
         ...(signs !== undefined && { signs: await seal(signs) }),
         ...(access !== undefined && { access: toBase64(access) }),
       } satisfies WrittenRecord;
       return memory.keep(KEPT, JSON.stringify(written));
+    },
+    /** What this device heard of somebody taking over the group it shares a key with. */
+    claims: {
+      read: async (): Promise<readonly SignedRecord[]> =>
+        readRecordText((await memory.read(CLAIMS)).unwrap() ?? ""),
+      keep: (records: readonly SignedRecord[]) => memory.keep(CLAIMS, writeRecordText(records)),
+    },
+    /**
+     * Which devices an owner's phone has heard were let in, and when. By this device's own clock:
+     * once another owner's key is stolen, what that key says about when it signed proves nothing.
+     */
+    heard: {
+      read: async (): Promise<ReadonlyMap<string, HeardDevice>> =>
+        new Map(await readJson<readonly (readonly [string, HeardDevice])[]>(HEARD, [])),
+      keep: (heard: ReadonlyMap<string, HeardDevice>) =>
+        memory.keep(HEARD, JSON.stringify([...heard])),
     },
   };
 }

@@ -91,13 +91,17 @@ export type { GrantOrigin, GrantReader, SignedRecord } from "./grant-bundle.js";
 export {
   deviceRecord,
   joinGrant,
+  keyRecords,
   mergeGrantWires,
   readGrantOrigin,
   sliceGrant,
   splitGrant,
 } from "./grant-bundle.js";
 export type { BelievedKeys, RetiredKey, ServerKeyRecord, SigningKeyRecord } from "./key-chain.js";
-export { followKeys, isKeyRecord, signServerKey, signSigningKey } from "./key-chain.js";
+export { followKeys, signServerKey, signSigningKey } from "./key-chain.js";
+export type { EndedOwner, GroupKeys, GroupName, GroupOwner, SharedBefore } from "./group-keys.js";
+export { groupRecords, readGroups, signEndedOwner, signGroupOwner } from "./group-keys.js";
+export { isKeyRecord } from "./key-fields.js";
 export type { GrantRequest } from "./grant-issue.js";
 export { issueGrant } from "./grant-issue.js";
 export type { GrantRecord, GrantScope, PastStanding, Standing } from "./grant-record.js";

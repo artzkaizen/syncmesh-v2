@@ -6,7 +6,6 @@ import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { GrantRecord } from "./grant-record.js";
-import type { BelievedKeys } from "./key-chain.js";
 
 import { decodeCbor } from "./cbor-decode.js";
 import {
@@ -28,7 +27,7 @@ import {
   type GrantError,
 } from "./grant.js";
 import { bytesToHex } from "./hex.js";
-import { isKeyRecord } from "./key-chain.js";
+import { isKeyRecord } from "./key-fields.js";
 
 /** What an engine holds about other peers' grants, so it can answer "who is this author?" offline. */
 export interface GrantRegistry {
@@ -81,10 +80,19 @@ export interface GrantRegistry {
   readonly revoke: (device: PeerId) => void;
 }
 
+/** Another key whose word on access is taken. */
+export interface EarlierKey {
+  readonly key: PeerId;
+  /** What it signed after this is not believed. */
+  readonly until: Temporal.Instant;
+  /** The only devices it is believed about; absent, every one. */
+  readonly devices?: ReadonlySet<PeerId> | undefined;
+}
+
 export interface GrantRegistryOptions {
   readonly issuer: PeerId;
-  /** Keys that signed access before it, each believed for what it signed by a time. */
-  readonly earlier?: BelievedKeys["earlier"] | undefined;
+  /** Keys that signed access before it, or beside it, each believed for what it signed by a time. */
+  readonly earlier?: readonly EarlierKey[] | undefined;
   /** The records of the server's keys this device holds, which every grant it hands on carries. */
   readonly keys?: (() => readonly SignedRecord[]) | undefined;
   /** Told of the records of the server's keys a grant arrived with. */
@@ -131,9 +139,10 @@ const verifyBy = (
 ): ResultType<GrantRecord, GrantError> => {
   const now = verifyRecord(signed, [issuer]);
   if (now.isOk()) return now;
-  for (const { key, until } of earlier) {
+  for (const { key, until, devices } of earlier) {
     const before = verifyRecord(signed, [key]);
-    if (before.isOk() && Temporal.Instant.compare(before.value.issuedAt, until) <= 0) return before;
+    if (before.isErr() || devices?.has(before.value.device) === false) continue;
+    if (Temporal.Instant.compare(before.value.issuedAt, until) <= 0) return before;
   }
   return now;
 };

@@ -72,6 +72,11 @@ export interface GateOptions {
   /** Our own partitions; a peer sharing none of them can tell us nothing. */
   readonly partitions: () => readonly string[];
   /**
+   * Whether this device asks to be let in, as one with no access does: it then shares a partition
+   * with nobody, and its door is open to whoever it knows, who may be the one to let it in.
+   */
+  readonly asking?: () => boolean;
+  /**
    * Segments fleets that share an app but should not auto-connect — a depot's vans and a
    * warehouse's scanners running the same build.
    *
@@ -126,6 +131,7 @@ export function createAdmissionGate(options: GateOptions) {
     // Before the dial nothing has been presented yet, and a refusal there is one the peer can never
     // answer: two devices let in by the same key would hear each other for ever and never connect.
     if (held === undefined) return ask.stage === "dial" ? "allow" : "deny";
+    if (options.asking?.() === true) return "allow";
     const ours = new Set(partitions());
     return held.partitions.some((partition) => ours.has(partition)) ? "allow" : "deny";
   };

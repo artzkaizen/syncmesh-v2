@@ -8,6 +8,7 @@ import type { Client } from "./create.js";
 import type { Following } from "./following.js";
 
 import {
+  followingAccess,
   followingApi,
   followingCalls,
   followingPresence,
@@ -37,6 +38,15 @@ export interface CopyOpening extends Partial<KnownOpening> {
   /** Whose it is: their id, or `null` for the copy nobody is signed in on. */
   readonly owner: string | null;
 }
+
+/**
+ * The keeper of access of a device in a group with no server, as whoever keeps its copies hears
+ * it: nobody signs in there, so all it says is that the one copy has to open again.
+ */
+export const reopeningOnly = (access: AccessDesk): AccessDesk => ({
+  ...access,
+  get: () => ({ state: "absent", ...(access.get().reopen === true && { reopen: true }) }),
+});
 
 /** What a device that keeps one copy per person is made from. */
 export interface PerUserDeps<R extends Router, K> {
@@ -232,6 +242,7 @@ export function perUserClient<
       },
       request: () => now().nearby.request(),
     },
+    access: followingAccess(seat, copies.moving),
     writes: followingCalls(seat, (client) => client.writes),
     presence: followingPresence(seat, (client) => client.presence),
     files: {

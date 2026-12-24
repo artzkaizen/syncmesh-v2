@@ -37,14 +37,15 @@ export interface Radios {
 /**
  * Opens a runtime's radios.
  *
- * @param mesh What every device of the mesh has in common and nobody else is told: the key that
- *   signs its access. What a radio advertises is derived from it.
+ * @param mesh What every device of the mesh has in common and nobody else is told: a key of its
+ *   group or its server. What a radio advertises is derived from it. `undefined` for a device in no
+ *   group yet, which asks whoever is in reach to let it in.
  * @param use Hands the mesh one more way to reach a device: at once for a radio that may be used
  *   already, and later for one its owner has yet to allow.
  */
 export type OpenRadios = (
   choice: NearbyChoice,
-  mesh: string,
+  mesh: string | undefined,
   use: (transport: Transport) => void,
 ) => Promise<Radios>;
 
@@ -62,14 +63,15 @@ const STARTING: NearbyStatus = {
   message: "The radios start once this device's copy is open.",
 };
 
+/** Which ways of reaching a device nearby a client was asked to use; `undefined` for none. */
+export const nearbyChoice = (asked: boolean | NearbyChoice): NearbyChoice | undefined => {
+  if (asked === false) return undefined;
+  return asked === true ? { bluetooth: true, lan: true, wifi: true } : asked;
+};
+
 /** `client.nearby` over whatever radios there are, and the way they join a mesh once it is open. */
 export function openNearby(asked: boolean | NearbyChoice, open: OpenRadios | undefined) {
-  const choice: NearbyChoice | undefined =
-    asked === true
-      ? { bluetooth: true, lan: true, wifi: true }
-      : asked === false
-        ? undefined
-        : asked;
+  const choice = nearbyChoice(asked);
   const listeners = createListeners();
   let radios: Radios | undefined;
   let closed = false;

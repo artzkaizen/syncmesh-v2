@@ -99,6 +99,8 @@ export interface MeshOptions<
    * the rule that makes the default work. Untrusted input.
    */
   readonly admission?: TransportContext["onGrantRequest"];
+  /** What this device asks to be let in with, read on every link; `undefined` while it does not ask. */
+  readonly asks?: TransportContext["asks"];
   /**
    * A signed checkpoint to offer with any state this node serves (RFC-0019, book ch. 4).
    *
@@ -200,7 +202,7 @@ export interface Trust {
    * after is admitted.
    */
   readonly retired?: readonly RetiredAuthority[];
-  /** Keys that signed access before `issuer`, each believed for what it signed by a time. */
+  /** Keys that signed access before `issuer` or beside it, each believed for what it signed by a time. */
   readonly earlier?: GrantRegistryOptions["earlier"];
   /** The records of the server's keys this device holds, which the access it hands on carries. */
   readonly keys?: GrantRegistryOptions["keys"];

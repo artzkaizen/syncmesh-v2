@@ -7,19 +7,20 @@ import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 import { bytesToHex, createIdentity, randomBytes } from "@syncmesh/wire";
 
-import type { GroupSeat, OpenMesh } from "./group-seat.js";
+import type { GroupSeat, OpenMesh, OwnedGroup } from "./group-seat.js";
 import type {
-  Group,
   GroupAccess,
   GroupMember,
   GroupRefused,
   InviteOptions,
+  VouchedFields,
 } from "./group-types.js";
 
 import { topRole } from "../access/choice.js";
 import { asError } from "../errors.js";
 import { createEntrance } from "./group-entrance.js";
-import { IN_NONE, signMember } from "./group-seat.js";
+import { createOwners } from "./group-owners.js";
+import { oddRole, ownedBy, signMember } from "./group-seat.js";
 import { refused } from "./group-types.js";
 import { writeInvite } from "./invite.js";
 
@@ -33,7 +34,11 @@ const isRemoved = (mesh: OpenMesh, device: PeerId, about: string): boolean => {
 };
 
 /** Everybody in a group by the access this device holds of theirs, less whoever was taken out. */
-const listMembers = (mesh: OpenMesh, about: string): readonly GroupMember[] => {
+const listMembers = (
+  mesh: OpenMesh,
+  about: string,
+  owners: ReadonlySet<PeerId>,
+): readonly GroupMember[] => {
   const byUser = new Map<string, GroupMember>();
   const present = mesh.grants.all().filter(({ device }) => !isRemoved(mesh, device, about));
   for (const { account, device, roles } of present) {
@@ -42,73 +47,37 @@ const listMembers = (mesh: OpenMesh, about: string): readonly GroupMember[] => {
       user: account,
       role: roles[about] ?? known?.role,
       devices: [...(known?.devices ?? []), device],
+      owner: known?.owner === true || owners.has(device),
       you: known?.you === true || device === mesh.engine.peerId,
     });
   }
   return [...byUser.values()];
 };
 
-/** Letting devices in, and changing who is in: what a group's owner does, on the phone with its key. */
+/** Letting devices in, and changing who is in: what a group's owner does, on a phone with a key. */
 const createOwnership = (seat: GroupSeat) => {
-  /** The group and its mesh, or why this device may not do what only its owner does. */
-  const owned = (group?: Group) => {
-    const [record, mesh] = [seat.record(), seat.mesh()];
-    if (record === undefined || mesh === undefined) return refused(IN_NONE);
-    if (group !== undefined && group.id !== record.id)
-      return refused(`this device is in ${record.name}, and not in ${group.name}`);
-    return record.standing === "owner"
-      ? Result.ok({ record, mesh, about: `${record.partition}:${record.id}` })
-      : refused(`only the owner of ${record.name} does that, from the phone that has its key`);
-  };
-  type Owned = Extract<ReturnType<typeof owned>, { readonly status: "ok" }>["value"];
-
-  const unknownRole = ({ record }: Owned, role: string | undefined): string | undefined => {
-    const { names } = seat.schema.kindRoles(record.partition);
-    return names.length === 0 || (role !== undefined && names.includes(role))
-      ? undefined
-      : `${String(role)} is no role of ${record.partition}`;
-  };
-
   const letIn = (
-    own: Owned,
+    own: OwnedGroup,
     account: string,
     {
       role,
       user,
       expiresIn = INVITED_FOR,
-    }: Omit<InviteOptions<string>, "role"> & {
-      readonly role: string | undefined;
-    },
+    }: Omit<InviteOptions<string>, "role"> & { readonly role: string | undefined },
   ): ResultType<Uint8Array, GroupRefused> => {
-    const odd = unknownRole(own, role);
+    const odd = oddRole(seat.schema, own.record.partition, role);
     if (odd !== undefined) return refused(odd);
     const device = randomBytes(32);
-    const access = signMember(seat, own.mesh, own.record, {
-      account,
-      device: createIdentity(device).unwrap().peerId,
-      role,
-      ...(user !== undefined && { user }),
-    });
+    const { peerId } = createIdentity(device).unwrap();
+    const access = signMember(seat, own.mesh, own.record, { account, device: peerId, role, user });
     if (access.isErr()) return refused(access.error.message);
-    const { partition, id, name, issuer, authority } = own.record;
     const until = seat.clock().add(Temporal.Duration.from(expiresIn));
-    return Result.ok(
-      writeInvite({
-        partition,
-        id,
-        name,
-        issuer,
-        authority,
-        account,
-        device,
-        access: access.value,
-        until,
-      }),
-    );
+    const { records } = own.record;
+    return Result.ok(writeInvite({ records, account, device, access: access.value, until }));
   };
 
   /** The devices of somebody in an owned group. */
-  const devices = ({ record, mesh }: Owned, user: string) => {
+  const devices = ({ record, mesh }: OwnedGroup, user: string) => {
     const held = mesh.grants.all().filter((grant) => grant.account === user);
     return held.length === 0
       ? refused(`nobody called ${user} is in ${record.name}`)
@@ -117,44 +86,67 @@ const createOwnership = (seat: GroupSeat) => {
 
   return {
     invite: async (group, options) =>
-      owned(group).andThen((own) => letIn(own, `member-${bytesToHex(randomBytes(8))}`, options)),
+      ownedBy(seat, group).andThen((own) =>
+        letIn(own, `member-${bytesToHex(randomBytes(8))}`, options),
+      ),
     linkDevice: async () =>
-      owned().andThen((own) => {
+      ownedBy(seat).andThen((own) => {
         const { account, partition } = own.record;
         const role = topRole(seat.schema, partition);
-        const user = own.mesh.grants.latest(own.mesh.engine.peerId)?.claims;
         // SAFETY: what this device was signed for is what `create` was given
-        return letIn(own, account, { role, ...(user !== undefined && { user: user as never }) });
+        const user = own.mesh.grants.latest(own.mesh.engine.peerId)?.claims as
+          | VouchedFields
+          | undefined;
+        return letIn(own, account, { role, ...(user !== undefined && { user }) });
       }),
+    requests: (group) => (ownedBy(seat, group).isOk() ? [...seat.requests().values()] : []),
+    approve: async ({ device }, { role, user }) => {
+      const own = ownedBy(seat);
+      if (own.isErr()) return own;
+      const request = seat.requests().get(device);
+      if (request === undefined) return refused("that device does not ask to be let in any more");
+      const odd = oddRole(seat.schema, own.value.record.partition, role);
+      if (odd !== undefined) return refused(odd);
+      // one the group knew goes on as who it was; any other is its own person until told otherwise
+      const account = request.user ?? device;
+      return signMember(seat, own.value.mesh, own.value.record, { account, device, role, user })
+        .map(() => undefined)
+        .mapError(({ message }) => refused(message).error);
+    },
     members: (group) => {
       const [record, mesh] = [seat.record(), seat.mesh()];
       const here = record ?? seat.shared?.membership;
-      return mesh === undefined || here === undefined || here.id !== group.id
-        ? []
-        : listMembers(mesh, `${here.partition}:${here.id}`);
+      if (mesh === undefined || here === undefined || here.id !== group.id) return [];
+      const owners = new Set(seat.standing()?.owners.map(({ device }) => device));
+      return listMembers(mesh, `${here.partition}:${here.id}`, owners);
     },
     setRole: async (group, user, role) => {
-      const own = owned(group);
+      const own = ownedBy(seat, group);
       if (own.isErr()) return own;
-      const odd = unknownRole(own.value, role);
+      const odd = oddRole(seat.schema, own.value.record.partition, role);
       if (odd !== undefined) return refused(odd);
       const held = devices(own.value, user);
       if (held.isErr()) return held;
       for (const { device, claims } of held.value) {
         // SAFETY: vouched fields signed once are the ones signed again
-        const again = { account: user, device, role, user: claims as never };
+        const again = { account: user, device, role, user: claims as VouchedFields };
         const signed = signMember(seat, own.value.mesh, own.value.record, again);
         if (signed.isErr()) return refused(signed.error.message);
       }
       return Result.ok(undefined);
     },
     remove: async (group, user) => {
-      const own = owned(group);
+      const own = ownedBy(seat, group);
       if (own.isErr()) return own;
       if (user === own.value.record.account)
         return refused("an owner does not take themselves out");
       const held = devices(own.value, user);
       if (held.isErr()) return held;
+      const { owners } = own.value.standing;
+      if (held.value.some(({ device }) => owners.some((owner) => owner.device === device)))
+        return refused(
+          `${user} is an owner too, and could let themselves in again: take their key first, with access.replaceKey`,
+        );
       const { engine, grants } = own.value.mesh;
       const outcomes = await revokeDevices(
         engine,
@@ -173,7 +165,7 @@ const createOwnership = (seat: GroupSeat) => {
         ? Result.ok(undefined)
         : refused(`taking ${user} out could not be written: ${asError(failed.error).message}`);
     },
-  } satisfies Pick<GroupAccess, "invite" | "linkDevice" | "members" | "setRole" | "remove">;
+  } satisfies Partial<GroupAccess>;
 };
 
 /** `client.access` over a device's place in a group. */
@@ -184,6 +176,8 @@ export const createGroupAccess = (seat: GroupSeat): GroupAccess => ({
     const { partition, id } = here;
     return { partition, id, name: "name" in here ? here.name : id };
   },
+  subscribe: seat.subscribe,
   ...createEntrance(seat),
   ...createOwnership(seat),
+  ...createOwners(seat),
 });

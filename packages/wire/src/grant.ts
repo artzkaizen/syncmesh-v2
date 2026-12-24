@@ -17,7 +17,7 @@ import {
 } from "./grant-record.js";
 import { bytesEqual, bytesToHex, hexToBytes } from "./hex.js";
 import { verify } from "./identity.js";
-import { isKeyRecord } from "./key-chain.js";
+import { isKeyRecord } from "./key-fields.js";
 
 export { createGrant, grantIn, standingRecords } from "./grant-read.js";
 

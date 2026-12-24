@@ -23,6 +23,7 @@ export interface AccessSchema {
   /** The schema's tables, each with the kind of partition it is in. */
   readonly entries?: readonly {
     readonly partition: string;
+    readonly table?: { readonly name: string } | undefined;
     readonly allow?: AllowBlock | undefined;
   }[];
   readonly dropped?: ReadonlySet<string> | undefined;

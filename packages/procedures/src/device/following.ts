@@ -2,6 +2,7 @@ import type { Topic } from "@syncmesh/client";
 
 import type { Router } from "../procedures.js";
 import type { Read, Rehearsal } from "./call-types.js";
+import type { GroupAccess } from "./group-types.js";
 
 import { answersCan, isDef } from "../procedures.js";
 
@@ -134,6 +135,46 @@ export function followingCalls<K, T extends object>(seat: Following<K>, pick: (c
   // one function per member of `T`, under its name
   return handed as T;
 }
+
+/**
+ * `client.access` over whichever copy is open. What changes whom a group believes opens its copy
+ * again, so a call is made once the copy is still, and answers once it is again.
+ */
+export const followingAccess = <K extends { readonly access: GroupAccess }>(
+  seat: Following<K>,
+  moving: () => Promise<void>,
+): GroupAccess => {
+  const now = (): GroupAccess => seat.current().access;
+  /** Any of its calls that answer later. */
+  const settled =
+    <A extends readonly unknown[], T>(pick: (access: GroupAccess) => (...given: A) => Promise<T>) =>
+    async (...given: A): Promise<T> => {
+      await moving();
+      const answered = await pick(now())(...given);
+      await moving();
+      return answered;
+    };
+  return {
+    get group() {
+      return now().group;
+    },
+    subscribe: followingSubscription(seat, (client, listener) => client.access.subscribe(listener)),
+    members: (group) => now().members(group),
+    requests: (group) => now().requests(group),
+    create: settled((access) => access.create),
+    invite: settled((access) => access.invite),
+    accept: settled((access) => access.accept),
+    ask: settled((access) => access.ask),
+    approve: settled((access) => access.approve),
+    linkDevice: settled((access) => access.linkDevice),
+    setRole: settled((access) => access.setRole),
+    remove: settled((access) => access.remove),
+    addOwner: settled((access) => access.addOwner),
+    replaceKey: settled((access) => access.replaceKey),
+    restore: settled((access) => access.restore),
+    own: settled((access) => access.own),
+  };
+};
 
 /** A topic the open copy does not have: nobody is there. */
 const NO_TOPIC: Topic<unknown> = {

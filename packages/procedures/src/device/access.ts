@@ -11,6 +11,7 @@ import type { SignedAnswer } from "./access-answer.js";
 import type { WrittenBelieved } from "./believed.js";
 import type { Carrier } from "./carrier.js";
 import type { DeviceKey } from "./proving.js";
+import type { ClientStatus } from "./status-reading.js";
 import type { DeviceId } from "./status.js";
 
 import { readAnswer } from "./access-answer.js";
@@ -24,6 +25,8 @@ import { createServerLinks } from "./server-links.js";
 
 /** What the server last said about this device, as plain data that crosses a port. */
 export interface AccessReading {
+  /** What the client's status says in place of what follows from the rest. */
+  readonly said?: Pick<ClientStatus, "state" | "message"> | undefined;
   /**
    * `unasked` before the server has been asked; `unreached` when it could not be; `signed-out`
    * when nobody is signed in; `withdrawn` when the server ended this device's access;

@@ -5,12 +5,12 @@ import { Result, omitUndefined } from "@syncmesh/result";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 import { sliceGrant } from "@syncmesh/wire";
 
-import type { Bridge } from "./bridge.js";
+import type { Bridge, BridgeOptions } from "./bridge.js";
 import type { ByteStream } from "./framing.js";
 import type { AdmissionAsk } from "./gate.js";
 import type { FrameLink } from "./link.js";
 
-import { decodeFrame, grantFrame } from "./frame.js";
+import { decodeFrame, grantFrame, grantRequestFrame } from "./frame.js";
 import { framed } from "./framing.js";
 import { secureLink } from "./session.js";
 import { createVersionGate, type VersionGate, type VersionMismatch } from "./version-gate.js";
@@ -98,6 +98,13 @@ export interface UpgraderDeps {
    * {@link PRESENTATION_WAIT}.
    */
   readonly grants?: Pick<GrantRegistry, "register" | "wire" | "get">;
+  /**
+   * What this device asks to be let in with, while it wants to be. Said first on a proven link, so
+   * a door that will refuse it has heard who is outside.
+   */
+  readonly asks?: (() => string | undefined) | undefined;
+  /** Told of a peer this door refused that asked to be let in. Untrusted by definition. */
+  readonly onGrantRequest?: BridgeOptions["onGrantRequest"];
   readonly onDropped?: (why: string) => void;
   /** The protocol version this build says it speaks. Default `PROTOCOL_VERSION`. */
   readonly version?: number;
@@ -216,10 +223,8 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
       onEstablished: (proven) => {
         peer = proven;
         options.onProven?.(proven);
-        // the version first, so nothing else is read by a far side that speaks another
-        gate?.announce();
-        present();
-        void admitted(proven);
+        // proved inside our own first send: what answers it is not made yet, and begins below
+        if (gate !== undefined) begin(proven);
       },
       onFailed: (cause) => close(`the session with ${who} failed: ${String(cause)}`),
     });
@@ -247,8 +252,6 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
       onMismatch: (found) => void outversioned(found),
     });
     gate = versions;
-    // a medium that delivered the far side's hello inside our own send proved it before this line
-    if (peer !== undefined) versions.announce();
 
     /**
      * Our own grant, first, so a door that has not heard of us can read it (see
@@ -260,9 +263,16 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
       const wire = deps.grants?.wire(deps.identity.peerId);
       const own = theirs === undefined || wire === undefined ? wire : sliceGrant(wire, theirs);
       const secured = session;
-      if (own === undefined || secured === undefined) return;
+      if (secured === undefined) return;
+      const asked = deps.asks?.();
+      const said = [
+        ...(asked === undefined ? [] : [grantRequestFrame(deps.identity.peerId, asked)]),
+        ...(own === undefined ? [] : [grantFrame(own)]),
+      ];
       const sent = Result.try({
-        try: () => secured.send(grantFrame(own)),
+        try: () => {
+          for (const frame of said) secured.send(frame);
+        },
         catch: (cause) => cause,
       });
       // not the link's end: the bridge's own grants follow on attach, and a dead link says so there
@@ -276,13 +286,18 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
     const heard = (frame: Uint8Array): void => {
       if (presented === undefined || peer === undefined) return;
       const decoded = decodeFrame(frame);
-      if (decoded.isErr() || decoded.value.kind !== "grant") return;
+      if (decoded.isErr()) return;
+      const { value: said } = decoded;
+      // by the key the handshake proved, whatever the frame says of itself
+      if (said.kind === "grant-request")
+        deps.onGrantRequest?.({ ...omitUndefined({ invite: said.invite }), peerId: peer });
+      if (said.kind !== "grant") return;
       // the first grant is the presentation, whatever it says: one verify per refused link. A
       // grant for someone else that verifies is registered as a forwarded one would be, and
       // presents nothing for this peer
       const settle = presented;
       presented = undefined;
-      const registered = deps.grants?.register(decoded.value.wire);
+      const registered = deps.grants?.register(said.wire);
       settle(registered?.isOk() === true && registered.value.device === peer);
     };
 
@@ -303,6 +318,16 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
         for (const frame of buffered.held()) heard(frame);
       });
 
+    /**
+     * Reads what a far side presented before it hung up: that it asks to be let in, and its grant,
+     * which verifies by itself or is nothing.
+     */
+    const overheard = (): void => {
+      presented = () => undefined;
+      for (const frame of buffered.held()) heard(frame);
+      presented = undefined;
+    };
+
     const admitted = async (proven: PeerId): Promise<void> => {
       let allowed = await deps.admits?.(ask(proven));
       // a peer whose grant this device holds was refused for what the grant says, not for
@@ -310,8 +335,11 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
       const grants = deps.grants;
       if (allowed === false && !closed && grants !== undefined && grants.wire(proven) === undefined)
         allowed = (await presentation()) && ((await deps.admits?.(ask(proven))) ?? true);
+      // a far side whose door refused us has hung up, and may have said why in what it presented:
+      // that the key which signed our access was replaced
+      if (closed) return overheard();
       // a far side found to speak another version is being hung up on: nothing is attached to it
-      if (closed || gate?.barred() === true) return;
+      if (gate?.barred() === true) return;
       // deny is retry-after-backoff and never a verdict: the next sighting asks again, and a
       // grant or a policy that lands a moment later heals the mesh with no rendezvous
       if (allowed === false) {
@@ -320,6 +348,15 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
       }
       bridge = deps.attach(buffered, proven);
     };
+
+    const begin = (proven: PeerId): void => {
+      // the version first, so nothing else is read by a far side that speaks another
+      versions.announce();
+      present();
+      void admitted(proven);
+    };
+    // a medium that delivered the far side's hello inside our own send proved it before this line
+    if (peer !== undefined) begin(peer);
 
     return { peer: () => peer, close: () => close("the medium closed this link") };
   };

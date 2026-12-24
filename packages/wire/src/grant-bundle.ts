@@ -15,7 +15,7 @@ import {
   type GrantScope,
 } from "./grant-record.js";
 import { bytesEqual } from "./hex.js";
-import { isKeyRecord } from "./key-chain.js";
+import { isKeyRecord } from "./key-fields.js";
 
 /** One record of a grant as it travels: its core, and the issuer's signature over exactly those bytes. */
 export interface SignedRecord {

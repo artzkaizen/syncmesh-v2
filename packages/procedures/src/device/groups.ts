@@ -1,53 +1,45 @@
-import type { Mesh } from "@syncmesh/client";
-import type { PartitionKey, PeerId } from "@syncmesh/kernel";
+import type { Mesh, MeshOptions } from "@syncmesh/client";
+import type { PeerId } from "@syncmesh/kernel";
 import type { Result as ResultType } from "@syncmesh/result";
+import type { ColumnsMap } from "@syncmesh/schema";
 import type { Transport } from "@syncmesh/transport";
-import type { Grant, SeedVault } from "@syncmesh/wire";
+import type { Grant, Identity, SeedVault, SignedRecord } from "@syncmesh/wire";
 
 import { Result, omitUndefined } from "@syncmesh/result";
-import { MAX_TIMER_MS, Temporal, durationMs } from "@syncmesh/temporal";
-import { createIdentity } from "@syncmesh/wire";
+import { createIdentity, groupRecords } from "@syncmesh/wire";
 
 import type { DeviceMemory } from "../install-memory.js";
 import type { AccessDesk, AccessReading } from "./access.js";
+import type { AskingDeps } from "./group-asking.js";
 import type { GroupRecord } from "./group-record.js";
 import type { GroupSeat, OpenMesh } from "./group-seat.js";
-import type { InviteOptions } from "./group-types.js";
+import type { GroupPlace } from "./group-signing.js";
+import type { GroupStanding } from "./group-standing.js";
+import type { VouchedFields } from "./group-types.js";
 
-import { topRole } from "../access/choice.js";
 import { createLiveAccess } from "./access-live.js";
 import { createGroupAccess } from "./group-access.js";
+import { createAsking, writeRequest } from "./group-asking.js";
+import { followClaims } from "./group-claims.js";
+import { noting } from "./group-noting.js";
 import { rememberGroup } from "./group-record.js";
-import { IN_NONE, LIFETIME, signMember } from "./group-seat.js";
+import { IN_NONE } from "./group-seat.js";
+import { isIn, keepSigning, ownPlace, workingIn } from "./group-signing.js";
+import { readStanding } from "./group-standing.js";
+import { namedGroup } from "./invite.js";
 import { createListeners } from "./listeners.js";
 
-/** Access is signed again once this little of it is left, and looked at this often. */
-const DUE_WITHIN = Temporal.Duration.from({ hours: 24 * 15 });
-const LOOK_EVERY = Temporal.Duration.from({ hours: 1 });
-
-export interface GroupDeps extends Pick<GroupSeat, "schema" | "shared" | "clock"> {
+export interface GroupDeps extends Pick<GroupSeat, "schema" | "shared" | "clock">, AskingDeps {
   readonly memory: DeviceMemory;
   readonly vault: SeedVault | undefined;
   /** What this device reaches the others over, once it knows which group it is in. */
-  readonly reach: (partition: string, issuer: string) => Promise<readonly Transport[]>;
+  readonly reach: (partition: string, mesh: string) => Promise<readonly Transport[]>;
 }
 
-/** Signs again whatever is due: an owner everybody's, and a device of a shared key its own. */
-const renewDue = (mesh: OpenMesh, only: PeerId | undefined): void => {
-  for (const { device } of mesh.grants.expiring(DUE_WITHIN)) {
-    if (only !== undefined && device !== only) continue;
-    const signed = mesh.grants.renew(device, LIFETIME);
-    if (signed.isErr())
-      mesh.engine.log.warn("access.failed", "a member's access could not be signed again", {
-        cause: signed.error,
-      });
-  }
-};
-
-/** `{ organizationId: "…" }`: the one place somebody in a group works. */
-const workingIn = (partition: PartitionKey) => {
-  const at = partition.indexOf(":");
-  return { [`${partition.slice(0, at)}Id`]: partition.slice(at + 1) };
+/** What a copy opens with once this device knows its group. */
+type GroupOpening = Pick<MeshOptions<ColumnsMap>, "trust" | "admission" | "asks"> & {
+  readonly identity?: Identity;
+  readonly trust: NonNullable<MeshOptions<ColumnsMap>["trust"]>;
 };
 
 /** A device whose access nobody else signs is asked nothing: it follows what reaches it. */
@@ -59,151 +51,224 @@ const STILL = {
   acceptKeys: () => Promise.resolve(),
 };
 
-/** The keys a record says to open under. */
-const recordKeys = ({ device, issuer, authority, signs }: GroupRecord) => ({
-  identity: createIdentity(device).unwrap(),
-  trust: {
-    issuer,
-    authority,
-    ...(signs !== undefined && { issuerKey: createIdentity(signs).unwrap() }),
+/** In a group, and with no access that an owner it believes has signed. */
+const UNCONFIRMED: AccessReading = {
+  state: "withdrawn",
+  said: {
+    state: "signed-out",
+    message:
+      "No owner of this device's group has let it in yet, or the key that did was replaced since. It asks each owner it meets, and syncs nothing until one says yes.",
   },
-});
+};
+
+/** What one opening of a device's copy holds of its group. */
+interface Held {
+  record?: GroupRecord | undefined;
+  standing?: GroupStanding | undefined;
+  vouched?: VouchedFields | undefined;
+  mesh?: OpenMesh | undefined;
+  reading: AccessReading;
+  /** What this device kept was read, and names no group: only a call can change that. */
+  alone: boolean;
+  /** What whoever holds this device asks to be let in again as, once they were taken out. */
+  askedAs?: string | undefined;
+}
+
+/** What a device's access gives it, as its desk reads it, once the copy acts as whoever that names. */
+const actAs = (
+  on: OpenMesh,
+  grant: Grant,
+  issuer: PeerId,
+  more: Pick<AccessReading, "server" | "said">,
+): AccessReading => {
+  const live = createLiveAccess(on, issuer);
+  on.auth.update({ principal: live.principal(grant), expiresAt: null });
+  const partitions = live.partitions(grant);
+  const [partition] = partitions;
+  return {
+    state: partition === undefined ? "withdrawn" : "signed-in",
+    user: grant.account,
+    partitions: partitions.length,
+    ...omitUndefined(more),
+    ...(partition !== undefined && { active: workingIn(partition) }),
+  };
+};
+
+/** A promise of something, and what settles it. */
+const awaited = <T>() => {
+  let settle = (_value: T): void => undefined;
+  const promise = new Promise<T>((resolve) => (settle = resolve));
+  return { promise, settle };
+};
 
 /**
- * A device's place in a group that has no server: which key signs access, whether this device
- * holds it, and the copy that opens once both are known. It has the members `enrolling` has, so
- * a client opens over either.
+ * A device's place in a group that has no server: who signs access, whether this device does,
+ * and the copy that opens once both are known. It has the members `enrolling` has, so a client
+ * opens over either.
+ *
+ * One of these is one opening of the copy. Whatever changes whom the device believes is kept
+ * first, and its copy then opens again under it.
  */
 export function grouping(deps: GroupDeps) {
   const { schema, shared, clock } = deps;
   const kept = rememberGroup(deps.memory, deps.vault);
   const listeners = createListeners();
-  let record: GroupRecord | undefined;
-  /** What an owner says of themselves, for the access they sign their own device. */
-  let vouched: InviteOptions<string>["user"];
-  let mesh: OpenMesh | undefined;
-  let reading: AccessReading = { state: "unasked" };
-  let timer: ReturnType<typeof setInterval> | undefined;
+  const asking = createAsking(deps);
+  const members = noting(kept.heard, clock, listeners.tell);
+  const held: Held = { reading: { state: "unasked" }, alone: false };
   let stopped = false;
-  /** What this device kept was read, and names no group: only a call can change that. */
-  let alone = false;
-  let settle = (_record: GroupRecord): void => undefined;
-  const settled = new Promise<GroupRecord>((resolve) => (settle = resolve));
-  let ready = (): void => undefined;
-  const acting = new Promise<void>((resolve) => (ready = resolve));
+  let stopSigning = (): void => undefined;
+  const placed = awaited<GroupRecord>();
+  const acting = awaited<void>();
 
   const say = (next: AccessReading): void => {
-    reading = next;
+    held.reading = next;
     listeners.tell();
   };
+  const claims = followClaims({
+    shared,
+    kept: kept.claims,
+    told: () => say({ ...held.reading, said: claims.said() }),
+  });
 
-  /** Kept first, so a restart opens the same group; then the copy opens under its keys. */
   const enter: GroupSeat["enter"] = async (next, user): Promise<ResultType<GroupRecord, Error>> => {
     const written = await kept.keep(next);
     if (written.isErr()) return Result.err(written.error);
-    vouched = user;
-    record = next;
-    alone = false;
-    settle(next);
-    await acting;
+    if (held.mesh !== undefined) {
+      say({ ...held.reading, reopen: true });
+      return Result.ok(next);
+    }
+    Object.assign(held, { vouched: user, record: next, alone: false });
+    placed.settle(next);
+    await acting.promise;
     return Result.ok(next);
   };
 
-  /** Acts as whoever this device's access names, in the group it names. */
-  const act = (on: OpenMesh, grant: Grant, issuer: PeerId): void => {
-    const live = createLiveAccess(on, issuer);
-    on.auth.update({ principal: live.principal(grant), expiresAt: null });
-    const partitions = live.partitions(grant);
-    const [partition] = partitions;
-    say({
-      state: partitions.length === 0 ? "withdrawn" : "signed-in",
-      user: grant.account,
-      partitions: partitions.length,
-      ...omitUndefined({ server: record?.authority }),
-      ...(partition !== undefined && { active: workingIn(partition) }),
-    });
+  /** Takes in what somebody handed on about who owns the group. */
+  const hear = async (records: readonly SignedRecord[]): Promise<void> => {
+    const { record } = held;
+    if (record === undefined) return claims.hear(records);
+    const all = groupRecords(record.recovery, [...record.records, ...records]);
+    if (all.length === record.records.length || stopped) return;
+    // a phone that came back by the words alone learns here what the others call the group
+    const { mesh, partition, id, name } = namedGroup(all) ?? record;
+    held.record = { ...record, records: all, mesh, partition, id, name };
+    await enter(held.record);
   };
+  const onKeys = (records: readonly SignedRecord[]): void =>
+    void hear(records).catch(() => undefined);
 
-  /** Where this device itself belongs, and as what. */
-  const place = (self: PeerId) => {
-    if (shared !== undefined) return { ...shared.membership, account: String(self) };
-    const { partition = "", id = "", account = String(self) } = record ?? {};
-    return { partition, id, role: topRole(schema, partition), account };
-  };
-
-  /** The access this device holds as its copy opens: what it was let in with, or what it signs itself. */
-  const settleAccess = (on: OpenMesh): void => {
-    const self = on.engine.peerId;
-    if (record?.access !== undefined) on.grants.register(record.access).unwrap();
-    const signs = shared !== undefined || record?.standing === "owner";
-    if (!signs) return;
-    if (on.grants.latest(self) === undefined) {
-      const { partition, id, role, account } = place(self);
-      const who = { account, device: self, role, ...(vouched !== undefined && { user: vouched }) };
-      signMember({ schema }, on, { partition, id }, who).unwrap();
+  /** The keys this device's copy opens with, once it is in a group. */
+  const believed = async (): Promise<GroupOpening> => {
+    await members.open();
+    held.record = await kept.read();
+    if (held.record === undefined && shared !== undefined) {
+      const { signs } = shared;
+      const keys = await claims.open();
+      return { trust: { issuer: signs.peerId, issuerKey: signs, keys, onKeys } };
     }
-    const only = shared === undefined ? undefined : self;
-    renewDue(on, only);
-    timer = setInterval(() => renewDue(on, only), Math.min(MAX_TIMER_MS, durationMs(LOOK_EVERY)));
+    if (held.record === undefined) {
+      held.alone = true;
+      say({ state: "signed-out" });
+    }
+    const here = held.record ?? (await placed.promise);
+    held.record = here;
+    const identity =
+      here.device === undefined ? await deps.self() : createIdentity(here.device).unwrap();
+    const standing = readStanding(here, identity);
+    held.standing = standing;
+    return {
+      identity,
+      trust: { ...standing.trust, keys: () => held.record?.records ?? [], onKeys },
+      admission: (asked) => {
+        if (standing.mine === undefined || isIn(held.mesh, asked.peerId)) return;
+        members.requests.hear(asked, here.partition, members.account(asked.peerId));
+      },
+      asks: () => {
+        const unknown = held.mesh?.grants.get(identity.peerId) === undefined;
+        return unknown || held.askedAs !== undefined
+          ? writeRequest(here.partition, held.askedAs ?? "")
+          : undefined;
+      },
+    };
   };
 
-  const desk: AccessDesk = { ...STILL, get: () => reading, subscribe: listeners.add };
+  /** Takes this device's place on the mesh its copy opened as: its access, and its way to the others. */
+  const keep = (opened: OpenMesh): void => {
+    const issuer = held.standing?.trust.issuer ?? shared?.signs.peerId;
+    if (stopped || issuer === undefined) return;
+    held.mesh = opened;
+    const self = opened.engine.peerId;
+    const { record, standing, vouched } = held;
+    const here: GroupPlace = { schema, shared, record, standing, vouched };
+    stopSigning = keepSigning(opened, here);
+    if (held.record?.adopts === true) {
+      held.record = { ...held.record, adopts: false };
+      void kept.keep(held.record).then(() => undefined);
+    }
+    if (held.standing?.mine !== undefined) {
+      for (const grant of opened.grants.all()) members.note(grant);
+      opened.grants.onRegistered(members.note);
+    }
+    const follow = (): void => {
+      const own = opened.grants.latest(self);
+      if (own === undefined) return say(UNCONFIRMED);
+      const next = actAs(opened, own, issuer, {
+        ...omitUndefined({ server: held.standing?.trust.authority }),
+        said: held.record === undefined ? claims.said() : undefined,
+      });
+      if (next.state === "signed-in") held.askedAs = undefined;
+      say(next);
+    };
+    opened.grants.onRegistered(follow);
+    // the group took somebody out: this device may be theirs
+    createLiveAccess(opened, issuer).onEnded(follow);
+    follow();
+    const { partition, id } = ownPlace(here, self);
+    void deps.reach(`${partition}:${id}`, held.record?.mesh ?? issuer).then(async (transports) => {
+      for (const transport of transports)
+        if (!stopped) (await opened.transports.add(transport)).unwrap();
+    });
+    acting.settle();
+  };
+
+  const desk: AccessDesk = { ...STILL, get: () => held.reading, subscribe: listeners.add };
+  const seat: GroupSeat = {
+    schema,
+    shared,
+    clock,
+    record: () => held.record,
+    standing: () => held.standing,
+    mesh: () => held.mesh,
+    self: deps.self,
+    enter,
+    requests: members.requests.all,
+    heard: kept.heard,
+    subscribe: listeners.add,
+    ask: asking.ask,
+    askAgain: (name) => {
+      held.askedAs = name;
+      const { mesh, record } = held;
+      mesh?.requestGrant(writeRequest(record?.partition ?? "", name));
+    },
+  };
 
   return {
-    access: createGroupAccess({
-      schema,
-      shared,
-      clock,
-      record: () => record,
-      mesh: () => mesh,
-      enter,
-    }),
+    access: createGroupAccess(seat),
     desk,
+    /** What the devices of this one's group find each other by; `undefined` before it is in one. */
+    meets: (): string | undefined => held.record?.mesh ?? shared?.signs.peerId,
     /** Why the copy is not open: a device in no group has no key to believe yet. */
-    waitingOn: (): string | undefined => (alone ? IN_NONE : undefined),
-    acting: (): Promise<void> => acting,
-    /** The keys this device's copy opens with, once it is in a group. */
-    believed: async () => {
-      if (shared !== undefined)
-        return { trust: { issuer: shared.signs.peerId, issuerKey: shared.signs } };
-      const known = await kept.read();
-      if (known === undefined && record === undefined) {
-        alone = true;
-        say({ state: "signed-out" });
-      }
-      if (known !== undefined) {
-        record = known;
-        settle(known);
-      }
-      return recordKeys(await settled);
-    },
-    /** Takes this device's place on the mesh its copy opened as: its access, and its way to the others. */
-    keep: (opened: Pick<Mesh, "grants" | "auth" | "transports" | "engine">): void => {
-      const issuer = shared?.signs.peerId ?? record?.issuer;
-      if (stopped || issuer === undefined) return;
-      mesh = opened;
-      const self = opened.engine.peerId;
-      settleAccess(opened);
-      const follow = (): void => {
-        const own = opened.grants.latest(self);
-        if (own !== undefined) act(opened, own, issuer);
-      };
-      opened.grants.onRegistered(follow);
-      // the group took somebody out: this device may be theirs
-      createLiveAccess(opened, issuer).onEnded(follow);
-      follow();
-      const { partition, id } = place(self);
-      void deps.reach(`${partition}:${id}`, issuer).then(async (transports) => {
-        for (const transport of transports)
-          if (!stopped) (await opened.transports.add(transport)).unwrap();
-      });
-      ready();
-    },
+    waitingOn: (): string | undefined => (held.alone ? IN_NONE : undefined),
+    acting: (): Promise<void> => acting.promise,
+    believed,
+    keep: (opened: Pick<Mesh, keyof OpenMesh>): void => keep(opened),
     kept: undefined,
     restored: undefined,
     stop: (): void => {
       stopped = true;
-      if (timer !== undefined) clearInterval(timer);
+      asking.stop();
+      stopSigning();
     },
   };
 }

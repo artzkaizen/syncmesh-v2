@@ -5,8 +5,7 @@ import type { AccessReading } from "./access.js";
 /**
  * Whether this device is up to date, and why not: one word and one sentence.
  *
- * `fork` and `group-moved` are in the list of plan/api-redesign.md 15.16 and nothing reports
- * them yet. `client.auth.acceptKeys()` is what `keys-changed` waits for. `update-needed` is read when the server refuses this build's protocol version and speaks only newer ones.
+ * `fork` is in the list of plan/api-redesign.md 15.16 and nothing reports it yet. `client.auth.acceptKeys()` is what `keys-changed` waits for. `update-needed` is read when the server refuses this build's protocol version and speaks only newer ones.
  */
 export interface ClientStatus {
   readonly state:
@@ -87,11 +86,11 @@ const ASKING = {
   message: "This device's copy is open; it is asking the server who is signed in.",
 } as const satisfies Said;
 
-/** The server's keys were replaced, as this device was told by a word it can check: its copy opens again under them. */
+/** The keys this device believes were replaced, as it was told by a word it can check: its copy opens again under them. */
 const REOPENING = {
   state: "opening",
   message:
-    "The server's keys were replaced, and this device's copy is opening again under the new ones.",
+    "The keys this device believes were replaced, and its copy is opening again under the new ones.",
 } as const satisfies Said;
 
 /** Signed in, and a member of nothing yet: there is no connection to be behind on. */
@@ -110,11 +109,12 @@ const STATES = {
 
 /** What the keeper of access says of an open copy, where it says more than the connection does. */
 const accessStatus = (access: AccessReading): Said | undefined => {
+  if (access.reopen === true) return REOPENING;
+  if (access.said !== undefined) return access.said;
   // the copy is open and the server has not been heard yet: not signed out, and not offline
   if (access.state === "unasked") return ASKING;
   if (access.state === "signed-out" && access.user !== undefined) return SOMEBODY_ELSE;
   if (access.state === "signed-out" || access.state === "withdrawn") return ACCESS[access.state];
-  if (access.reopen === true) return REOPENING;
   if (access.state === "keys-changed") return ACCESS["keys-changed"];
   if (access.state === "signed-in" && access.partitions === 0) return NOTHING_TO_SYNC;
   return undefined;

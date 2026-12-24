@@ -37,6 +37,8 @@ export interface TransportContext {
   readonly grants: GrantRegistry;
   readonly now?: () => Temporal.Instant;
   readonly onGrantRequest?: BridgeOptions["onGrantRequest"];
+  /** What this device asks to be let in with, on every link, while it wants to be. */
+  readonly asks?: () => string | undefined;
   /** Where arriving ephemeral values go (D16); absent, presence frames are ignored. */
   readonly onPresence?: BridgeOptions["onPresence"];
   /**
@@ -445,22 +447,27 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
     ...new Set([...joined.values()].map((held) => held.bridge)),
   ];
 
+  const tell = (say: (bridge: Bridge) => void): void => {
+    for (const bridge of speaking()) say(bridge);
+  };
+
   return {
     name,
     condition: medium.read,
     ...omitUndefined({ kind: options.kind, route: options.route }),
     start: async (ctx) => {
       // the mesh's clock where there is one, so a link event and the fold beside it agree
+      const { admits, asks, grants, onGrantRequest } = ctx;
       const at = ctx.now ?? (() => Temporal.Now.instant());
       const note = (fact: LinkFact): void => links.emit({ ...fact, transport: name, at: at() });
       const attach = (link: FrameLink, peer?: PeerId): Bridge => {
         const bridgeOptions: BridgeOptions = {
           engine: ctx.engine,
           identity: ctx.identity,
-          grants: ctx.grants,
+          grants,
           ...omitUndefined({
             now: ctx.now,
-            onGrantRequest: ctx.onGrantRequest,
+            onGrantRequest,
             onPresence: ctx.onPresence,
             // signed custody: what this device can vouch for, where a peer's vouch for us lands,
             // and where its refusal does (D32). None is required; any subset is coherent
@@ -538,7 +545,7 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
           attach: (link, peer) => attach(link, peer),
           // one decision per peer is the door's own property, not this transport's: see
           // `oneSeatPerPeer`, which is what the mesh wraps its gate in
-          ...omitUndefined({ admits: ctx.admits, grants: ctx.grants, version: options.version }),
+          ...omitUndefined({ admits, asks, grants, onGrantRequest, version: options.version }),
           onDropped: (why) => {
             note({ kind: "dropped", why });
             options.onDropped?.(why);
@@ -573,18 +580,11 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
     flush: async () => {
       await Promise.all(speaking().map((bridge) => bridge.flush()));
     },
-    resync: () => {
-      for (const bridge of speaking()) bridge.resync();
-    },
-    requestSnapshot: (interest, adoptUnvouched) => {
-      for (const bridge of speaking()) bridge.requestSnapshot(interest, adoptUnvouched);
-    },
-    requestGrant: (invite) => {
-      for (const bridge of speaking()) bridge.requestGrant(invite);
-    },
-    sendPresence: (wire) => {
-      for (const bridge of speaking()) bridge.sendPresence(wire);
-    },
+    resync: () => tell((bridge) => bridge.resync()),
+    requestSnapshot: (interest, adoptUnvouched) =>
+      tell((bridge) => bridge.requestSnapshot(interest, adoptUnvouched)),
+    requestGrant: (invite) => tell((bridge) => bridge.requestGrant(invite)),
+    sendPresence: (wire) => tell((bridge) => bridge.sendPresence(wire)),
     stop: async () => {
       for (const bridge of bridges) bridge.close();
       bridges.clear();

@@ -1,24 +1,29 @@
 import type { PeerId, SeqNum } from "@syncmesh/kernel";
-
-import { parsePeerId, parseSeqNum } from "@syncmesh/kernel";
-import { Temporal } from "@syncmesh/temporal";
+import type { Temporal } from "@syncmesh/temporal";
 
 import type { CborValue } from "./cbor.js";
 import type { SignedRecord } from "./grant-bundle.js";
 import type { Identity } from "./identity.js";
 
-import { decodeCbor } from "./cbor-decode.js";
-import { encodeCbor } from "./cbor.js";
-import { bytesToHex, hexToBytes } from "./hex.js";
-import { verify } from "./identity.js";
+import { hexToBytes } from "./hex.js";
+import {
+  KEY_RECORD,
+  count,
+  fields,
+  instant,
+  isList,
+  peer,
+  sequence,
+  signRecord,
+  signedBy,
+} from "./key-fields.js";
 
 /**
  * Which keys a mesh's server has (plan/api-redesign.md, 15.0 part 4 and 15.3), as two kinds of
  * signed record. They travel beside the records of access, so whoever hands on a device's access
  * hands on what it takes to believe it.
  */
-const SIGNING = "syncmesh/signing-key";
-const SERVER = "syncmesh/server-key";
+const { signing: SIGNING, server: SERVER } = KEY_RECORD;
 
 /** The key that signs access from now on, said by the recovery key alone. */
 export interface SigningKeyRecord {
@@ -52,16 +57,11 @@ export interface ServerKeyRecord {
   readonly restored?: Temporal.Instant | undefined;
 }
 
-const sign = (by: Identity, core: CborValue): SignedRecord => {
-  const bytes = encodeCbor(core);
-  return { core: bytes, sig: by.sign(bytes) };
-};
-
 export const signSigningKey = (
   recovery: Identity,
   { n, key, at, overlap }: SigningKeyRecord,
 ): SignedRecord =>
-  sign(recovery, [
+  signRecord(recovery, [
     SIGNING,
     n,
     hexToBytes(key).unwrap(),
@@ -73,7 +73,7 @@ export const signServerKey = (
   signing: Identity,
   { n, key, at, retired, restored }: ServerKeyRecord,
 ): SignedRecord =>
-  sign(signing, [
+  signRecord(signing, [
     SERVER,
     n,
     hexToBytes(key).unwrap(),
@@ -81,35 +81,6 @@ export const signServerKey = (
     retired.map(({ peer, through }): CborValue => [hexToBytes(peer).unwrap(), through ?? null]),
     restored?.epochMilliseconds ?? null,
   ]);
-
-/* oxlint-disable anti-slop/no-runtime-typeof -- the wire boundary of these records: each field is narrowed here before anything believes it */
-const instant = (value: CborValue | undefined): Temporal.Instant | undefined =>
-  typeof value === "number" && Math.abs(value) <= 8.64e15
-    ? Temporal.Instant.fromEpochMilliseconds(Math.trunc(value))
-    : undefined;
-
-const peer = (value: CborValue | undefined): PeerId | undefined =>
-  value instanceof Uint8Array ? parsePeerId(bytesToHex(value)).unwrapOr(undefined) : undefined;
-
-const count = (value: CborValue | undefined): number | undefined =>
-  typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
-
-const isList = (value: CborValue | undefined): value is readonly CborValue[] =>
-  Array.isArray(value);
-
-const fields = ({ core }: SignedRecord): readonly CborValue[] => {
-  const read = decodeCbor(core).unwrapOr(null);
-  return isList(read) ? read : [];
-};
-
-/** Whether a record beside those of access is about the server's keys. */
-export const isKeyRecord = (record: SignedRecord): boolean => {
-  const [kind] = fields(record);
-  return kind === SIGNING || kind === SERVER;
-};
-
-const signedBy = ({ core, sig }: SignedRecord, key: PeerId): boolean =>
-  verify(core, sig, hexToBytes(key).unwrap());
 
 const readSigning = (record: SignedRecord, recovery: PeerId): SigningKeyRecord | undefined => {
   const [kind, n, key, at, overlap] = fields(record);
@@ -126,7 +97,7 @@ const readRetired = (value: CborValue | undefined): readonly RetiredKey[] =>
     const [key, through] = isList(each) ? each : [];
     const named = peer(key);
     if (named === undefined) return [];
-    const last = typeof through === "number" ? parseSeqNum(through).unwrapOr(undefined) : undefined;
+    const last = sequence(through);
     return [last === undefined ? { peer: named } : { peer: named, through: last }];
   });
 
@@ -144,7 +115,6 @@ const readServer = (record: SignedRecord, signing: PeerId): ServerKeyRecord | un
         restored: instant(restored),
       };
 };
-/* oxlint-enable anti-slop/no-runtime-typeof */
 
 /** What a device believes of its server's keys. */
 export interface BelievedKeys {

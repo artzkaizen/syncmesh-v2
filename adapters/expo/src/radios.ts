@@ -30,12 +30,12 @@ interface Opened {
   readonly release?: () => void;
 }
 
-const bluetooth = (room: string): readonly Opened[] => {
+const bluetooth = (room: string | undefined): readonly Opened[] => {
   const radio = nativeRadio();
   if (radio === undefined) return [];
   const transport = ble({
     characteristicUuid: CHARACTERISTIC,
-    group: room,
+    ...(room !== undefined && { group: room }),
     maxLinks: MAX_LINKS,
     name: "bluetooth",
     radio,
@@ -121,7 +121,8 @@ export const createRadioTurns = () => {
  * what makes the system ask, and the app decides which tap that belongs to.
  */
 export const openPhoneRadios: OpenRadios = async (choice, mesh, use) => {
-  const room = meshName(mesh);
+  // a device in no group yet hears every one: only Bluetooth meets a device without a name in common
+  const room = mesh === undefined ? undefined : meshName(mesh);
   const listeners = new Set<() => void>();
   const tell = (): void => {
     for (const listener of listeners) listener();
@@ -132,8 +133,8 @@ export const openPhoneRadios: OpenRadios = async (choice, mesh, use) => {
     if (open.length > 0) return;
     open = [
       ...(choice.bluetooth === true ? bluetooth(room) : []),
-      ...(choice.lan === true ? localNetwork(room) : []),
-      ...(choice.wifi === true ? phoneToPhone(room) : []),
+      ...(choice.lan === true && room !== undefined ? localNetwork(room) : []),
+      ...(choice.wifi === true && room !== undefined ? phoneToPhone(room) : []),
     ];
     for (const { transport } of open) use(transport);
   };

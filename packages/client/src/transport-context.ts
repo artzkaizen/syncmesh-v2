@@ -71,6 +71,7 @@ export function createTransportContext(base: {
   /** A join completed somewhere (RFC-0019); what `$recovery.rebuild` waits on. */
   readonly onSnapshot: NonNullable<TransportContext["onSnapshot"]>;
   readonly onGrantRequest?: TransportContext["onGrantRequest"];
+  readonly asks?: TransportContext["asks"];
   /** This device's storage lineage, so what it holds can be signed for (D28). */
   readonly incarnation?: TransportContext["incarnation"];
   /** Where a peer's signed custody of this device's own writes lands (D28). */
@@ -125,6 +126,7 @@ export function createTransportContext(base: {
   const gate = createAdmissionGate({
     grants: base.grants,
     partitions: base.partitions,
+    asking: () => base.asks?.() !== undefined,
     ...omitUndefined({ group: base.shaping?.group, handler: base.shaping?.admit }),
   });
   const { sessions, direct } = openDirect();
@@ -158,8 +160,8 @@ export function createTransportContext(base: {
     onPresence: base.onPresence,
     onSnapshot: base.onSnapshot,
   };
-  if (base.onGrantRequest !== undefined)
-    Object.assign(context, { onGrantRequest: base.onGrantRequest });
+  const { onGrantRequest, asks } = base;
+  Object.assign(context, omitUndefined({ onGrantRequest, asks }));
   // the custody half (D28, D32): each given or left out whole, never passed as `undefined`
   const { incarnation, onReceipt, onRefusal, onLineage } = base;
   Object.assign(context, omitUndefined({ incarnation, onReceipt, onRefusal, onLineage }));
