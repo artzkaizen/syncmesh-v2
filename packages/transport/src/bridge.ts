@@ -5,7 +5,6 @@ import type { CustodyReceipt, EventCrypto, GrantRegistry, Identity } from "@sync
 import { createHub, heldAhead, interestKey } from "@syncmesh/engine";
 import { omitUndefined } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
-import { decodeAndVerify } from "@syncmesh/wire";
 
 import type { AnswerCarrier } from "./answers.js";
 import type { CustodyDeps } from "./custody.js";
@@ -29,6 +28,8 @@ import { decodeFrame, grantFrame, grantRequestFrame, presenceFrame } from "./fra
 import { createGrantExchange } from "./grant-exchange.js";
 import { blanksBelow } from "./hand-over.js";
 import { createHoldback } from "./holdback.js";
+import { createIntake } from "./intake.js";
+import { createConfirming, createOffered } from "./offered.js";
 import { announceProgress, createOutbound, outboundDeps } from "./outbound.js";
 import { presenceSlot } from "./presence.js";
 import { createRepage } from "./repage.js";
@@ -189,8 +190,7 @@ const missingRuns = (engine: Engine, self: PeerId) => {
 };
 
 export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridge {
-  const { engine, identity, grants, onPresence, gapLimit = 512, routes } = options;
-  const { interest, onDivergence, withheld } = options;
+  const { engine, identity, grants, onPresence, routes, interest, withheld } = options;
   const scope = interestKey(interest ?? {});
   const now = options.now ?? (() => Temporal.Now.instant());
   const errors = createHub<BridgeError>();
@@ -213,43 +213,32 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
   const out = createOutbound(outboundDeps(link, options, scope, errors));
   const { send, drain, encodeEnvelope, sendDigest, cursorsAfter } = out;
   const sendCursors = (): void => void (queue = cursorsAfter(queue, repage.asks));
+  const offered = createOffered((frame) => closed || onCursors(frame));
+  const confirming = createConfirming({ sendCursors, vouch: (author) => custody.vouch(author) });
 
   // every frame of the exchange travels under the one snapshot tag, so they stay in the order
   // the exchange needs — a page ahead of the manifest that names it is a page thrown away
   const sendSnapshot = (what: string, bytes: Uint8Array) => send(KIND.snapshot, what, bytes);
   const { join, rejoin } = createSessionJoin(options, sendSnapshot, reader, errors.emit);
 
-  const holdback = createHoldback(engine, gapLimit);
-  const fold = foldInto(engine, errors.emit);
-  const receiveEvent = (wire: Uint8Array): void => {
-    const verified = decodeAndVerify(wire, options.crypto);
-    if (verified.isErr()) {
-      errors.emit(verified.error);
-      return;
-    }
-    // a re-page's answer below the cursor: the holdback would drop it as already held (D40).
-    // So it would a blank of a write this device holds, which stands at an id it has passed
-    const direct = repage.direct(verified.value.event) || verified.value.event.blank !== undefined;
-    if (!direct && holdback.put(verified.value)) {
-      resync();
-      return;
-    }
-    queue = queue.then(async () => {
-      const author = verified.value.event.peerId;
-      const ready = direct ? [verified.value] : holdback.drain(author);
-      if (ready.length === 0 || !(await fold(ready))) return;
-      // durable now, so the claim can be signed: a cursor says this and proves none of it — and
-      // a re-page's answer below the cursor vouches for no run
-      if (!direct) custody.vouch(author);
-      // and what this batch parked, said back to whoever offered it (D32)
-      custody.refuse(ready);
-    });
-  };
+  const holdback = createHoldback(engine, options.gapLimit ?? 512);
+  const receiveEvent = createIntake({
+    crypto: options.crypto,
+    errors: errors.emit,
+    repage,
+    holdback,
+    custody,
+    confirming,
+    fold: foldInto(engine, errors.emit),
+    ask: () => resync(),
+    queued: (take) => void (queue = queue.then(take)),
+  });
 
   const onCursors = (frame: CursorsFrame): void => {
     const { from, cursors: theirs, ahead: theirAhead, floor, schemaVersion } = frame;
     // the far side names itself in its cursors; that is how this link learns whose it is
     farSide = from;
+    offered.heard(frame);
     engine.acknowledge(from, theirs, now(), schemaVersion);
     queue = queue.then(async () => {
       const entries = await engine.eventsSince(theirs);
@@ -260,12 +249,16 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
       // an event they said they already hold above their cursor is not sent again: without that,
       // a peer parking one event it cannot read (D13) is sent the whole tail above the hole on
       // every exchange, and answers with the same cursor every time
-      const owed = entries.value.filter((e) => !heldAhead(theirAhead, e));
+      const owed = offered.left(entries.value.filter((e) => !heldAhead(theirAhead, e)));
       const gates = {
         gate: options.readGate,
         peer: reader(),
         withheld,
-        encodeEnvelope,
+        // asked only for what this peer is really sent, and not for what is kept back from it
+        encodeEnvelope: (entry: StoredEvent) => {
+          offered.sent(entry.event.id);
+          return encodeEnvelope(entry);
+        },
         send,
         beside: access.beside,
       };
@@ -289,7 +282,7 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
     ...omitUndefined({ withheld }),
     queued: (run: () => void) => void (queue = queue.then(run)),
   };
-  if (onDivergence !== undefined) Object.assign(digestDeps, { onDivergence });
+  Object.assign(digestDeps, omitUndefined({ onDivergence: options.onDivergence }));
   const onDigest = answerDigest(digestDeps);
 
   const dispatchHandlers = {
@@ -324,16 +317,19 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
     // our own grant widened past what our cursors describe: ask this link again, from nothing
     if (grant.device === identity.peerId && repage.stale()) resync();
   });
-  const offOutbound = engine.onOutbound((event: SyncEvent) =>
-    offerEvent(event, options, reader(), send, access.beside),
-  );
-  const offProgress = announceProgress(engine, sendCursors);
+  const offOutbound = engine.onOutbound((event: SyncEvent) => {
+    if (offerEvent(event, options, reader(), send, access.beside)) offered.sent(event.id);
+  });
+  const offProgress = announceProgress(engine, confirming.progressed);
 
   /**
    * Queued, so the events that arrived with the digest are folded before it is answered — which
    * is what makes it the last frame of the exchange rather than merely the last one sent.
    */
-  const resync = sendCursors;
+  const resync = (): void => {
+    offered.forget();
+    sendCursors();
+  };
 
   /** What this device can reach, as the far side should record it: split horizon applied. */
   const sendRoutes = (): void => {
@@ -380,6 +376,7 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
       // for, and the link is the only thing entitled to refuse it
       drain();
       closed = true;
+      offered.close();
       offFrame();
       offRegistered();
       access.close();

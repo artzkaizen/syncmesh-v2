@@ -39,9 +39,9 @@ use syncmesh_core::fragment::{
     DEFAULT_MAX_ASSEMBLIES, DEFAULT_MAX_MESSAGE_BYTES, Reassembler, fragment,
 };
 use syncmesh_core::frames::{
-    Frame, PROTOCOL_VERSION, SnapshotFrame, answer_frame, class_of, cursors_frame, decode_frame,
-    digest_frame, event_frame, grant_frame, grant_request_frame, presence_frame, receipt_frame,
-    refusal_frame, tag, version_frame,
+    Alive, Frame, PROTOCOL_VERSION, SnapshotFrame, alive_frame, answer_frame, class_of,
+    cursors_frame, decode_frame, digest_frame, event_frame, grant_frame, grant_request_frame,
+    presence_frame, read_alive_frame, receipt_frame, refusal_frame, tag, version_frame,
 };
 use syncmesh_core::framing::{DEFAULT_MAX_FRAME_BYTES, FrameReader, frame_with_length};
 use syncmesh_core::handshake::{
@@ -58,6 +58,7 @@ use crate::grants::{Carried, GrantReader, GrantRegistry, follow_trust, unread_re
 use crate::holdback::Holdback;
 use crate::interest::{Interest, interest_key};
 use crate::join::{JoinExchange, JoinOptions, Settled, Ticket, Withheld};
+use crate::offered::Offered;
 use crate::presence::decode_presence_core;
 use crate::rejoin::{Accepted, PeerJoin, Rejoins};
 use crate::relay::cursors_to_map;
@@ -366,6 +367,8 @@ pub struct PeerSession {
     answers: Arc<Mutex<Answers>>,
     /// The blanks already handed over on this link.
     handed: BTreeSet<String>,
+    /// The events on their way to the far side.
+    offered: Offered,
     /// The device whose events are the authority's, as the engine names it.
     authority: Option<PeerId>,
     /// The sealed partitions the far side carries events in, and is not in, by their author.
@@ -422,6 +425,7 @@ impl PeerSession {
             said: BTreeMap::new(),
             answers: options.answers.unwrap_or_default(),
             handed: BTreeSet::new(),
+            offered: Offered::default(),
             authority: engine.key_holder().cloned(),
             carried: Carried::new(),
         };
@@ -491,6 +495,11 @@ impl PeerSession {
     /// One plaintext frame from the far side.
     pub fn on_frame(&mut self, engine: &mut Engine, plain: &[u8], now_ms: i64) -> Vec<PeerAction> {
         let mut out = Vec::new();
+        // the far side measures this link by how soon this comes back
+        if let Some(Alive::Ask(id)) = read_alive_frame(plain) {
+            out.push(PeerAction::Send(alive_frame(&Alive::Arrived(id))));
+            return out;
+        }
         let frame = match decode_frame(plain) {
             Ok(frame) => frame,
             Err(e) => {
@@ -581,6 +590,7 @@ impl PeerSession {
     ) {
         let theirs = cursors_to_map(&cursors);
         let their_ahead: Ahead = ahead.unwrap_or_default().into_iter().collect();
+        self.offered.heard(&cursors, &their_ahead);
         engine.acknowledge(from.clone(), theirs.clone(), now_ms);
         let mut turn = Turn::default();
         match engine.events_since(&theirs, None) {
@@ -595,13 +605,17 @@ impl PeerSession {
                         .is_some_and(|seqs| seqs.contains(&entry.event.seq_num));
                     !held && !self.withholds(entry)
                 });
+                let entries = self.offered.left(entries, now_ms);
                 let owed: Vec<&StoredEvent> = entries.iter().collect();
                 for wire in self.beside(&owed, true) {
                     turn.push(tag::GRANT, grant_frame(&wire));
                 }
                 for entry in entries {
                     match entry.envelope() {
-                        Some(wire) => turn.push(tag::EVENT, event_frame(&wire)),
+                        Some(wire) => {
+                            self.offered.sent(entry.id());
+                            turn.push(tag::EVENT, event_frame(&wire));
+                        }
                         None => out.push(PeerAction::Dropped(format!(
                             "{} has no stored signature to relay",
                             entry.id()
@@ -867,6 +881,7 @@ impl PeerSession {
                         .iter()
                         .map(|record| PeerAction::Send(grant_frame(record))),
                 );
+                self.offered.sent(entry.id());
                 out.push(PeerAction::Send(event_frame(&wire)));
             }
             None => out.push(PeerAction::Dropped(format!(
@@ -887,6 +902,7 @@ impl PeerSession {
     /// Re-requests from our contiguous position: the recovery for any lost frame, and the probe a
     /// quiet link is prodded with.
     pub fn resync(&mut self, engine: &Engine) -> Vec<PeerAction> {
+        self.offered.forget();
         self.on_remote_fold(engine)
     }
 

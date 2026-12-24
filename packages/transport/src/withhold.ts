@@ -77,7 +77,7 @@ export type Beside = (events: readonly SyncEvent[], options: { readonly again: b
  * writes a table only the authority's gate may hand out (D24).
  *
  * The size weighed is the **frame's**, not the event's: what occupies a medium is what goes on it.
- * An absent `carries` emits — a link with no routing behind it carries everything, which is what
+ * Answers whether it left on this link. An absent `carries` emits — a link with no routing behind it carries everything, which is what
  * every link did before link admission and what one whose peer is unknown must keep doing.
  */
 export const offerEvent = (
@@ -86,22 +86,23 @@ export const offerEvent = (
   peer: PeerId | undefined,
   emit: Emit,
   beside: Beside,
-): void => {
+): boolean => {
   const { identity, carries, crypto, readGate } = options;
-  if (withholds(options.withheld, event)) return;
+  if (withholds(options.withheld, event)) return false;
   // what the far peer may not read is named instead of sent (D40), on every link alike: routing
   // decides which link carries a frame, never whether a peer may read it
   if (readGate?.withholds(peer, event) === true) {
     const named = createWithheldNotice(readGate, peer, new Map([[event.peerId, [event.seqNum]]]));
     if (named !== undefined) emit(KIND.withheld, "withheld", named);
-    return;
+    return false;
   }
   const wire = outgoingEvent(event, identity, crypto);
-  if (!wire) return;
+  if (!wire) return false;
   const frame = eventFrame(wire);
-  if (carries?.({ cls: KIND.event, bytes: frame.length }) === false) return;
+  if (carries?.({ cls: KIND.event, bytes: frame.length }) === false) return false;
   beside([event], { again: false });
   emit(KIND.event, "event", frame);
+  return true;
 };
 
 /**

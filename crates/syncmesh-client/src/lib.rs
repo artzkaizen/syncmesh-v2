@@ -59,6 +59,7 @@ pub mod sqlite;
 pub mod driver;
 #[cfg(feature = "tokio")]
 pub mod mesh;
+mod offered;
 
 pub use syncmesh_core as core;
 

@@ -17,7 +17,8 @@ use syncmesh_core::envelope::envelope;
 use syncmesh_core::event::{Change, PartitionKey, PeerId};
 use syncmesh_core::event_codec::encode_event_core_with;
 use syncmesh_core::frames::{
-    Frame, PROTOCOL_VERSION, cursors_frame, decode_frame, event_frame, grant_frame,
+    Alive, Frame, PROTOCOL_VERSION, alive_frame, cursors_frame, decode_frame, event_frame,
+    grant_frame,
 };
 use syncmesh_core::grant::{GrantRequest, issue_grant, parse_grant};
 use syncmesh_core::identity::Identity;
@@ -1245,5 +1246,77 @@ fn a_peer_that_shares_nothing_with_the_authority_is_sent_the_record_that_names_n
     assert_eq!(
         told,
         vec![("acct_3".into(), vec![]), ("acct_9".into(), vec![])]
+    );
+}
+
+/// Writes `count` notes on `a` and offers each to the link, with nothing delivered meanwhile.
+fn burst(a: &mut End, count: usize) {
+    for n in 0..count {
+        let entry = write(&mut a.engine, &format!("burst{n}"), "Buy milk");
+        let actions = a.link.on_local_write(&entry);
+        a.take(actions);
+    }
+}
+
+/// Like [`pump`], one unit at a time, so every confirmation is read with the rest still under way.
+fn pump_and_count(a: &mut End, b: &mut End) -> usize {
+    let mut from_a = 0;
+    while !(a.wire.is_empty() && b.wire.is_empty()) {
+        if !a.wire.is_empty() {
+            let unit = a.wire.remove(0);
+            from_a += 1;
+            let actions = b.link.on_bytes(&mut b.engine, &unit, NOW);
+            b.take(actions);
+        }
+        for unit in std::mem::take(&mut b.wire) {
+            let actions = a.link.on_bytes(&mut a.engine, &unit, NOW);
+            a.take(actions);
+        }
+        assert!(from_a < 10_000, "the two ends never went quiet");
+    }
+    from_a
+}
+
+#[test]
+fn a_burst_leaves_once_and_not_again_at_every_confirmation() {
+    let mut a = End::open(1, options(Framing::Messages));
+    let mut b = End::open(2, options(Framing::Messages));
+    pump(&mut a, &mut b, false);
+    burst(&mut a, 100);
+    let sent = pump_and_count(&mut a, &mut b);
+    assert!(body(&b.engine, "burst99").is_some());
+    // a hundred notes, and what answers each confirmation; it was over five thousand
+    assert!(sent <= 250, "{sent} units for a hundred notes");
+}
+
+#[test]
+fn the_last_of_a_burst_lost_on_the_way_is_sent_again_on_a_quiet_link() {
+    let mut a = End::open(1, options(Framing::Messages));
+    let mut b = End::open(2, options(Framing::Messages));
+    pump(&mut a, &mut b, false);
+    burst(&mut a, 3);
+    a.wire.pop().expect("the last note");
+    pump(&mut a, &mut b, false);
+    assert!(body(&b.engine, "burst2").is_none());
+    let later = NOW + DEFAULT_KEEPALIVE_MS as i64;
+    let actions = a.link.on_tick(&a.engine, later);
+    a.take(actions);
+    pump(&mut a, &mut b, false);
+    assert!(body(&b.engine, "burst2").is_some());
+}
+
+#[test]
+fn a_link_is_told_that_what_it_sent_arrived() {
+    let mut engine = engine(1);
+    let (mut session, _) = PeerSession::open(
+        identity(1),
+        identity(2).peer_id().clone(),
+        SessionOptions::default(),
+        &engine,
+    );
+    let said = session.on_frame(&mut engine, &alive_frame(&Alive::Ask(7)), NOW);
+    assert_eq!(
+        said,
+        vec![PeerAction::Send(alive_frame(&Alive::Arrived(7)))]
     );
 }
