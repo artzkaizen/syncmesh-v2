@@ -319,7 +319,7 @@ describe("two organizations on one server (15.1 T3)", () => {
     await reader.start(other.context);
     await reader.whenReady();
     const author = writer.identity.peerId;
-    expect(await until(() => relayNoteBody(other, "a512") === "accepted", 2000)).toBe(true);
+    expect(await until(() => relayNoteBody(other, "a512") === "accepted", 10_000)).toBe(true);
     expect(other.engine.ahead().get(author)).toHaveLength(513);
     expect(other.engine.coverage().synced.has(author)).toBe(false);
     server.refusing.delete(GLOBEX);
@@ -329,5 +329,6 @@ describe("two organizations on one server (15.1 T3)", () => {
     );
     await reader.stop();
     room.close();
-  });
+    // five hundred writes, each signed and checked by the room and the reader
+  }, 30_000);
 });

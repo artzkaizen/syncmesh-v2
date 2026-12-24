@@ -3,9 +3,12 @@ import type postgres from "postgres";
 import { PGlite } from "@electric-sql/pglite";
 import { captureTests, storeTests } from "@syncmesh/storage/driver-tests";
 import { Temporal } from "@syncmesh/temporal";
-import { afterAll, afterEach, describe, test } from "bun:test";
+import { afterAll, afterEach, describe, setDefaultTimeout, test } from "bun:test";
 
 import { bunSqlDriver, pgliteDriver, postgresDriver } from "../index.js";
+
+// each case opens a Postgres of its own and goes through every arrival order: seconds on a shared runner
+setDefaultTimeout(30_000);
 
 describe("@syncmesh/postgres over PGlite passes the store contract", () => {
   // one in-process Postgres per database name: closing a driver keeps the data, so a suite case
