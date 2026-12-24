@@ -17,7 +17,9 @@
     "8282584aa60002016c616363745f6c6f7765726564025820481ede772da15785c9e59a086201b8c3f9c307129e3fc6d7f34aa4dfed5814e5051b0000018bcfc9f0c0061b0000018bd000df4007a0584099bb8037378e90c654bd575f4ea0311ccdee79644cd4cc66e64f8bea5bab22fb460e7f99a4d6e15c0d00a2c57a5aa9214db2e86c94b23cb45383ee8b97994109825871a90002016c616363745f6c6f7765726564025820481ede772da15785c9e59a086201b8c3f9c307129e3fc6d7f34aa4dfed5814e503666d656d626572048200686f72673a61636d65051b0000018bcfc9f0c0061b0000018bd000df4007a00981831b0000018bcfc9f0c06561646d696ea0584089d38e195b7584a398a18ac888bb455db95f4aa9da73fb9235b1ed995959160a7cc3247b5aab2737a0d1601e0969ef9786851b19016e548eae2da7a4c6ef960e",
     "82825849a60002016b616363745f72616973656402582000d05a1d1ea251396d557afbd4588b3c6d99dbeb972fed10a32562ea26dcdcfa051b0000018bcfc9f0c0061b0000018bd000df4007a05840c1d2203e3b48abb706767f295a3d4fc04b5334002adccc57851c85cebd92e42a1d6c8812774c6b047ef2b3654338f7d1673b4722204880e72083cd324635b704825870a90002016b616363745f72616973656402582000d05a1d1ea251396d557afbd4588b3c6d99dbeb972fed10a32562ea26dcdcfa036561646d696e048200686f72673a61636d65051b0000018bcfc9f0c0061b0000018bd000df4007a00981831b0000018bcfc9f0c0666d656d626572a05840cf26ddd538d61d7f6f01158436b78e7ebb0ce3554779b36391d3acfaf2816a663d9e8080de217c890ba2c4b6b77a71e9db847c8ca5e4567c9c2df19f687af508",
     "8282584ca60002016e616363745f617574686f72697479025820e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0051b0000018bcfc9f0c0061b0000018bd000df4007a05840387d108d0e5651261ec29316ba4f413101c8c0be8d597269d3b701f795c15270f0ef7f6a7b506ff51228954b1ce67ccfef26ec5a75070ac95817955aafcc0a0a82586aa90002016e616363745f617574686f72697479025820e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0036561646d696e048200696f72673a64656c7461051b0000018bcfc9f0c0061b0000018bcfc9f0c007a00a1b0000018bcfc9f0c05840f89d242b4fe99bd544722301c0f523595a776a0a4e15c330a208053664f971dac7c1568f66dc11f8c0550e104ff91b0ed2333656c8c260ac77cfa63eddd92d0d",
-    "83825847a600020169616363745f6c656674025820c99e2b37de93002df68326a785493cd4aa487d1a45fa2117aa105048923bf781051b0000018bcfc9f0c0061b0000018bd000df4007a058406f717ae2978255f4c173451efbdf1784bdce1d87b81fc928442cd5a2068dba61c3824f8c315e095259609f6978b520b213b8c632e3686dfbe8ca19ca01eca20a82585ca800020169616363745f6c656674025820c99e2b37de93002df68326a785493cd4aa487d1a45fa2117aa105048923bf78103666d656d626572048200696f72673a67616d6d61051b0000018bcfc9f0c0061b0000018bd000df4007a05840af3625fd46a071c04b2e22fef9270bfe4633589edc1913c532443e1b19fd14288124dead59ff785331add9c7b91d48a6e9b7a1bfde616816210bd5c22751f803825865a900020169616363745f6c656674025820c99e2b37de93002df68326a785493cd4aa487d1a45fa2117aa105048923bf78103666d656d626572048200686f72673a61636d65051b0000018bcfc9f0c0061b0000018bcfc9f0c007a00a1b0000018bcfc9f0c05840fba0b58d5ad529a8474af1a81d9f9e6ddbb48904ae1d374c3160398e568264f4317ba6564a34a121272a2d8c47240fdcc7260499153d2ce01ea2de51ddaf5b0a"
+    "83825847a600020169616363745f6c656674025820c99e2b37de93002df68326a785493cd4aa487d1a45fa2117aa105048923bf781051b0000018bcfc9f0c0061b0000018bd000df4007a058406f717ae2978255f4c173451efbdf1784bdce1d87b81fc928442cd5a2068dba61c3824f8c315e095259609f6978b520b213b8c632e3686dfbe8ca19ca01eca20a82585ca800020169616363745f6c656674025820c99e2b37de93002df68326a785493cd4aa487d1a45fa2117aa105048923bf78103666d656d626572048200696f72673a67616d6d61051b0000018bcfc9f0c0061b0000018bd000df4007a05840af3625fd46a071c04b2e22fef9270bfe4633589edc1913c532443e1b19fd14288124dead59ff785331add9c7b91d48a6e9b7a1bfde616816210bd5c22751f803825865a900020169616363745f6c656674025820c99e2b37de93002df68326a785493cd4aa487d1a45fa2117aa105048923bf78103666d656d626572048200686f72673a61636d65051b0000018bcfc9f0c0061b0000018bcfc9f0c007a00a1b0000018bcfc9f0c05840fba0b58d5ad529a8474af1a81d9f9e6ddbb48904ae1d374c3160398e568264f4317ba6564a34a121272a2d8c47240fdcc7260499153d2ce01ea2de51ddaf5b0a",
+    "83825852a70002016d616363745f6f76657273656572025820542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63036561646d696e051b0000018bcfb7a140061b0000018bcfee8fc007a05840d8880aae786503cfc60e2a9ca7dd3e3029ab42bb8cc133d69b8913a08e87e9946087998d18076fd6a7787222e5cee0c3bc567188f6c9647923289294b5a5ac0382585ea80002016d616363745f6f76657273656572025820542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63036561646d696e048200686f72673a61636d65051b0000018bcfb7a140061b0000018bcfee8fc007a058403755788d0c3b6f7a3d364fe6124e4b0ba8751bd82e98fc2648ef87bb1c6dc016d5ebd9d35792adf66d9366a9c71ec4294530749348404d90f6ee2bcc2ef57d0f82587aa80002016d616363745f6f76657273656572025820542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63036561646d696e048301686f72673a61636d6569776f726b7370616365051b0000018bcfb7a140061b0000018bcfee8fc007a1667e6f75746572a1636f72676561646d696e584078c0d2d4f553233ea2ff9b093f1d3806aeb595ffed30888046a5e0517ad6d80eb576769bca44006ff6cb2ab44a3fd83ccdd600e0d0be50d8018253969295c002",
+    "83825851a70002016b616363745f7772697465720258207633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b02703666d656d626572051b0000018bcfb7a140061b0000018bcfee8fc007a05840de17fcbb01bef2b98c9d5849e5dc42ddad74f6b8481f850fc3a46ec517c195b6448a5ad49e1ebb68c8498d5d8abd0bd26e7f02daa631bc22e7060ebdaf50f50582585da80002016b616363745f7772697465720258207633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b02703666d656d626572048200686f72673a61636d65051b0000018bcfb7a140061b0000018bcfee8fc007a05840afb0acd7d23e1c1b19d5e91024d63b55b0fc8304fb67f02a6e30b71d369b1af7291331fa4fc23d2d90693eff2224d3867359d1a1f69bc44503554d45c235b50782586aa80002016b616363745f7772697465720258207633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b02703666d656d62657204820075776f726b73706163653a61636d652f64657369676e051b0000018bcfb7a140061b0000018bcfee8fc007a0584047655742b6a118f5b0da312933709c893f4460f727ae9dbfc41bad010a6d89da2d0b40641e70eb439f7d7d1e42f903e8b047db757c0fd9fc145f9a3cfcdc1c06"
   ],
   "schema": {
     "v": 1,
@@ -570,6 +572,165 @@
           }
         }
       },
+      "pages": {
+        "partition": "workspace",
+        "visibility": "partition",
+        "columns": {
+          "id": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": true,
+            "unique": false
+          },
+          "title": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": false,
+            "unique": false
+          },
+          "authorId": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": false,
+            "unique": false
+          }
+        },
+        "allow": {
+          "$default": {
+            "kind": "any",
+            "of": [
+              {
+                "kind": "owner",
+                "column": "authorId"
+              },
+              {
+                "kind": "outerRole",
+                "partition": "org",
+                "admits": ["admin"]
+              }
+            ]
+          },
+          "insert": {
+            "kind": "role",
+            "role": "member"
+          }
+        }
+      },
+      "blocks": {
+        "partition": "workspace",
+        "visibility": "partition",
+        "columns": {
+          "id": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": true,
+            "unique": false
+          },
+          "pageId": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": false,
+            "unique": false
+          },
+          "authorId": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": false,
+            "unique": false
+          }
+        },
+        "allow": {
+          "$default": {
+            "kind": "owner",
+            "column": "authorId"
+          },
+          "insert": {
+            "kind": "role",
+            "role": "member"
+          }
+        },
+        "follows": {
+          "table": "pages",
+          "column": "pageId"
+        }
+      },
+      "bookings": {
+        "partition": "org",
+        "visibility": "partition",
+        "columns": {
+          "id": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": true,
+            "unique": false
+          },
+          "title": {
+            "kind": "text",
+            "nullable": false,
+            "primaryKey": false,
+            "unique": false
+          },
+          "startsAt": {
+            "kind": "timestamp",
+            "nullable": false,
+            "primaryKey": false,
+            "unique": false
+          },
+          "endsAt": {
+            "kind": "timestamp",
+            "nullable": false,
+            "primaryKey": false,
+            "unique": false
+          },
+          "photo": {
+            "kind": "json",
+            "nullable": true,
+            "primaryKey": false,
+            "unique": false
+          }
+        },
+        "allow": {
+          "$default": {
+            "kind": "role",
+            "role": "admin"
+          },
+          "insert": {
+            "kind": "role",
+            "role": "member"
+          },
+          "move": {
+            "kind": "all",
+            "of": [
+              {
+                "kind": "role",
+                "role": "admin"
+              },
+              {
+                "kind": "roleAt",
+                "role": "member"
+              }
+            ]
+          }
+        },
+        "check": {
+          "kind": "is",
+          "op": "lt",
+          "left": {
+            "of": "next",
+            "column": "startsAt"
+          },
+          "right": {
+            "of": "next",
+            "column": "endsAt"
+          }
+        },
+        "files": {
+          "photo": {
+            "maxBytes": 2000,
+            "accept": ["image/*"]
+          }
+        }
+      },
       "settings": {
         "partition": "global",
         "visibility": "partition",
@@ -913,7 +1074,14 @@
       "team": {
         "names": ["lead", "ops"],
         "ordered": false
+      },
+      "workspace": {
+        "names": ["admin", "member", "viewer"],
+        "ordered": true
       }
+    },
+    "paths": {
+      "workspace": ["org", "workspace"]
     },
     "dropped": ["oldnotes"]
   },
@@ -5822,6 +5990,82 @@
         "shifts": [],
         "tasks": ["t1", "t7", "v1", "v3"]
       },
+      "partitions": {
+        "_cdc": {
+          "pg": null
+        },
+        "_corrections": {
+          "e:ranks:fix1": "org:acme"
+        },
+        "_links": {
+          "org:acme:882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd:5603d1bde66ca3c7043afd504ba7b902a09c7703770c70616f695915252e04c4": "org:acme"
+        },
+        "_policy": {
+          "org:beta": "org:beta",
+          "org:gamma": "org:gamma",
+          "org:strict": "org:strict"
+        },
+        "_revocations": {
+          "org:acme:ed54a59fb1ac3a51239351362941b868e85a60e3d7b2485d828821dc7a69c279": "org:acme"
+        },
+        "archive": {
+          "a1": "org:acme"
+        },
+        "boards": {
+          "b1": "org:acme"
+        },
+        "checked": {
+          "c1": "org:acme",
+          "c8": "org:acme",
+          "c9": "org:acme"
+        },
+        "feed": {
+          "f1": null
+        },
+        "notes": {
+          "c2": "org:acme",
+          "dv1": "org:acme",
+          "e1": "org:acme",
+          "g2": "org:strict",
+          "given": "org:acme",
+          "late": "org:acme",
+          "n1": "org:acme",
+          "p1": "org:acme",
+          "q1": "org:beta",
+          "q2": "org:beta",
+          "r1": "org:acme",
+          "ra": "org:acme",
+          "s1": "org:acme",
+          "s2": "org:acme",
+          "s3": "org:acme",
+          "theirs": "org:acme",
+          "u1": "org:acme",
+          "u8": "org:delta"
+        },
+        "profiles": {
+          "me": "user:acct_member",
+          "u6": "user:acct_member"
+        },
+        "ranks": {
+          "fix1": "org:acme",
+          "k1": "org:acme",
+          "k2": "org:acme",
+          "nothing": "org:acme"
+        },
+        "settings": {
+          "theme": null
+        },
+        "shifts": {
+          "s9": "team:t1"
+        },
+        "tasks": {
+          "t1": "org:acme",
+          "t7": "org:acme",
+          "u3": "org:acme",
+          "v1": "org:acme",
+          "v3": "org:acme"
+        }
+      },
       "probes": [
         {
           "description": "a retired table refuses this device's own write",
@@ -6307,6 +6551,19 @@
         "notes": ["n1"],
         "profiles": ["p1", "p2", "p3"]
       },
+      "partitions": {
+        "_links": {
+          "org:acme:11d624e49226d43c8c28e937f362640aaec1e00215fd6534b461118059220a5b:4cbd24855ef1f8ca659b9c93d4c4111049b2506c88ed93bf12e55b4583065883": "org:acme"
+        },
+        "notes": {
+          "n1": "org:acme"
+        },
+        "profiles": {
+          "p1": "user:whoever",
+          "p2": "user:14c70c7e0c4c7712756ebbdfd33317be8fdf76358824e636098912ced81c1fb1",
+          "p3": "user:someone"
+        }
+      },
       "probes": [
         {
           "description": "an unlinked device is judged by the schema alone",
@@ -6318,6 +6575,942 @@
           "event": "82585fa7000101582011d624e49226d43c8c28e937f362640aaec1e00215fd6534b461118059220a5b020603821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000201656e6f74657302626e3103f65840df284e756f517eb0be29794ff8b764efb8fea7ecb84c51ad4cf9cf312dd4a99238f32b2a4e4c7096ba286e6b00453df3dfc032b4fdbd3adbb54b799f9e7da304",
           "verdict": "PolicyDenied",
           "op": "delete"
+        }
+      ]
+    },
+    {
+      "description": "the key holder's acts, nested partitions and what is true of every row",
+      "granted": true,
+      "accounts": false,
+      "steps": [
+        {
+          "description": "a partition within another: named by both ids, and covered by access to all of them",
+          "events": [
+            "82588fa700010158207633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027020103821b0000018bcfe47da000056d706f6c6963792e766563746f720675776f726b73706163653a61636d652f64657369676e0781a40000016570616765730262703103a368617574686f7249646b616363745f777269746572626964627031657469746c6561785840c457fd744b0c22679e8b4927f3ed98f00ecc97f4836ed393c1cf39250aa83d0ad58d0acd993a2036f2d9079f2cbc7b328951352d8533dd7b0c3572d05d577802",
+            "82588ca700010158207633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027020203821b0000018bcfe47da000056d706f6c6963792e766563746f720672776f726b73706163653a61636d652f6f70730781a40000016570616765730262703203a368617574686f7249646b616363745f777269746572626964627032657469746c6561785840267f856e33e2dc56f8f168e227963987d8b48c58c826dfda68cee4aade6a88b3aaec8e37ee95b1fa0286b0e15f14aba445eb0d407a2c1d9dbc97992e03ea2108",
+            "82587ea700010158207633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027020303821b0000018bcfe47da000056d706f6c6963792e766563746f72066e776f726b73706163653a61636d650781a40000016570616765730262703303a368617574686f7249646161626964627033657469746c6561785840b8b70a8b6bf76a42f576cfabadd6ac0eb81162de94d70f900018fcf9e95780db2d550d52757920e5ea5e1c54963c0142811b3d9d20b0fe246917e0227820b004",
+            "82588ea70001015820542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63020103821b0000018bcfe47da000056d706f6c6963792e766563746f720672776f726b73706163653a61636d652f6f70730781a40000016570616765730262703403a368617574686f7249646d616363745f6f76657273656572626964627034657469746c6561785840c33f373c672678a22f179115b6dd874963a0eb7f95fe3e8039b2c0da185a290d784cd08752927d1147fc651b583eea107a1939c56e7fa96006634b770e706f00",
+            "825880a70001015820542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63020203821b0000018bcfe47da000056d706f6c6963792e766563746f720670776f726b73706163653a626574612f780781a40000016570616765730262703503a368617574686f7249646161626964627035657469746c6561785840c2deefa70aa4f9b1460e87ca54c81bec6dbe7f6657a6dd0178cbb772d78e61ab26ab29241a2de75351da11b7823f71ee499c43526e02800221388c728cdb8c0f",
+            "825874a70001015820542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63020303821b0000018bcfe47da000056d706f6c6963792e766563746f720675776f726b73706163653a61636d652f64657369676e0781a40001016570616765730262703103a1657469746c6561795840a54f7298449b0da7054418b317094b68e791981514bd454b1240a37f53d5d306b571de372fe68d6dcebc9baedbc9a3c7676388b239031692614815d1f744db02",
+            "825874a700010158207633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027020403821b0000018bcfe47da000056d706f6c6963792e766563746f720675776f726b73706163653a61636d652f64657369676e0781a40001016570616765730262703403a1657469746c65617958405cefcb6f7bd61ad54b27891b06945d1ad337d3f96166fb384686de539771de1bbc47b1174efb4efe2da1384d8cd1c79a173f3da37a3ab1c10d0f22854cc6850c"
+          ],
+          "report": {
+            "folded": 3,
+            "skipped": 0,
+            "quarantined": 4
+          },
+          "parked": [
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-3",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-4",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            }
+          ]
+        },
+        {
+          "description": "a table's check and its files bind whoever writes",
+          "events": [
+            "8258f7a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29020103821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400000168626f6f6b696e67730262623103a566656e647341741b0000018bd01c56806269646262316570686f746fa364686173687840616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626473697a651903e8647479706569696d6167652f706e676873746172747341741b0000018bcfe56800657469746c6561785840ea9586529105741c4d2269316034c718e83db0ba18b0f085e8e7ad15a4731a5cd297ff5e3996c18284deff80bff8d40411e8c66ec9cfa886a7dda4bfe2991401",
+            "825899a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29020203821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400000168626f6f6b696e67730262623203a566656e647341741b0000018bcfe47da06269646262326570686f746ff66873746172747341741b0000018bcfe56800657469746c6561785840719531581c8294e940832f41c45b9d4a0ae87a3025015d18022a680b83792018a95959870c03ac8d0b3193f919adca83682c89dbe30d3cbb54786af6c8342107",
+            "825872a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020103821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400010168626f6f6b696e67730262623103a166656e647341741b0000018bcfe47da05840a7087a4b4447ca1900744942e0c6c693330c04ad663e3be2aa9f37c330ba29324555f4351307f2e059f22df443039f1004a0a8f54517400e526647bb2f01030c",
+            "825874a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020203821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400010168626f6f6b696e67730262623103a16873746172747341741b0000018bcfc9f0c0584094085857ed8b57d24f828ff33567da10a6d4c25e307c89664588d535eba710d824d2dba968fa391c4628f4a45d7941d05279d25d6ad1c343b92e322582660807",
+            "8258f7a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29020303821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400000168626f6f6b696e67730262623303a566656e647341741b0000018bd01c56806269646262336570686f746fa364686173687840616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626473697a651907d1647479706569696d6167652f706e676873746172747341741b0000018bcfe56800657469746c6561785840c304a2a2a9a64c95a2fec15d851c5370b7e9874f446eae25f49740d5245fec716c13e59debcb3813e6e98a68f169f8f6499ada2e5c427eca016498f7c43b6808",
+            "8258f8a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29020403821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400000168626f6f6b696e67730262623403a566656e647341741b0000018bd01c56806269646262346570686f746fa364686173687840616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626473697a651903e864747970656a746578742f706c61696e6873746172747341741b0000018bcfe56800657469746c656178584003dab7601037a960cdf50f9eafe13ac5baaed74d08f73ab2ae854cc6bc5332f1be5e340a4e0eb954e8acf2bc72daa52f85eb7e9ebeaa5970e5482019ae970305",
+            "8258a6a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29020503821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400000168626f6f6b696e67730262623503a566656e647341741b0000018bd01c56806269646262356570686f746fa1646e6f7465676e6f2066696c656873746172747341741b0000018bcfe56800657469746c65617858400ba32638b8e30f1487facee9fda86e090b906ee21e6e2d36ed37c52109b4ead9c6acd200f1109ce5f27c3b381a60d0d4f98a447c2498504953a032c3b5b92308",
+            "825899a70001015820e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0020103821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400000168626f6f6b696e67730262623603a566656e647341741b0000018bcfe47da06269646262366570686f746ff66873746172747341741b0000018bcfe56800657469746c6561785840b080bdd266df4b8099be5b97ee178be2ddf5a9e83772444ff2876cfd6674412d8ae7f04fd311917753ff13fc7ad0e5e9877dd9cb45e8b059cf4ad4bf41a78005"
+          ],
+          "report": {
+            "folded": 4,
+            "skipped": 0,
+            "quarantined": 5
+          },
+          "parked": [
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-3",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-4",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-2",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-3",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-4",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-5",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            }
+          ]
+        },
+        {
+          "description": "a row that follows another goes with it, whoever wrote it, and not by itself",
+          "events": [
+            "825894a70001015820542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63020403821b0000018bcfe47da000056d706f6c6963792e766563746f720675776f726b73706163653a61636d652f64657369676e0781a400000166626c6f636b7302626b3103a368617574686f7249646d616363745f6f76657273656572626964626b316670616765496462703158402daa9bb4fe31f43e77d19a9f177754f8fe9af32453f44b8e3708a0f2490e85d1409cfc8da43f1eeafbd67f548e33514315f911bb4182bc583a06d06e5210a909",
+            "825894a70001015820542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63020503821b0000018bcfe47da000056d706f6c6963792e766563746f720675776f726b73706163653a61636d652f64657369676e0781a400000166626c6f636b7302626b3203a368617574686f7249646d616363745f6f76657273656572626964626b32667061676549646270395840dc77fae7f3dde566a202acddf9299bf47af2e7592c7c2469f84e43f024beae8152b991b189efcb0d480939b94d5dea6096b67e04e6b5809af52abfc2fa611c08",
+            "82586da700010158207633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027020503821b0000018bcfe47da000056d706f6c6963792e766563746f720675776f726b73706163653a61636d652f64657369676e0781a400020166626c6f636b7302626b3103f658409c7c787d1dc75a08352c86625fbfb5b1786174a7a582fe7935a6dec317daac9d1524c68caf2460bdd435f6ecc56ded858d54dddd18991bfaacd41561219d0208",
+            "82587da700010158207633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027020603821b0000018bcfe47da000056d706f6c6963792e766563746f720675776f726b73706163653a61636d652f64657369676e0782a40002016570616765730262703103f6a400020166626c6f636b7302626b3203f6584021073e8ea7156415d1e9451d22addd7596386dd7a77840af10eae5e981867c2f0bb202e92ca72a0a686b7c60b0a342e353caa30fbb4dff44c8f59bae9b903f0e",
+            "825890a700010158207633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027020703821b0000018bcfe47da000056d706f6c6963792e766563746f720675776f726b73706163653a61636d652f64657369676e0783a40002016570616765730262703103f6a400020166626c6f636b7302626b3103f6a400020166626c6f636b730264676f6e6503f65840b9240c50c546f8d43e877d75bd678061179a1a60c7fa69ce5bbbf423f7524400d67ebf0557413dcaa347c4ba9e4db6ff1ece95891a9d462322d1444a7d1cf70c"
+          ],
+          "report": {
+            "folded": 3,
+            "skipped": 0,
+            "quarantined": 2
+          },
+          "parked": [
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-3",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-4",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-2",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-3",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-4",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-5",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-5",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            }
+          ]
+        },
+        {
+          "description": "a row put out of use takes no write made since, and only the key holder says so",
+          "events": [
+            "8258cca70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29020603821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001695f7769746868656c640266666f7267656403a96361637466666f726765646261741b0000018bcfe5680066626c616e6b73f66964657374726f796564f665656e646564f662696466666f72676564646b696e646a7265737472696374656464726f7773a168626f6f6b696e6773816262316577686f6c65f658409fe2265aeac71bd8b1f19ac0a5662862af08ef07a772c3bdda22a7721147c41dd7e5dfe24faeb76dc6883c015cecb29771436e13665129ae56f81511872c400f",
+            "8258c0a70001015820e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0020203821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001695f7769746868656c640262773103a9636163746277316261741b0000018bcfe0d42066626c616e6b73f66964657374726f796564f665656e646564f6626964627731646b696e646a7265737472696374656464726f7773a168626f6f6b696e6773816262316577686f6c65f65840609e86ed8eaa8a402db77651c0eb031faa4345870528ecc10e2d37ebe8c04984112b19761b83de16b2d080b5ed0cd079b07009d054e417c7cd56a58b9e84a202",
+            "8258b5a70001015820e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0020303821b0000018bcfe47da000056d706f6c6963792e766563746f72066a6f72673a7374726963740781a4000001695f7769746868656c640262773203a9636163746277326261741b0000018bcfe0d42066626c616e6b73f66964657374726f796564f665656e646564f6626964627732646b696e646a7265737472696374656464726f7773a06577686f6c6501584080782586da7748298ce5f8b8091aaee2499494fc19d9f1d12d5b1ff3deb849565a45ce4ff5d862dd07495e9e5d53456b99740c9bf2c04986fa80d1bfa2dbaa00",
+            "8258c0a70001015820e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0020403821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001695f7769746868656c640262773303a9636163746277336261741b0000018bcfe0d42066626c616e6b73f66964657374726f796564f665656e64656401626964627733646b696e646a7265737472696374656464726f7773a168626f6f6b696e6773816262366577686f6c65f65840c1cb2649cead5754644aef30a71ca531453b238e3fdc16e41d3e8fc3dacc31848aff96616052ac3dfe2dd0e777d34e7489c2da976de18d7a6041b842924d0609",
+            "82589ba70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29020703821b0000018bcfdfe9c000056d706f6c6963792e766563746f72066a6f72673a7374726963740781a400000168626f6f6b696e67730262733103a566656e647341741b0000018bd01c56806269646273316570686f746ff66873746172747341741b0000018bcfe56800657469746c6561785840c58c6a28bea9aa01cca29a643f8dd02496f004ec89ddb4fd996996ddbb508bdf35c0ef69e550202d8daae79929ca7d478c561650665fce8d5e519afeec10c501"
+          ],
+          "report": {
+            "folded": 4,
+            "skipped": 0,
+            "quarantined": 1
+          },
+          "parked": [
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-3",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-4",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-2",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-3",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-4",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-5",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-5",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-6",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            }
+          ]
+        },
+        {
+          "description": "writes to rows out of use: the later refused, the earlier taken",
+          "events": [
+            "82586ea70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020303821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400010168626f6f6b696e67730262623103a1657469746c65656c617465725840ba06a550189ba1312fdfbc75dda9e7f345003400771265287f27303f143a20a95398216499c6088c813a01b749511d0297722295c9827db34be2caa4c33c910f",
+            "825870a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020403821b0000018bcfdeff6000056d706f6c6963792e766563746f7206686f72673a61636d650781a400010168626f6f6b696e67730262623103a1657469746c65676561726c69657258401dafebf7e7b40b2b83b258767cebb5e103baee382c9dfb8981536c8650cfe47f0ce95f18dadd97077cbf746c7e5db9b8eff0d24f7b65e2dd6faa6991c645c003",
+            "82589ba70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29020803821b0000018bcfe47da000056d706f6c6963792e766563746f72066a6f72673a7374726963740781a400000168626f6f6b696e67730262733203a566656e647341741b0000018bd01c56806269646273326570686f746ff66873746172747341741b0000018bcfe56800657469746c6561785840665cb014e29fbdbf54bd37f0ccf46e5bcfd14ac5e21588b065c796cd240da367805759c5384a4c506014e5769884f5766ed613d04b6151d4e4df564037c8c306",
+            "825885a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020503821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400010168626f6f6b696e67730262623603a266656e647341741b0000018bcfe65260657469746c656c696e2075736520616761696e58408485fb3cd5e4dcc881fa18e146dfbd3b922484e0d0964adee2082c3728b049bcc1a8fe76ff49c588158287b3a43bda574aa9b1d4b4e96eca67e9a2f7c1946703"
+          ],
+          "report": {
+            "folded": 2,
+            "skipped": 0,
+            "quarantined": 2
+          },
+          "parked": [
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-3",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-4",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-2",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-3",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-4",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-5",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-5",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-6",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-3",
+              "reason": "refused",
+              "verdict": "RowWithheld"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-8",
+              "reason": "refused",
+              "verdict": "RowWithheld"
+            }
+          ]
+        },
+        {
+          "description": "a request to move a row is a member's own write, held to the table's move rule",
+          "events": [
+            "825899a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29020903821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400000168626f6f6b696e677302626d3103a566656e647341741b0000018bd01c5680626964626d316570686f746ff66873746172747341741b0000018bcfe56800657469746c6561785840aee95a99994a63facf78cbabdfdb69117e88860f0f4e7fd00de4593d859878afa8e7a002634fffe96c94a3629edca4691fdc440a476295432143135e1dfb4e01",
+            "825895a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020603821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001665f6d6f7665730262723103a665656e646564f6626964627231636b6579626d3164726f6c65f6657461626c6568626f6f6b696e677362746f686f72673a626574615840991d6905cc106613dc65c94b6ef12a6f591a957a76c254e268263a33dfa8be715013decc01424fce3f5d6c2a5babee15d126fd6e8c2dbaa789aedcfa44d48b0c",
+            "825896a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020703821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001665f6d6f7665730262723103a665656e646564f6626964627231636b6579626d3164726f6c65f6657461626c6568626f6f6b696e677362746f696f72673a67616d6d615840cf263cab54ba6733bf3b15fbbca45b0a51f67803cb82cd9c1ea53828c2e59df9cf761ddddb84eaff870c15c6386c849ad88df3ea4a943ec0937827f43e26960e",
+            "825895a70001015820020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29020a03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001665f6d6f7665730262723203a665656e646564f6626964627232636b6579626d3164726f6c65f6657461626c6568626f6f6b696e677362746f686f72673a62657461584099d0a48ca1d4ca12ef3898e0692259268ecec59d8604dce87f2e683636b695f31f133d3ebafb5cb2a193a9ea47b05a7cc38d834c4ed0024f795bb38f6aea4f0c",
+            "825895a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020803821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001665f6d6f7665730262723303a665656e646564f6626964627233636b6579626d3164726f6c65f6657461626c6568626f6f6b696e677362746f686f72673a61636d655840ad93f8e6e133654798bef30f607beafa401201c4a6155f961d09b02bfc9996170193ea1eac5477f6e0af4dc31084d85c38b728facc061b43c37d800d28bb010f",
+            "8258a2a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020903821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001665f6d6f7665730262723403a665656e646564f6626964627234636b6579626d3164726f6c65f6657461626c6568626f6f6b696e677362746f75776f726b73706163653a61636d652f64657369676e5840d710447b506239cf2781cbbd63d9022f17245a077e5dd4799d5166c0205a463bc08c5b937c4187b32d1e3b35af03afc1433d9f34a209f122227faa5eb9525c0d",
+            "825896a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020a03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a626574610781a4000001665f6d6f7665730262723503a665656e646564f6626964627235636b6579626d3164726f6c65f6657461626c6568626f6f6b696e677362746f696f72673a67616d6d6158404f2c587ac87c19745c1850bc47bb166fadbc902d6a430b333001940078a26c84e90e5b400c752fb935e28cc57f67f2965f26cf959ceb69f05dbd2bbd2e10da00",
+            "825893a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020b03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001665f6d6f7665730262723603a665656e646564f6626964627236636b6579617864726f6c65f6657461626c65676e6f776865726562746f686f72673a62657461584038157b9f9f0ff7b79d5fb5abc3af00f0e080a9d38afa60ff6f583bd868f36671f01203c6ec4f6a8fae9d0cdd9ecbd6263428b1becf19a84c7642ab3228991209",
+            "825892a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020c03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001665f6d6f7665730262723703a665656e646564f6626964627237636b6579626e3164726f6c65f6657461626c656572616e6b7362746f686f72673a6265746158403ba672193cb46e0df7283eebc06253c6cf919480223f9778f7fc86beb9ba7e13dfbc5691f638f3e06f6a50ca88bc087c6b0e57b1949e3a8d350497e3eae9fe0f",
+            "82586ca700010158200b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041020103821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000101665f6d6f7665730262723103a165656e646564656d6f76656458400c1d5a6c1f060f0166adc6fefb75bf5a96072de7a7ff0f15d08e86160eb3286c66a76036297dff5a6d8c9dbbfe83baaa756a7199809a795b129d0d12d059c905"
+          ],
+          "report": {
+            "folded": 2,
+            "skipped": 0,
+            "quarantined": 8
+          },
+          "parked": [
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-11",
+              "reason": "unknown-table",
+              "verdict": "UnknownTable"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-3",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-4",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-2",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-3",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-4",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-5",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-5",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-6",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-3",
+              "reason": "refused",
+              "verdict": "RowWithheld"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-8",
+              "reason": "refused",
+              "verdict": "RowWithheld"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-7",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-10",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "move"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-8",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-9",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-10",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-12",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "move"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-1",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            }
+          ]
+        },
+        {
+          "description": "the key holder's word says where a row is, and nobody else's does",
+          "events": [
+            "8258d8a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020d03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a626574610782a4000001675f706c616365640266666f7267656403a362696466666f7267656464726f7773a168626f6f6b696e677381626d3162746f686f72673a62657461a400000168626f6f6b696e677302626d3103a566656e647341741b0000018bd01c5680626964626d316570686f746ff66873746172747341741b0000018bcfe56800657469746c6561785840ace69f08359bcaeba59b30921c8328a654f31759cc69fcfd166378bd4bca5f3a39d33f1b3a2a4da6b4aca779ca67d765422fd573aeaa9299254a19c7c7372a0a",
+            "825888a70001015820e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0020503821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a4000001675f706c6163656402636f757403a3626964636f757464726f7773a168626f6f6b696e677381626d3162746f686f72673a6265746158403dabc2a1ebc8a7b61b9ff9ea8c13c2fcfe4d2c3dbe21aa93a73f30022fff9cf969f64d1493b1e34f81653f9734c0b493521b6f8e9dc6bd4e97a00af97f616503",
+            "8258d0a70001015820e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0020603821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a626574610782a4000001675f706c616365640262696e03a362696462696e64726f7773a168626f6f6b696e677381626d3162746f686f72673a62657461a400000168626f6f6b696e677302626d3103a566656e647341741b0000018bd01c5680626964626d316570686f746ff66873746172747341741b0000018bcfe56800657469746c656178584013abe33a2c7c5ba76a50d7c660c6920f6a624a26a6460468b7299fbffff9b6045ebde741d933befc0a3c55b215c3a62f13ad7f68386844fad9d7462dd5d57f01",
+            "82586ea70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020e03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a626574610781a400010168626f6f6b696e677302626d3103a1657469746c656574686572655840f6ad07fe607235afcc828ab2f869163ea4b536ca4b15da76db15c7d8b3b4f112873d50c7bc1e5b034d1faf86808358806df8bd9bd1dde4c695390ce7b6f6350d",
+            "825871a70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd020f03821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400010168626f6f6b696e677302626d3103a1657469746c65686e6f7420686572655840a49758694f5db18a4a354dd59de268352711637e46c22e81d872b68e39c4d1dd4bafae5fe061b04e34c85798f72911c0d484909d1f08d0dada204f66feed4f0d"
+          ],
+          "report": {
+            "folded": 4,
+            "skipped": 0,
+            "quarantined": 2
+          },
+          "parked": [
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-11",
+              "reason": "unknown-table",
+              "verdict": "UnknownTable"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-3",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-4",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-2",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-3",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-4",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-5",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-5",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-6",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-3",
+              "reason": "refused",
+              "verdict": "RowWithheld"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-8",
+              "reason": "refused",
+              "verdict": "RowWithheld"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-7",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-10",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-8",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-9",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-12",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "move"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-1",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-13",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-15",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            }
+          ]
+        },
+        {
+          "description": "published rules this build cannot judge are not answered by the ones it bundles",
+          "events": [
+            "8258ada70001015820e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0020703821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a626574610781a4000001675f706f6c69637902686f72673a6265746103a4656772616365f6626964686f72673a626574616572756c6573a168626f6f6b696e6773a1682464656661756c74a1646b696e64696d6f6f6e50686173656776657273696f6e025840ebd56eb2e31eed0502bd5f5b8f9bc1ec71dd29f49e99a8823908db24048ce0e8710493d3a8d268621a319c2f830932952976a9e988966ec174958c500fb8e203"
+          ],
+          "report": {
+            "folded": 1,
+            "skipped": 0,
+            "quarantined": 0
+          },
+          "parked": [
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-11",
+              "reason": "unknown-table",
+              "verdict": "UnknownTable"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-3",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-4",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-2",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-3",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-4",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-5",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-5",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-6",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-3",
+              "reason": "refused",
+              "verdict": "RowWithheld"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-8",
+              "reason": "refused",
+              "verdict": "RowWithheld"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-7",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-10",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-8",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-9",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-12",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "move"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-1",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-13",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-15",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            }
+          ]
+        },
+        {
+          "description": "a write there waits for an update of the app",
+          "events": [
+            "82586ea70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd021003821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a626574610781a400010168626f6f6b696e677302626d3103a1657469746c6565616761696e5840465c5ef4dccfc2eaa878ce37f43aa0070bf3ef4e12e37f96b890e8bd41778b497316b0408503eb0160dfd2e19aa319050906f2eb0e590deb7cbff17e2a8c270b"
+          ],
+          "report": {
+            "folded": 0,
+            "skipped": 0,
+            "quarantined": 1
+          },
+          "parked": [
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-11",
+              "reason": "unknown-table",
+              "verdict": "UnknownTable"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-3",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "542821e9529dd1ad243bfdff5c640a65194b4816987a650de861d7ce9e417a63-2",
+              "reason": "refused",
+              "verdict": "PartitionNotGranted"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-4",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-2",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-3",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-4",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-5",
+              "reason": "refused",
+              "verdict": "CheckRefused"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-5",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "7633a8e7735016558461d49ad3c83bcbe85ca1bc39c1d0f66958beda0772b027-6",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "delete"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-6",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-3",
+              "reason": "refused",
+              "verdict": "RowWithheld"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-8",
+              "reason": "refused",
+              "verdict": "RowWithheld"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-7",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29-10",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-8",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-9",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-12",
+              "reason": "refused",
+              "verdict": "PolicyDenied",
+              "op": "move"
+            },
+            {
+              "id": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041-1",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-13",
+              "reason": "refused",
+              "verdict": "ReadOnlyPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-15",
+              "reason": "refused",
+              "verdict": "WrongPartition"
+            },
+            {
+              "id": "882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd-16",
+              "reason": "refused",
+              "verdict": "RulesUnreadable"
+            }
+          ]
+        }
+      ],
+      "rows": {
+        "_moves": ["r1", "r5"],
+        "_placed": ["in", "out"],
+        "_policy": ["org:beta"],
+        "_withheld": ["w1", "w2", "w3"],
+        "blocks": ["k2"],
+        "bookings": ["b1", "b6", "m1", "s1"],
+        "pages": ["p4"]
+      },
+      "partitions": {
+        "_moves": {
+          "r1": "org:acme",
+          "r5": "org:beta"
+        },
+        "_placed": {
+          "in": "org:beta",
+          "out": "org:acme"
+        },
+        "_policy": {
+          "org:beta": "org:beta"
+        },
+        "_withheld": {
+          "w1": "org:acme",
+          "w2": "org:strict",
+          "w3": "org:acme"
+        },
+        "blocks": {
+          "gone": "workspace:acme/design",
+          "k1": "workspace:acme/design",
+          "k2": "workspace:acme/design"
+        },
+        "bookings": {
+          "b1": "org:acme",
+          "b6": "org:acme",
+          "m1": "org:beta",
+          "s1": "org:strict"
+        },
+        "pages": {
+          "p1": "workspace:acme/design",
+          "p4": "workspace:acme/ops"
+        }
+      },
+      "probes": [
+        {
+          "description": "the server's own write is held to the check where it is made",
+          "event": "825899a70001015820e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0020803821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400000168626f6f6b696e677302627a3103a566656e647341741b0000018bcfe47da0626964627a316570686f746ff66873746172747341741b0000018bcfe56800657469746c65617858400893eabcf10c452b096487bed76bb06019faac32af63f995228066b40aba8a252017553d76611ae0eb5fa7da586c82ee551d9e7d2f2e0cf5a7a287883e3f7e02",
+          "verdict": "CheckRefused"
+        },
+        {
+          "description": "a row out of use refuses this device's own write",
+          "event": "82586ca70001015820882d0ea3b2864e7a587f3e698cea4459998312e655e05fa5e8b5119d8baac8cd021103821b0000018bcfe47da000056d706f6c6963792e766563746f7206686f72673a61636d650781a400010168626f6f6b696e67730262623103a1657469746c65636e6f7758409ad327aab8581ed4757b3c76e45904dfe5987bad5041631e5e4aaa98c6dffc65d1a6aac300f792d121f644b842cbf0315806cb59c509424a27226517fe3a260e",
+          "verdict": "RowWithheld"
+        }
+      ],
+      "can": [
+        {
+          "description": "a read is still answered under rules this build cannot judge",
+          "principal": {
+            "account": "acct_admin",
+            "role": "admin"
+          },
+          "what": "bookings.read",
+          "partition": "org:beta",
+          "answer": true
+        },
+        {
+          "description": "a write is not",
+          "principal": {
+            "account": "acct_admin",
+            "role": "admin"
+          },
+          "what": "bookings.update",
+          "partition": "org:beta",
+          "answer": false
+        },
+        {
+          "description": "a move with no rule is nobody's",
+          "principal": {
+            "account": "acct_admin",
+            "role": "admin"
+          },
+          "what": "ranks.move",
+          "partition": "org:acme",
+          "answer": false
         }
       ]
     }

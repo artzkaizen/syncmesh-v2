@@ -39,6 +39,9 @@ describe("policy vectors — frozen (gap U3)", () => {
       "DocChangeRefused",
       "DocColumnWrite",
       "PolicyDenied",
+      "CheckRefused",
+      "RulesUnreadable",
+      "RowWithheld",
     ])
       expect(verdicts).toContain(tag);
   });

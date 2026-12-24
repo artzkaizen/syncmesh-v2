@@ -40,7 +40,11 @@ pub mod tag {
     /// sealed frame of a proven link, read before the door and never handed to the session.
     pub const VERSION: u8 = 12;
 
-    pub const ALL: [u8; 13] = [
+    /// One message of two devices about a file's bytes (plan/api-redesign.md, 15.4): additive, and
+    /// never the session's, which decodes it as [`super::Frame::Unknown`].
+    pub const FILE: u8 = 13;
+
+    pub const ALL: [u8; 14] = [
         GRANT,
         GRANT_REQUEST,
         CURSORS,
@@ -54,6 +58,7 @@ pub mod tag {
         WITHHELD,
         ANSWER,
         VERSION,
+        FILE,
     ];
 }
 
@@ -668,6 +673,22 @@ pub fn decode_ahead_pairs(v: Option<&Value>) -> Result<Ahead, MalformedFrame> {
         ahead.set(peer, held);
     }
     Ok(ahead.into_vec())
+}
+
+/// One message of two devices about a file's bytes, as a frame of their session.
+pub fn file_frame(wire: &[u8]) -> Vec<u8> {
+    bytes_frame(tag::FILE, wire)
+}
+
+/// The message in a frame that carries one; `None` for any other frame.
+pub fn read_file_frame(frame: &[u8]) -> Option<Vec<u8>> {
+    if class_of(frame) != Some(tag::FILE) {
+        return None;
+    }
+    match decode(frame).ok()?.as_array()?.get(1) {
+        Some(Value::Bytes(wire)) => Some(wire.clone()),
+        _ => None,
+    }
 }
 
 /// Bytes → a session frame. Never panics; a tag this build does not know is `Ok(Frame::Unknown)`.

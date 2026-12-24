@@ -8,14 +8,17 @@ import {
   ACME,
   AUTHORITY,
   DELTA,
+  DESIGN,
   GAMMA,
   ISSUER,
   LEFT,
   LOWERED,
   MINUTE,
   NOW_MS,
+  OVERSEER,
   RAISED,
   SPLIT,
+  WRITER,
 } from "./schema.js";
 
 /** Access that changed half an hour ago, issued over what it was: a role per partition, by key. */
@@ -57,4 +60,25 @@ export const standingGrants: readonly string[] = [
   // the server's own access ended in one partition, where it writes for nobody since
   changed(AUTHORITY, "acct_authority", { [DELTA]: "admin" }, {}),
   changed(LEFT, "acct_left", { [ACME]: "member", [GAMMA]: "member" }, { [GAMMA]: "member" }),
+  bytesToHex(
+    issueGrant(ISSUER, {
+      account: "acct_overseer",
+      device: OVERSEER.peerId,
+      partitions: [ACME],
+      role: "admin",
+      within: [{ partition: ACME, of: "workspace", role: "admin", outer: { org: "admin" } }],
+      validFor: Temporal.Duration.from({ hours: 1 }),
+      now: Temporal.Instant.fromEpochMilliseconds(NOW_MS - 50 * MINUTE),
+    }),
+  ),
+  bytesToHex(
+    issueGrant(ISSUER, {
+      account: "acct_writer",
+      device: WRITER.peerId,
+      partitions: [ACME, DESIGN],
+      role: "member",
+      validFor: Temporal.Duration.from({ hours: 1 }),
+      now: Temporal.Instant.fromEpochMilliseconds(NOW_MS - 50 * MINUTE),
+    }),
+  ),
 ];

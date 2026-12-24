@@ -60,6 +60,8 @@ fn engine_as(who: u8, grants: Option<Box<dyn GrantSource + Send>>, undo_depth: u
                 authority: None,
                 accounts: false,
                 checks: Default::default(),
+                retired: Vec::new(),
+                holder: false,
             }),
             ..EngineOptions::default()
         },
@@ -348,6 +350,8 @@ fn doc_columns_the_engine_is_handed_are_the_ones_the_ladder_judges_by() {
                 authority: None,
                 accounts: false,
                 checks: Default::default(),
+                retired: Vec::new(),
+                holder: false,
             }),
             ..EngineOptions::default()
         },

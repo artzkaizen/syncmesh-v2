@@ -9,12 +9,14 @@
 //! issuing server, whose key the verifier is configured with: the core does not name its own
 //! verifier.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cbor::{Key, MalformedCbor, Value, decode, encode};
 use crate::claims::{Claims, claims_from_cbor, claims_to_cbor};
 use crate::event::{PartitionKey, PeerId};
 use crate::identity::{Identity, verify};
+use crate::keys::is_key_record;
 use crate::signed::{peer_from_bytes, safe_non_negative};
 
 const KEY_V: i64 = 0;
@@ -31,6 +33,8 @@ const KEY_ENDED_AT: i64 = 10;
 
 /// The first element of a scope that names one partition by its exact key.
 const SCOPE_PARTITION: i64 = 0;
+/// The first element of a scope that names every partition of one kind within another.
+const SCOPE_WITHIN: i64 = 1;
 
 /// One partition's content key for one epoch, sealed to the grant's device. A list of these,
 /// because after a rotation a device needs the newest epoch to write and the older ones to read.
@@ -55,12 +59,44 @@ pub struct PastStanding {
     pub standing: Standing,
 }
 
-/// What one record is about. "Every workspace within an organization" (plan/api-redesign.md,
-/// 15.8) is a second form; a record of a form this build does not know is skipped, and the
-/// records beside it stand.
+/// What one record is about: a partition by its exact key, or every partition of one kind within
+/// another (plan/api-redesign.md, 15.8), the ones made since included. A record of a form this
+/// build does not know is skipped, and the records beside it stand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrantScope {
     Partition(PartitionKey),
+    Within {
+        /// The partition around them: `organization:acme`.
+        partition: PartitionKey,
+        /// Which kind inside it: `workspace`.
+        of: String,
+    },
+}
+
+impl GrantScope {
+    /// Whether it covers one partition: it names it, or names what it is within.
+    pub fn covers(&self, partition: &PartitionKey) -> bool {
+        match self {
+            GrantScope::Partition(named) => named == partition,
+            GrantScope::Within {
+                partition: outer,
+                of,
+            } => is_within(partition, outer, of),
+        }
+    }
+}
+
+/// Whether `partition` is one of the `kind` partitions inside `outer`, at any depth.
+pub fn is_within(partition: &PartitionKey, outer: &PartitionKey, kind: &str) -> bool {
+    let id = |key: &'_ PartitionKey| key.as_str().split_once(':').map(|(_, id)| id.to_owned());
+    let (Some((held, inner)), Some(around)) = (partition.as_str().split_once(':'), id(outer))
+    else {
+        return false;
+    };
+    held == kind
+        && inner
+            .strip_prefix(around.as_str())
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// One signed record of a device's access.
@@ -121,6 +157,14 @@ impl GrantEntry {
     }
 }
 
+/// What a grant says about its device in every partition of one kind within another.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GrantWithin {
+    /// The kind of partition covered: `workspace`. The entry's own partition is the one around them.
+    pub of: String,
+    pub entry: GrantEntry,
+}
+
 /// What is held of one device's access, read from its records.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Grant {
@@ -132,6 +176,9 @@ pub struct Grant {
     /// The partitions the device is in now: every entry that has not ended.
     pub partitions: Vec<PartitionKey>,
     pub entries: Vec<GrantEntry>,
+    /// Every partition of a kind within another, held at once: an admin's access to each workspace
+    /// of an organization, the ones made since included. [`Grant::read_in`] reads one of them.
+    pub within: Vec<GrantWithin>,
     pub issued_at_ms: i64,
     pub expires_at_ms: i64,
     /// Free-form facts the issuing server vouches for; `allow` rules read them.
@@ -145,19 +192,31 @@ fn is_personal(partition: &PartitionKey) -> bool {
     partition.as_str().starts_with("user:")
 }
 
+/// The vouched fields that say what is held in one partition: its abilities, and the roles around it.
+const PARTITION_FIELDS: [&str; 2] = [crate::policy::ABILITIES, crate::policy::OUTER_ROLES];
+
 impl Grant {
     /// What a device's records say together: one entry per partition, and the newest word on the
     /// rest. `None` for no record at all.
-    pub fn from_records(records: &[&GrantRecord]) -> Option<Grant> {
+    ///
+    /// `opened` are partitions this device works in: one of them that a record covers without
+    /// naming it is named by the grant too.
+    pub fn from_records<'a>(
+        records: &[&GrantRecord],
+        opened: impl IntoIterator<Item = &'a PartitionKey>,
+    ) -> Option<Grant> {
         let newest = newest(records.iter().copied())?;
         let own = records.iter().find(|record| record.scope.is_none());
-        let mut entries = Vec::new();
+        let mut entries: Vec<GrantEntry> = Vec::new();
+        let mut within = Vec::new();
         let mut keys = Vec::new();
         for record in records {
-            let Some(GrantScope::Partition(partition)) = &record.scope else {
-                continue;
+            let (partition, of) = match &record.scope {
+                None => continue,
+                Some(GrantScope::Partition(partition)) => (partition, None),
+                Some(GrantScope::Within { partition, of }) => (partition, Some(of)),
             };
-            entries.push(GrantEntry {
+            let entry = GrantEntry {
                 partition: partition.clone(),
                 account: record.account.clone(),
                 standing: record.standing.clone(),
@@ -165,12 +224,33 @@ impl Grant {
                 expires_at_ms: record.expires_at_ms,
                 past: record.past.clone(),
                 ended_at_ms: record.ended_at_ms,
-            });
+            };
+            match of {
+                None => entries.push(entry),
+                Some(of) => within.push(GrantWithin {
+                    of: of.clone(),
+                    entry,
+                }),
+            }
             keys.extend(record.keys.iter().map(|(epoch, wrapped)| WrappedKey {
                 partition: partition.clone(),
                 epoch: *epoch,
                 wrapped: wrapped.clone(),
             }));
+        }
+        for partition in opened {
+            let held = entries.iter().position(|e| &e.partition == partition);
+            let own = held.map(|at| &entries[at]);
+            if own.is_some_and(|e| e.ended_at_ms.is_none()) {
+                continue;
+            }
+            let Some(covered) = entry_within(&within, partition, own) else {
+                continue;
+            };
+            match held {
+                Some(at) => entries[at] = covered,
+                None => entries.push(covered),
+            }
         }
         let live: Vec<&GrantEntry> = entries.iter().filter(|e| e.ended_at_ms.is_none()).collect();
         let mut shared = live.iter().filter(|e| !is_personal(&e.partition));
@@ -194,10 +274,37 @@ impl Grant {
                     .max()
                     .unwrap_or(newest.expires_at_ms)
             }),
-            claims: newest.standing.claims.clone(),
+            claims: newest
+                .standing
+                .claims
+                .iter()
+                .filter(|(name, _)| !PARTITION_FIELDS.contains(&name.as_str()))
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
             keys,
             entries,
+            within,
         })
+    }
+
+    /// The grant as it reads for one partition: with an entry there where one covers it without
+    /// naming it. What anybody else's access is judged by.
+    pub fn read_in(&self, partition: Option<&PartitionKey>) -> Cow<'_, Grant> {
+        let Some(partition) = partition.filter(|_| !self.within.is_empty()) else {
+            return Cow::Borrowed(self);
+        };
+        let own = self.entry(partition);
+        if own.is_some_and(|e| e.ended_at_ms.is_none()) {
+            return Cow::Borrowed(self);
+        }
+        let Some(covered) = entry_within(&self.within, partition, own) else {
+            return Cow::Borrowed(self);
+        };
+        let mut read = self.clone();
+        read.entries.retain(|e| &e.partition != partition);
+        read.entries.push(covered);
+        read.partitions.push(partition.clone());
+        Cow::Owned(read)
     }
 
     pub fn entry(&self, partition: &PartitionKey) -> Option<&GrantEntry> {
@@ -231,6 +338,32 @@ impl Grant {
             claims: entry.map_or(&self.claims, |e| &e.standing.claims).clone(),
         }
     }
+}
+
+/// What a grant with no live entry of its own for a partition says about it, by one that covers it.
+fn entry_within(
+    within: &[GrantWithin],
+    partition: &PartitionKey,
+    own: Option<&GrantEntry>,
+) -> Option<GrantEntry> {
+    let cover = within.iter().find(|each| {
+        each.entry.ended_at_ms.is_none() && is_within(partition, &each.entry.partition, &each.of)
+    })?;
+    // what they were here by name, before that ended, goes on being what earlier writes are judged by
+    let mut past = Vec::new();
+    if let Some((own, until_ms)) = own.and_then(|own| Some((own, own.ended_at_ms?))) {
+        past.extend(own.past.iter().cloned());
+        past.push(PastStanding {
+            until_ms,
+            standing: own.standing.clone(),
+        });
+    }
+    past.extend(cover.entry.past.iter().cloned());
+    Some(GrantEntry {
+        partition: partition.clone(),
+        past,
+        ..cover.entry.clone()
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,12 +418,19 @@ pub fn encode_grant_record(record: &GrantRecord) -> Vec<u8> {
     if let Some(role) = &record.standing.role {
         core.push((Key::Int(KEY_ROLE), Value::Text(role.clone())));
     }
-    if let Some(GrantScope::Partition(partition)) = &record.scope {
-        let named = Value::Text(partition.as_str().to_owned());
-        core.push((
-            Key::Int(KEY_SCOPE),
-            Value::Array(vec![Value::Int(SCOPE_PARTITION), named]),
-        ));
+    if let Some(scope) = &record.scope {
+        let named = |partition: &PartitionKey| Value::Text(partition.as_str().to_owned());
+        let scope = match scope {
+            GrantScope::Partition(partition) => {
+                vec![Value::Int(SCOPE_PARTITION), named(partition)]
+            }
+            GrantScope::Within { partition, of } => vec![
+                Value::Int(SCOPE_WITHIN),
+                named(partition),
+                Value::Text(of.clone()),
+            ],
+        };
+        core.push((Key::Int(KEY_SCOPE), Value::Array(scope)));
     }
     if !record.keys.is_empty() {
         let keys = record.keys.iter().map(|(epoch, wrapped)| {
@@ -427,6 +567,9 @@ pub struct OpenGrant {
     /// Why each record the issuer signed and this build cannot read was left out. What was held
     /// about its partition goes on standing, so whoever runs the device is told.
     pub unread: Vec<GrantError>,
+    /// What the grant's bytes say of the mesh's keys, beside its records of access: signed by
+    /// whoever may say it, which is for the reader to check (`keys.rs`).
+    pub keys: Vec<SignedRecord>,
 }
 
 /// The records of one device that stand, wherever they are read: the newest about each partition,
@@ -464,15 +607,53 @@ fn newest<'a>(records: impl Iterator<Item = &'a GrantRecord>) -> Option<&'a Gran
 /// ask whether the grant is still good: one that has ended is still what a write made while it
 /// was good is judged by. Never panics.
 pub fn parse_grant(wire: &[u8], issuer: &PeerId) -> Result<OpenGrant, GrantError> {
+    parse_grant_by(wire, issuer, &[])
+}
+
+/// Another key whose word on access is taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierKey {
+    pub key: PeerId,
+    /// What it signed after this is not believed.
+    pub until_ms: i64,
+    /// The only devices it is believed about; `None`, every one.
+    pub devices: Option<BTreeSet<PeerId>>,
+}
+
+/// [`parse_grant`], where keys beside the issuer's, or before it, are believed for what they
+/// signed by a time.
+pub fn parse_grant_by(
+    wire: &[u8],
+    issuer: &PeerId,
+    earlier: &[EarlierKey],
+) -> Result<OpenGrant, GrantError> {
     let mut read: Vec<HeldRecord> = Vec::new();
     let mut unread = Vec::new();
     let mut failed = None;
-    for signed in split_grant(wire)? {
-        if !verify(&signed.core, &signed.sig, &issuer.key_bytes()) {
-            failed = failed.or(Some(GrantError::BadSignature));
-            continue;
-        }
-        match decode_grant_record(&signed.core) {
+    let (keys, records): (Vec<_>, Vec<_>) = split_grant(wire)?.into_iter().partition(is_key_record);
+    for signed in records {
+        let by = |key: &PeerId| verify(&signed.core, &signed.sig, &key.key_bytes());
+        let decoded = if by(issuer) {
+            decode_grant_record(&signed.core)
+        } else {
+            let before = earlier
+                .iter()
+                .filter(|each| by(&each.key))
+                .find_map(|each| {
+                    let record = decode_grant_record(&signed.core).ok()?;
+                    let about = each
+                        .devices
+                        .as_ref()
+                        .is_none_or(|devices| devices.contains(&record.device));
+                    (about && record.issued_at_ms <= each.until_ms).then_some(record)
+                });
+            let Some(record) = before else {
+                failed = failed.or(Some(GrantError::BadSignature));
+                continue;
+            };
+            Ok(record)
+        };
+        match decoded {
             Ok(record) => {
                 let of_device = read
                     .first()
@@ -489,11 +670,12 @@ pub fn parse_grant(wire: &[u8], issuer: &PeerId) -> Result<OpenGrant, GrantError
     }
     let records = standing_records(read);
     let standing: Vec<&GrantRecord> = records.iter().map(|held| &held.record).collect();
-    match Grant::from_records(&standing) {
+    match Grant::from_records(&standing, []) {
         Some(value) => Ok(OpenGrant {
             value,
             records,
             unread,
+            keys,
         }),
         None => Err(failed.unwrap_or(GrantError::BadSignature)),
     }
@@ -587,16 +769,31 @@ pub fn slice_grant(wire: &[u8], reader: &PeerId, partitions: &[PartitionKey]) ->
     }
     let kept: Vec<_> = records
         .iter()
-        .filter(|(origin, _)| match &origin.scope {
-            None => true,
-            Some(GrantScope::Partition(p)) => partitions.contains(p),
+        .filter(|(origin, _)| {
+            origin
+                .scope
+                .as_ref()
+                .is_none_or(|scope| partitions.iter().any(|p| scope.covers(p)))
         })
         .collect();
     let names = |origin: &RecordOrigin| origin.scope.is_some();
     if records.iter().any(|(o, _)| names(o)) && !kept.iter().any(|(o, _)| names(o)) {
         return None;
     }
-    Some(join_grant(kept.into_iter().map(|(_, signed)| signed)))
+    if kept.len() == records.len() {
+        return Some(wire.to_vec());
+    }
+    let keys = key_records(wire);
+    Some(join_grant(
+        kept.into_iter().map(|(_, signed)| signed).chain(&keys),
+    ))
+}
+
+/// What a grant's bytes say of the mesh's keys, beside its records of access.
+pub fn key_records(wire: &[u8]) -> Vec<SignedRecord> {
+    let mut records = split_grant(wire).unwrap_or_default();
+    records.retain(is_key_record);
+    records
 }
 
 /// The record of a grant that names no partition: what a reader in none of its partitions needs
@@ -608,7 +805,8 @@ pub fn device_record(wire: &[u8]) -> Option<Vec<u8>> {
         .filter(|(origin, _)| origin.scope.is_none())
         .map(|(_, signed)| signed)
         .collect();
-    (!own.is_empty()).then(|| join_grant(own.into_iter()))
+    let keys = key_records(wire);
+    (!own.is_empty()).then(|| join_grant(own.into_iter().chain(&keys)))
 }
 
 /// Two grants of one device as one, the newer record of each partition kept, unverified as
@@ -624,7 +822,15 @@ pub fn merge_grant_wires(held: &[u8], wire: &[u8]) -> Option<Vec<u8>> {
         }
         moved = true;
     }
-    moved.then(|| join_grant(records.iter().map(|(_, signed)| signed)))
+    // what it takes to believe a record goes on with it, or a device that comes later could not
+    let mut keys = key_records(held);
+    for record in key_records(wire) {
+        if !keys.contains(&record) {
+            keys.push(record);
+            moved = true;
+        }
+    }
+    moved.then(|| join_grant(records.iter().map(|(_, signed)| signed).chain(&keys)))
 }
 
 type Core = BTreeMap<Key, Value>;
@@ -692,7 +898,22 @@ fn decode_scope(value: Option<&Value>) -> Result<Option<GrantScope>, GrantError>
                 .map(|key| Some(GrantScope::Partition(key)))
                 .map_err(|e| GrantError::Malformed(e.message))
         }
-        Some([Value::Int(SCOPE_PARTITION), _]) => malformed("partition is not text"),
+        Some([Value::Int(SCOPE_PARTITION), _]) | Some([Value::Int(SCOPE_WITHIN), _, _])
+            if !matches!(value.as_array(), Some([_, Value::Text(_), ..])) =>
+        {
+            malformed("partition is not text")
+        }
+        Some([Value::Int(SCOPE_WITHIN), Value::Text(partition), of]) => {
+            let partition =
+                PartitionKey::parse(partition).map_err(|e| GrantError::Malformed(e.message))?;
+            match of {
+                Value::Text(of) if !of.is_empty() => Ok(Some(GrantScope::Within {
+                    partition,
+                    of: of.clone(),
+                })),
+                _ => malformed("the kind of partition within is not text"),
+            }
+        }
         _ => malformed("this build does not read the scope"),
     }
 }

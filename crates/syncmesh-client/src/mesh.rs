@@ -41,6 +41,7 @@ use crate::rejoin::{BelowFloor, Rejoins};
 use crate::relay::{RelayLink, RelayOptions};
 use crate::store::StoredEvent;
 use crate::store::{EventStore, StateStore, StoreError};
+use crate::trust::Keyring;
 
 pub struct MeshOptions {
     pub identity: Identity,
@@ -57,6 +58,10 @@ pub struct MeshOptions {
     /// mode: granted, over this mesh's registry, when an issuer is given; ungranted otherwise. A
     /// `grants` source the caller supplied is kept, and learns nothing from the link.
     pub issuer: Option<PeerId>,
+    /// Whom this device believes where the mesh's keys can be replaced: it takes the place of
+    /// `issuer`, and of the validator's authority. [`MeshEvent::KeysMoved`] carries what it has
+    /// become, which the host keeps for the next open.
+    pub keyring: Option<Keyring>,
     /// Document columns: the adapters, the flush pacing, the writer incarnation.
     pub docs: MeshDocsOptions,
     /// Where the key holder's answers this device carries for others are kept across a restart
@@ -91,6 +96,9 @@ pub enum MeshEvent {
         peer_id: PeerId,
         invite: Option<String>,
     },
+    /// The mesh's keys were replaced, as records beside a device's access say: keep this for
+    /// [`MeshOptions::keyring`].
+    KeysMoved(Keyring),
     PeerHeard(PeerId),
     /// The key holder's verified answer to one of this device's own writes
     /// (plan/api-redesign.md, 15.1 part 4): `accepted`, `refused` with the reason, `waiting`
@@ -337,12 +345,18 @@ impl Mesh {
             state_store,
             blob_store,
             issuer,
+            keyring,
             docs,
             carried_answers,
         } = options;
-        let grants = Arc::new(Mutex::new(GrantRegistry::new(
-            issuer.clone().unwrap_or_else(|| identity.peer_id().clone()),
-        )));
+        let trust = keyring.as_ref().map(Keyring::trust);
+        let issuer = trust.as_ref().map(|t| t.issuer.clone()).or(issuer);
+        let grants = Arc::new(Mutex::new(match keyring {
+            Some(keyring) => GrantRegistry::following(keyring),
+            None => {
+                GrantRegistry::new(issuer.clone().unwrap_or_else(|| identity.peer_id().clone()))
+            }
+        }));
         if let Some(validator) = engine.validator.as_mut()
             && validator.grants.is_none()
             && issuer.is_some()
@@ -353,7 +367,10 @@ impl Mesh {
             validator.grants = Some(Box::new(grants.clone()));
         }
         engine.doc_adapters.extend(docs.adapters.ids());
-        let engine = Engine::open(identity.clone(), store, state_store, engine)?;
+        let mut engine = Engine::open(identity.clone(), store, state_store, engine)?;
+        if let Some(trust) = trust {
+            engine.follow(trust);
+        }
         let incarnation = docs
             .incarnation
             .unwrap_or_else(|| random::bytes::<16>().to_vec());
@@ -498,6 +515,7 @@ impl Mesh {
             OpenDocs {
                 docs: self.docs.clone(),
                 engine: self.engine.clone(),
+                grants: self.grants.clone(),
             },
         )));
         PeerHandle { id, name, commands }
@@ -1019,7 +1037,7 @@ async fn pump(
                     .collect()
             }
             // the link registered it before folding anything that arrived beside it
-            LinkEvent::Grant(_) => Vec::new(),
+            LinkEvent::Grant(_) => keys_moved(&grants),
             LinkEvent::GrantRequest { peer_id, invite } => {
                 vec![MeshEvent::GrantRequest { peer_id, invite }]
             }
@@ -1100,6 +1118,12 @@ async fn heartbeat(
     }
 }
 
+/// What an arrived grant said of the mesh's keys, where it moved them.
+fn keys_moved(grants: &Mutex<GrantRegistry>) -> Vec<MeshEvent> {
+    let moved = lock(grants).take_moved_keyring();
+    moved.map(MeshEvent::KeysMoved).into_iter().collect()
+}
+
 /// A peer link's facts to mesh events: its folds handed to the relay and the other peer links, its
 /// presence into the tier, an install it settled said as a recovery change too.
 /// Applies a fold's peer updates to the open documents (RFC-0023 §4.3): own pending edits the
@@ -1132,10 +1156,12 @@ async fn apply_docs(
     }
 }
 
-/// The open documents and the engine they fold against: what a peer link's folds are applied to.
+/// The open documents and the engine they fold against, what a peer link's folds are applied to,
+/// and the registry its grants went into.
 struct OpenDocs {
     docs: Arc<Mutex<DocSet>>,
     engine: Arc<Mutex<Engine>>,
+    grants: Arc<Mutex<GrantRegistry>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1167,7 +1193,7 @@ async fn pump_peer(
                     .collect()
             }
             // the session registered it in this mesh's registry before anything beside it folded
-            PeerAction::Grant(_) => Vec::new(),
+            PeerAction::Grant(_) => keys_moved(&open.grants),
             // the session raised or cleared a peer's floor in this mesh's record
             PeerAction::Recovery => vec![MeshEvent::Recovery],
             PeerAction::Snapshot(settled) => {

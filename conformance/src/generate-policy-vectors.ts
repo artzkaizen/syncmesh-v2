@@ -29,6 +29,7 @@ import { createGrantRegistry, decodeAndVerify, hexToBytes } from "@syncmesh/wire
 
 import type { Mesh } from "./policy/changes.js";
 
+import { actsMesh } from "./policy/acts.js";
 import { cells, grantWire, grants } from "./policy/changes.js";
 import { grantedMesh } from "./policy/granted-rules.js";
 import {
@@ -99,6 +100,19 @@ export async function runPolicyMesh(mesh: Mesh) {
       .sort()
       .map((tbl) => [tbl, [...readRows(state, table(tbl)).keys()].map(String).sort()]),
   );
+  const partitions = Object.fromEntries(
+    [...state.keys()]
+      .map(String)
+      .sort()
+      .map((tbl) => [
+        tbl,
+        Object.fromEntries(
+          [...(state.get(table(tbl)) ?? [])]
+            .map(([key, record]) => [String(key), record.partition ?? null] as const)
+            .sort(([a], [b]) => (a < b ? -1 : 1)),
+        ),
+      ]),
+  );
   const lookup = {
     row: (tbl: TableName, k: RowKey) => readRows(engine.state(), tbl).get(k),
     records: (tbl: TableName) => engine.state().get(tbl),
@@ -139,6 +153,7 @@ export async function runPolicyMesh(mesh: Mesh) {
     accounts: mesh.accounts,
     steps,
     rows,
+    partitions,
     probes,
     ...(answers.length > 0 && { can: answers }),
   };
@@ -153,7 +168,11 @@ export async function policyVectors() {
     maxDriftMs: 5 * MINUTE,
     grants: grantWires,
     schema: portableSchema(policySchema),
-    meshes: [await runPolicyMesh(grantedMesh()), await runPolicyMesh(ungrantedMesh())],
+    meshes: [
+      await runPolicyMesh(grantedMesh()),
+      await runPolicyMesh(ungrantedMesh()),
+      await runPolicyMesh(actsMesh()),
+    ],
   };
 }
 

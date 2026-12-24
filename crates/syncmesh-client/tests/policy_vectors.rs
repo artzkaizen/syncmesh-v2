@@ -72,6 +72,8 @@ fn device(doc: &Value, mesh: &Value) -> Engine {
                 authority: Some(peer(&doc["authority"])),
                 accounts: mesh["accounts"].as_bool().expect("accounts"),
                 checks: Default::default(),
+                retired: Vec::new(),
+                holder: false,
             }),
             ..EngineOptions::default()
         },
@@ -102,7 +104,7 @@ fn parked(p: &Parked) -> Value {
 fn every_batch_folds_and_parks_as_the_typescript_did() {
     let doc = vectors();
     let meshes = doc["meshes"].as_array().expect("meshes");
-    assert_eq!(meshes.len(), 2);
+    assert_eq!(meshes.len(), 3);
     for mesh in meshes {
         let name = mesh["description"].as_str().expect("description");
         let mut engine = device(&doc, mesh);
@@ -139,6 +141,23 @@ fn every_batch_folds_and_parks_as_the_typescript_did() {
             })
             .collect();
         assert_eq!(Value::Object(rows), mesh["rows"], "{name}: rows");
+        let partitions: serde_json::Map<String, Value> = engine
+            .state()
+            .tables
+            .iter()
+            .map(|(table, held)| {
+                let named: serde_json::Map<String, Value> = held
+                    .iter()
+                    .map(|(key, record)| (key.clone(), json!(record.partition)))
+                    .collect();
+                (table.clone(), Value::Object(named))
+            })
+            .collect();
+        assert_eq!(
+            Value::Object(partitions),
+            mesh["partitions"],
+            "{name}: partitions"
+        );
         let validator = engine.validator().expect("a validator");
         let clock = ValidationClock {
             now_ms: doc["nowMs"].as_i64().expect("now"),
@@ -196,6 +215,7 @@ fn every_batch_folds_and_parks_as_the_typescript_did() {
                 written.as_ref(),
                 patch.as_ref(),
                 source,
+                doc["nowMs"].as_i64().expect("now"),
             );
             assert_eq!(json!(answer), question["answer"], "{what}");
         }

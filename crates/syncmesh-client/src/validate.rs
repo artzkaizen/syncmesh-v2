@@ -12,6 +12,7 @@
 //! takes this device's own local-only writes (`Engine::mutate_local`) and refuses every other
 //! write as `LocalOnly`, as the TypeScript does.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -24,7 +25,7 @@ use syncmesh_core::grant::{Grant, Standing};
 use syncmesh_core::hex::to_hex;
 use syncmesh_core::hlc::Hlc;
 use syncmesh_core::policy::{
-    AllowBlock, PolicyContext, PolicyGrant, evaluate, evaluate_relied, parse_policy_doc,
+    AllowBlock, PolicyContext, PolicyDoc, PolicyGrant, evaluate, evaluate_relied, parse_policy_doc,
 };
 use syncmesh_core::record::{CellValue, JsonValue, Row};
 use syncmesh_core::state::{State, TableState};
@@ -32,6 +33,11 @@ use syncmesh_core::state::{State, TableState};
 use crate::doc_rules::{DocEvent, DocRung, check_doc};
 use crate::grants::GrantRegistry;
 use crate::manifest::{ColumnDef, ColumnKind, Manifest, TableDef, Visibility};
+use crate::moves::{Asked, MOVES};
+use crate::placed::{PLACED, placed_elsewhere, without_counts};
+use crate::quarantine::ParkReason;
+use crate::row_check::{checked_columns, goes_with_parent, satisfies_check};
+use crate::withheld::{WITHHELD, WithheldKind, withheld_change};
 
 /// A host's own check for one column: what its TypeScript `check()` says and JSON Schema cannot
 /// (a `.refine()`, a `z.custom`). `true` accepts the value.
@@ -39,7 +45,6 @@ pub type ColumnCheck = Box<dyn Fn(&CellValue) -> bool + Send + Sync>;
 
 /// The host's checks, per `(table, column)`; each replaces the manifest's `checkSchema` there.
 pub type ColumnChecks = BTreeMap<(String, String), ColumnCheck>;
-use crate::quarantine::ParkReason;
 
 /// Why a link row is refused — the TypeScript's `LinkRung`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +158,23 @@ pub enum ValidationError {
         key: String,
         op: String,
     },
+    /// The row would not be what its table's `check` says every row is; it binds every writer.
+    CheckRefused {
+        table: String,
+        key: String,
+    },
+    /// The partition's published rules use something this build cannot judge. The write is kept
+    /// and passed on and not judged by older rules; an update of the app reads them.
+    RulesUnreadable {
+        table: String,
+        partition: String,
+    },
+    /// The key holder put the row out of use: erased for good, or restricted until that is lifted.
+    RowWithheld {
+        table: String,
+        key: String,
+        kind: WithheldKind,
+    },
 }
 
 impl ValidationError {
@@ -178,6 +200,9 @@ impl ValidationError {
             ValidationError::DocChangeRefused { .. } => "DocChangeRefused",
             ValidationError::DocColumnWrite { .. } => "DocColumnWrite",
             ValidationError::PolicyDenied { .. } => "PolicyDenied",
+            ValidationError::CheckRefused { .. } => "CheckRefused",
+            ValidationError::RulesUnreadable { .. } => "RulesUnreadable",
+            ValidationError::RowWithheld { .. } => "RowWithheld",
         }
     }
 
@@ -294,6 +319,16 @@ impl std::fmt::Display for ValidationError {
                 )
             }
             ValidationError::PolicyDenied { table, op, .. } => write!(f, "{op} on {table} denied"),
+            ValidationError::CheckRefused { table, .. } => {
+                write!(f, "{table} would hold a row its check refuses")
+            }
+            ValidationError::RulesUnreadable { partition, .. } => write!(
+                f,
+                "the rules published for {partition} use something this build cannot judge: update it"
+            ),
+            ValidationError::RowWithheld { table, kind, .. } => {
+                write!(f, "this row of {table} is {}", kind.as_str())
+            }
         }
     }
 }
@@ -338,6 +373,20 @@ pub struct ValidatorOptions {
     /// Checks the host runs for columns whose `check()` JSON Schema cannot carry; empty runs the
     /// manifest's `checkSchema`s alone.
     pub checks: ColumnChecks,
+    /// Authorities trusted before a key rotation: what one wrote up to `through` is judged as the
+    /// authority's, and a later write of its is refused.
+    pub retired: Vec<RetiredAuthority>,
+    /// This device is the key holder itself, which refuses every write to a row it put out of use
+    /// and decides every request to move one.
+    pub holder: bool,
+}
+
+/// An authority this mesh trusted before its key was rotated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetiredAuthority {
+    pub peer: PeerId,
+    /// The sequence number of its last event before the rotation.
+    pub through: SeqNum,
 }
 
 impl ValidatorOptions {
@@ -349,6 +398,8 @@ impl ValidatorOptions {
             authority: None,
             accounts: false,
             checks: ColumnChecks::new(),
+            retired: Vec::new(),
+            holder: false,
         }
     }
 }
@@ -451,13 +502,23 @@ const CORRECTIONS: &str = "_corrections";
 const REVOCATIONS: &str = "_revocations";
 const LINKS: &str = "_links";
 const CDC: &str = "_cdc";
+const RESERVED_TABLES: [&str; 8] = [
+    POLICY,
+    CORRECTIONS,
+    REVOCATIONS,
+    LINKS,
+    CDC,
+    WITHHELD,
+    MOVES,
+    PLACED,
+];
 
 /// The kinds every app has; what they are is their rule.
 const RESERVED_KINDS: [&str; 3] = ["global", "user", "local"];
 
 /// Who a rule is evaluated for, as the author rung resolved it.
 #[derive(Debug, Clone)]
-struct Author {
+pub(crate) struct Author {
     account: String,
     role: Option<String>,
     claims: BTreeMap<String, JsonValue>,
@@ -466,6 +527,13 @@ struct Author {
 }
 
 impl Author {
+    /// Whether whatever vouched for them names this partition, or names none.
+    pub(crate) fn is_in(&self, partition: &PartitionKey) -> bool {
+        self.partitions
+            .as_ref()
+            .is_none_or(|named| named.contains(partition))
+    }
+
     /// A grant's holder as they stand in one partition.
     fn standing(grant: &Grant, standing: &Standing) -> Author {
         Author {
@@ -495,6 +563,64 @@ struct Writer {
     standings: Vec<Option<Author>>,
     /// The server made it for itself, naming no user: the tables' rules are the members'.
     server: bool,
+}
+
+/// An event, and what of it the tables' rules and checks bind.
+struct Judged<'a> {
+    event: &'a Probe<'a>,
+    before: &'a dyn StateLookup,
+    /// The authority it is judged against: a retired one for its own history.
+    authority: Option<&'a PeerId>,
+    /// When it was made; a probe is being made now.
+    at_ms: Option<i64>,
+    /// Whether the tables' rules bind it: what the server writes for itself, they do not.
+    ruled: bool,
+    /// Whether the tables' checks bind it.
+    checked: bool,
+    corrected: Vec<(&'a str, &'a str)>,
+}
+
+impl Judged<'_> {
+    fn by_authority(&self) -> bool {
+        self.authority == Some(self.event.peer_id)
+    }
+}
+
+/// The rows an event overwrites as the authority's correction: one for each `_corrections` row
+/// it carries, by the table and key that row names. Empty unless the authority wrote the event.
+/// Such an overwrite is judged by who wrote it, never by the table's own rules, which are about
+/// what a member may do.
+fn corrected_rows<'a>(event: &Probe<'a>, authority: Option<&PeerId>) -> Vec<(&'a str, &'a str)> {
+    if authority != Some(event.peer_id) {
+        return Vec::new();
+    }
+    event
+        .changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::Insert { table, row, .. } if table.as_str() == CORRECTIONS => {
+                match (row.get("table"), row.get("key")) {
+                    (Some(CellValue::Text(table)), Some(CellValue::Text(key))) => {
+                        Some((table.as_str(), key.as_str()))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn relied_cells<'a>(
+    table: &'a str,
+    key: &'a str,
+    columns: &'a BTreeSet<&str>,
+) -> impl Iterator<Item = ReliedCell> + 'a {
+    columns.iter().map(move |column| ReliedCell {
+        table: table.to_owned(),
+        key: key.to_owned(),
+        column: (*column).to_owned(),
+    })
 }
 
 /// One cell a write's permission was read from.
@@ -546,6 +672,8 @@ pub struct Validator {
     authority: Option<PeerId>,
     accounts: bool,
     checks: ColumnChecks,
+    retired: Vec<RetiredAuthority>,
+    holder: bool,
     /// Every `_links` wire whose signature was checked, and whether it held: an Ed25519 verify
     /// per wire, not per wire per event judged (`accounts.ts` keeps the same per-wire memo).
     signed: Mutex<BTreeMap<Vec<u8>, bool>>,
@@ -560,8 +688,38 @@ impl Validator {
             authority: options.authority,
             accounts: options.accounts,
             checks: options.checks,
+            retired: options.retired,
+            holder: options.holder,
             signed: Mutex::default(),
         }
+    }
+
+    /// The authority every event is judged against from here on, and the ones before it.
+    pub fn follow(&mut self, authority: PeerId, retired: Vec<RetiredAuthority>) {
+        self.authority = Some(authority);
+        self.retired = retired;
+    }
+
+    pub(crate) fn is_holder(&self) -> bool {
+        self.holder
+    }
+
+    /// The newest grant held for a device, ended or not.
+    pub(crate) fn grant(&self, peer: &PeerId) -> Option<Grant> {
+        self.grants.as_ref()?.latest(peer)
+    }
+
+    /// The authority an event is judged against: the configured one or, for a retired one's own
+    /// history, that one. By sequence number, never by stamp: a retired key that leaked could
+    /// back-date whatever it liked.
+    fn resolve_authority(&self, event: &Probe<'_>) -> Result<Option<&PeerId>, ValidationError> {
+        let Some(rotated) = self.retired.iter().find(|r| &r.peer == event.peer_id) else {
+            return Ok(self.authority.as_ref());
+        };
+        if event.seq.is_some_and(|seq| seq <= rotated.through) {
+            return Ok(Some(&rotated.peer));
+        }
+        Err(access_ended(event))
     }
 
     /// Whether the account signed this link, checked once per wire.
@@ -624,7 +782,7 @@ impl Validator {
             Some(grants) => grants
                 .latest(peer)
                 .filter(|g| &g.device == peer)
-                .map(|g| Author::standing(&g, &g.standing(partition))),
+                .map(|g| Author::standing(&g, &g.read_in(partition).standing(partition))),
             None if self.accounts => {
                 let signed = |wire: &[u8]| self.link_signed(wire);
                 match partition {
@@ -653,6 +811,7 @@ impl Validator {
         row: Option<&Row>,
         patch: Option<&Row>,
         source: Option<PolicySource<'_>>,
+        now_ms: i64,
     ) -> bool {
         let Some((table, op)) = what.split_once('.') else {
             return false;
@@ -660,7 +819,11 @@ impl Validator {
         let (Some(entry), Some(principal)) = (self.manifest.tables.get(table), principal) else {
             return false;
         };
-        let synced = source.and_then(|s| synced_rules(table, Some(s.partition), s.rows));
+        let synced = match source.map(|s| published_rules(Some(s.partition), s.rows)) {
+            Some(Published::Unreadable) if op != "read" => return false,
+            Some(Published::Rules(mut doc)) => doc.remove(table),
+            _ => None,
+        };
         let Some(rules) = synced.as_ref().or(entry.allow.as_ref()) else {
             return op == "read" || entry.partition == "user" || entry.partition == "local";
         };
@@ -673,6 +836,8 @@ impl Validator {
             roles: self.manifest.roles(&entry.partition),
             row,
             patch,
+            at: Some(now_ms as f64),
+            to: None,
         };
         evaluate(rules.resolve(op), &ctx)
     }
@@ -687,10 +852,23 @@ impl Validator {
         clock: Option<ValidationClock>,
     ) -> Result<(), ValidationError> {
         check_clock(event, clock)?;
-        let writer = self.check_author(event, before, clock.map(|c| c.now_ms))?;
+        let now_ms = clock.map(|c| c.now_ms);
+        let authority = self.resolve_authority(event)?;
+        let writer = self.check_author(event, before, now_ms, authority)?;
+        let judged = Judged {
+            event,
+            before,
+            authority,
+            at_ms: event.hlc.map(|hlc| hlc.ms).or(now_ms),
+            ruled: !writer.server,
+            // what the server writes for itself is held to a check where it is made, and by
+            // nobody after: a row it recorded may have been there before the check was
+            checked: !(writer.server && event.seq.is_some()),
+            corrected: corrected_rows(event, authority),
+        };
         let mut refused = None;
         for author in &writer.standings {
-            match self.judge(event, before, author.as_ref(), !writer.server) {
+            match self.judge(&judged, author.as_ref()) {
                 Ok(()) => return Ok(()),
                 Err(e) => refused = refused.or(Some(e)),
             }
@@ -698,108 +876,189 @@ impl Validator {
         refused.map_or(Ok(()), Err)
     }
 
-    /// Every change of an event, under one reading of who made it. `ruled` is whether the
-    /// tables' rules bind it: what the server writes for itself, they do not.
-    fn judge(
-        &self,
-        event: &Probe<'_>,
-        before: &dyn StateLookup,
-        author: Option<&Author>,
-        ruled: bool,
-    ) -> Result<(), ValidationError> {
-        let corrected = self.corrected_rows(event);
+    /// Every change of an event, under one reading of who made it.
+    fn judge(&self, judged: &Judged<'_>, author: Option<&Author>) -> Result<(), ValidationError> {
+        let Judged { event, before, .. } = *judged;
         for (index, change) in event.changes.iter().enumerate() {
             let table = change.table();
             if let Some(columns) = self.reserved_table(table) {
-                self.check_reserved(table, columns, change, event)?;
+                self.check_reserved(table, columns, change, judged)?;
+                if table == MOVES {
+                    let by_server = judged.by_authority();
+                    self.check_move(
+                        change,
+                        &Asked {
+                            event,
+                            before,
+                            author,
+                            by_server,
+                            at_ms: judged.at_ms,
+                        },
+                    )?;
+                }
                 continue;
             }
             let entry = self.resolve_entry(table, event)?;
-            self.check_partition(table, entry, event, author)?;
-            if let Some(held) = before.partition(table, change.key())
-                && Some(held.as_str()) != event.partition.map(PartitionKey::as_str)
-            {
-                return Err(ValidationError::WrongPartition {
-                    table: table.to_owned(),
-                    expected: held,
-                });
-            }
-            if self.check_cells(table, entry, change, event, index, before)? == Cells::Settled {
-                continue;
-            }
-            // the authority's overwrite of a row it is correcting is not a member's write
-            if !ruled || corrected.contains(&(table, change.key())) {
-                continue;
-            }
-            let synced = synced_rules(table, event.partition, before);
-            let rules = synced.as_ref().or(entry.allow.as_ref());
-            self.check_policy(table, entry, rules, change, author, before)?;
+            self.check_change(index, change, entry, judged, author)?;
         }
         Ok(())
     }
 
+    /// One change under one reading of who made it, once its table is known to be the app's own.
+    fn check_change(
+        &self,
+        index: usize,
+        change: &Change,
+        entry: &TableDef,
+        judged: &Judged<'_>,
+        author: Option<&Author>,
+    ) -> Result<(), ValidationError> {
+        let Judged { event, before, .. } = *judged;
+        let (table, key) = (change.table(), change.key());
+        let made_ms = event.hlc.map(|hlc| hlc.ms);
+        let acts = before.records(WITHHELD);
+        if let Some(kind) = withheld_change(change, event.partition, made_ms, acts, self.holder) {
+            return Err(ValidationError::RowWithheld {
+                table: table.to_owned(),
+                key: key.to_owned(),
+                kind,
+            });
+        }
+        self.check_partition(table, entry, judged, author)?;
+        let by_authority = judged.by_authority();
+        let held = before.partition(table, key);
+        if let Some(expected) =
+            placed_elsewhere(change, event.changes, event.partition, by_authority, held)
+        {
+            return Err(ValidationError::WrongPartition {
+                table: table.to_owned(),
+                expected,
+            });
+        }
+        let moved = match by_authority {
+            true => without_counts(change, event.changes),
+            false => None,
+        };
+        let said = moved.as_ref().unwrap_or(change);
+        if self.check_cells(table, entry, said, event, index, before)? == Cells::Settled {
+            return Ok(());
+        }
+        // the authority's overwrite of a row it is correcting is not a member's write, and it may
+        // put back one written before the table said what is true of it
+        let corrected = judged.corrected.contains(&(table, key));
+        let row = before.row(table, key);
+        if judged.ruled
+            && !corrected
+            && !goes_with_parent(entry, change, event.changes, row.as_ref())
+        {
+            let rules = self.rules_in_force(table, entry, event.partition, before)?;
+            self.check_policy(
+                entry,
+                rules.as_deref(),
+                change,
+                author,
+                row.as_ref(),
+                judged.at_ms,
+            )?;
+        }
+        if judged.checked
+            && !corrected
+            && !satisfies_check(entry, change, row.as_ref(), judged.at_ms)
+        {
+            return Err(ValidationError::CheckRefused {
+                table: table.to_owned(),
+                key: key.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// The rules one table is judged by in one partition: the published ones, else the bundled.
+    /// Published ones this build cannot judge are never answered by the bundled ones.
+    fn rules_in_force<'a>(
+        &self,
+        table: &str,
+        entry: &'a TableDef,
+        partition: Option<&PartitionKey>,
+        before: &dyn StateLookup,
+    ) -> Result<Option<Cow<'a, AllowBlock>>, ValidationError> {
+        let synced = match published_rules(partition, before) {
+            Published::Unreadable => {
+                return Err(ValidationError::RulesUnreadable {
+                    table: table.to_owned(),
+                    partition: partition.map_or("", PartitionKey::as_str).to_owned(),
+                });
+            }
+            Published::Rules(mut doc) => doc.remove(table),
+            Published::None => None,
+        };
+        Ok(synced
+            .map(Cow::Owned)
+            .or(entry.allow.as_ref().map(Cow::Borrowed)))
+    }
+
+    /// One table's rules as its partition publishes them, where this build can read them.
+    pub(crate) fn published_block(
+        &self,
+        table: &str,
+        partition: Option<&PartitionKey>,
+        before: &dyn StateLookup,
+    ) -> Option<AllowBlock> {
+        match published_rules(partition, before) {
+            Published::Rules(mut doc) => doc.remove(table),
+            _ => None,
+        }
+    }
+
     /// The stored cells the permission of an allowed event was read from, each as its table, key
     /// and column: what its author names the writers of (`Validator.relied`).
-    pub fn relied(&self, event: &Probe<'_>, before: &dyn StateLookup) -> Vec<ReliedCell> {
-        let Ok(writer) = self.check_author(event, before, None) else {
+    pub fn relied(
+        &self,
+        event: &Probe<'_>,
+        before: &dyn StateLookup,
+        now_ms: i64,
+    ) -> Vec<ReliedCell> {
+        let Ok(authority) = self.resolve_authority(event) else {
             return Vec::new();
         };
-        let Some(Some(author)) = writer.standings.first().filter(|_| !writer.server) else {
+        let Ok(writer) = self.check_author(event, before, None, authority) else {
             return Vec::new();
         };
+        let author = writer.standings.first().filter(|_| !writer.server);
         let mut cells = Vec::new();
         for change in event.changes {
             let table = change.table();
             let Some(entry) = self.manifest.tables.get(table) else {
                 continue;
             };
-            let synced = synced_rules(table, event.partition, before);
-            let rules = synced.as_ref().or(entry.allow.as_ref());
-            let row = before.row(table, change.key());
-            let (Some(rules), Some(row), Ok((op, patch))) = (rules, &row, change_op(change)) else {
+            let Some(row) = before.row(table, change.key()) else {
                 continue;
             };
-            let ctx = self.policy_context(entry, author, Some(row), patch.as_ref());
-            for as_op in judged_ops(entry, op, Some(row)) {
-                let (_, columns) = evaluate_relied(rules.resolve(as_op), &ctx);
-                cells.extend(columns.into_iter().map(|column| ReliedCell {
-                    table: table.to_owned(),
-                    key: change.key().to_owned(),
-                    column: column.to_owned(),
-                }));
+            let mut columns: BTreeSet<&str> = checked_columns(entry, change)
+                .into_iter()
+                .filter(|column| row.contains_key(*column))
+                .collect();
+            let rules = self.rules_in_force(table, entry, event.partition, before);
+            if let (Some(Some(author)), Ok(Some(rules)), Ok((op, patch))) =
+                (author, &rules, change_op(change))
+            {
+                let at_ms = event.hlc.map_or(now_ms, |hlc| hlc.ms);
+                let ctx =
+                    self.policy_context(entry, author, Some(&row), patch.as_ref(), Some(at_ms));
+                for as_op in judged_ops(entry, op, Some(&row)) {
+                    columns.extend(evaluate_relied(rules.resolve(as_op), &ctx).1);
+                }
+                cells.extend(relied_cells(table, change.key(), &columns));
+                continue;
             }
+            cells.extend(relied_cells(table, change.key(), &columns));
         }
         cells
     }
 
-    /// The rows an event overwrites as the authority's correction: one for each `_corrections`
-    /// row it carries, by the table and key that row names. Empty unless the authority wrote the
-    /// event. Such an overwrite is judged by who wrote it, never by the table's own rules, which
-    /// are about what a member may do.
-    fn corrected_rows<'e>(&self, event: &Probe<'e>) -> Vec<(&'e str, &'e str)> {
-        if self.authority.as_ref() != Some(event.peer_id) {
-            return Vec::new();
-        }
-        event
-            .changes
-            .iter()
-            .filter_map(|change| match change {
-                Change::Insert { table, row, .. } if table.as_str() == CORRECTIONS => {
-                    match (row.get("table"), row.get("key")) {
-                        (Some(CellValue::Text(table)), Some(CellValue::Text(key))) => {
-                            Some((table.as_str(), key.as_str()))
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
     /// The reserved table's columns, when the change names one this mesh installs.
     fn reserved_table(&self, table: &str) -> Option<Option<&BTreeMap<String, ColumnDef>>> {
-        [POLICY, CORRECTIONS, REVOCATIONS, LINKS, CDC]
+        RESERVED_TABLES
             .contains(&table)
             .then(|| self.manifest.reserved.get(table))
     }
@@ -817,7 +1076,7 @@ impl Validator {
             return None;
         }
         let grant = self.grants.as_ref()?.latest(device)?;
-        let standing = grant.standing(partition);
+        let standing = grant.read_in(partition).standing(partition);
         Some(EventUser {
             id: grant.account,
             role: standing.role,
@@ -834,9 +1093,10 @@ impl Validator {
         event: &Probe<'_>,
         before: &dyn StateLookup,
         now_ms: Option<i64>,
+        authority: Option<&PeerId>,
     ) -> Result<Writer, ValidationError> {
         let peer = event.peer_id;
-        let by_server = self.authority.as_ref() == Some(peer);
+        let by_server = authority == Some(peer);
         if let Some(user) = event.user.filter(|_| !by_server) {
             return Err(ValidationError::UserForged {
                 peer: peer.clone(),
@@ -854,13 +1114,14 @@ impl Validator {
                 None => self.accounts.then(linked).flatten(),
             }]));
         };
-        let Some(grant) = grants.latest(peer) else {
+        let Some(held) = grants.latest(peer) else {
             return Err(ValidationError::NoGrant { peer: peer.clone() });
         };
+        let grant = held.read_in(event.partition);
         if &grant.device != peer {
             return Err(ValidationError::GrantDeviceMismatch {
                 peer: peer.clone(),
-                device: grant.device,
+                device: grant.device.clone(),
             });
         }
         let entry = event.partition.and_then(|p| grant.entry(p));
@@ -902,8 +1163,9 @@ impl Validator {
         table: &str,
         columns: Option<&BTreeMap<String, ColumnDef>>,
         change: &Change,
-        event: &Probe<'_>,
+        judged: &Judged<'_>,
     ) -> Result<(), ValidationError> {
+        let event = judged.event;
         let Some(columns) = columns else {
             return Err(ValidationError::UnknownTable {
                 table: table.to_owned(),
@@ -917,7 +1179,7 @@ impl Validator {
         }
         if table == LINKS {
             check_link(change, event, &|wire| self.link_signed(wire))?;
-        } else if self.authority.as_ref() != Some(event.peer_id) {
+        } else if table != MOVES && !judged.by_authority() {
             return Err(ValidationError::ReadOnlyPartition {
                 table: table.to_owned(),
             });
@@ -973,20 +1235,21 @@ impl Validator {
         &self,
         table: &str,
         entry: &TableDef,
-        event: &Probe<'_>,
+        judged: &Judged<'_>,
         author: Option<&Author>,
     ) -> Result<(), ValidationError> {
-        let by_authority = self.authority.as_ref() == Some(event.peer_id);
+        let (event, by_authority) = (judged.event, judged.by_authority());
         let read_only = || ValidationError::ReadOnlyPartition {
             table: table.to_owned(),
         };
         let kind = entry.partition.as_str();
         if entry.visibility == Visibility::Authority {
-            return if by_authority {
-                Ok(())
-            } else {
-                Err(read_only())
-            };
+            if !by_authority {
+                return Err(read_only());
+            }
+            if kind == "global" {
+                return Ok(());
+            }
         }
         if kind == "local" {
             return if event.local {
@@ -1012,7 +1275,9 @@ impl Validator {
                 .and_then(|rest| rest.strip_prefix(':'))
                 .is_some_and(|instance| !instance.is_empty()),
         };
-        if !matches {
+        // a partition within others is named by all of their ids
+        let depth = self.manifest.depth(kind);
+        if !matches || (depth > 1 && actual.split('/').count() != depth) {
             return Err(ValidationError::WrongPartition {
                 table: table.to_owned(),
                 expected: kind.to_owned(),
@@ -1092,12 +1357,13 @@ impl Validator {
         })
     }
 
-    fn policy_context<'a>(
+    pub(crate) fn policy_context<'a>(
         &'a self,
         entry: &TableDef,
         author: &'a Author,
         row: Option<&'a Row>,
         patch: Option<&'a Row>,
+        at_ms: Option<i64>,
     ) -> PolicyContext<'a> {
         PolicyContext {
             grant: PolicyGrant {
@@ -1108,26 +1374,28 @@ impl Validator {
             roles: self.manifest.roles(&entry.partition),
             row,
             patch,
+            at: at_ms.map(|ms| ms as f64),
+            to: None,
         }
     }
 
     fn check_policy(
         &self,
-        table: &str,
         entry: &TableDef,
         rules: Option<&AllowBlock>,
         change: &Change,
         author: Option<&Author>,
-        before: &dyn StateLookup,
+        row: Option<&Row>,
+        at_ms: Option<i64>,
     ) -> Result<(), ValidationError> {
         let (Some(author), Some(rules)) = (author, rules) else {
             return Ok(());
         };
         // check_columns refuses an unknown kind first; said as a value all the same, never a panic
+        let table = change.table();
         let (op, patch) = change_op(change).map_err(|tag| unknown_kind(table, tag))?;
-        let row = before.row(table, change.key());
-        let ctx = self.policy_context(entry, author, row.as_ref(), patch.as_ref());
-        match judged_ops(entry, op, row.as_ref())
+        let ctx = self.policy_context(entry, author, row, patch.as_ref(), at_ms);
+        match judged_ops(entry, op, row)
             .iter()
             .find(|as_op| !evaluate(rules.resolve(as_op), &ctx))
         {
@@ -1189,7 +1457,7 @@ fn check_clock(event: &Probe<'_>, clock: Option<ValidationClock>) -> Result<(), 
 }
 
 /// A reserved integer cell, as the TypeScript's `moment`: a number, or 0 for anything else.
-fn moment(value: Option<&CellValue>) -> f64 {
+pub(crate) fn moment(value: Option<&CellValue>) -> f64 {
     match value {
         Some(CellValue::Number(n)) => *n,
         _ => 0.0,
@@ -1269,19 +1537,26 @@ fn check_stale(
     })
 }
 
-/// The rules for one table as the instance's `_policy` row states them, when one has synced and
-/// parses. Absent or unparsable, the bundled manifest stands.
-fn synced_rules(
-    table: &str,
-    partition: Option<&PartitionKey>,
-    before: &dyn StateLookup,
-) -> Option<AllowBlock> {
-    let row = policy_row(partition, before)?;
-    let rules @ CellValue::Object(_) = row.get("rules")? else {
-        return None;
+/// What an instance's `_policy` row publishes: permissions deploy by sync, so a change binds every
+/// device that holds the instance without an app release.
+enum Published {
+    /// Nothing: the bundled rules stand.
+    None,
+    /// Rules that use something this build has no evaluator for.
+    Unreadable,
+    Rules(PolicyDoc),
+}
+
+fn published_rules(partition: Option<&PartitionKey>, before: &dyn StateLookup) -> Published {
+    let row = policy_row(partition, before);
+    // a json column's cell is the doc itself; anything not an object was never a doc
+    let Some(rules @ CellValue::Object(_)) = row.as_ref().and_then(|row| row.get("rules")) else {
+        return Published::None;
     };
-    let mut doc = parse_policy_doc(&rules.as_json()?).ok()?;
-    doc.remove(table)
+    match rules.as_json().map(|rules| parse_policy_doc(&rules)) {
+        Some(Ok(doc)) => Published::Rules(doc),
+        _ => Published::Unreadable,
+    }
 }
 
 /// The value a row write sets per column, and the columns its change names.

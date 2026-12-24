@@ -47,6 +47,7 @@ fn device(n: u8, url: &str, key: &syncmesh_client::core::event::PeerId) -> Mesh 
             state_store: None,
             blob_store: None,
             issuer: None,
+            keyring: None,
             docs: MeshDocsOptions {
                 adapters: Adapters::new().with(LoroAdapter::default()),
                 ..MeshDocsOptions::default()

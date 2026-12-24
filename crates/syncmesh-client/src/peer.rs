@@ -54,7 +54,7 @@ use syncmesh_core::refusal::{RefusalReceipt, RefusalRequest, issue_refusal, veri
 use crate::answers::Answers;
 use crate::digest::{OurDigest, TheirDigest, digest_pairs, divergence_against, table_digests};
 use crate::engine::{Engine, FoldBatch};
-use crate::grants::{Carried, GrantReader, GrantRegistry, unread_records};
+use crate::grants::{Carried, GrantReader, GrantRegistry, follow_trust, unread_records};
 use crate::holdback::Holdback;
 use crate::interest::{Interest, interest_key};
 use crate::join::{JoinExchange, JoinOptions, Settled, Ticket, Withheld};
@@ -187,6 +187,9 @@ pub struct PeerOptions {
     pub peer_key: Option<PeerId>,
     /// The door; `None` admits every proved peer.
     pub admits: Option<Admits>,
+    /// What this device asks to be let in with, while it wants to be. Said first on a proven link,
+    /// so a door that will refuse it has heard who is outside ([`PeerAction::GrantRequest`]).
+    pub asks: Option<String>,
     /// How often a quiet link is prodded with our cursors (`createLiveness`); `None` leaves a dead
     /// medium for the host to notice.
     pub keepalive_ms: Option<u64>,
@@ -203,6 +206,7 @@ impl Default for PeerOptions {
             framing: Framing::STREAM,
             peer_key: None,
             admits: None,
+            asks: None,
             keepalive_ms: Some(DEFAULT_KEEPALIVE_MS),
             version: PROTOCOL_VERSION,
             session: SessionOptions::default(),
@@ -475,7 +479,7 @@ impl PeerSession {
         }
         authors
             .iter()
-            .filter_map(|author| registry.cut(registry.held_wire(author)?, &self.reader()))
+            .filter_map(|author| registry.cut(&registry.held_wire(author)?, &self.reader()))
             .collect()
     }
 
@@ -686,6 +690,7 @@ impl PeerSession {
             // released before the retry: the validator reads the same registry
             let registered = lock(registry).register_newer(&wire, now_ms);
             out.extend(unread_records(registry).map(PeerAction::Dropped));
+            follow_trust(registry, engine);
             if registered
                 .as_ref()
                 .is_ok_and(|d| d.as_ref() == Some(&self.peer))
@@ -1249,6 +1254,19 @@ enum Unframe {
     Fragments(Reassembler),
 }
 
+/// How long a door that refused a peer waits for it to present its own grant before the link
+/// closes (`PRESENTATION_WAIT`): a grant reaches a device only over a link its door admitted, so a
+/// door that has never heard of a peer could never hear of it from that peer otherwise.
+pub const PRESENTATION_WAIT_MS: i64 = 1_000;
+
+/// A proven peer outside a door that refused it, and what it has said since.
+struct Waiting {
+    peer: PeerId,
+    until_ms: i64,
+    /// Every frame but its version, for the session if the door takes the peer after all.
+    frames: Vec<Vec<u8>>,
+}
+
 // --- the link ---------------------------------------------------------------------------------
 
 /// One link to one peer over a byte duplex. See the module notes for how a host drives it.
@@ -1263,6 +1281,9 @@ pub struct PeerLink {
     secure: Secure,
     peer_key: Option<PeerId>,
     admits: Option<Admits>,
+    asks: Option<String>,
+    /// A peer the door refused, while it may still present a grant the door has not heard of.
+    waiting: Option<Waiting>,
     /// Taken when the session opens.
     options: Option<SessionOptions>,
     session: Option<PeerSession>,
@@ -1320,6 +1341,8 @@ impl PeerLink {
             secure: Secure::offer(identity),
             peer_key: options.peer_key,
             admits: options.admits,
+            asks: options.asks,
+            waiting: None,
             options: Some(options.session),
             session: None,
             keepalive_ms: options.keepalive_ms,
@@ -1362,7 +1385,8 @@ impl PeerLink {
         if self.is_closed() {
             return None;
         }
-        self.check_ms
+        let outside = self.waiting.as_ref().map(|waiting| waiting.until_ms);
+        [self.check_ms, outside].into_iter().flatten().min()
     }
 
     /// Raw bytes from the medium: one read of a stream, one message, or one fragment.
@@ -1434,7 +1458,7 @@ impl PeerLink {
     ) {
         match self.secure.accept(frame) {
             Opened::Plain(plain) => self.on_plain(engine, plain, now_ms, out),
-            Opened::Established(peer) => self.establish(engine, peer, out),
+            Opened::Established(peer) => self.establish(engine, peer, now_ms, out),
             Opened::Superseded { peer, greet } => {
                 if let Some(hello) = greet {
                     self.write(&hello, None, out);
@@ -1506,21 +1530,127 @@ impl PeerLink {
         if let Some(session) = self.session.as_mut() {
             let actions = session.on_frame(engine, &plain, now_ms);
             self.seal_all(actions, out);
+        } else if self.waiting.is_some() {
+            self.heard_outside(engine, plain, now_ms, out);
         }
+    }
+
+    /// What a peer the door refused says before it is hung up on: that it asks to be let in, and
+    /// its grant. The first grant is the presentation, whatever it says: one that verifies and
+    /// names the proven peer has the door asked again, and any other ends the link. A grant is
+    /// self-authenticating, so taking one here trusts nothing the door would not.
+    fn heard_outside(
+        &mut self,
+        engine: &mut Engine,
+        plain: Vec<u8>,
+        now_ms: i64,
+        out: &mut Vec<PeerAction>,
+    ) {
+        let Some(waiting) = self.waiting.as_mut() else {
+            return;
+        };
+        let peer = waiting.peer.clone();
+        let said = decode_frame(&plain);
+        waiting.frames.push(plain);
+        match said {
+            // by the key the handshake proved, whatever the frame says of itself
+            Ok(Frame::GrantRequest { invite, .. }) => {
+                out.push(PeerAction::GrantRequest {
+                    peer_id: peer,
+                    invite,
+                });
+            }
+            Ok(Frame::Grant { wire }) => {
+                let registry = self.options.as_ref().and_then(|o| o.grants.clone());
+                let named = registry.is_some_and(|registry| {
+                    let registered = lock(&registry)
+                        .register(&wire, now_ms)
+                        .is_ok_and(|grant| grant.device == peer);
+                    follow_trust(&registry, engine);
+                    registered
+                });
+                let Some(waited) = self.waiting.take() else {
+                    return;
+                };
+                if !named || self.admits.as_ref().is_some_and(|admits| !admits(&peer)) {
+                    self.refuse(peer, NOT_ADMITTED, out);
+                    return;
+                }
+                self.open_session(engine, peer, out);
+                for frame in waited.frames {
+                    if self.closing {
+                        break;
+                    }
+                    self.on_plain(engine, frame, now_ms, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Our request to be let in, and our own grant, first on a proven link, so a door that has not
+    /// heard of us can read them. The grant is cut to what the far side is in where its access is
+    /// held here, and goes whole where it is not, since only the grant itself says which
+    /// partitions the two share.
+    fn present(&mut self, peer: &PeerId, now_ms: i64, out: &mut Vec<PeerAction>) {
+        let me = self.secure.identity.peer_id().clone();
+        let mut said = Vec::new();
+        if let Some(invite) = self.asks.as_deref() {
+            said.push(grant_request_frame(&me, Some(invite)));
+        }
+        if let Some(registry) = self.options.as_ref().and_then(|o| o.grants.as_ref()) {
+            let registry = lock(registry);
+            let carried = Carried::new();
+            let reader = GrantReader {
+                peer,
+                authority: None,
+                carried: &carried,
+            };
+            let own = registry.wire(&me, now_ms);
+            let own = match registry.latest(peer) {
+                Some(_) => own.and_then(|wire| registry.cut(&wire, &reader)),
+                None => own,
+            };
+            said.extend(own.map(|wire| grant_frame(&wire)));
+        }
+        self.seal_all(said.into_iter().map(PeerAction::Send).collect(), out);
     }
 
     /// The hello proved `peer`: the pin, our version as the first sealed frame, the door, and then
     /// the session.
-    fn establish(&mut self, engine: &mut Engine, peer: PeerId, out: &mut Vec<PeerAction>) {
+    fn establish(
+        &mut self,
+        engine: &mut Engine,
+        peer: PeerId,
+        now_ms: i64,
+        out: &mut Vec<PeerAction>,
+    ) {
         if self.peer_key.as_ref().is_some_and(|pin| pin != &peer) {
             self.refuse(peer, UNPINNED, out);
             return;
         }
         self.announce(out);
+        self.present(&peer, now_ms, out);
         if self.admits.as_ref().is_some_and(|admits| !admits(&peer)) {
-            self.refuse(peer, NOT_ADMITTED, out);
+            // a peer whose grant this device holds was refused for what the grant says, not for
+            // lacking one: only a stranger to the registry is waited on
+            let grants = self.options.as_ref().and_then(|o| o.grants.as_ref());
+            if grants.is_some_and(|grants| lock(grants).wire(&peer, now_ms).is_none()) {
+                self.waiting = Some(Waiting {
+                    peer,
+                    until_ms: now_ms.saturating_add(PRESENTATION_WAIT_MS),
+                    frames: Vec::new(),
+                });
+            } else {
+                self.refuse(peer, NOT_ADMITTED, out);
+            }
             return;
         }
+        self.open_session(engine, peer, out);
+    }
+
+    /// The session with a peer the door took.
+    fn open_session(&mut self, engine: &mut Engine, peer: PeerId, out: &mut Vec<PeerAction>) {
         let Some(options) = self.options.take() else {
             return;
         };
@@ -1672,6 +1802,10 @@ impl PeerLink {
     pub fn on_tick(&mut self, engine: &Engine, now_ms: i64) -> Vec<PeerAction> {
         let mut out = Vec::new();
         if self.is_closed() {
+            return out;
+        }
+        if let Some(outside) = self.waiting.take_if(|waiting| now_ms >= waiting.until_ms) {
+            self.refuse(outside.peer, NOT_ADMITTED, &mut out);
             return out;
         }
         let (Some(every), Some(due)) = (self.keepalive_ms, self.check_ms) else {

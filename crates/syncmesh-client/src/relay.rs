@@ -44,7 +44,7 @@ use syncmesh_core::snapshot_codec::{PageCheckpoint, SnapshotRow, decode_snapshot
 use crate::answers::{Answers, WriteStatus};
 use crate::blobs::{BLOB_ANSWER_WAIT, PutRefusal, put_answer};
 use crate::engine::{Engine, FoldBatch, FoldSource};
-use crate::grants::{GrantRegistry, unread_records};
+use crate::grants::{GrantRegistry, follow_trust, unread_records};
 use crate::holdback::Holdback;
 use crate::interest::{
     Interest, interest_text, matches_interest, narrows, same_interest, scope_from,
@@ -514,6 +514,7 @@ impl RelayLink {
                 .unwrap_or_else(PoisonError::into_inner)
                 .register_newer(&wire, now_ms);
             out.extend(unread_records(registry).map(Action::Dropped));
+            follow_trust(registry, engine);
             match registered {
                 Ok(None) => {}
                 Ok(Some(device)) => match engine.retry_author(&device) {
@@ -1243,7 +1244,7 @@ impl RelayLink {
                 .filter_map(|signed| syncmesh_core::grant::decode_grant_record(&signed.core).ok())
                 .collect();
             let grant =
-                syncmesh_core::grant::Grant::from_records(&records.iter().collect::<Vec<_>>())?;
+                syncmesh_core::grant::Grant::from_records(&records.iter().collect::<Vec<_>>(), [])?;
             (&grant.device == me).then(|| {
                 grant
                     .partitions

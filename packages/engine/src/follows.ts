@@ -22,6 +22,6 @@ export function goesWithParent(
     (each) =>
       each.kind === "delete" &&
       each.table === follows.table &&
-      (row === undefined || each.key === parent),
+      (row === undefined || (parent !== null && each.key === String(parent))),
   );
 }

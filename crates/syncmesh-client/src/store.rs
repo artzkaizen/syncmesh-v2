@@ -15,6 +15,7 @@ use syncmesh_core::stamp::Stamp;
 use syncmesh_core::state::State;
 
 use crate::coverage::higher_floor;
+use crate::placed::named_by;
 
 /// Per author, the highest sequence below which a peer holds **every** event — the contiguous half
 /// of D13's pair, and the only half anti-entropy can ask a question with.
@@ -196,6 +197,10 @@ pub fn write_keys_of<'a>(
             keys.entry(change.table().to_owned())
                 .or_default()
                 .insert(change.key().to_owned());
+            // an act that hides rows, brings them back or says where they are moves them too
+            for (table, named) in named_by(change) {
+                keys.entry(table).or_default().extend(named);
+            }
         }
     }
     keys

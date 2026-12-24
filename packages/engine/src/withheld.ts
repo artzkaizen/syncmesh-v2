@@ -77,10 +77,20 @@ export const withheldBy = (change: Change): Withheld["rows"] => {
   return readWithheld(change.row)?.rows ?? new Map();
 };
 
+/** What the acts that name one row, or one partition, say together. */
+type Hold = Pick<Withheld, "kind" | "at">;
+
 interface Index {
-  readonly rows: ReadonlyMap<string, Withheld>;
-  readonly whole: ReadonlyMap<string, Withheld>;
+  readonly rows: ReadonlyMap<string, Hold>;
+  readonly whole: ReadonlyMap<string, Hold>;
 }
+
+/** Two acts on one row as one: it is out of use from the first of them, and an erasure is for good. */
+const together = (a: Hold | undefined, b: Hold | undefined): Hold | undefined => {
+  if (a === undefined || b === undefined) return a ?? b;
+  const erased = a.kind === "erased" || b.kind === "erased";
+  return { kind: erased ? "erased" : "restricted", at: Math.min(a.at, b.at) };
+};
 
 const slot = (table: string, key: string): string => `${table}\u0000${key}`;
 
@@ -90,17 +100,17 @@ const indexed = new WeakMap<TableState, Index>();
 const indexOf = (records: TableState): Index => {
   const held = indexed.get(records);
   if (held !== undefined) return held;
-  const rows = new Map<string, Withheld>();
-  const whole = new Map<string, Withheld>();
+  const rows = new Map<string, Hold>();
+  const whole = new Map<string, Hold>();
   for (const record of records.values()) {
     const act = readWithheld(recordRow(record));
     if (act === undefined || act.ended) continue;
-    if (act.whole && record.partition !== undefined) whole.set(record.partition, act);
+    if (act.whole && record.partition !== undefined)
+      whole.set(record.partition, together(whole.get(record.partition), act) ?? act);
     for (const [table, keys] of act.rows)
       for (const key of keys) {
         const at = slot(table, key);
-        // an erasure is for good: a restriction beside it says nothing more
-        if (rows.get(at)?.kind !== "erased") rows.set(at, act);
+        rows.set(at, together(rows.get(at), act) ?? act);
       }
   }
   const index = { rows, whole };
@@ -134,9 +144,10 @@ export function checkWithheld(
   const records = before.records?.(RESERVED.withheld);
   if (records === undefined || records.size === 0) return undefined;
   const { rows, whole } = indexOf(records);
-  const act =
-    rows.get(slot(change.table, change.key)) ??
-    (partition === undefined ? undefined : whole.get(partition));
+  const act = together(
+    rows.get(slot(change.table, change.key)),
+    partition === undefined ? undefined : whole.get(partition),
+  );
   if (act === undefined || (!holder && made !== undefined && made <= act.at)) return undefined;
   return new RowWithheld({
     table: String(change.table),

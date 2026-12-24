@@ -60,6 +60,10 @@ use crate::validate::{
 };
 use syncmesh_core::snapshot_codec::SnapshotRow;
 
+use crate::placed::place_moved;
+use crate::trust::Trust;
+use crate::withheld::{WITHHELD, WithheldKind, hold_on};
+
 /// Where a batch came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoldSource {
@@ -262,6 +266,8 @@ pub struct EngineOptions {
     /// The key holder: the device whose blanks this engine believes (plan/api-redesign.md, 15.0
     /// part 3). `None` takes the validator's authority, and with neither every blank is dropped.
     pub key_holder: Option<PeerId>,
+    /// Keys the key holder had before: what it ruled out under one of them stays ruled out.
+    pub retired_holders: BTreeSet<PeerId>,
     /// This node is a server with nobody at it: where it is the authority, what it writes names
     /// nobody and is bound by no table's rules. Otherwise an authority writes as whoever its
     /// access is signed for, as an owner's phone does (D54).
@@ -284,6 +290,7 @@ impl Default for EngineOptions {
             schema_version: None,
             validator: None,
             key_holder: None,
+            retired_holders: BTreeSet::new(),
             server: false,
         }
     }
@@ -327,6 +334,7 @@ pub struct Engine {
     acks: BTreeMap<PeerId, Ack>,
     parked: Quarantine,
     key_holder: Option<PeerId>,
+    retired_holders: BTreeSet<PeerId>,
     /// Nobody is at this node ([`EngineOptions::server`]).
     server: bool,
     validator: Option<Validator>,
@@ -476,6 +484,7 @@ impl Engine {
         }
         let mut engine = Engine {
             key_holder,
+            retired_holders: options.retired_holders,
             server: options.server,
             identity,
             clock,
@@ -659,7 +668,8 @@ impl Engine {
                     verdict,
                 })?;
             if !local {
-                rests = cell_stamps(&self.state, &validator.relied(&probe, &self.state));
+                let relied = validator.relied(&probe, &self.state, self.now_ms());
+                rests = cell_stamps(&self.state, &relied);
             }
         }
         let hlc = self.clock.tick(self.now_ms());
@@ -872,6 +882,17 @@ impl Engine {
         Ok(received)
     }
 
+    /// Believes whom `trust` says from here on: whose corrections stand, whose blanks rule a
+    /// write out, and which of the ones before it did for what they wrote then.
+    pub fn follow(&mut self, trust: Trust) {
+        self.retired_holders
+            .extend(trust.retired.iter().map(|each| each.peer.clone()));
+        self.key_holder = Some(trust.authority.clone());
+        if let Some(validator) = self.validator.as_mut() {
+            validator.follow(trust.authority, trust.retired);
+        }
+    }
+
     /// The device whose blanks this engine believes.
     pub fn key_holder(&self) -> Option<&PeerId> {
         self.key_holder.as_ref()
@@ -914,7 +935,9 @@ impl Engine {
             let Some(blank) = entry.event.blank.clone() else {
                 continue;
             };
-            if self.key_holder.as_ref() != Some(&blank.signer) || entry.sig.is_none() {
+            let held = self.key_holder.as_ref() == Some(&blank.signer)
+                || self.retired_holders.contains(&blank.signer);
+            if !held || entry.sig.is_none() {
                 continue;
             }
             let held = self.store.get(&entry.event.peer_id, entry.event.seq_num)?;
@@ -998,6 +1021,7 @@ impl Engine {
             &id,
             &kept,
         );
+        place_moved(&mut self.state, Some(&keys));
         Ok(keys)
     }
 
@@ -1186,12 +1210,21 @@ impl Engine {
                 );
             }
         }
+        place_moved(&mut self.state, Some(&write_keys));
         let adapters = &self.doc_adapters;
         FoldBatch {
             source,
             event_count: entries.len(),
             write_keys,
             docs: doc_appends(entries.iter().map(|e| &e.event), |a| adapters.contains(a)),
+        }
+    }
+
+    /// Puts every moved row where the key holder's word says it is, once rows joined, and counts
+    /// the ones that moved among the ones that changed.
+    fn settle_places(&mut self, write_keys: &mut BTreeMap<TableName, BTreeSet<RowKey>>) {
+        for (table, key) in place_moved(&mut self.state, None) {
+            write_keys.entry(table).or_default().insert(key);
         }
     }
 
@@ -1296,13 +1329,27 @@ impl Engine {
         Ok(doc)
     }
 
-    /// The visible rows of `table` that belong to `partition`.
+    /// The visible rows of `table` that belong to `partition`, without the ones the key holder put
+    /// out of use.
     pub fn rows_in(
         &self,
         table: &str,
         partition: &PartitionKey,
     ) -> BTreeMap<RowKey, syncmesh_core::record::Row> {
-        self.state.read_rows_in(table, partition)
+        let mut rows = self.state.read_rows_in(table, partition);
+        rows.retain(|key, _| self.hold_on(table, key).is_none());
+        rows
+    }
+
+    /// Why the key holder put a row out of use; `None` for one that is in use. The row itself is
+    /// still in [`Engine::state`] until what it holds is destroyed: an app shows it nowhere.
+    pub fn hold_on(&self, table: &str, key: &str) -> Option<WithheldKind> {
+        let partition = self
+            .state
+            .record(table, key)
+            .and_then(|record| record.partition.as_deref());
+        let acts = self.state.tables.get(WITHHELD);
+        hold_on(acts, table, key, partition).map(|hold| hold.kind)
     }
 
     /// The delete currently hiding the row — `None` for a visible row and for one never held.
@@ -1467,6 +1514,7 @@ impl Engine {
                 self.merge.as_ref(),
             );
         }
+        self.settle_places(&mut write_keys);
         if let Some(store) = self.state_store.as_mut() {
             store.commit(
                 &rows_for(&self.state, &write_keys),
@@ -1522,6 +1570,7 @@ impl Engine {
                 self.merge.as_ref(),
             );
         }
+        self.settle_places(&mut write_keys);
         let moved = lineage_moves(&before, &self.state, &write_keys, &self.docs);
         let mut adopted = snapshot.coverage;
         if let Some(scope) = &snapshot.scope {
@@ -1653,7 +1702,7 @@ impl Engine {
             partition,
             rows: &self.state,
         });
-        validator.can(held.as_ref(), what, row, None, source)
+        validator.can(held.as_ref(), what, row, None, source, self.now_ms())
     }
 
     /// The ladder this engine judges every event by; `None` when it runs none.

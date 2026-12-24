@@ -162,7 +162,14 @@ export function mergeGrantWires(held: Uint8Array, wire: Uint8Array): Uint8Array 
     records.set(recordSlot(record.origin), record);
     moved = true;
   }
-  return moved ? joinGrant([...records.values()]) : undefined;
+  const keys = [...keyRecords(held)];
+  // what it takes to believe a record goes on with it, or a device that comes later could not
+  for (const record of keyRecords(wire)) {
+    if (keys.some((each) => sameRecord(each, record))) continue;
+    keys.push(record);
+    moved = true;
+  }
+  return moved ? joinGrant([...records.values(), ...keys]) : undefined;
 }
 
 /** Newest mint wins, so a replayed record brings nothing back. */

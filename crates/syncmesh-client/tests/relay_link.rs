@@ -1340,6 +1340,8 @@ fn granted_engine(n: u8, now: i64, registry: &Arc<Mutex<GrantRegistry>>) -> Engi
                 authority: None,
                 accounts: false,
                 checks: Default::default(),
+                retired: Vec::new(),
+                holder: false,
             }),
             ..EngineOptions::default()
         },

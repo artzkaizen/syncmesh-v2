@@ -64,6 +64,7 @@ fn device(n: u8, url: &str, key: &syncmesh_core::event::PeerId) -> Mesh {
             state_store: None,
             blob_store: None,
             issuer: None,
+            keyring: None,
             docs: Default::default(),
             carried_answers: None,
         },
@@ -195,6 +196,7 @@ async fn two_devices_converge_through_the_rust_room_with_presence_and_blobs() {
             state_store: None,
             blob_store: None,
             issuer: None,
+            keyring: None,
             docs: Default::default(),
             carried_answers: None,
         },
@@ -301,6 +303,7 @@ fn granted_device(
             state_store: None,
             blob_store: None,
             issuer: Some(issuer.peer_id().clone()),
+            keyring: None,
             docs: Default::default(),
             carried_answers: None,
         },
@@ -369,6 +372,8 @@ async fn a_late_joiner_admits_an_event_whose_grant_came_on_the_same_page() {
         authority: None,
         accounts: false,
         checks: Default::default(),
+        retired: Vec::new(),
+        holder: false,
     };
     let mut b = granted_device(2, &url, &key, &issuer, Some(validator));
     until(&mut b, |e| *e == MeshEvent::CaughtUp).await;
@@ -466,6 +471,7 @@ async fn a_device_the_room_refuses_with_retention_waits_for_the_floor_instead_of
             state_store: None,
             blob_store: None,
             issuer: None,
+            keyring: None,
             docs: Default::default(),
             carried_answers: None,
         },
@@ -857,6 +863,7 @@ async fn a_peer_link_the_mesh_runs_says_when_this_device_is_below_the_peers_floo
             })),
             blob_store: None,
             issuer: None,
+            keyring: None,
             docs: Default::default(),
             carried_answers: None,
         },

@@ -33,7 +33,9 @@ pub mod interest;
 pub mod join;
 pub mod journal;
 pub mod manifest;
+mod moves;
 pub mod peer;
+pub mod placed;
 pub mod platform;
 pub mod presence;
 pub mod quarantine;
@@ -41,11 +43,14 @@ pub mod random;
 pub mod rejoin;
 pub mod relay;
 pub mod room;
+mod row_check;
 pub mod schema;
 pub mod snapshot;
 pub mod store;
+pub mod trust;
 pub mod undo;
 pub mod validate;
+pub mod withheld;
 
 #[cfg(feature = "sqlite")]
 pub mod sqlite;

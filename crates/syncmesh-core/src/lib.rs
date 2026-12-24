@@ -84,6 +84,7 @@ pub mod frames;
 pub mod framing;
 pub mod handshake;
 pub mod join_proof;
+pub mod keys;
 pub mod rejoin;
 pub mod relay_frames;
 

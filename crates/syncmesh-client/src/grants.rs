@@ -11,9 +11,13 @@ use std::sync::{Mutex, PoisonError};
 
 use syncmesh_core::event::{PartitionKey, PeerId};
 use syncmesh_core::grant::{
-    Grant, GrantError, GrantRecord, HeldRecord, device_record, join_grant, merge_grant_wires,
-    parse_grant, read_grant_origin, slice_grant, standing_records,
+    EarlierKey, Grant, GrantError, GrantRecord, HeldRecord, SignedRecord, device_record, is_within,
+    join_grant, key_records, merge_grant_wires, parse_grant_by, read_grant_origin, slice_grant,
+    split_grant, standing_records,
 };
+
+use crate::engine::Engine;
+use crate::trust::{Keyring, Trust};
 
 /// One device's records by the partition each is about, and what they say together.
 #[derive(Debug)]
@@ -26,14 +30,17 @@ struct HeldGrant {
 impl HeldGrant {
     /// `arrived` over what is held, as [`standing_records`] reads the two together. `None` when
     /// that is what was held already.
-    fn merge(current: Option<&HeldGrant>, arrived: Vec<HeldRecord>) -> Option<HeldGrant> {
+    fn merge(
+        current: Option<&HeldGrant>,
+        arrived: Vec<HeldRecord>,
+        opened: &BTreeSet<PartitionKey>,
+    ) -> Option<HeldGrant> {
         let held = current.map(|held| held.records.clone()).unwrap_or_default();
         let records = standing_records(held.into_iter().chain(arrived).collect());
         if current.is_some_and(|held| held.records == records) {
             return None;
         }
-        let read: Vec<&GrantRecord> = records.iter().map(|held| &held.record).collect();
-        let grant = Grant::from_records(&read)?;
+        let grant = read_records(&records, opened)?;
         let wire = join_grant(records.iter().map(|held| &held.signed));
         Some(HeldGrant {
             records,
@@ -43,6 +50,12 @@ impl HeldGrant {
     }
 }
 
+/// Records already found signed, as the one grant they are, with what this device has opened.
+fn read_records(records: &[HeldRecord], opened: &BTreeSet<PartitionKey>) -> Option<Grant> {
+    let read: Vec<&GrantRecord> = records.iter().map(|held| &held.record).collect();
+    Grant::from_records(&read, opened)
+}
+
 /// What an engine holds about other peers' grants. Each record is taken by itself: for each
 /// partition the newest-issued wins, so a replay of an older one cannot raise or readmit anyone,
 /// and a grant that carries some of a device's partitions leaves what is held of the others.
@@ -50,6 +63,17 @@ impl HeldGrant {
 #[derive(Debug)]
 pub struct GrantRegistry {
     issuer: PeerId,
+    /// Keys that signed access before the issuer's, or beside it.
+    earlier: Vec<EarlierKey>,
+    /// By what this device says whom it believes; `None` where the issuer never moves. Its
+    /// records go with every grant handed on.
+    keyring: Option<Keyring>,
+    /// Whom it believes since it last heard of another key, until `take_trust` runs.
+    moved: Option<Trust>,
+    /// The keyring moved since `take_moved_keyring` last ran, which its host keeps.
+    unkept: bool,
+    /// The partitions this device works in, which a grant that covers one names from then on.
+    opened: BTreeSet<PartitionKey>,
     held: BTreeMap<PeerId, HeldGrant>,
     /// Wires that became current since `take_registered` last ran — the sans-IO `onRegistered`.
     registered: Vec<Vec<u8>>,
@@ -62,10 +86,106 @@ impl GrantRegistry {
     pub fn new(issuer: PeerId) -> GrantRegistry {
         GrantRegistry {
             issuer,
+            earlier: Vec::new(),
+            keyring: None,
+            moved: None,
+            unkept: false,
+            opened: BTreeSet::new(),
             held: BTreeMap::new(),
             registered: Vec::new(),
             unread: Vec::new(),
         }
+    }
+
+    /// A registry that believes whom `keyring` says, and follows the records that move it.
+    pub fn following(keyring: Keyring) -> GrantRegistry {
+        let trust = keyring.trust();
+        GrantRegistry {
+            earlier: trust.earlier,
+            keyring: Some(keyring),
+            ..GrantRegistry::new(trust.issuer)
+        }
+    }
+
+    /// By what this device says whom it believes: what a host keeps across a restart.
+    pub fn keyring(&self) -> Option<&Keyring> {
+        self.keyring.as_ref()
+    }
+
+    /// The keyring, where it moved since the last call: for the host to keep.
+    pub fn take_moved_keyring(&mut self) -> Option<Keyring> {
+        std::mem::take(&mut self.unkept)
+            .then(|| self.keyring.clone())
+            .flatten()
+    }
+
+    /// Takes what records of the mesh's keys say, before the access they came with is judged.
+    pub fn hear(&mut self, records: &[SignedRecord]) {
+        let Some(keyring) = self.keyring.as_mut() else {
+            return;
+        };
+        if records.is_empty() || !keyring.hear(records) {
+            return;
+        }
+        let trust = keyring.trust();
+        self.issuer = trust.issuer.clone();
+        self.earlier = trust.earlier.clone();
+        self.moved = Some(trust);
+        self.unkept = true;
+    }
+
+    /// Whom this device believes now, where that moved since the last call: for
+    /// [`crate::Engine::follow`].
+    pub fn take_trust(&mut self) -> Option<Trust> {
+        self.moved.take()
+    }
+
+    /// This device works in these partitions from now on: a grant that covers one without naming
+    /// it, as an organization's admin's does every workspace, names it from here.
+    pub fn open(&mut self, partitions: impl IntoIterator<Item = PartitionKey>) {
+        let fresh: Vec<_> = partitions
+            .into_iter()
+            .filter(|partition| self.opened.insert(partition.clone()))
+            .collect();
+        self.reread(&fresh);
+    }
+
+    /// Stops working in them: a grant names them only where a record of its own does.
+    pub fn close<'a>(&mut self, partitions: impl IntoIterator<Item = &'a PartitionKey>) {
+        let gone: Vec<_> = partitions
+            .into_iter()
+            .filter(|partition| self.opened.remove(partition))
+            .cloned()
+            .collect();
+        self.reread(&gone);
+    }
+
+    /// Reads again each grant that covers, without naming it, something opened or closed.
+    fn reread(&mut self, moved: &[PartitionKey]) {
+        for held in self.held.values_mut() {
+            let covers = held.grant.within.iter().any(|each| {
+                moved
+                    .iter()
+                    .any(|partition| is_within(partition, &each.entry.partition, &each.of))
+            });
+            if !covers {
+                continue;
+            }
+            if let Some(grant) = read_records(&held.records, &self.opened) {
+                held.grant = grant;
+                self.registered.push(held.wire.clone());
+            }
+        }
+    }
+
+    /// A grant as it leaves this device: with what it takes to believe who signed it.
+    fn handed(&self, wire: &[u8]) -> Vec<u8> {
+        let keys = self.keyring.as_ref().map_or(&[][..], Keyring::records);
+        if keys.is_empty() {
+            return wire.to_vec();
+        }
+        let records = split_grant(wire).unwrap_or_default();
+        join_grant(records.iter().chain(keys))
     }
 
     pub fn issuer(&self) -> &PeerId {
@@ -95,10 +215,11 @@ impl GrantRegistry {
     /// grant that has already ended is kept too: `get` reads it as absent, and `latest` is what a
     /// write made before it ended is judged by. So the clock is not read here.
     fn hold(&mut self, wire: &[u8], _now_ms: i64) -> Result<(bool, &Grant), GrantError> {
-        let open = parse_grant(wire, &self.issuer)?;
+        self.hear(&key_records(wire));
+        let open = parse_grant_by(wire, &self.issuer, &self.earlier)?;
         self.unread.extend(open.unread);
         let device = open.value.device;
-        let merged = HeldGrant::merge(self.held.get(&device), open.records);
+        let merged = HeldGrant::merge(self.held.get(&device), open.records, &self.opened);
         let newer = merged.is_some();
         if let Some(next) = merged {
             self.registered.push(next.wire.clone());
@@ -125,19 +246,22 @@ impl GrantRegistry {
 
     /// The exact bytes of every record held of a live grant. Cut them to their reader
     /// ([`GrantRegistry::disclosed`]) before they leave.
-    pub fn wire(&self, device: &PeerId, now_ms: i64) -> Option<&[u8]> {
+    pub fn wire(&self, device: &PeerId, now_ms: i64) -> Option<Vec<u8>> {
         self.get(device, now_ms)?;
-        self.held.get(device).map(|held| held.wire.as_slice())
+        self.held_wire(device)
     }
 
     /// The bytes held for a device, its grant ended or not: what its earlier writes are judged by.
-    pub fn held_wire(&self, device: &PeerId) -> Option<&[u8]> {
-        self.held.get(device).map(|held| held.wire.as_slice())
+    pub fn held_wire(&self, device: &PeerId) -> Option<Vec<u8>> {
+        self.held.get(device).map(|held| self.handed(&held.wire))
     }
 
     /// Every wire held.
     pub fn all_wires(&self) -> Vec<Vec<u8>> {
-        self.held.values().map(|held| held.wire.clone()).collect()
+        self.held
+            .values()
+            .map(|held| self.handed(&held.wire))
+            .collect()
     }
 
     /// What one peer may be sent of the grants held, each cut as [`GrantRegistry::cut`] says. This
@@ -148,8 +272,8 @@ impl GrantRegistry {
         self.held
             .iter()
             .filter_map(|(device, held)| match known {
-                true => self.cut(&held.wire, reader),
-                false => (device == own).then(|| held.wire.clone()),
+                true => self.cut(&self.handed(&held.wire), reader),
+                false => (device == own).then(|| self.handed(&held.wire)),
             })
             .collect()
     }
@@ -202,6 +326,18 @@ impl GrantRegistry {
     /// The wires that became current since the last call, in order.
     pub fn take_registered(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.registered)
+    }
+}
+
+/// Has the engine believe whom the registry does, where what arrived moved it.
+pub(crate) fn follow_trust(registry: &Mutex<GrantRegistry>, engine: &mut Engine) {
+    // released before the engine is told: its validator reads the same registry
+    let moved = registry
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take_trust();
+    if let Some(trust) = moved {
+        engine.follow(trust);
     }
 }
 
@@ -353,7 +489,7 @@ mod tests {
         assert_eq!(registry.all_wires(), merged);
         assert_eq!(
             registry.wire(device.peer_id(), NOW + 2_000),
-            Some(merged[0].as_slice())
+            Some(merged[0].clone())
         );
         assert_eq!(registry.all().len(), 1);
 

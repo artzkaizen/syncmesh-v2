@@ -305,6 +305,88 @@ fn the_door_refuses_a_proved_peer_it_does_not_admit() {
     );
 }
 
+fn granted(issuer: &Identity, devices: &[u8]) -> Arc<Mutex<GrantRegistry>> {
+    let mut registry = GrantRegistry::new(issuer.peer_id().clone());
+    for device in devices {
+        let wire = issue_grant(
+            issuer,
+            &GrantRequest {
+                account: format!("acct_{device}"),
+                device: identity(*device).peer_id().clone(),
+                role: Some("member".to_owned()),
+                partitions: vec![PartitionKey::parse("org:acme").unwrap()],
+                claims: std::collections::BTreeMap::new(),
+                keys: Vec::new(),
+                valid_for_ms: 86_400_000,
+                now_ms: NOW,
+            },
+        );
+        registry.register(&wire, NOW).unwrap();
+    }
+    Arc::new(Mutex::new(registry))
+}
+
+/// A door that admits whoever `held` has a grant for.
+fn granted_door(held: &Arc<Mutex<GrantRegistry>>) -> PeerOptions {
+    let known = held.clone();
+    PeerOptions {
+        admits: Some(Box::new(move |peer: &PeerId| {
+            known.lock().unwrap().get(peer, NOW).is_some()
+        })),
+        session: SessionOptions {
+            grants: Some(held.clone()),
+            ..SessionOptions::default()
+        },
+        ..PeerOptions::default()
+    }
+}
+
+/// A grant reaches a device only over a link its door admitted, so a peer the door has not heard
+/// of presents its own.
+#[test]
+fn a_door_that_has_not_heard_of_a_peer_takes_the_grant_it_presents() {
+    let issuer = identity(9);
+    let (ours, theirs) = (granted(&issuer, &[1]), granted(&issuer, &[2]));
+    let mut a = End::open(1, granted_door(&ours));
+    let mut b = End::open(2, granted_door(&theirs));
+    write(&mut b.engine, "b1", "behind the door");
+    cross(&mut a, &mut b);
+    assert!(a.closed.is_none() && b.closed.is_none());
+    assert!(
+        ours.lock()
+            .unwrap()
+            .get(identity(2).peer_id(), NOW)
+            .is_some()
+    );
+    assert_eq!(
+        body(&a.engine, "b1"),
+        Some(CellValue::text("behind the door"))
+    );
+}
+
+#[test]
+fn a_stranger_that_asks_to_be_let_in_is_heard_and_then_hung_up_on() {
+    let held = granted(&identity(9), &[1]);
+    let mut a = End::open(1, granted_door(&held));
+    let mut stranger = End::open(
+        2,
+        PeerOptions {
+            asks: Some("Bob's phone".to_owned()),
+            ..PeerOptions::default()
+        },
+    );
+    cross(&mut a, &mut stranger);
+    assert!(a.facts.contains(&PeerAction::GrantRequest {
+        peer_id: identity(2).peer_id().clone(),
+        invite: Some("Bob's phone".to_owned()),
+    }));
+    assert!(a.closed.is_none(), "it may still present a grant");
+    let actions = a.link.on_tick(&a.engine, NOW + 1_000);
+    a.take(actions);
+    assert_eq!(a.closed.as_deref(), Some(NOT_ADMITTED));
+    assert!(!a.link.is_established());
+}
+
 /// What each end wrote reaches the other, close or no close: a medium delivers what was written
 /// before it was hung up on. Run until neither has anything left to say.
 fn cross(a: &mut End, b: &mut End) {
