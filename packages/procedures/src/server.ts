@@ -29,6 +29,7 @@ import { createClient } from "./client.js";
 import { openCustody } from "./custody.js";
 import { filesPath } from "./files/address.js";
 import { serveFiles } from "./files/serve.js";
+import { startRowGate } from "./gated/gate.js";
 import { keyed } from "./keyed.js";
 import { mounted } from "./mount.js";
 import { keptAnswers, oneCopyRooms, withRoomOptions, withoutOwnLinks } from "./one-copy.js";
@@ -265,27 +266,26 @@ export async function createServer<
     join: (_room: string): Promise<void> => Promise.resolve(),
     hangUp: (_device: PeerId, _rooms: readonly string[]): Promise<void> => Promise.resolve(),
   };
-  const recovery = await startRecovery(clientOptions.storage, {
-    mesh: client.$mesh,
-    now,
-    log,
-    restored: signed.keys?.restored,
-  });
+  // opened over what the rooms and the signing are not open to answer yet: it asks them later
+  const node = { mesh: client.$mesh, schema: options.schema, now, log };
+  const hangUp: typeof rooms.hangUp = (device, named) => rooms.hangUp(device, named);
+  const serve = (partition: string) => signing.serve(partition);
+  const gate = await startRowGate(clientOptions.storage, { ...node, serve, hangUp });
+  const restored = signed.keys?.restored;
+  const recovery = await startRecovery(clientOptions.storage, { ...node, restored });
   const signing = openServerAuth({
     // SAFETY: the user handed back to `memberships` and `active` is the one `user` answered with, fields and all
     auth: auth as Auth | undefined,
     access: lifetime,
-    schema: options.schema,
-    mesh: client.$mesh,
+    ...node,
     identity: clientOptions.identity,
     ...signed,
+    gate,
     recovery,
     storage: clientOptions.storage,
-    now,
-    log,
     path,
     join: (room) => rooms.join(room),
-    hangUp: (device, named) => rooms.hangUp(device, named),
+    hangUp,
   });
   const tuned = withRoomOptions(given.custody, omitUndefined({ limits, retention }));
   const custody = signing.custody(tuned);
@@ -336,6 +336,7 @@ export async function createServer<
   const { serving, inline, hold } = opened;
   Object.assign(rooms, omitUndefined({ join: hold, hangUp: opened.hangUp }));
   await signing.start();
+  await gate?.start();
 
   // custody first, because an upgrade and a room's GET are the only requests that are not a
   // procedure call, and both are told apart by the request alone
@@ -348,6 +349,7 @@ export async function createServer<
 
   const close = async () => {
     signing.stop();
+    await gate?.close();
     for (const stop of stops) stop();
     await serving?.stop();
     await client.$close();

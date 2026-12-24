@@ -173,7 +173,48 @@ describe("a schema declared with { table, partition, allow }", () => {
       syncSchema({
         tables: { drafts: { table: drafts, partition: personal, visibility: "server" } },
       }),
-    ).toThrow('visibility "server" is for a table in the partition `everyone`');
+    ).toThrow('visibility "server" is for a declared partition');
+  });
+
+  test("a read rule that reads the row says whether it is a wall", () => {
+    const table = { table: notes, partition: organization } as const;
+    const theirs = () =>
+      syncSchema({
+        tables: {
+          notes: {
+            ...table,
+            allow: ({ user: who, row, eq }) => ({
+              read: eq(row.authorId, who.id),
+              write: who.role("member"),
+            }),
+          },
+        },
+      });
+    expect(theirs).toThrow("still puts them on every device");
+    const [hidden] = syncSchema({
+      tables: {
+        notes: {
+          ...table,
+          hides: "queries",
+          allow: ({ user: who, row, eq }) => ({
+            read: eq(row.authorId, who.id),
+            write: who.role("member"),
+          }),
+        },
+      },
+    }).entries;
+    expect(hidden?.visibility).toBe("partition");
+    const [walled] = syncSchema({
+      tables: {
+        notes: {
+          ...table,
+          writes: "server",
+          visibility: "server",
+          allow: ({ user: who, row, eq }) => ({ read: eq(row.authorId, who.id) }),
+        },
+      },
+    }).entries;
+    expect(walled).toMatchObject({ visibility: "authority", partition: "organization" });
   });
 
   test("a rule is typed by its own table, its own partition and the user schema", () => {

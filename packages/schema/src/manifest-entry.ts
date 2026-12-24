@@ -83,7 +83,7 @@ export function declarePartition(
   entry: TableEntry,
   declare: (value: Partition) => string,
 ): string {
-  if (entry.visibility === "authority") return "global";
+  if (entry.visibility === "authority" && entry.partition === undefined) return "global";
   const value = entry.partition ?? everyone;
   // a manifest built where the types did not reach — generated, or spread from `any`
   if (!isPartition(value)) panic(`${name}: unknown partition kind "${String(value)}"`);

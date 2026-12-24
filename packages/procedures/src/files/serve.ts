@@ -1,4 +1,5 @@
 import type { Logger } from "@syncmesh/engine";
+import type { RoleSet } from "@syncmesh/policy";
 import type { SchemaEntry } from "@syncmesh/schema";
 import type { SqlDriver } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
@@ -30,6 +31,7 @@ export interface ServeFilesDeps extends ServerFilesOptions, Pick<FilesDoorDeps, 
     readonly sealedKinds: ReadonlySet<string>;
     readonly entries: readonly SchemaEntry[];
     readonly kindPath?: (kind: string) => readonly string[];
+    readonly kindRoles: (kind: string) => RoleSet;
   };
   readonly now: () => Temporal.Instant;
   readonly log: Logger;
@@ -56,6 +58,7 @@ export async function serveFiles(deps: ServeFilesDeps) {
     ...rest,
     driver,
     entries,
+    kindRoles: schema.kindRoles,
     isSealed: (partition) => schema.sealedKinds.has(partition.slice(0, partition.indexOf(":"))),
   });
   const answer = createFilesDoor({

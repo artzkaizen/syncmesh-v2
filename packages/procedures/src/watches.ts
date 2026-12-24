@@ -15,6 +15,7 @@ import type { ServerFiles } from "./files/server-files.js";
 import type { Recovery } from "./recovery/recovery.js";
 
 import { asError } from "./errors.js";
+import { SAID_AGAIN } from "./gated/said-again.js";
 import { partitionFields } from "./partition-path.js";
 import { organizationIn } from "./recovery/organization.js";
 import { type ReadsRows, keyIs, schemaTable } from "./watched-row.js";
@@ -163,6 +164,7 @@ function followTable(
   };
 
   const hand = async ({ entry: { event } }: ArrivedEvent, from: number): Promise<void> => {
+    if (SAID_AGAIN.has(event.procedure)) return;
     for (const [at, change] of event.changes.entries()) {
       if (at >= from && change.table === RESERVED.withheld) await handAct(event, change);
       if (at < from || change.table !== name || change.kind === "unknown") continue;

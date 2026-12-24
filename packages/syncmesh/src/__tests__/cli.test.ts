@@ -124,7 +124,7 @@ describe.skipIf(ROOT === undefined)("bunx syncmesh", () => {
         auth: { user: () => null, memberships: () => [] },
         log: () => undefined,
       });
-    expect(start("5e".repeat(32))).rejects.toThrow("syncmesh detach");
+    await expect(start("5e".repeat(32))).rejects.toThrow("syncmesh detach");
     const server = await start(secret);
     const listed = (await server.api.list({ organizationId: "acme" })).unwrap().data;
     expect(listed.map((note) => note.body).sort()).toEqual(["by SQL", "was here"]);

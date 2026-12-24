@@ -16,6 +16,7 @@ import type { Sender } from "./sender.js";
 import type { RoomState } from "./state.js";
 
 import { rowsFrame } from "./frames.js";
+import { lowest } from "./lowest.js";
 import { belowFloor } from "./retention.js";
 import { servesStanding } from "./shared-log.js";
 
@@ -86,15 +87,6 @@ function sendSet(
     );
   }
 }
-
-/** Per author, the lowest position any of these sets names: what all of them stand for together. */
-const lowest = (sets: readonly { readonly coverage: Cursors }[]): Map<PeerId, SeqNum> => {
-  const found = new Map<PeerId, SeqNum>();
-  for (const { coverage } of sets)
-    for (const [author, seq] of coverage)
-      if (seq < (found.get(author) ?? Infinity)) found.set(author, seq);
-  return found;
-};
 
 /**
  * What a reader with nothing, or one below the room's floor, is sent before any event

@@ -1,4 +1,5 @@
 import type { Logger } from "@syncmesh/engine";
+import type { RoleSet } from "@syncmesh/policy";
 import type { FileRef, SchemaEntry } from "@syncmesh/schema";
 import type { SqlDriver } from "@syncmesh/storage";
 import type { KeptFile } from "@syncmesh/storage";
@@ -18,6 +19,7 @@ import { FileUnavailable } from "./errors.js";
 import { servedBytes } from "./served-bytes.js";
 import { storedFile } from "./source.js";
 import { takeSource } from "./taking.js";
+import { fileGate } from "./who-may.js";
 
 /** What a server is told about files. */
 export interface ServerFilesOptions {
@@ -36,6 +38,7 @@ export interface ServerFilesDeps extends ServerFilesOptions {
   readonly log: Logger;
   /** Whether a partition's rows are sealed, and so its files and what names them. */
   readonly isSealed: (partition: string) => boolean;
+  readonly kindRoles: (kind: string) => RoleSet;
 }
 
 /** Where a file is fetched from the store itself, as its server says it. */
@@ -121,6 +124,7 @@ export async function openServerFiles(deps: ServerFilesDeps) {
         ? nowhere("this file waits to be looked at before others may have it")
         : Result.ok(open(file));
     },
+    allows: fileGate(driver, entries, deps.kindRoles),
     /** Where a caller who may see that partition fetches a whole file from the store itself. */
     address: async (partition: string, hash: string): Promise<FileAddress> => {
       const file = await kept.get(partition, hash);

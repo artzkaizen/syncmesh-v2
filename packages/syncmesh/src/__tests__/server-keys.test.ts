@@ -149,7 +149,7 @@ describe("a server whose key is in a key service", () => {
       publicKey: secret.publicKey,
       sign: (bytes) => ((turn += 1) > 1 ? other.sign(bytes) : secret.sign(bytes)),
     });
-    expect(world(odd)).rejects.toThrow("no signature of those bytes");
+    await expect(world(odd)).rejects.toThrow("no signature of those bytes");
     expect(() => signer({ publicKey: "not a key", sign: secret.sign })).toThrow("32 bytes");
   });
 });

@@ -70,7 +70,8 @@ export type TableEntry<C extends Columns = Columns> =
       readonly allow: AllowFn<C, string>;
       /** Field-level read rules, honoured where an authority serves rows (E06, D40). */
       readonly fields?: FieldsFn<C, string>;
-      readonly visibility?: undefined;
+      /** `"authority"`: only it writes the table, and it sends each device what `allow.read` lets it have. */
+      readonly visibility?: "authority" | undefined;
       readonly derive?: DeriveBlock<C>;
       /**
        * `"window"`: the server keeps this table and serves pages of it; devices never replicate it.

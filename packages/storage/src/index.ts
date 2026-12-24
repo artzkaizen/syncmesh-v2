@@ -179,6 +179,8 @@ export type { Act, ActAbout, ActStore } from "./acts.js";
 export { forgetRows, openActs } from "./acts.js";
 export { skipSequences } from "./skip-sequences.js";
 export { rowsWithin, type AskedRows } from "./shadow-rows.js";
+export { rowAllows } from "./seen-rows.js";
+export { openShownRows, type ShownRows } from "./shown-rows.js";
 export { clearMesh, type ClearedMesh } from "./clear-mesh.js";
 export { forgetAccepted } from "./answer-store.js";
 export { lastWrite, openIssuedAccess, type IssuedAccess } from "./issued-access.js";

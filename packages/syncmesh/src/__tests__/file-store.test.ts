@@ -261,3 +261,54 @@ test("a device says how many files nobody else has", async () => {
   expect(told).toBeGreaterThan(0);
   off();
 }, 20_000);
+
+describe("a file of a row the server keeps from somebody", () => {
+  const scans = sqliteTable("scans", {
+    id: text().primaryKey(),
+    organizationId: text().notNull(),
+    patientId: text().notNull(),
+    image: text({ mode: "json" }).$type<FileRef>(),
+  });
+  const theirs = syncSchema({
+    tables: {
+      scans: {
+        table: scans,
+        partition: organization,
+        writes: "server",
+        visibility: "server",
+        files: { image: {} },
+        allow: ({ user, row, eq }) => ({ read: eq(row.patientId, user.id) }),
+      },
+    },
+  });
+  const calls = {
+    scans: theirs.query.partition(organization).handler(({ db }) => db.select().from(scans)),
+  };
+
+  test("is served to whoever may read the row, and is not there for anybody else", async () => {
+    const server = await createTestServer({
+      schema: theirs,
+      procedures: calls,
+      log: () => undefined,
+    });
+    closing.push(() => server.close());
+    const membership = organization.membership("acme", "member");
+    const device = async (id: string) => {
+      const client = openTestDevice(server, { user: { id }, membership });
+      closing.push(() => client.close());
+      await until(() => client.auth.user !== undefined);
+      return client;
+    };
+    const [pat, quinn] = [await device("pat"), await device("quinn")];
+    const sent = file(3000);
+    const ref = (await server.files.put(sent, { partition: "organization:acme" })).unwrap();
+    const row = { id: "s1", ...acme, patientId: "pat", image: ref };
+    (await server.import(scans, [row])).unwrap();
+    const named = async () => (await pat.api.scans(acme)).unwrap().data[0]?.image ?? undefined;
+    expect(await until(async () => (await named()) !== undefined)).toBe(true);
+    expect(await same((await pat.files.get(ref)).unwrap(), sent)).toBe(true);
+    expect((await quinn.api.scans(acme)).unwrap().data).toEqual([]);
+    // even with the hash in hand
+    expect((await quinn.files.get(ref)).isErr()).toBe(true);
+  });
+});

@@ -13,6 +13,7 @@ import type { AccessOptions, Auth, AuthUser, ServerAccess } from "./auth.js";
 import type { ProcedureCall } from "./call.js";
 import type { Caller } from "./caller.js";
 import type { Custody } from "./custody.js";
+import type { openRowGate } from "./gated/gate.js";
 import type { SealedKeys } from "./keys/sealed-keys.js";
 
 import { accessPath, serveAccess } from "./access/http.js";
@@ -121,6 +122,8 @@ export interface ServerAuthDeps {
   readonly keys?: ServerKeys | undefined;
   /** The content keys of the sealed partitions, on a server whose schema has any. */
   readonly sealedKeys?: SealedKeys | undefined;
+  /** What decides which device is sent which row, where a table leaves that to the server. */
+  readonly gate?: Pick<Awaited<ReturnType<typeof openRowGate>>, "admission"> | undefined;
   /** Which organizations the server only listens to, after a restore. */
   readonly recovery?: Pick<Recovery, "listening" | "unsettled"> | undefined;
   /** The sync path: where devices connect and ask for their access. */
@@ -238,13 +241,14 @@ export function openServerAuth(deps: ServerAuthDeps): ServerAuth {
         trust: given.posture?.trust ?? { issuers: signers(self, deps.keys) },
       },
       admission: {
-        tables: given.admission?.tables ?? [],
+        tables: [...(given.admission?.tables ?? []), ...(deps.gate?.admission.tables ?? [])],
         // asked once per join, with the device in hand: a grant goes on naming a partition its
         // device's access ended in, so the room would seat it, and this is what turns it away
         entitle: async (ask) => {
           if (opened.withdrawn(ask.peer, ask.room))
             throw new Error(`the server ended this device's access to ${ask.room}`);
-          return (await given.admission?.entitle(ask)) ?? EVERYTHING;
+          const { entitle } = given.admission ?? deps.gate?.admission ?? {};
+          return (await entitle?.(ask)) ?? EVERYTHING;
         },
       },
     }),

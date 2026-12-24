@@ -1,5 +1,5 @@
 import type { Coverage, Cursors } from "@syncmesh/engine";
-import type { KeyedRecord, PeerId, RowKey, SeqNum, SyncEvent, TableName } from "@syncmesh/kernel";
+import type { KeyedRecord, PeerId, SeqNum, SyncEvent, TableName } from "@syncmesh/kernel";
 import type { TransportContext, createHoldback } from "@syncmesh/transport";
 import type { PageCheckpoint } from "@syncmesh/wire";
 
@@ -7,9 +7,12 @@ import { parseSeqNum } from "@syncmesh/kernel";
 import { decodeSnapshotPage, encodeRecord, verifyCheckpoint } from "@syncmesh/wire";
 
 import type { RelayFrame } from "./frames.js";
+import type { SessionRefusals } from "./refused.js";
 import type { RoomCustody } from "./room-custody.js";
 
 import { createLaterOffers } from "./later.js";
+import { lowest } from "./lowest.js";
+import { createNamedRows } from "./named-rows.js";
 import { installStanding } from "./standing-docs.js";
 
 type RowsFrame = Extract<RelayFrame, { kind: "rows" }>;
@@ -41,37 +44,6 @@ const cursors = (coverage: ReadonlyMap<PeerId, number>): Map<PeerId, SeqNum> => 
   return synced;
 };
 
-/** The most rows named by blanks a session remembers: the oldest goes first. */
-const MOST_NAMED = 4096;
-
-const rowName = (table: TableName, key: RowKey): string => `${table}\u0000${key}`;
-
-/**
- * The rows the blanks this session verified name, each with the partitions of those blanks: what
- * an unsigned set of rows is checked against. A row no verified blank names is nobody's to send.
- */
-function createNamedRows(holder: () => PeerId | undefined) {
-  const named = new Map<string, Set<string>>();
-  return {
-    /** Notes a blank whose signature verified, when its signer is this device's key holder. */
-    saw: (event: SyncEvent): void => {
-      const { blank } = event;
-      if (blank === undefined || blank.signer !== holder()) return;
-      for (const [table, key] of blank.touched) {
-        const row = rowName(table, key);
-        const partitions = named.get(row) ?? new Set<string>();
-        named.delete(row);
-        named.set(row, partitions.add(event.partition ?? ""));
-        const oldest = named.size > MOST_NAMED ? named.keys().next().value : undefined;
-        if (oldest !== undefined) named.delete(oldest);
-      }
-    },
-    /** Whether a verified blank in the record's own partition names the row. */
-    names: ({ table, key, record }: KeyedRecord): boolean =>
-      named.get(rowName(table, key))?.has(record.partition ?? "") === true,
-  };
-}
-
 /**
  * What a device does with rows as they stand off a relay link (plan/api-redesign.md, 15.0 part 3
  * and 15.1 part 7). Pages are gathered until a set's last one. A set with no statement is what
@@ -96,6 +68,8 @@ export function createStandingRows(
    * from nothing.
    */
   abandon: () => void = () => undefined,
+  /** Told what a re-page sent as it stands, which is what it did not refuse. */
+  told: Partial<Pick<SessionRefusals, "stands" | "stood">> = {},
 ) {
   const { engine } = context;
   let pages: KeyedRecord[] = [];
@@ -183,10 +157,7 @@ export function createStandingRows(
     const rooms = new Set(gathered.map((set) => set.room));
     const owed = ["", ...(context.grants.get(context.identity.peerId)?.partitions ?? [])];
     const missing = owed.find((room) => !rooms.has(room));
-    const synced = new Map<PeerId, SeqNum>();
-    for (const { coverage } of gathered)
-      for (const [author, seq] of coverage)
-        if (seq < (synced.get(author) ?? Infinity)) synced.set(author, seq);
+    const synced = lowest(gathered);
     if (missing !== undefined)
       dropped(
         `rows as they stand came with no set for ${missing === "" ? "the rows in no partition" : missing}: no position is adopted`,
@@ -205,6 +176,7 @@ export function createStandingRows(
     const documents = gathered.flatMap((set) => set.documents);
     const refused = await installStanding(context, holder(), { rows, documents, adopted });
     if (refused !== undefined) dropped(refused);
+    else if (missing === undefined) told.stood?.(synced);
     if (missing !== undefined || refused !== undefined) abandon();
   };
 
@@ -218,6 +190,7 @@ export function createStandingRows(
       );
       return;
     }
+    told.stands?.(rows);
     for (const [table, records] of byTable(rows)) {
       const repaired = await engine.repairRows(table, records);
       if (repaired.isErr()) dropped(`rows as they stand were refused: ${repaired.error.message}`);
@@ -292,9 +265,11 @@ export function takingAnswers(
     readonly answering?: () => boolean;
     /** A signed set of rows as they stand was dropped: nothing behind it may be acted on. */
     readonly onUnsound?: () => void;
+    readonly refusals?: SessionRefusals;
   },
 ): AnsweredCustody {
-  const standing = createStandingRows(context, hooks.onDropped, hooks.onUnsound);
+  const { onDropped, onUnsound, refusals } = hooks;
+  const standing = createStandingRows(context, onDropped, onUnsound, refusals);
   const later = createLaterOffers(context, hooks.sendSafe);
   return {
     ...custody,

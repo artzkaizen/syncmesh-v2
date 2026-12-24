@@ -1,3 +1,4 @@
+import type { Principal } from "@syncmesh/engine";
 import type { FileRef } from "@syncmesh/schema";
 
 import { belongsTo } from "@syncmesh/engine";
@@ -29,6 +30,9 @@ export interface FilesDoorDeps {
 
 const refused = (status: number, code: string, message: string): Response =>
   Response.json({ code, message }, { status });
+
+const nowhere = (): Response =>
+  refused(404, "FileUnavailable", "the server does not have this file here");
 
 const STATUS = {
   FileTooLarge: 413,
@@ -85,7 +89,7 @@ export function createFilesDoor(deps: FilesDoorDeps) {
   const base = `${filesPath(deps.path)}/`;
   const { files } = deps;
 
-  const belongs = async (request: Request, partition: string): Promise<Response | undefined> => {
+  const belongs = async (request: Request, partition: string): Promise<Response | Principal> => {
     const key = parsePartitionKey(partition);
     if (key.isErr()) return refused(400, "InputInvalid", "that is not a partition");
     const fields = partitionFields(deps.kindPath(partitionKind(key.value)), key.value);
@@ -94,9 +98,8 @@ export function createFilesDoor(deps: FilesDoorDeps) {
     if (who === undefined || who.account === "")
       return refused(401, "SignedOut", "nobody is signed in, and a file is a member's to ask for");
     // the same answer as for a file that is not there: whether the partition exists is not said
-    return belongsTo(callerPrincipal(who, partition), partition)
-      ? undefined
-      : refused(404, "FileUnavailable", "the server does not have this file here");
+    const member = callerPrincipal(who, partition);
+    return belongsTo(member, partition) ? member : nowhere();
   };
 
   const put = async (request: Request, url: URL, partition: string, hash: string) => {
@@ -142,14 +145,15 @@ export function createFilesDoor(deps: FilesDoorDeps) {
       .split("/")
       .map(decodeURIComponent);
     if (more.length > 0) return refused(404, "FileUnavailable", "that is not a file's address");
-    const outside = await belongs(request, partition);
-    if (outside !== undefined) return outside;
+    const member = await belongs(request, partition);
+    if (member instanceof Response) return member;
     if (hash === undefined)
       return request.method === "POST"
         ? post(request, url, partition)
         : refused(405, "InputInvalid", "a file is sent here with POST");
     if (request.method === "PUT") return put(request, url, partition, hash);
     if (request.method !== "GET") return refused(405, "InputInvalid", "a file is read with GET");
+    if (!(await files.allows(member, partition, hash))) return nowhere();
     if (url.searchParams.has(HELD)) return Response.json(await files.progress(partition, hash));
     if (url.searchParams.has(ADDRESS)) return Response.json(await files.address(partition, hash));
     const file = await files.read(partition, hash);

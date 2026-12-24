@@ -225,6 +225,7 @@ describe("definition mistakes", () => {
       tables: {
         invoices: {
           ...table,
+          hides: "queries",
           // @ts-expect-error -- `next` is there in an update alone
           allow: ({ next, eq, never }) => ({ read: eq(next.net, 1), write: never }),
         },
@@ -234,6 +235,7 @@ describe("definition mistakes", () => {
       tables: {
         invoices: {
           ...table,
+          hides: "queries",
           // @ts-expect-error -- a read rule also runs as SQL, which has no arithmetic in it
           allow: ({ row, add, eq, never }) => ({ read: eq(add(row.net, 1), 1), write: never }),
         },
@@ -243,6 +245,7 @@ describe("definition mistakes", () => {
       tables: {
         invoices: {
           ...table,
+          hides: "queries",
           allow: ({ row, eq, never }) => ({
             // @ts-expect-error -- a text beside a number
             read: eq(row.net, "1"),

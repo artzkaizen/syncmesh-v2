@@ -23,6 +23,7 @@ import type { UserData, WrittenUserData } from "./user-data.js";
 
 import { tableFiles } from "./files.js";
 import { fromDrizzle } from "./from-drizzle.js";
+import { checkHiding, isGated } from "./hiding.js";
 import { everyone, isReserved, type deviceOnly } from "./partition.js";
 import { entryPartition, placeTable } from "./placement.js";
 import { OPERATORS, allowBlock, boundRule, checkHandles, grantedAs, ruleHandles } from "./rules.js";
@@ -68,15 +69,11 @@ interface DeclaredBase<D extends DrizzleTableLike, P> {
    *   and(gte(row.net, 0), eq(row.total, add(row.net, row.tax))),
    */
   readonly check?: CheckRule<DeclaredColumns<D, P>>;
-  /**
-   * The name this table had, while roles kept in the app's database still name its abilities by
-   * it. Take the line out once they are rewritten.
-   */
+  /** The name this table had, while roles kept in the app's database still name its abilities by it. */
   readonly formerly?: string;
   /**
-   * What becomes of a write other code makes to this table with plain SQL: `"sync"` signs it and
-   * sends it to every device within about a second, `"refuse"` fails it. Absent, `"sync"` for a
-   * table only the server writes and `"refuse"` for one devices write.
+   * What becomes of other code's plain SQL here: `"sync"` signs it and sends it to every device in
+   * about a second, `"refuse"` fails it. Absent, `"sync"` only where the server alone writes.
    */
   readonly sqlWrites?: "sync" | "refuse";
   /**
@@ -89,8 +86,7 @@ interface DeclaredBase<D extends DrizzleTableLike, P> {
    */
   readonly userData?: UserData<DeclaredColumns<D, P>>;
   /**
-   * Which columns hold a file, and what each takes. The column itself is plain JSON holding a
-   * `FileRef`; the bytes are sent and fetched beside the row.
+   * Which columns hold a file, as JSON of a `FileRef`, and what each takes. Its bytes go beside the row.
    *
    * @example
    * files: { photo: { maxBytes: 20 * MB, accept: ["image/*"] } }
@@ -121,6 +117,8 @@ interface DeclaredRules<
   /** Per column, who may read its value where the server serves rows. */
   readonly fields?: FieldRules<C, R, U, A, O>;
   readonly visibility?: undefined;
+  /** `"queries"`: `read` reads the row, and hides rows a device holds all the same. */
+  readonly hides?: "queries";
 }
 
 /** A table only the server writes: devices hold it, read it offline, and are refused a write to it. */
@@ -130,8 +128,14 @@ interface ServerWritten<
   U,
   A extends string,
   O extends string,
-> extends Omit<DeclaredRules<C, R, U, A, O>, "allow" | "writes"> {
+> extends Omit<DeclaredRules<C, R, U, A, O>, "allow" | "writes" | "visibility"> {
   readonly writes: "server";
+  /**
+   * `"server"`: a device is sent only the rows its user may read by `allow.read`, and holds no
+   * other. One is sent when it comes to be theirs, and taken away again when it no longer is.
+   * Such a row reaches a device from the server alone, never from another device.
+   */
+  readonly visibility?: "server";
   readonly allow: (handles: RuleHandles<C, R, U, A, O>) => { readonly read: Rule<never> };
 }
 
@@ -140,7 +144,7 @@ interface ReservedRules {
   readonly abilities?: undefined;
   readonly allow?: undefined;
   readonly fields?: undefined;
-  /** `"server"`: the server decides which rows reach which device. Only in `everyone`. */
+  /** `"server"`: the server alone hands the rows out. Only in `everyone`. */
   readonly visibility?: "server";
 }
 
@@ -255,6 +259,7 @@ export interface AnyDeclaredTable {
   readonly files?: Readonly<Record<string, FileRules | undefined>> | undefined;
   readonly follows?: Follows | undefined;
   readonly visibility?: "server" | undefined;
+  readonly hides?: "queries" | undefined;
   readonly window?: true | undefined;
   readonly retired?: true | undefined;
 }
@@ -269,13 +274,13 @@ export interface ManifestTable {
   readonly storage: TableStorage;
 }
 
-/** What an entry says beside its columns, its partition and its rules, each present only where it was said. */
+/** What an entry says beside its columns, its partition and its rules. */
 const entryOptions = (name: string, columns: readonly string[], declared: AnyDeclaredTable) => {
   const sql = declared.sqlWrites ?? (declared.writes === "server" ? "sync" : "refuse");
   const owned = userData(name, columns, declared.userData);
   const files = tableFiles(name, columns, declared.files);
-  if (files !== undefined && declared.visibility === "server")
-    panic(`${name}.files: a table whose rows the server hands out one by one holds no files yet`);
+  if (files !== undefined && declared.visibility === "server" && declared.partition === everyone)
+    panic(`${name}.files: a table in \`everyone\` holds no files: a file is kept for a partition`);
   return {
     ...checkRule(name, columns, declared.check),
     ...(declared.window === true && ({ sync: "window" } as const)),
@@ -286,7 +291,7 @@ const entryOptions = (name: string, columns: readonly string[], declared: AnyDec
   };
 };
 
-/** The same for a table whose rows the server hands out one by one, which is never served in pages. */
+/** The same for a table of `everyone` the server filters, which is never served in pages. */
 const omitServed = ({ sync: _sync, ...options }: ReturnType<typeof entryOptions>) => options;
 
 /** A table's rules as data; one only the server writes has none that lets anybody else. */
@@ -328,12 +333,11 @@ export function manifestEntry(name: string, declared: AnyDeclaredTable): Manifes
   // `merge` was typed against this table's columns by the overload that accepted it
   const every = fromDrizzle(declared.table, mapping);
   const partition = entryPartition(declared.partition);
-  if (declared.visibility === "server" && partition !== everyone)
-    panic(`${name}: visibility "server" is for a table in the partition \`everyone\``);
+  const gated = isGated(name, declared);
   const placed = placeTable(name, declared.table, declared.partition, every);
   const { columns, storage } = placed;
   const options = entryOptions(name, Object.keys(columns), declared);
-  if (declared.visibility === "server")
+  if (gated && partition === everyone)
     return { entry: { columns, visibility: "authority", ...omitServed(options) }, storage };
   const { allow, fields } = declared;
   if (isReserved(partition)) {
@@ -360,7 +364,8 @@ export function manifestEntry(name: string, declared: AnyDeclaredTable): Manifes
     columns,
     partition,
     ...options,
-    allow: () => tableRules(name, declared, allow(judged)),
+    ...(gated && ({ visibility: "authority" } as const)),
+    allow: () => checkHiding(name, tableRules(name, declared, allow(judged)), declared),
   };
   return {
     entry:

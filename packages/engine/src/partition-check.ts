@@ -34,6 +34,26 @@ const checkNesting = (
         }),
       );
 
+/**
+ * D24-A: the authority is the only author of a table it decides the visibility of. Checked on
+ * authorship, never on a local flag: the same event must reach the same verdict on every peer,
+ * and a device that authored one would hold a row the authority quarantined with nothing able to
+ * correct it.
+ */
+const checkGated = (
+  table: string,
+  event: ProbeEvent,
+  authority: PeerId | undefined,
+): Result<void, ReadOnlyPartition> =>
+  authority !== undefined && event.peerId === authority
+    ? Result.ok(undefined)
+    : Result.err(
+        new ReadOnlyPartition({
+          table,
+          message: "an authority-visibility table is written by the authority",
+        }),
+      );
+
 /** Whether an event's partition is one its table is in, and one whatever vouched for its author names. */
 export function checkPartition(
   table: string,
@@ -46,17 +66,8 @@ export function checkPartition(
 ): Result<void, ValidationError> {
   const kind = entry.partition;
   if (entry.visibility === "authority") {
-    // D24-A: the authority is the only author. Checked on authorship, never on a local flag —
-    // the same event must reach the same verdict on every peer, and a device that authored one
-    // would hold a row the authority quarantined with nothing able to correct it
-    return authority !== undefined && event.peerId === authority
-      ? Result.ok(undefined)
-      : Result.err(
-          new ReadOnlyPartition({
-            table,
-            message: "an authority-visibility table is written by the authority",
-          }),
-        );
+    const authored = checkGated(table, event, authority);
+    if (authored.isErr() || kind === "global") return authored;
   }
   if (kind === "local") {
     return event.local === true
