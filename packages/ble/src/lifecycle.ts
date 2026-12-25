@@ -92,9 +92,9 @@ export const createPower = (radio: BleRadio) => {
   };
 };
 
-/** Scanning, advertising and the published service, stopped; the cause when the radio would not. */
-export const stopRadio = (radio: BleRadio) =>
-  Result.tryPromise({
+/** Stops scanning, advertising and the published service, and says so when the radio would not. */
+export const stopRadio = async (radio: BleRadio, drop: (reason: string) => void): Promise<void> => {
+  const stopped = await Result.tryPromise({
     try: async () => {
       await radio.stopScan();
       await radio.stopAdvertising();
@@ -102,3 +102,5 @@ export const stopRadio = (radio: BleRadio) =>
     },
     catch: (cause) => cause,
   });
+  if (stopped.isErr()) drop(`the radio did not shut down cleanly: ${String(stopped.error)}`);
+};

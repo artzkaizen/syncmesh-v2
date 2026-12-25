@@ -33,6 +33,15 @@ export const dropPeer = (
   for (const [hint, id] of proven) if (id === peer) close(hint, "this device let go of the peer");
 };
 
+/** Closes every link: a stopped radio reaches nobody, whatever it proved while it was up. */
+export const endLinks = (
+  held: Map<string, Held>,
+  ...known: readonly Pick<Map<string, unknown>, "clear">[]
+): void => {
+  for (const [, entry] of held) entry.session.close();
+  for (const each of [held, ...known]) each.clear();
+};
+
 /** The one link nobody dialled, when the platform will not say which central wrote. */
 const onlyInbound = (held: ReadonlyMap<string, Held>): string | undefined => {
   const inbound = [...held].filter(([, entry]) => entry.connectionId === undefined);

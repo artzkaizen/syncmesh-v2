@@ -10,7 +10,7 @@ import type { BleSighting } from "./sighting.js";
 
 import { carrying } from "./carrying.js";
 import { discovery } from "./dial.js";
-import { createChecks, createDials, dropPeer, hearLinks, linkDeadline } from "./held.js";
+import { createChecks, createDials, dropPeer, endLinks, hearLinks, linkDeadline } from "./held.js";
 import { createLane } from "./lane.js";
 import { createPower, createRestart, createTurns, stopRadio } from "./lifecycle.js";
 import { createLooking } from "./looking.js";
@@ -309,14 +309,10 @@ export function bleTransport(options: BleOptions): Transport {
       // behind by the previous `open` delivers every packet a second time
       for (const off of listening) off();
       listening = [];
-      for (const [, entry] of held) entry.session.close();
-      held.clear();
-      byConnection.clear();
-      proven.clear(); // a stopped radio reaches nobody, whatever it proved while it was up
+      endLinks(held, byConnection, proven);
       working.forget();
       // a radio that will not stop is already gone; there is nobody left to report it to
-      const stopped = await stopRadio(radio);
-      if (stopped.isErr()) drop(`the radio did not shut down cleanly: ${String(stopped.error)}`);
+      await stopRadio(radio, drop);
     },
   });
 
