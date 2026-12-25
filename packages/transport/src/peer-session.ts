@@ -2,12 +2,16 @@ import type { Unsubscribe } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 
 import { createHub } from "@syncmesh/engine";
+import { Result, omitUndefined } from "@syncmesh/result";
 
 import type { Bridge } from "./bridge.js";
+import type { LinkHealth } from "./link-health.js";
 import type { FrameLink } from "./link.js";
 import type { RouteCandidate, RouteProfile } from "./route-scorer.js";
 
+import { fileFrame, readFileFrame } from "./file-frame.js";
 import { frameClass, KIND } from "./frame-parts.js";
+import { createLinkHealth, deadFrame, upFrame } from "./link-health.js";
 import { ORDINARY_LINK, pickRoutes } from "./route-scorer.js";
 
 /**
@@ -35,14 +39,30 @@ export interface SessionLink {
   readonly link: FrameLink;
   /** Read per frame rather than captured: a radio renegotiates its bandwidth and a dormant one wakes. */
   readonly route?: () => RouteProfile;
+  /** Hears that the medium sees this link getting weak, before anything on it is lost. */
+  readonly onWeak?: (listener: () => void) => Unsubscribe;
+  /** Nothing comes back on it any more: the medium lets go of it, and may find the peer again. */
+  readonly onGone?: () => void;
+  /** The access records the two ends showed each other when the link was proven. */
+  readonly shown?: readonly Uint8Array[];
+  /** What the peer said it can read (`bundle.ts`); asked for each time something leaves. */
+  readonly reads?: () => number;
+  /** How long it may be quiet before it is asked; the usual, but in a test. */
+  readonly quietMs?: number | undefined;
 }
 
 export interface PeerSession {
   readonly peer: PeerId;
   /** The one bridge for this peer, whichever link its frames go down. */
   readonly bridge: Bridge;
+  /** Sends one message about a file's bytes, over the same links; answers whether it left. */
+  readonly sendFile: (wire: Uint8Array) => boolean;
+  /** What the fastest link to this peer carries, in bits a second. */
+  readonly bandwidth: () => number;
   /** The transports currently carrying this peer, for `$status` and for a person reading a log. */
   readonly carriers: () => readonly string[];
+  /** Asks this peer to switch one of its radios on, and hands it what it needs to join. */
+  readonly raise: (name: string, invitation?: Uint8Array) => boolean;
   readonly close: () => void;
 }
 
@@ -67,10 +87,11 @@ export interface PeerSessions {
 }
 
 /** What the scorer needs to know about one member, assembled per frame. */
-const candidateFor = (member: SessionLink, peer: PeerId): RouteCandidate => ({
+const candidateFor = (member: SessionLink, peer: PeerId, health?: LinkHealth): RouteCandidate => ({
   id: member.id,
-  online: true, // a member is only here while its link is live; leaving removes it
+  online: health?.lost() !== true && member.route?.().suspended !== true,
   ...(member.route?.() ?? ORDINARY_LINK),
+  ...omitUndefined({ bandwidthBps: health?.bandwidth() }),
   reaches: new Set([peer]),
 });
 
@@ -79,14 +100,26 @@ interface Held {
   readonly session: PeerSession;
   readonly members: Map<SessionLink, Unsubscribe>;
   readonly frames: ReturnType<typeof createHub<Uint8Array>>;
+  readonly health: Map<SessionLink, LinkHealth>;
 }
 
-export function createPeerSessions(): PeerSessions {
+/**
+ * @param onFile Hears each message a proven peer sends about a file's bytes, which is the files
+ *   layer's and no part of the sync session beside it.
+ */
+export function createPeerSessions(
+  onFile?: (peer: PeerId, wire: Uint8Array) => void,
+  /** Told when a link stopped answering while the peer has others: what was on it has to go again. */
+  onLost?: (peer: PeerId) => void,
+  /** A peer asked for one of this device's radios, by name. */
+  onRaise?: (peer: PeerId, name: string, invitation?: Uint8Array) => void,
+): PeerSessions {
   const sessions = new Map<PeerId, Held>();
 
   const open = (peer: PeerId, build: (link: FrameLink) => Bridge): Held => {
     const members = new Map<SessionLink, Unsubscribe>();
     const frames = createHub<Uint8Array>();
+    const health = new Map<SessionLink, LinkHealth>();
 
     /**
      * The link this frame goes down, chosen for this frame.
@@ -106,7 +139,7 @@ export function createPeerSessions(): PeerSessions {
         to: peer,
       };
       const best = pickRoutes(
-        live.map((member) => candidateFor(member, peer)),
+        live.map((member) => candidateFor(member, peer, health.get(member))),
         message,
       );
       const order = best
@@ -115,11 +148,18 @@ export function createPeerSessions(): PeerSessions {
       // every link, in the scorer's order, before giving up: a frame nobody sends is
       // divergence, and a link that threw is one this session is about to lose anyway
       let failure: unknown;
-      for (const member of [...order, ...live.filter((m) => !order.includes(m))]) {
+      // only a link in use is measured, so a better one would never be noticed: one big frame now
+      // and then goes down a link nobody knows the speed of
+      const trying =
+        live.length > 1
+          ? live.filter((member) => health.get(member)?.untried(frame.length) === true).slice(0, 1)
+          : [];
+      for (const member of new Set([...trying, ...order, ...live])) {
         try {
           const { sendLatest } = member.link;
           if (slot !== undefined && sendLatest !== undefined) sendLatest(slot, frame);
           else member.link.send(frame);
+          health.get(member)?.sent(frame);
           return;
         } catch (cause) {
           failure = cause;
@@ -138,18 +178,34 @@ export function createPeerSessions(): PeerSessions {
     };
 
     const bridge = build(mux);
+    if (onFile !== undefined)
+      frames.subscribe((frame) => {
+        const wire = readFileFrame(frame);
+        if (wire !== undefined) onFile(peer, wire);
+      });
     const session: PeerSession = {
       peer,
       bridge,
       carriers: () => [...members.keys()].map((member) => member.id),
+      raise: (name, invitation) => Result.try(() => put(upFrame(name, invitation))).isOk(),
+      sendFile: (wire) => Result.try(() => put(fileFrame(wire))).isOk(),
+      bandwidth: () =>
+        Math.max(
+          0,
+          ...[...members.keys()]
+            .map((member) => candidateFor(member, peer, health.get(member)))
+            .filter(({ online }) => online)
+            .map(({ bandwidthBps }) => bandwidthBps),
+        ),
       close: () => {
         for (const off of members.values()) off();
+        for (const each of health.values()) each.close();
         members.clear();
         bridge.close();
         sessions.delete(peer);
       },
     };
-    const held = { session, members, frames } satisfies Held;
+    const held = { session, members, frames, health } satisfies Held;
     sessions.set(peer, held);
     return held;
   };
@@ -158,12 +214,41 @@ export function createPeerSessions(): PeerSessions {
     join: (peer, member, build) => {
       const held = sessions.get(peer) ?? open(peer, build);
       // one hub for every link: which one a frame arrived on is not a fact the bridge needs
-      const off = member.link.onFrame((frame) => held.frames.emit(frame));
+      const health = createLinkHealth({
+        send: (frame) => member.link.send(frame),
+        said: () => (member.route?.() ?? ORDINARY_LINK).bandwidthBps,
+        delay: member.route?.().delayMs,
+        onLost: () => {
+          const working = [...held.members.keys()].filter(
+            (each) => held.health.get(each)?.lost() === false,
+          );
+          if (working.length === 0) return;
+          // it is still sending into this one, and would for as long as it takes to notice alone
+          for (const each of working) Result.try(() => each.link.send(deadFrame(member.id)));
+          held.session.bridge.resync();
+          onLost?.(peer);
+        },
+        quietMs: member.quietMs,
+        onGone: () => member.onGone?.(),
+        onMissed: () => held.session.bridge.resync(),
+        onUp: (name, invitation) => onRaise?.(peer, name, invitation),
+        onDead: (name) => {
+          for (const [each, state] of held.health) if (each.id === name) state.distrust();
+        },
+      });
+      const off = member.link.onFrame((frame) => {
+        if (!health.heard(frame)) held.frames.emit(frame);
+      });
       held.members.set(member, off);
+      held.health.set(member, health);
+      const offWeak = member.onWeak?.(health.check);
       return () => {
         const leaving = held.members.get(member);
         if (leaving === undefined) return;
         leaving();
+        offWeak?.();
+        health.close();
+        held.health.delete(member);
         held.members.delete(member);
         // the last link out ends the conversation; the next one rebuilds it from the cursors,
         // which is the same recovery a single link's reconnect has always used

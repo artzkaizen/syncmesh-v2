@@ -1,8 +1,9 @@
-import type { EventStore } from "@syncmesh/engine";
+import type { EventStore, Log, RoomEventLog } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 import type { BlobHomes, BlobLedger, BlobStore, Stores } from "@syncmesh/storage";
 import type { Identity } from "@syncmesh/wire";
 
+import { createLogger } from "@syncmesh/engine";
 import { omitUndefined, panic } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, randomBytes } from "@syncmesh/wire";
@@ -14,7 +15,17 @@ import type { HeldRoom, OpenedRoom } from "./rooms.js";
 import type { RelaySocket } from "./sender.js";
 
 import { openDurableBlobs } from "./durable-blobs.js";
+import {
+  BROUGHT_TOO_MUCH,
+  ROOM_UNAVAILABLE,
+  createGate,
+  postureGate,
+  saidGate,
+  saidOpening,
+} from "./host-gate.js";
+import { createIntakes } from "./intake.js";
 import { DEFAULT_LIMITS } from "./limits.js";
+import { pace } from "./pace.js";
 import { createRoomAccess } from "./posture.js";
 import { relayEpoch } from "./relay-meta.js";
 import { assertTruthfulCustody, hostedCustody } from "./room-receipts.js";
@@ -35,6 +46,7 @@ export type RoomTuning = Partial<
     | "fanout"
     | "blobs"
     | "onTelemetry"
+    | "authorize"
     | "admission"
     | "custody"
   >
@@ -42,7 +54,8 @@ export type RoomTuning = Partial<
 
 /** One room's durable log, however the host keeps it: a file, a DO's SQLite, memory. */
 export interface RoomStore {
-  readonly store: EventStore;
+  /** An event store of the room's own, or a slice of a log a server's engine keeps. */
+  readonly store: RoomEventLog;
   readonly epoch: string;
   /**
    * Whether this log outlives the process (D42): a file or a platform's database does, memory does
@@ -82,6 +95,11 @@ export interface RelayHostOptions extends RoomTuning {
     /** Whether that store outlives this process (D42); absent, it is treated as one that does not. */
     readonly durable?: boolean;
   };
+  /**
+   * The versions one room speaks where they are not the host's: a host whose rooms are partitions
+   * serves the sealed ones on the version that carries sealed events, and the others beside them.
+   */
+  readonly roomVersions?: (room: string) => readonly number[] | undefined;
   /** Who may open a socket, and onto which rooms: announce apart from access. */
   readonly posture?: RelayPosture;
   /**
@@ -90,13 +108,26 @@ export interface RelayHostOptions extends RoomTuning {
    * outlives the eviction either way — see `createRoomTable` for why that one cannot be rebuilt.
    */
   readonly idleAfter?: Temporal.Duration;
+  /**
+   * Where everything this host reports goes (D51): a socket accepted, refused, hung up on or
+   * closed, a room opened, evicted or failing to open, what it used to print, and every
+   * telemetry event at `debug`. Absent, `consoleLog`: warnings and errors on the console.
+   */
+  readonly log?: Log;
+  /**
+   * Name the room, the peer and the event in the log (D51). Off by default: a relay sees many
+   * people's traffic, and with this on its log is a record of who synced with whom. In an open
+   * room (D40) the room name it records is a credential. Telemetry stays anonymous either way.
+   */
+  readonly identify?: boolean;
 }
 
 /** One accepted socket: frames in, backpressure out, exactly one close. */
 export interface SocketSession {
   readonly receive: (frame: Uint8Array) => void;
   readonly drain: () => void;
-  readonly closed: () => void;
+  /** The socket is gone, with its close code where the runtime has one. Called exactly once. */
+  readonly closed: (code?: number) => void;
 }
 
 export interface RelayHost {
@@ -135,36 +166,6 @@ export interface RelayHost {
   readonly close: () => Promise<void>;
 }
 
-/** The posture's three questions, in the order they get cheaper to fail; `undefined` admits. */
-export const postureGate =
-  (access: ReturnType<typeof createRoomAccess>) =>
-  async (request: Request, room: string): Promise<Response | undefined> => {
-    if (!access.admitsOrigin(request.headers.get("origin")))
-      return new Response("syncmesh relay: origin not allowed", { status: 403 });
-    if (!access.announces(room))
-      return new Response("syncmesh relay: no such room", { status: 404 });
-    if (!(await access.admitsJoin(request, room)))
-      return new Response("syncmesh relay: join refused", { status: 403 });
-    return undefined;
-  };
-
-/**
- * The answer to an upgrade that a capacity cap turned away: 503, because a reconnect retries and
- * the seat may be free by then. Shared by every host so a client sees one refusal for all caps.
- */
-export const capacityRefusal = (): Response =>
-  new Response("syncmesh relay: at capacity, retry shortly", { status: 503 });
-
-/** Everything that turns a request away before a socket exists, in refusal order. */
-export const createGate = (
-  access: ReturnType<typeof createRoomAccess>,
-  atCapacity: (room: string) => boolean,
-): ((request: Request, room: string) => Promise<Response | undefined>) => {
-  const posture = postureGate(access);
-  return (request: Request, room: string): Promise<Response | undefined> =>
-    atCapacity(room) ? Promise.resolve(capacityRefusal()) : posture(request, room);
-};
-
 /**
  * A room's log over stores somebody opened on a SQLite file: the epoch persisted beside it, and
  * the room's own blob store on the same connection — never shared across rooms, because a room
@@ -199,6 +200,9 @@ export function createRelayHost(options: RelayHostOptions): RelayHost {
   const durable = options.singleRoom === undefined || options.singleRoom.durable === true;
   assertTruthfulCustody(options.custody, { ...options, durable }, "a relay host");
   const access = createRoomAccess(options.posture);
+  const log = createLogger(options.log);
+  /** A room's name as a field, which the log carries only where the host asked for names (D51). */
+  const named = (room: string) => (options.identify === true ? { room } : {});
   // one key for every room this process opens, so the relay has one name a client can pin (D36)
   const identity =
     options.identity ??
@@ -214,8 +218,11 @@ export function createRelayHost(options: RelayHostOptions): RelayHost {
     limits: options.limits,
     retention: options.retention,
     onTelemetry: options.onTelemetry,
+    log: options.log,
+    identify: options.identify,
     fanout: options.fanout,
     trust: options.posture?.trust,
+    authorize: options.authorize,
     admission: options.admission,
     identity,
   });
@@ -249,12 +256,13 @@ export function createRelayHost(options: RelayHostOptions): RelayHost {
     const room = await openRelayRoom({
       ...roomOptions,
       ...omitUndefined({
+        versions: options.roomVersions?.(name) ?? options.versions,
         blobs: held.blobs,
         blobHomes: held.blobHomes,
         blobLedger: held.blobLedger,
         identity: held.identity,
         durable: held.durable,
-        custody: hostedCustody(options.custody, held, name, unsigned),
+        custody: hostedCustody(options.custody, held, name, unsigned, log),
       }),
       name,
       grants,
@@ -268,9 +276,11 @@ export function createRelayHost(options: RelayHostOptions): RelayHost {
   };
 
   const table = createRoomTable({
-    open,
+    open: saidOpening(open, log, named),
     ...omitUndefined({ idleAfter: options.idleAfter }),
     now: () => Temporal.Now.instant(),
+    onEvict: (name) =>
+      log.info("relay.room.evicted", "a room nobody was on was closed", { fields: named(name) }),
   });
   // a caller-supplied store is one log: it serves one room whatever the path says
   const roomName = (path: string): string => (options.singleRoom === undefined ? path : "main");
@@ -288,8 +298,9 @@ export function createRelayHost(options: RelayHostOptions): RelayHost {
     // a room nobody is on is not counted: `accept` closes one to seat the new name
     return table.occupied() >= limits.maxRooms;
   };
-  const gate = createGate(access, atCapacity);
+  const gate = saidGate(createGate(access, atCapacity), log, named);
 
+  const intakes = createIntakes(pace, limits.maxBacklogBytes);
   const accept = (socket: RelaySocket, path: string): SocketSession => {
     live += 1;
     let conn: RelayConnection | undefined;
@@ -299,32 +310,48 @@ export function createRelayHost(options: RelayHostOptions): RelayHost {
     const name = roomName(path);
     // only an admitted socket closes an idle room, so a dial the posture refuses evicts nothing
     if (table.sockets(name) === undefined && table.count() >= limits.maxRooms) table.evictIdlest();
-    void table.acquire(name).then((held) => {
-      if (gone) {
-        // a socket closed while this was awaiting its room has already had its
-        // `closed`, so nothing else will ever hand the room back and it would be
-        // held open for the life of the process
-        held.release();
-        return;
-      }
-      release = held.release;
-      conn = held.room.connect(socket);
-      for (const frame of pending ?? []) conn.receive(frame);
-      pending = undefined;
-    });
-    return {
+    void table.acquire(name).then(
+      (held) => {
+        if (gone) {
+          // a socket closed while this was awaiting its room has already had its
+          // `closed`, so nothing else will ever hand the room back and it would be
+          // held open for the life of the process
+          held.release();
+          return;
+        }
+        release = held.release;
+        conn = held.room.connect(socket);
+        for (const frame of pending ?? []) conn.receive(frame);
+        pending = undefined;
+      },
+      () => {
+        // the room did not open, which `opening` has already said: this socket has nothing to
+        // talk to, so it is hung up on and the frames it sent meanwhile are dropped
+        pending = undefined;
+        if (!gone) socket.close(ROOM_UNAVAILABLE);
+      },
+    );
+    const intake = intakes({
       receive: (frame) => {
         if (conn === undefined) pending?.push(frame);
         else conn.receive(frame);
       },
+      overflowed: () => {
+        if (!gone) socket.close(BROUGHT_TOO_MUCH);
+      },
+    });
+    return {
+      receive: intake.receive,
       drain: () => {
         conn?.drain();
       },
-      closed: () => {
+      closed: (code) => {
         live -= 1;
-        gone = true;
-        conn?.closed();
-        release?.();
+        intake.closed(() => {
+          gone = true;
+          conn?.closed(code);
+          release?.();
+        });
       },
     };
   };

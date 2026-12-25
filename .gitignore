@@ -27,3 +27,4 @@ apps/*/.syncmesh/
 
 # scale-tenant results, rewritten per run
 .bench/
+.data/

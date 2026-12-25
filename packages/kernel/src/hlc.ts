@@ -9,8 +9,11 @@ export type Hlc = readonly [physical: Temporal.Instant, logical: Logical];
 export type Logical = Brand<number, "Logical">;
 
 export interface HlcClock {
-  /** Returns a stamp greater than every stamp this clock has issued or received. */
-  readonly tick: () => Hlc;
+  /**
+   * Returns a stamp greater than every stamp this clock has issued or received, and greater than
+   * `after` when one is given: what a write that overrules another names, so it lands after it.
+   */
+  readonly tick: (after?: Hlc) => Hlc;
   readonly receive: (remote: Hlc) => void;
   readonly last: () => Hlc;
 }
@@ -53,7 +56,13 @@ export function createHlcClock(options: HlcClockOptions): HlcClock {
   const { now, maxDrift } = options;
   let last: Hlc = [EPOCH, ZERO];
 
-  const tick = (): Hlc => {
+  const receive = (remote: Hlc): void => {
+    const bounded = maxDrift === undefined ? remote : clamp(remote, now().add(maxDrift));
+    if (compareHlc(bounded, last) > 0) last = bounded;
+  };
+
+  const tick = (after?: Hlc): Hlc => {
+    if (after !== undefined) receive(after);
     const wall = now();
     const [physical, previous] = last;
     last =
@@ -61,11 +70,6 @@ export function createHlcClock(options: HlcClockOptions): HlcClock {
         ? [wall, ZERO]
         : [physical, logical(previous + 1)];
     return last;
-  };
-
-  const receive = (remote: Hlc): void => {
-    const bounded = maxDrift === undefined ? remote : clamp(remote, now().add(maxDrift));
-    if (compareHlc(bounded, last) > 0) last = bounded;
   };
 
   return { tick, receive, last: () => last };
@@ -79,7 +83,7 @@ const clamp = (stamp: Hlc, limit: Temporal.Instant): Hlc =>
  * A stamp from the two integers every stored form keeps it as — CBOR ints, SQL columns, a wire
  * frame. The pair is the whole value, so this is the one place that reassembles it.
  */
-export function hlcOf(ms: number, logical: number): Hlc {
+export function createHlc(ms: number, logical: number): Hlc {
   // SAFETY: both come from a form that was written from an Hlc; Logical is a non-negative integer
   return [instantAt(ms), logical as Logical];
 }

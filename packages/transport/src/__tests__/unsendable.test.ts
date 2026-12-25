@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
 import { Unsendable } from "../outbound.js";
-import { ACME, bodyOf, connect, mintFor, peer, write } from "./fixtures.js";
+import { ACME, peerNoteBody, connect, createPeerGrant, peer, write } from "./fixtures.js";
 
 /**
  * **An event this device cannot sign is an event it can never hand on, and it has to say so.**
  *
  * The log keeps another peer's event under the signature it arrived with, and keeps this device's
- * own under none — nothing signed them yet, and `envelopeOf` re-signs them on the way out. Those
+ * own under none — nothing signed them yet, and `encodeEnvelope` re-signs them on the way out. Those
  * two rules have one gap between them: an entry with no signature whose author is *not* this
  * device. It folds locally and forever, it is covered by this device's own cursor, and there is no
  * envelope anyone can build for it, so every peer that asks for history is quietly handed a run
@@ -32,13 +32,13 @@ describe("an entry with no signature this device could have made", () => {
 
     // the retired install's grant is known to everyone; it is the *bytes* that are missing
     for (const holder of [ada, bo])
-      holder.grants.register(mintFor(gone.identity, "acct_gone")).unwrap();
+      holder.grants.register(createPeerGrant(gone.identity, "acct_gone")).unwrap();
 
     const orphan = (await write(gone, "n1", "written under a key nobody holds any more")).unwrap();
     // exactly what the log holds for an event it authored — and what it wrongly holds for one it
     // merely inherited: the event, and neither the bytes that were signed nor the signature
     (await ada.engine.receiveBatch([{ event: orphan }])).unwrap();
-    expect(bodyOf(ada, "n1")).toBe("written under a key nobody holds any more");
+    expect(peerNoteBody(ada, "n1")).toBe("written under a key nobody holds any more");
 
     const { bx, settle } = connect(ada, bo);
     const refused: Unsendable[] = [];
@@ -50,8 +50,8 @@ describe("an entry with no signature this device could have made", () => {
     await settle();
 
     // the event ada authored crosses; the one it inherited cannot, and that is the whole point
-    expect(bodyOf(bo, "n2")).toBe("one ada really did author");
-    expect(bodyOf(bo, "n1")).toBeUndefined();
+    expect(peerNoteBody(bo, "n2")).toBe("one ada really did author");
+    expect(peerNoteBody(bo, "n1")).toBeUndefined();
 
     expect(refused.map((error) => error.id)).toContain(String(orphan.id));
     expect(refused[0]?.message).toContain("no stored signature");

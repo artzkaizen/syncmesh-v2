@@ -35,6 +35,20 @@ const ORIGINAL_NAME: unique symbol = Symbol.for("drizzle:OriginalName") as never
 const SCHEMA: unique symbol = Symbol.for("drizzle:Schema") as never;
 
 /**
+ * The name a query calls a table by, when that is not the table's own: what `alias(mail, "m2")`
+ * was given. `undefined` for a table under its own name.
+ *
+ * @example
+ * tableAlias(alias(mail, "m2")); // "m2"
+ */
+export const tableAlias = (table: Table): string | undefined => {
+  const original = ORIGINAL_NAME in table ? table[ORIGINAL_NAME] : undefined;
+  const called = getTableName(table);
+  /* oxlint-disable-next-line anti-slop/no-runtime-typeof -- a symbol Drizzle keeps holds whatever Drizzle put there: this is the parse */
+  return typeof original === "string" && original !== called ? called : undefined;
+};
+
+/**
  * The table a source **is**, as the manifest and the change feed name it: `mail`, or
  * `crm.mail` outside Postgres's `public` schema.
  *
@@ -52,6 +66,9 @@ export const tableIdentity = (table: Table): string => {
   /* oxlint-disable-next-line anti-slop/no-runtime-typeof -- a symbol Drizzle keeps holds whatever Drizzle put there: this is the parse */
   const name = typeof original === "string" ? original : getTableName(table);
   /* oxlint-disable-next-line anti-slop/no-runtime-typeof -- as above */
+  if (name.includes(".") || (typeof schema === "string" && schema.includes(".")))
+    throw new RangeError("Schema and table must be separate identifiers");
+  /* oxlint-disable-next-line anti-slop/no-runtime-typeof -- Drizzle stores this optional identifier under its schema symbol. */
   if (typeof schema !== "string" || schema === "public") return name;
   return `${schema}.${name}`;
 };
@@ -115,9 +132,11 @@ const BETWEEN = String.fromCharCode(0);
 export const queryIdentity = (query: SQLWrapper): string => {
   const parts: string[] = [];
   walkSql(query.getSQL(), (chunk) => {
-    if (is(chunk, Table)) parts.push(`t:${getTableName(chunk)}`);
+    if (is(chunk, Table)) parts.push(`t:${tableIdentity(chunk)}:${getTableName(chunk)}`);
     else if (is(chunk, Column))
-      parts.push(`c:${getTableName(getColumnTable(chunk))}.${chunk.name}`);
+      parts.push(
+        `c:${tableIdentity(getColumnTable(chunk))}:${getTableName(getColumnTable(chunk))}.${chunk.name}`,
+      );
     else if (is(chunk, Param)) parts.push(`p:${JSON.stringify(chunk.value) ?? "?"}`);
     else if (is(chunk, StringChunk)) parts.push(`s:${chunk.value.join("")}`);
     // a chunk kind this build does not name: never shared, always safe

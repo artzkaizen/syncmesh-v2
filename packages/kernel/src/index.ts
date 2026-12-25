@@ -1,7 +1,15 @@
 export type { Brand, Ordering } from "./primitives.js";
 export { codePointOrder } from "./primitives.js";
+export {
+  ABILITIES,
+  OUTER_ROLES,
+  heldAbilities,
+  outerRoles,
+  withAbilities,
+  withoutAbilities,
+} from "./abilities.js";
 export type { Hlc, Logical, HlcClock, HlcClockOptions } from "./hlc.js";
-export { DEFAULT_MAX_DRIFT, LOGICAL_MAX, createHlcClock, compareHlc, hlcOf } from "./hlc.js";
+export { DEFAULT_MAX_DRIFT, LOGICAL_MAX, createHlcClock, compareHlc, createHlc } from "./hlc.js";
 export type { PeerId } from "./peer-id.js";
 export { InvalidPeerId, PEER_ID_HEX, parsePeerId } from "./peer-id.js";
 export type { AccountId } from "./account-id.js";
@@ -42,13 +50,28 @@ export {
   winningLineage,
   withDocColumns,
 } from "./lineage.js";
-export type { MergeSpec, Strategy, StrategyName } from "./strategy.js";
-export { compareValue, counterDelta, counterValue, strategies } from "./strategy.js";
+export type { ChangePosition, MergeSpec, Strategy, StrategyName } from "./strategy.js";
+export {
+  compareValue,
+  counterDelta,
+  counterValue,
+  counterWrites,
+  isCounterRecord,
+  strategies,
+  withoutIncrement,
+} from "./strategy.js";
 export type { KeyedRecord, State, TableState } from "./state.js";
-export { emptyState, getRecord, keyedRecords, readRow } from "./state.js";
-export { applyChange, mergeRecord } from "./apply.js";
+export { emptyState, getRecord, keyedRecords, readRow, recordRow } from "./state.js";
+export { applyChange, deletable, mergeRecord } from "./apply.js";
+export type { Unwritten } from "./unwrite.js";
+export { recordWithout } from "./unwrite.js";
+export type { Packing } from "./persistent-map.js";
+export { createPackedMap, isPackedMap, withEntry, withoutEntries } from "./persistent-map.js";
 export type {
+  Blank,
   EventId,
+  EventRef,
+  EventUser,
   ParsedEventId,
   Procedure,
   ProtocolVersion,
@@ -60,6 +83,7 @@ export {
   InvalidEventId,
   InvalidSchemaVersion,
   InvalidSeqNum,
+  MAX_BASIS,
   eventId,
   eventSchemaVersion,
   eventStamp,
@@ -68,5 +92,15 @@ export {
   parseSeqNum,
 } from "./event.js";
 export type { PartitionKey } from "./partition.js";
-export { InvalidPartitionKey, PARTITION_KEY, kindOf, parsePartitionKey } from "./partition.js";
+export {
+  InvalidPartitionKey,
+  PARTITION_KEY,
+  partitionId,
+  partitionKind,
+  parsePartitionKey,
+  isWithin,
+  nestedPartition,
+  partitionIds,
+  topPartition,
+} from "./partition.js";
 export { readRows, readRowsIn } from "./state.js";

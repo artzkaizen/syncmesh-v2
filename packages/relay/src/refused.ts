@@ -1,4 +1,4 @@
-import type { Coverage, FoldBatch, PurgeScope, StoredEvent } from "@syncmesh/engine";
+import type { Coverage, Cursors, FoldBatch, PurgeScope, StoredEvent } from "@syncmesh/engine";
 import type {
   EventId,
   Hlc,
@@ -18,6 +18,17 @@ import { decodeEventCore, splitEnvelope } from "@syncmesh/wire";
 
 import type { JoinedScope } from "./scoped.js";
 
+import { rowName } from "./named-rows.js";
+
+/**
+ * The rows a re-page sent as they stand in place of the events below a position: the position,
+ * and the ones among them the authority's gate let through.
+ */
+interface Stood {
+  synced: Cursors;
+  readonly rows: Set<string>;
+}
+
 /**
  * What a re-page from nothing proved this device is now refused (D24, D45): every held event of
  * another device that writes a gated table, that this join asked for and its grant covers, that
@@ -34,13 +45,19 @@ const refusedIn = (
   scoped: Coverage,
   asked: JoinedScope,
   sent: ReadonlySet<EventId>,
+  stood: Stood,
 ): readonly StoredEvent[] => {
-  const own = context.grants.grantFor(context.identity.peerId)?.partitions;
+  /** Inside what the pages scanned, or below the rows as they stand and none of those. */
+  const passed = (event: SyncEvent): boolean =>
+    event.seqNum <= (scoped.synced.get(event.peerId) ?? 0) ||
+    (event.seqNum <= (stood.synced.get(event.peerId) ?? 0) &&
+      !event.changes.some((change) => stood.rows.has(rowName(change.table, change.key))));
+  const own = context.grants.get(context.identity.peerId)?.partitions;
   return held.filter(
     ({ event }) =>
       event.peerId !== context.identity.peerId &&
       withholds(context.withheld, event) &&
-      event.seqNum <= (scoped.synced.get(event.peerId) ?? 0) &&
+      passed(event) &&
       matchesInterest(asked.sent, event) &&
       (own === undefined || entitles(own, event)) &&
       !sent.has(event.id),
@@ -157,7 +174,16 @@ export function refusalsOver(context: TransportContext, dropped: (why: string) =
   const session = () => {
     const sent = new Set<EventId>();
     const unverified = new Set<EventId>();
+    let stood: Stood = { synced: new Map(), rows: new Set() };
     return {
+      /** A row a gated table holds came as it stands: this device may have it. */
+      stands: (rows: readonly { readonly table: string; readonly key: string }[]): void => {
+        for (const { table, key } of rows) stood.rows.add(rowName(table, key));
+      },
+      /** The rows as they stand were taken in place of every event up to these positions. */
+      stood: (synced: Cursors): void => {
+        stood.synced = synced;
+      },
       /** A re-page delivered this event: admitted again, so no longer remembered as refused. */
       delivered: (id: EventId): void => {
         sent.add(id);
@@ -172,8 +198,10 @@ export function refusalsOver(context: TransportContext, dropped: (why: string) =
       repaged: async (scoped: Coverage, asked: JoinedScope): Promise<void> => {
         const delivered = new Set([...sent, ...unverified]);
         const failed = unverified.size;
+        const rows = stood;
         sent.clear();
         unverified.clear();
+        stood = { synced: new Map(), rows: new Set() };
         if (context.withheld === undefined || context.withheld.tables.size === 0) return;
         const held = await context.engine.eventsSince(new Map());
         if (held.isErr()) {
@@ -184,7 +212,7 @@ export function refusalsOver(context: TransportContext, dropped: (why: string) =
           dropped(
             `${failed} event(s) the re-page sent failed to verify here; they are kept, not purged as refused`,
           );
-        const found = refusedIn(context, held.value, scoped, asked, delivered);
+        const found = refusedIn(context, held.value, scoped, asked, delivered, rows);
         // judged again from nothing: what this re-page did not refuse is no longer remembered
         refused = remembered(found.map(({ event }) => event));
         if (found.length > 0) await purge(tablesOf(context, found), refused);

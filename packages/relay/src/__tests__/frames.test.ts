@@ -241,7 +241,7 @@ describe("the vector is additive", () => {
   });
 
   test("a tag this build does not know decodes as `unknown`, never as an error", () => {
-    for (const tag of [24, 25, 99, 4096]) {
+    for (const tag of [28, 29, 99, 4096]) {
       const decoded = decodeRelayFrame(encodeCbor([tag, "whatever a v2 puts here", 7]));
       expect(decoded.unwrap().kind).toBe("unknown");
     }
@@ -271,9 +271,12 @@ describe("selectVersion", () => {
     expect(selectVersion([1], [])).toBeUndefined();
   });
 
-  test("this build speaks 3 — the sealed link (D36) — and offers only that by default", () => {
-    expect([...RELAY_PROTOCOL_VERSIONS]).toEqual([3]);
-    expect(selectVersion([3])).toBe(3);
+  test("this build speaks 5 — the one version of answers and blanks — and offers only that", () => {
+    expect([...RELAY_PROTOCOL_VERSIONS]).toEqual([5]);
+    expect(selectVersion([5])).toBe(5);
+    // the pair before answers and blanks: a build that speaks them is refused, never half served
+    expect(selectVersion([3])).toBeUndefined();
+    expect(selectVersion([4])).toBeUndefined();
     expect(selectVersion([2])).toBeUndefined();
     expect(selectVersion([1])).toBeUndefined();
   });

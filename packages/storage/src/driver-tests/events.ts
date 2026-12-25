@@ -9,7 +9,19 @@ import type { SqlDriver } from "../driver.js";
 import type { OpenDriver } from "./index.js";
 
 import { sqlEventStore } from "../event-store.js";
-import { A, B, at, entry, event, grownEntry, hlc, ids2 as ids, seq, sqlOf } from "./fixtures.js";
+import { batchCases } from "./batches.js";
+import {
+  A,
+  B,
+  at,
+  entry,
+  event,
+  grownEntry,
+  hlc,
+  ids2 as ids,
+  seq,
+  driverSql,
+} from "./fixtures.js";
 
 const ACME = parsePartitionKey("org:acme").unwrap();
 const cores = (entries: readonly StoredEvent[]) => entries.map((x) => encodeEventCore(x.event));
@@ -44,6 +56,31 @@ const coreCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
       const mine = (await store.all()).unwrap().find((x) => x.event.id === own.event.id);
       equal(mine?.core, encodeEventCore(own.event), "an own write's column is its own encoding");
       equal(mine?.event.id, own.event.id, "and it decodes back to the event it was written from");
+    },
+  },
+];
+
+/** What a write asks of the log for its references (D53). */
+const stampCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
+  {
+    name: "events: stamped finds the synced events written at the stamps named, and leaves out the rest (D53)",
+    run: async () => {
+      const store = await open(await openDriver("events-stamped"));
+      const written = [
+        entry(A, 1, 100),
+        entry(A, 2, 200),
+        entry(B, 1, 100),
+        entry(A, 1, 300, { local: true }),
+      ];
+      (await store.appendBatch(written)).unwrap();
+      const at = (ms: number, peer = A) => ({ hlc: hlc(ms), peer });
+      const found = await store.stamped?.([at(100), at(100, B), at(200, B), at(300), at(400)]);
+      equal(
+        ids(found?.unwrap() ?? []).sort(),
+        [event(A, 1, 100).id, event(B, 1, 100).id].sort(),
+        "each author's own at that stamp, and no local write",
+      );
+      equal(ids((await store.stamped?.([]))?.unwrap() ?? []), [], "and nothing for none");
     },
   },
 ];
@@ -87,6 +124,8 @@ const evictCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
 export const eventCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
   ...coreCases(openDriver),
   ...evictCases(openDriver),
+  ...stampCases(openDriver),
+  ...batchCases(openDriver),
   {
     name: "events: core bytes survive, an absent partition stays absent, local survives",
     run: async () => {
@@ -227,7 +266,7 @@ export const eventCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
       const driver = await openDriver("events-corrupt");
       const store = await open(driver);
       (await store.append(entry(A, 1, 1))).unwrap();
-      const names = sqlOf(driver);
+      const names = driverSql(driver);
       await driver.run(`UPDATE ${names.events} SET core = ${names.junk}`);
       const all = await store.all();
       equal(all.isErr() ? all.error._tag : "ok", "StoreFailure", "corrupt core");

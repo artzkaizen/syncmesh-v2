@@ -642,10 +642,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "wasi",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -867,7 +865,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a"
 dependencies = [
  "cfg-if",
- "futures-util",
  "wasm-bindgen",
 ]
 
@@ -1039,8 +1036,6 @@ dependencies = [
 [[package]]
 name = "loro-internal"
 version = "1.17.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e533c1688430aa4fcdd933f00861e331c169a4158ee6d27d054e0558892d447"
 dependencies = [
  "append-only-bytes",
  "arref",
@@ -1079,7 +1074,6 @@ dependencies = [
  "thiserror 1.0.69",
  "thread_local",
  "tracing",
- "wasm-bindgen",
  "xxhash-rust",
 ]
 
@@ -2013,6 +2007,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "syncmesh-blocks"
+version = "0.0.0"
+dependencies = [
+ "syncmesh-loro",
+]
+
+[[package]]
 name = "syncmesh-client"
 version = "0.0.0"
 dependencies = [
@@ -2042,13 +2043,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "syncmesh-exact"
+version = "0.0.0"
+dependencies = [
+ "rusqlite",
+ "serde_json",
+ "syncmesh-blocks",
+ "syncmesh-client",
+ "syncmesh-loro",
+]
+
+[[package]]
 name = "syncmesh-loro"
 version = "0.0.0"
 dependencies = [
+ "getrandom 0.2.17",
  "loro",
+ "loro-internal",
+ "proptest",
  "serde_json",
+ "sha2",
  "syncmesh-client",
  "syncmesh-core",
+ "tokio",
 ]
 
 [[package]]

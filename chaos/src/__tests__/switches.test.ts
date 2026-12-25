@@ -7,8 +7,8 @@ import { runChaos } from "./run-chaos.js";
  * switch exists to exercise actually happened — a grant minted mid-run, a blob read back, a
  * retention refusal recorded — and not only that the run came back green.
  *
- * The seeds marked `todo` are runs the switch made fail on a real bug outside this package. They
- * stay here, failing as written, so the fix has a replay waiting for it.
+ * The radio draws from its own stream. A historical seed can now exercise a different
+ * schedule, so the retention cases check which device slept and how it recovered.
  */
 
 const small = (seed: number, ...flags: string[]) => [
@@ -34,17 +34,14 @@ describe("--grants fault", () => {
   }, 60_000);
 
   /**
-   * `bun src/run.ts --seed 1 --devices 4 --ticks 8 --grants fault` — DIVERGED, 19 violations,
-   * digests disagree on 2. d is granted mid-run; until then b's and c's doors refuse it
-   * (`medium`: `refused 19b206c9 the door did not admit this peer`), and the handshakes around
-   * those refusals share the air with live sessions. c then logs `proven 4bddee55 the peer
-   * handshook again; the older session is gone` twice and 11 `the frame did not open under the
-   * session key`, and never hears b again: the BLE peripheral's notifications reach every
-   * subscribed central (see the seed-4 note in `smoke.test.ts`). The final snapshots show the
-   * grant reached a, b and d through the issuer and the relay; c — Bluetooth only, its sessions
-   * gone — never received it. Of seeds 1–30 at this size only 8, 10 and 25 pass.
+   * `--seed 1 --devices 4 --ticks 8 --grants fault` diverged on four causes, each with its own
+   * deterministic replay: a neighbour's hello replacing a session (`ble` `link.test.ts`), a session
+   * answering a fresh one with no hello of its own (`transport` `session.test.ts`), a peer turned
+   * away for its backoff never dialled again (`ble` `sighting.test.ts`), and a device granted
+   * mid-run refused by every neighbour that could have learned its grant only from it (`transport`
+   * `upgrade.test.ts`).
    */
-  test.todo("seed 1: door refusals re-dial into a hijacked BLE session", async () => {
+  test("seed 1: a device granted mid-run links over the radio its neighbours refused it on", async () => {
     const { code } = await runChaos(small(1, "--grants", "fault"));
     expect(code).toBe(0);
   }, 60_000);
@@ -52,29 +49,41 @@ describe("--grants fault", () => {
 
 describe("--blobs", () => {
   test("every referenced blob reads back byte-identical wherever a medium carries bytes", async () => {
-    const { code, out, entries } = await runChaos(small(1, "--blobs"));
-    const puts = entries.filter((entry) => entry.kind === "blob" && entry.op === "put");
-    const reads = entries.flatMap((entry) =>
-      entry.kind === "blob" && entry.op === "read" ? [`${entry.device} ${entry.outcome}`] : [],
+    // With radio loss on its own random stream, the first eight ticks only try
+    // puts on Bluetooth. Continue the same schedule until both relay devices put.
+    const { code, out, entries } = await runChaos([
+      "--seed",
+      "5",
+      "--devices",
+      "4",
+      "--ticks",
+      "16",
+      "--blobs",
+    ]);
+    const puts = entries.flatMap((entry) =>
+      entry.kind === "blob" && entry.op === "put" && entry.outcome === "ok" ? [entry.hash] : [],
     );
     expect(puts.length).toBeGreaterThan(0);
-    // a and b are on the relay and read the bytes; c and d have only Bluetooth, which carries none
-    expect(new Set(reads)).toEqual(
-      new Set(["a ok", "b ok", "c NoSuchCapability", "d NoSuchCapability"]),
-    );
+    for (const hash of puts) {
+      const reads = entries.flatMap((entry) =>
+        entry.kind === "blob" && entry.op === "read" && entry.hash === hash
+          ? [`${entry.device} ${entry.outcome}`]
+          : [],
+      );
+      expect(new Set(reads)).toEqual(
+        new Set(["a ok", "b ok", "c NoSuchCapability", "d NoSuchCapability"]),
+      );
+    }
     expect(out).toContain("0 failed read(s)");
     expect(code).toBe(0);
   }, 60_000);
 
   /**
-   * `bun src/run.ts --seed 6 --devices 4 --ticks 8 --blobs` — `blobs: 2 put, 2 failed read(s)`:
-   * `VIOLATION blob b: blob b723a7ce0fc0 (473 bytes): BlobTimeout`, same for d. a put it at 140 ms,
-   * before its relay link had ever been proven; `put` answered ok. The relay transport's upload
-   * is `sendSafe`, which drops a frame when no socket is live, and nothing offers the bytes again
-   * on reconnect — so a blob put offline (or before first connect) is acknowledged and never
-   * leaves the device. Same shape at seeds 10 and 11.
+   * `--seed 6 --devices 4 --ticks 8 --blobs` once failed two reads with `BlobTimeout`: a blob put
+   * before the relay link was up was acknowledged and never uploaded. An upload that cannot leave
+   * is now kept and sent on the next seat (`relay` `blob-channel.test.ts`).
    */
-  test.todo("seed 6: a blob put before the relay is up is acknowledged and never uploaded", async () => {
+  test("seed 6: a blob put before the relay is up reaches every device that can read bytes", async () => {
     const { code } = await runChaos(small(6, "--blobs"));
     expect(code).toBe(0);
   }, 60_000);
@@ -87,32 +96,71 @@ describe("--blobs", () => {
  * job sets `SYNCMESH_CHAOS_TIMING=1`.
  */
 describe.if(process.env.SYNCMESH_CHAOS_TIMING === "1")("--retention", () => {
+  /**
+   * Seed 10's sleeper, `d`, is relay-only: it is dark from the first tick to heal, so the room
+   * swept past it whatever the machine's speed, and it has no radio to catch up from first. Seed
+   * 11's sleeper has no relay, so its refusal came from a device the schedule happened to take off
+   * the relay; since the schedule knocks a device whose relay comes back (gaps U51), that device
+   * re-joins before the floor passes it and nothing is refused.
+   */
   test("a device below the relay's floor is refused as a value, and the invariant still holds", async () => {
-    const { code, out, entries } = await runChaos(small(11, "--retention"));
+    const { code, out, entries } = await runChaos(small(10, "--retention"));
+    const sleeper = entries.flatMap((entry) =>
+      entry.kind === "note" && entry.text.startsWith("sleeper: ") ? [entry.text.slice(9)] : [],
+    );
+    expect(sleeper).toEqual(["d"]);
     const refusals = entries.filter((entry) => entry.kind === "refused");
-    expect(refusals.length).toBeGreaterThan(0);
+    expect(refusals.some((entry) => entry.kind === "refused" && entry.device === "d")).toBe(true);
     expect(refusals.every((entry) => entry.kind === "refused" && entry.code === "retention")).toBe(
       true,
     );
-    // compaction ran and removed events, and the devices that removed them still count as holding them
+    // A refused relay-only sleeper can still hand over everything it wrote
+    // while away. In this schedule d wrote four times before the refusal.
+    const writes = entries.flatMap((e) => (e.kind === "authored" && e.device === "d" ? [e] : []));
+    expect(writes.length).toBeGreaterThan(0);
+    const others = entries.flatMap((e) => (e.kind === "snapshot" && e.device !== "d" ? [e] : []));
+    expect(others).toHaveLength(3);
+    for (const write of writes)
+      for (const reader of others)
+        expect(reader.cursors[write.author.slice(0, 8)] ?? 0).toBeGreaterThanOrEqual(write.seqNum);
+    // Compaction removed events that still count as held.
     expect(entries.some((entry) => entry.kind === "compacted" && entry.removed > 0)).toBe(true);
     expect(out).toMatch(/[1-9]\d* held by floor or adopted state/);
     expect(out).toContain("0 violation(s); digests agree");
     expect(code).toBe(0);
   }, 60_000);
 
-  /**
-   * `bun src/run.ts --seed 1 --devices 4 --ticks 8 --retention` — 6 violations:
-   * `VIOLATION held b: lacks a's insert of n0 (seq 2, …): cursor 1, no typed refusal recorded`,
-   * and the same for c and d, for a's seq 2 and 3. a is relay-only, went dark mid-run and wrote
-   * both while dark. On heal the relay refuses its join with `retention` (recorded), and keeps
-   * refusing: the refusal blocks a's *uploads* too, so a's acknowledged writes never reach anyone,
-   * and the three devices that lack them were told nothing. A relay-only device has no "somewhere
-   * else" to fill its gap from, so it never rejoins. The client also never surfaces the refusal —
-   * the transport closes and redials; this harness reads it off the socket's close reason.
-   */
-  test.todo("seed 1: a refused relay-only device's own writes are silently absent elsewhere", async () => {
-    const { code } = await runChaos(small(1, "--retention"));
+  // Seed 1 now puts c on Bluetooth alone, asleep until every neighbour has
+  // trimmed history. Provisional rows can agree while every missing position
+  // still needs consent. The ordinary durability check must flag each gap.
+  test("seed 1: a nearby snapshot alone never retires missing history", async () => {
+    const { code, out, entries } = await runChaos(small(1, "--retention"));
+    const pending = entries.filter(
+      (e) => e.kind === "below" && e.device === "c" && e.reason === "unvouched",
+    );
+    expect(pending.length).toBeGreaterThan(0);
+    expect(entries.some((e) => e.kind === "above" && e.device === "c")).toBe(false);
+    const missed = entries.flatMap((e) =>
+      e.kind === "authored" && e.device !== "c" ? [e.eventId] : [],
+    );
+    const violations = entries.filter((e) => e.kind === "violation");
+    expect(missed).toHaveLength(7);
+    expect(violations).toHaveLength(missed.length);
+    for (const id of missed)
+      expect(
+        violations.some((e) => e.check === "held" && e.device === "c" && e.detail.includes(id)),
+      ).toBe(true);
+    expect(out).toContain("digests agree");
+    expect(code).toBe(1);
+  }, 60_000);
+
+  test("seed 1: explicit approval of the offered positions closes the same gaps", async () => {
+    const { code, out, entries } = await runChaos(small(1, "--retention", "--accept-offer"));
+    expect(
+      entries.some((e) => e.kind === "below" && e.device === "c" && e.reason === "unvouched"),
+    ).toBe(true);
+    expect(entries.some((e) => e.kind === "above" && e.device === "c")).toBe(true);
+    expect(out).toContain("0 violation(s); digests agree");
     expect(code).toBe(0);
   }, 60_000);
 });

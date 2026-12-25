@@ -9,7 +9,6 @@ import type {
 } from "@syncmesh/kernel";
 
 import { docKey, record } from "@syncmesh/engine";
-import { getRecord } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
 import type { AnyAdapter, DocumentAdapter, UpdateRejected } from "./adapter.js";
@@ -23,7 +22,9 @@ import { columnAdapter } from "./adapter.js";
 import { carry } from "./blobs.js";
 import { burstChanges, exportBurst, invalidate } from "./entry.js";
 import { DocWriteConflict, FlushRefused, LineageIncomplete } from "./errors.js";
+import { rowPartition } from "./held-row.js";
 import { listLineages, readLineage } from "./lineages.js";
+import { snapshotNow } from "./snapshot-now.js";
 
 /**
  * The documents a write edits or replaces, beside its row changes (RFC-0023 §4.3): everything the
@@ -150,10 +151,7 @@ export async function writeDocs(
     );
   const first = asked.changes[0]?.address ?? asked.replaces[0]?.address;
   const partition =
-    options.partition ??
-    (first === undefined
-      ? undefined
-      : getRecord(deps.engine.state(), first.table, first.key)?.partition);
+    options.partition ?? (first === undefined ? undefined : await rowPartition(deps.engine, first));
   const geneses = await genesisChanges(deps, asked.replaces, partition);
   if (geneses.isErr()) return geneses;
   const handles = new Map<string, OpenDoc<unknown>>();
@@ -309,6 +307,8 @@ export function createWrites(deps: WritesDeps) {
           ),
         );
       }),
+    /** The document at `address` as it stands, as the bytes a `replace` starts one from. */
+    snapshot: (address: DocAddress) => snapshotNow(deps, address),
     /**
      * Brings a lineage that lost back as the document's winner (RFC-0023 §5.3, "recover the other
      * version"): a `replace()` with its snapshot, written on top of the lineage winning here, so

@@ -12,9 +12,11 @@ import type {
   BleWriteRequested,
 } from "../radio.js";
 
-import { hintOf } from "../advert.js";
+import { advertisement, peerHint } from "../advert.js";
 import { base64ToBytes } from "../base64.js";
 import { HEADER_BYTES } from "../fragment.js";
+import { LINK_TAG_BYTES } from "../link.js";
+import { virtualAir } from "../testing/index.js";
 import { bleTransport } from "../transport.js";
 
 const SERVICE = "19d74c40-95d0-4b3c-a4a3-d4a8c8bdfe01";
@@ -103,11 +105,22 @@ const fake = () => {
 /** Two granted devices with real engines — `attach` builds a real bridge, so a stub will not do. */
 const LOWER = peer(40, "acct_a");
 const HIGHER = peer(41, "acct_b");
-const lowerFirst = hintOf(LOWER.identity.peerId) < hintOf(HIGHER.identity.peerId);
+const lowerFirst = peerHint(LOWER.identity.peerId) < peerHint(HIGHER.identity.peerId);
 const [small, large] = lowerFirst ? [LOWER, HIGHER] : [HIGHER, LOWER];
 
+const salt = () => new Uint8Array(2);
+/** What a device is called in the air, under the salt of these tests. */
+const airName = (who: Peer): string =>
+  advertisement(who.identity.peerId, SERVICE, { salt: salt() }).localName;
+
 const start = async (radio: BleRadio, who: Peer) => {
-  const transport = bleTransport({ radio, serviceUuid: SERVICE, characteristicUuid: CHAR });
+  const transport = bleTransport({
+    spreadMs: 0,
+    radio,
+    serviceUuid: SERVICE,
+    characteristicUuid: CHAR,
+    salt,
+  });
   await transport.start(who.context);
   return transport;
 };
@@ -119,29 +132,68 @@ describe("the BLE transport", () => {
     const radio = fake();
     await start(radio.radio, small);
     expect(radio.published()).toBe(1);
-    expect(radio.advertised).toEqual([hintOf(small.identity.peerId)]);
+    expect(radio.advertised).toEqual([airName(small)]);
     expect(radio.scans).toEqual([SERVICE]);
   });
 
   test("exactly one end dials, and it is the smaller hint", async () => {
     const lower = fake();
     await start(lower.radio, small);
-    lower.saw({ peripheralId: "phone-b", localName: hintOf(large.identity.peerId) });
+    lower.saw({ peripheralId: "phone-b", localName: airName(large) });
     await settle();
     expect(lower.connected).toEqual(["phone-b"]);
 
     const higher = fake();
     await start(higher.radio, large);
-    higher.saw({ peripheralId: "phone-a", localName: hintOf(small.identity.peerId) });
+    higher.saw({ peripheralId: "phone-a", localName: airName(small) });
     await settle();
     // it waits to be written to instead; dialling as well is the deadlock the rule prevents
     expect(higher.connected).toEqual([]);
   });
 
+  test("listens once, though it is woken or restarted while it still opens", async () => {
+    const radio = fake();
+    const publishing = Promise.withResolvers<void>();
+    const slow = { ...radio.radio, publishServices: () => publishing.promise };
+    const names = { serviceUuid: SERVICE, characteristicUuid: CHAR, salt };
+    const transport = bleTransport({ spreadMs: 0, radio: slow, ...names });
+    const opened = transport.start(small.context);
+    transport.wake?.();
+    radio.adapterBecomes("poweredOff");
+    radio.adapterBecomes("poweredOn");
+    await settle();
+    publishing.resolve();
+    await opened;
+    await settle();
+    radio.saw({ peripheralId: "phone-b", localName: airName(large) });
+    await settle();
+    expect(radio.connected).toEqual(["phone-b"]);
+  });
+
+  test("opened with Bluetooth off, it says so, and opens once it is on", async () => {
+    const radio = fake();
+    let state = "poweredOff";
+    const transport = bleTransport({
+      spreadMs: 0,
+      radio: { ...radio.radio, state: async () => state },
+      serviceUuid: SERVICE,
+      characteristicUuid: CHAR,
+    });
+    await transport.start(small.context);
+    expect(transport.condition?.()).toBe("radio-off");
+    expect(radio.published()).toBe(0);
+    state = "poweredOn";
+    radio.adapterBecomes("poweredOn");
+    await settle();
+    expect(transport.condition?.()).toBe("ok");
+    expect(radio.published()).toBe(1);
+    expect(radio.scans).toEqual([SERVICE]);
+  });
+
   test("its own advertisement coming back is not a peer", async () => {
     const radio = fake();
     await start(radio.radio, small);
-    radio.saw({ peripheralId: "myself", localName: hintOf(small.identity.peerId) });
+    radio.saw({ peripheralId: "myself", localName: airName(small) });
     await settle();
     expect(radio.connected).toEqual([]);
   });
@@ -150,7 +202,7 @@ describe("the BLE transport", () => {
     const radio = fake();
     await start(radio.radio, small);
     for (let i = 0; i < 5; i += 1)
-      radio.saw({ peripheralId: "phone-b", localName: hintOf(large.identity.peerId) });
+      radio.saw({ peripheralId: "phone-b", localName: airName(large) });
     await settle();
     expect(radio.connected).toEqual(["phone-b"]);
   });
@@ -158,7 +210,7 @@ describe("the BLE transport", () => {
   test("a dialled link writes; a dialled-into link notifies", async () => {
     const dialler = fake();
     await start(dialler.radio, small);
-    dialler.saw({ peripheralId: "phone-b", localName: hintOf(large.identity.peerId) });
+    dialler.saw({ peripheralId: "phone-b", localName: airName(large) });
     await settle();
     // the bridge sends its grants and cursors the moment a link attaches
     expect(dialler.writes.length).toBeGreaterThan(0);
@@ -169,7 +221,7 @@ describe("the BLE transport", () => {
     dialled.wrote({
       characteristicUuid: CHAR,
       valueBase64: "AAAAAQAAAAE=",
-      centralId: hintOf(small.identity.peerId),
+      centralId: peerHint(small.identity.peerId),
     });
     await settle();
     expect(dialled.notifies.length).toBeGreaterThan(0);
@@ -179,14 +231,14 @@ describe("the BLE transport", () => {
   test("a dropped connection closes the link rather than leaving it half-open", async () => {
     const radio = fake();
     await start(radio.radio, small);
-    radio.saw({ peripheralId: "phone-b", localName: hintOf(large.identity.peerId) });
+    radio.saw({ peripheralId: "phone-b", localName: airName(large) });
     await settle();
     const before = radio.writes.length;
 
     radio.dropped("conn-phone-b");
     await settle();
     // and the same peer advertising again is dialled afresh rather than written to on a dead link
-    radio.saw({ peripheralId: "phone-b", localName: hintOf(large.identity.peerId) });
+    radio.saw({ peripheralId: "phone-b", localName: airName(large) });
     await settle();
     expect(radio.connected).toEqual(["phone-b", "phone-b"]);
     expect(radio.writes.length).toBeGreaterThan(before);
@@ -195,11 +247,13 @@ describe("the BLE transport", () => {
   test("what goes on the air is a hello and then ciphertext, never a readable frame", async () => {
     const radio = fake();
     await start(radio.radio, small);
-    radio.saw({ peripheralId: "phone-b", localName: hintOf(large.identity.peerId) });
+    radio.saw({ peripheralId: "phone-b", localName: airName(large) });
     await settle();
 
     // the negotiated MTU leaves room for a whole handshake frame, so one packet is one frame
-    const kinds = radio.writes.map((w) => base64ToBytes(w.value).unwrap()[HEADER_BYTES]);
+    const kinds = radio.writes.map(
+      (w) => base64ToBytes(w.value).unwrap()[LINK_TAG_BYTES + HEADER_BYTES],
+    );
     expect(kinds[0]).toBe(HELLO);
     // the bridge's grants and cursors are held until the session opens, so nothing else is bare
     expect(kinds.slice(1).every((kind) => kind === SEALED || kind === undefined)).toBe(true);
@@ -238,10 +292,7 @@ describe("a radio that is switched off and on", () => {
     // discovery was re-established rather than left torn down: a second publish and a second scan
     expect(radio.published()).toBe(2);
     expect(radio.scans).toEqual([SERVICE, SERVICE]);
-    expect(radio.advertised).toEqual([
-      hintOf(small.identity.peerId),
-      hintOf(small.identity.peerId),
-    ]);
+    expect(radio.advertised).toEqual([airName(small), airName(small)]);
   });
 
   test("does nothing on the first poweredOn, which `open` is already handling", async () => {
@@ -254,5 +305,89 @@ describe("a radio that is switched off and on", () => {
     await settle();
     expect(radio.published()).toBe(1);
     expect(radio.scans).toEqual([SERVICE]);
+  });
+
+  test("whoever hears of a link opening or ending already reads whom it reaches", async () => {
+    const air = virtualAir();
+    const [mine, theirs] = [small, large].map((who, at) => ({
+      who,
+      transport: bleTransport({
+        spreadMs: 0,
+        characteristicUuid: CHAR,
+        radio: air.createRadio(`phone-${String(at)}`),
+        serviceUuid: SERVICE,
+      }),
+    }));
+    const read: (readonly [kind: string, reached: readonly string[]])[] = [];
+    mine?.transport.onLinkEvent?.(({ kind }) =>
+      read.push([kind, [...(mine.transport.reaches?.() ?? [])]]),
+    );
+    for (const end of [mine, theirs]) await end?.transport.start(end.who.context);
+    await air.settle();
+    expect(read).toEqual([["proven", [large.identity.peerId]]]);
+    mine?.transport.drop?.(large.identity.peerId);
+    expect(read.at(-1)).toEqual(["closed", []]);
+    for (const end of [mine, theirs]) await end?.transport.stop();
+  });
+
+  test("is called something else in the air after a while, and linked to nobody twice", async () => {
+    const air = virtualAir();
+    const heard = new Set<string | undefined>();
+    air.createRadio("a stranger").onScanResult(({ localName }) => heard.add(localName));
+    await air.createRadio("a stranger").startScan();
+    const ends = [small, large].map((who, at) => ({
+      who,
+      transport: bleTransport({
+        spreadMs: 0,
+        characteristicUuid: CHAR,
+        radio: air.createRadio(`phone-${String(at)}`),
+        renameMs: 20,
+        serviceUuid: SERVICE,
+      }),
+    }));
+    for (const { who, transport } of ends) await transport.start(who.context);
+    await Bun.sleep(300);
+    // a dozen names each, and still the one link
+    expect(heard.size).toBeGreaterThan(10);
+    expect(air.connections()).toBe(1);
+    const [mine] = ends;
+    mine?.transport.drop?.(large.identity.peerId);
+    await Bun.sleep(100);
+    expect([...(mine?.transport.reaches?.() ?? [])]).toEqual([large.identity.peerId]);
+    for (const { transport } of ends) await transport.stop();
+  });
+
+  test("a phone whose app was killed is linked again as soon as it is opened", async () => {
+    const air = virtualAir();
+    const open = async (who: Peer, name: string) => {
+      const transport = bleTransport({
+        spreadMs: 0,
+        characteristicUuid: CHAR,
+        radio: air.createRadio(name),
+        salt,
+        serviceUuid: SERVICE,
+      });
+      await transport.start(who.context);
+      return transport;
+    };
+    // the one that is killed is the one that was dialled, whose phone keeps the connection
+    const mine = await open(small, "phone-a");
+    await open(large, "phone-b");
+    await air.settle();
+    expect([...(mine.reaches?.() ?? [])]).toEqual([large.identity.peerId]);
+    air.restartApp("phone-b");
+    const again = await open(large, "phone-b");
+    await air.settle();
+    // it writes on, into an app that knows it no more, and is told so by the write itself
+    const ended: (string | undefined)[] = [];
+    mine.onLinkEvent?.(({ kind, why }) => void (kind === "closed" && ended.push(why)));
+    mine.resync?.();
+    await air.settle();
+    expect(ended[0]).toContain("writing is not permitted");
+    air.readvertise();
+    await air.settle();
+    expect([...(again.reaches?.() ?? [])]).toEqual([small.identity.peerId]);
+    expect([...(mine.reaches?.() ?? [])]).toEqual([large.identity.peerId]);
+    for (const transport of [mine, again]) await transport.stop();
   });
 });

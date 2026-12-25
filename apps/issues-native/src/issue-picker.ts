@@ -20,10 +20,10 @@ interface Asked {
 
 /** One pick per question, each a write. */
 interface Picks {
-  readonly pickAssignee: (who: string) => void;
-  readonly pickLabel: (labelId: string) => void;
-  readonly pickPriority: (level: string) => void;
-  readonly pickStatus: (status: string) => void;
+  readonly pickAssignee: (who: string) => Promise<void>;
+  readonly pickLabel: (labelId: string) => Promise<void>;
+  readonly pickPriority: (level: string) => Promise<void>;
+  readonly pickStatus: (status: string) => Promise<void>;
 }
 
 /**

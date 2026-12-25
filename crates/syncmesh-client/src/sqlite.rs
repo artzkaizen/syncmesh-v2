@@ -18,9 +18,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use syncmesh_core::event::{PeerId, SeqNum};
+use syncmesh_core::event::{PeerId, RowKey, SeqNum, TableName};
 use syncmesh_core::hlc::Hlc;
 use syncmesh_core::record_codec::{decode_record, encode_record};
+use syncmesh_core::stamp::Stamp;
 use syncmesh_core::state::State;
 use syncmesh_core::{decode_event_core, encode_event_core};
 
@@ -29,7 +30,10 @@ use std::collections::BTreeMap;
 use syncmesh_core::doc::Id16;
 
 use crate::coverage::higher_floor;
-use crate::doc_log::{DocAddress, DocEntryState, DocHead, DocHeadMode, DocLogEntry, DocStore};
+use crate::doc_log::{
+    DocAddress, DocEntryState, DocHead, DocHeadMode, DocLogEntry, DocSnapshot, DocStore,
+};
+use crate::schema::{EVENTS_DDL, STATE_DDL};
 use crate::store::{Coverage, Cursors, EventStore, RowWrite, StateStore, StoreError, StoredEvent};
 
 /// The one key `sm_meta` holds today.
@@ -76,25 +80,6 @@ pub fn open_in_memory() -> Result<(SqliteEventStore, SqliteStateStore), StoreErr
 }
 
 // --- the log ---------------------------------------------------------------------------------
-
-const EVENTS_DDL: &str = "
-CREATE TABLE IF NOT EXISTS sm_events (
-    id          TEXT PRIMARY KEY,
-    peer        TEXT NOT NULL,
-    seq         INTEGER NOT NULL,
-    hlc_ms      INTEGER,
-    hlc_logical INTEGER,
-    partition   TEXT,
-    core        BLOB,
-    sig         BLOB,
-    local       INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS sm_events_peer_seq ON sm_events (peer, seq);
-CREATE TABLE IF NOT EXISTS sm_log_meta (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-";
 
 /// The key `sm_log_meta` keeps the installed floor under (`EventStore::installed_below`), as a JSON
 /// list of `[peer, seq]` pairs — the TypeScript logs' `installed` value. No row is no floor.
@@ -174,6 +159,7 @@ fn add_local_column(conn: &Connection) -> Result<(), StoreError> {
 /// `None` without a signature, and nobody but the author can mint one.
 pub struct SqliteEventStore {
     conn: Connection,
+    event_keys: Option<syncmesh_core::sealing::EventKeys>,
 }
 
 impl std::fmt::Debug for SqliteEventStore {
@@ -194,7 +180,16 @@ impl SqliteEventStore {
     fn over(conn: Connection) -> Result<SqliteEventStore, StoreError> {
         conn.execute_batch(EVENTS_DDL).map_err(failed("migrate"))?;
         add_local_column(&conn)?;
-        Ok(SqliteEventStore { conn })
+        Ok(SqliteEventStore {
+            conn,
+            event_keys: None,
+        })
+    }
+
+    /// Restore the authorized epoch history before replaying a sealed device log.
+    pub fn with_event_keys(mut self, keys: syncmesh_core::sealing::EventKeys) -> Self {
+        self.event_keys = Some(keys);
+        self
     }
 
     /// How many events the log holds.
@@ -238,7 +233,7 @@ impl SqliteEventStore {
         })
         .map(|row| {
             row.map_err(failed("read"))
-                .and_then(|(c, s, local)| decode_stored(c, s, local))
+                .and_then(|(c, s, local)| decode_stored(c, s, local, self.event_keys.as_ref()))
         })
         .collect()
     }
@@ -278,9 +273,23 @@ fn decode_stored(
     core: Vec<u8>,
     sig: Option<Vec<u8>>,
     local: bool,
+    keys: Option<&syncmesh_core::sealing::EventKeys>,
 ) -> Result<StoredEvent, StoreError> {
     let event = decode_event_core(&core)
         .map_err(|e| StoreError::new(format!("stored event does not decode: {e}")))?;
+    let event = match keys {
+        Some(keys) if event.sealed => {
+            let signature = sig
+                .as_deref()
+                .ok_or_else(|| StoreError::new("unsigned sealed core"))?;
+            if !syncmesh_core::identity::verify(&core, signature, &event.peer_id.key_bytes()) {
+                return Err(StoreError::new("invalid sealed core signature"));
+            }
+            keys.open(&event, &core)
+                .map_err(|e| StoreError::new(e.to_string()))?
+        }
+        _ => event,
+    };
     // a local-only write was never signed, and its core is kept only so the log can read it back
     Ok(StoredEvent {
         event,
@@ -325,6 +334,14 @@ impl EventStore for SqliteEventStore {
         tx.commit().map_err(failed("commit"))
     }
 
+    fn replace(&mut self, entry: &StoredEvent) -> Result<(), StoreError> {
+        let tx = self.conn.transaction().map_err(failed("begin"))?;
+        tx.execute("DELETE FROM sm_events WHERE id = ?1", params![entry.id()])
+            .map_err(failed("replace"))?;
+        insert_event(&tx, entry)?;
+        tx.commit().map_err(failed("commit"))
+    }
+
     fn has(&self, id: &str) -> Result<bool, StoreError> {
         self.conn
             .query_row("SELECT 1 FROM sm_events WHERE id = ?1", params![id], |_| {
@@ -339,6 +356,22 @@ impl EventStore for SqliteEventStore {
         self.select(
             "SELECT core, sig, local FROM sm_events ORDER BY peer, local, seq",
             None,
+        )
+    }
+
+    fn stamped(&self, stamps: &[Stamp]) -> Result<Vec<StoredEvent>, StoreError> {
+        let named = serde_json::Value::Array(
+            stamps
+                .iter()
+                .map(|s| serde_json::json!([s.hlc.ms, s.hlc.logical, s.peer.as_str()]))
+                .collect(),
+        );
+        self.select(
+            "SELECT e.core, e.sig, e.local FROM json_each(?1) AS h
+             JOIN sm_events AS e ON e.hlc_ms = json_extract(h.value, '$[0]')
+               AND e.hlc_logical = json_extract(h.value, '$[1]')
+               AND e.peer = json_extract(h.value, '$[2]') AND e.local = 0",
+            Some(&named.to_string()),
         )
     }
 
@@ -412,19 +445,6 @@ impl EventStore for SqliteEventStore {
 }
 
 // --- the rows --------------------------------------------------------------------------------
-
-const STATE_DDL: &str = "
-CREATE TABLE IF NOT EXISTS sm_state (
-    tbl    TEXT NOT NULL,
-    key    TEXT NOT NULL,
-    record BLOB NOT NULL,
-    PRIMARY KEY (tbl, key)
-);
-CREATE TABLE IF NOT EXISTS sm_meta (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-";
 
 /// The folded rows in SQLite: one record blob per `(table, key)` in the record codec's shape, and
 /// the coverage they reflect as one JSON value in `sm_meta` —
@@ -579,6 +599,18 @@ impl StateStore for SqliteStateStore {
         tx.commit().map_err(failed("commit"))
     }
 
+    fn remove(&mut self, rows: &[(TableName, RowKey)]) -> Result<(), StoreError> {
+        let tx = self.conn.transaction().map_err(failed("begin"))?;
+        for (table, key) in rows {
+            tx.execute(
+                "DELETE FROM sm_state WHERE tbl = ?1 AND key = ?2",
+                params![table, key],
+            )
+            .map_err(failed("remove row"))?;
+        }
+        tx.commit().map_err(failed("commit"))
+    }
+
     fn clear(&mut self) -> Result<(), StoreError> {
         let tx = self.conn.transaction().map_err(failed("begin"))?;
         tx.execute("DELETE FROM sm_state", [])
@@ -668,6 +700,115 @@ impl SqliteBlobStore {
     }
 }
 
+// --- the answers carried for other devices ---------------------------------------------------
+
+/// The TypeScript's `carried_answers` (`storage/src/carried-answers.ts`), under this crate's
+/// `sm_` prefix: one row per author and run, the answer as it was signed.
+const CARRIED_DDL: &str = "
+CREATE TABLE IF NOT EXISTS sm_carried_answers (
+    peer      TEXT NOT NULL,
+    seq       INTEGER NOT NULL,
+    through   INTEGER NOT NULL,
+    wire      BLOB NOT NULL,
+    issued_ms INTEGER NOT NULL,
+    PRIMARY KEY (peer, seq, through)
+) WITHOUT ROWID;
+";
+
+/// The key holder's answers a device carries for others, in SQLite: what [`Answers::over`] takes
+/// on a device that persists (plan/api-redesign.md, 15.0 part 3).
+///
+/// [`Answers::over`]: crate::Answers::over
+pub struct SqliteCarriedAnswers {
+    conn: Connection,
+    most: usize,
+    keep_for_ms: i64,
+}
+
+impl std::fmt::Debug for SqliteCarriedAnswers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqliteCarriedAnswers")
+            .finish_non_exhaustive()
+    }
+}
+
+impl SqliteCarriedAnswers {
+    pub fn open(path: &Path) -> Result<SqliteCarriedAnswers, StoreError> {
+        SqliteCarriedAnswers::over(open_file(path)?)
+    }
+
+    pub fn open_in_memory() -> Result<SqliteCarriedAnswers, StoreError> {
+        SqliteCarriedAnswers::over(open_memory()?)
+    }
+
+    fn over(conn: Connection) -> Result<SqliteCarriedAnswers, StoreError> {
+        conn.execute_batch(CARRIED_DDL).map_err(failed("migrate"))?;
+        Ok(SqliteCarriedAnswers {
+            conn,
+            most: crate::answers::MOST_CARRIED,
+            keep_for_ms: crate::answers::CARRIED_FOR_MS,
+        })
+    }
+
+    /// Carries at most `most` answers, each for `keep_for_ms` behind the newest one kept.
+    pub fn bounded(mut self, most: usize, keep_for_ms: i64) -> SqliteCarriedAnswers {
+        self.most = most;
+        self.keep_for_ms = keep_for_ms;
+        self
+    }
+}
+
+impl crate::answers::CarriedAnswerStore for SqliteCarriedAnswers {
+    fn keep(
+        &mut self,
+        answer: &syncmesh_core::answer::Answer,
+        wire: &[u8],
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction().map_err(failed("begin"))?;
+        tx.execute(
+            "INSERT INTO sm_carried_answers (peer, seq, through, wire, issued_ms)
+               VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (peer, seq, through) DO UPDATE SET wire = excluded.wire,
+               issued_ms = excluded.issued_ms
+               WHERE excluded.issued_ms > sm_carried_answers.issued_ms",
+            params![
+                answer.author.as_str(),
+                answer.seq.get() as i64,
+                answer.through.get() as i64,
+                wire,
+                answer.issued_at_ms
+            ],
+        )
+        .map_err(failed("keep a carried answer"))?;
+        // with the history it answers for, and then by count: the oldest goes first
+        tx.execute(
+            "DELETE FROM sm_carried_answers WHERE issued_ms < ?1",
+            params![answer.issued_at_ms.saturating_sub(self.keep_for_ms)],
+        )
+        .map_err(failed("trim carried answers"))?;
+        tx.execute(
+            "DELETE FROM sm_carried_answers WHERE (issued_ms, peer, seq, through) IN (
+               SELECT issued_ms, peer, seq, through FROM sm_carried_answers
+                 ORDER BY issued_ms DESC, peer, seq, through LIMIT -1 OFFSET ?1)",
+            params![self.most as i64],
+        )
+        .map_err(failed("bound carried answers"))?;
+        tx.commit().map_err(failed("commit"))
+    }
+
+    fn all(&self) -> Result<Vec<Vec<u8>>, StoreError> {
+        let mut read = self
+            .conn
+            .prepare("SELECT wire FROM sm_carried_answers ORDER BY issued_ms, peer, seq, through")
+            .map_err(failed("read carried answers"))?;
+        let rows = read
+            .query_map([], |row| row.get::<_, Vec<u8>>(0))
+            .map_err(failed("read carried answers"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(failed("read carried answers"))
+    }
+}
+
 // --- the doc log ------------------------------------------------------------------------------
 
 /// RFC-0023 §6.2 in a device's SQLite: the same columns, types, keys and index as the TypeScript's
@@ -703,6 +844,14 @@ CREATE TABLE IF NOT EXISTS sm_doc_heads (
     tail_bytes      INTEGER NOT NULL,
     mode            TEXT NOT NULL,
     materialised_at INTEGER,
+    PRIMARY KEY (tbl, key, col)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sm_doc_snapshots (
+    tbl     TEXT NOT NULL,
+    key     TEXT NOT NULL,
+    col     TEXT NOT NULL,
+    lineage BLOB,
+    bytes   BLOB NOT NULL,
     PRIMARY KEY (tbl, key, col)
 ) WITHOUT ROWID;
 ";
@@ -980,6 +1129,71 @@ impl DocStore for SqliteDocStore {
         })
         .collect()
     }
+
+    fn keep_snapshot(
+        &mut self,
+        doc: &DocAddress,
+        snapshot: &DocSnapshot,
+    ) -> Result<(), StoreError> {
+        let lineage = snapshot.lineage.map(|l| l.to_vec());
+        self.conn
+            .execute(
+                "INSERT INTO sm_doc_heads (tbl, key, col, adapter, lineage, covers, version,
+                     tail_count, tail_bytes, mode, materialised_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, 'checkpoint', ?8)
+                 ON CONFLICT (tbl, key, col) DO UPDATE SET adapter = excluded.adapter,
+                     lineage = excluded.lineage, covers = excluded.covers,
+                     version = excluded.version, mode = excluded.mode,
+                     materialised_at = excluded.materialised_at",
+                params![
+                    doc.table,
+                    doc.key,
+                    doc.column,
+                    snapshot.adapter,
+                    lineage,
+                    floor_json(&snapshot.covers),
+                    snapshot.version,
+                    snapshot.at,
+                ],
+            )
+            .map_err(failed("doc head"))?;
+        self.conn
+            .execute(
+                "INSERT INTO sm_doc_snapshots (tbl, key, col, lineage, bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (tbl, key, col) DO UPDATE SET lineage = excluded.lineage,
+                     bytes = excluded.bytes",
+                params![doc.table, doc.key, doc.column, lineage, snapshot.bytes],
+            )
+            .map_err(failed("doc snapshot"))?;
+        Ok(())
+    }
+
+    fn snapshot(&self, doc: &DocAddress) -> Result<Option<DocSnapshot>, StoreError> {
+        let bytes: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT bytes FROM sm_doc_snapshots WHERE tbl = ?1 AND key = ?2 AND col = ?3",
+                params![doc.table, doc.key, doc.column],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(failed("doc snapshot"))?;
+        let Some(bytes) = bytes else {
+            return Ok(None);
+        };
+        let head = self.heads()?.into_iter().find(|h| &h.doc == doc);
+        Ok(head.and_then(|head| {
+            Some(DocSnapshot {
+                adapter: head.adapter,
+                lineage: head.lineage,
+                covers: head.covers,
+                version: head.version?,
+                bytes,
+                at: head.materialised_at.unwrap_or_default(),
+            })
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -989,6 +1203,37 @@ mod tests {
 
     fn peer(n: u8) -> PeerId {
         PeerId::parse(&syncmesh_core::to_hex(&[n; 32])).unwrap()
+    }
+
+    #[test]
+    fn a_snapshot_kept_under_a_checkpoint_is_read_back_with_its_floor_and_replaced_by_the_next() {
+        let mut store = SqliteDocStore::open_in_memory().unwrap();
+        let doc = DocAddress {
+            table: "notes".into(),
+            key: "n1".into(),
+            column: "content".into(),
+        };
+        assert_eq!(store.snapshot(&doc).unwrap(), None);
+        let kept = DocSnapshot {
+            adapter: "loro@1".into(),
+            lineage: None,
+            covers: Cursors::from([(peer(7), SeqNum::parse(4).unwrap())]),
+            version: vec![1, 2],
+            bytes: vec![9, 9, 9],
+            at: 1_000,
+        };
+        store.keep_snapshot(&doc, &kept).unwrap();
+        assert_eq!(store.snapshot(&doc).unwrap(), Some(kept.clone()));
+        let [head] = store.heads().unwrap().try_into().unwrap();
+        assert_eq!(head.mode, DocHeadMode::Checkpoint);
+        assert_eq!(head.covers, kept.covers);
+        let next = DocSnapshot {
+            lineage: Some([3; 16]),
+            bytes: vec![8],
+            ..kept
+        };
+        store.keep_snapshot(&doc, &next).unwrap();
+        assert_eq!(store.snapshot(&doc).unwrap(), Some(next));
     }
 
     fn unsigned(p: u8, seq: u64) -> StoredEvent {
@@ -1004,6 +1249,9 @@ mod tests {
                 action: None,
                 undo_of: None,
                 schema_version: None,
+                blank: None,
+                basis: Vec::new(),
+                user: None,
             },
             core: None,
             sig: None,

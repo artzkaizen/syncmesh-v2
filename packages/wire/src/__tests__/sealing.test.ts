@@ -7,7 +7,8 @@ import { describe, expect, test } from "bun:test";
 import type { EventCrypto } from "../sealing.js";
 
 import { decodeEventCore, encodeEventCore } from "../event-codec.js";
-import { issueGrant, verifyGrant } from "../grant.js";
+import { issueGrant } from "../grant-issue.js";
+import { verifyGrant } from "../grant.js";
 import { createIdentity } from "../identity.js";
 import { createKeyRing } from "../keyring.js";
 import {
@@ -63,7 +64,7 @@ describe("a content key travels inside a grant, and nowhere else", () => {
 
     const ring = createKeyRing(ALICE);
     ring.learn(grant);
-    expect(ring.keyFor(CLINIC)).toEqual(key);
+    expect(ring.currentKey(CLINIC)).toEqual(key);
     expect(ring.sealed()).toEqual([CLINIC]);
 
     // the same grant on the wrong device teaches it nothing: the wrap is addressed, not shared
@@ -168,10 +169,10 @@ describe("rotation is what makes cutting a device out mean anything", () => {
   test("a device writes under the newest epoch it holds, never an older one", () => {
     const ring = createKeyRing(ALICE);
     ring.learn(grantWith(ALICE, [{ epoch: 1, key: first }]));
-    expect(ring.epochFor(CLINIC)).toBe(1);
+    expect(ring.currentEpoch(CLINIC)).toBe(1);
 
     ring.learn(grantWith(ALICE, [{ epoch: 2, key: second }]));
-    expect(ring.epochFor(CLINIC)).toBe(2);
+    expect(ring.currentEpoch(CLINIC)).toBe(2);
 
     const sealed = ring.crypto().seal?.(CLINIC, bytes("after the turn"), CLINIC_AAD);
     expect(sealed).toBeDefined();

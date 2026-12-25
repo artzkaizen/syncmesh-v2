@@ -31,7 +31,7 @@ export interface SparkProps {
    * the thread — three different claims in one run, and a single colour for the whole series
    * would have to pick one of them and drop the other two.
    */
-  readonly severityOf?: (value: number, at: number) => Severity | undefined;
+  readonly bucketSeverity?: (value: number, at: number) => Severity | undefined;
   /** What one bucket spans, for the label under the run — "5s", "1m". */
   readonly every?: string;
 }
@@ -45,10 +45,10 @@ const peak = (values: readonly number[]): number => Math.max(1, ...values);
  * counts implies values in between that were never measured. A gap in a bar chart reads as "none
  * here"; a gap in a line reads as a slope through nothing.
  */
-export function Spark({ values, max, height = 28, severity, severityOf, every }: SparkProps) {
+export function Spark({ values, max, height = 28, severity, bucketSeverity, every }: SparkProps) {
   const top = max ?? peak(values);
   const tint = (value: number, at: number): string => {
-    const its = severityOf?.(value, at) ?? severity;
+    const its = bucketSeverity?.(value, at) ?? severity;
     return its === undefined ? COLOR.neutralFill : SEVERITY_COLOR[its];
   };
   return (

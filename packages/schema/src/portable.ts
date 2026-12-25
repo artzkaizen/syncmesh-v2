@@ -3,11 +3,13 @@
  * judges an event by, with nothing a port would have to run JavaScript to know.
  */
 import type { JsonObject, JsonValue } from "@syncmesh/kernel";
-import type { AllowBlock, RoleSet } from "@syncmesh/policy";
+import type { AllowBlock, PolicyNode, RoleSet } from "@syncmesh/policy";
 
 import { jsonObject } from "@syncmesh/kernel";
-import { Result } from "@syncmesh/result";
+import { Result, omitUndefined } from "@syncmesh/result";
 
+import type { FileRules, TableFiles } from "./files.js";
+import type { FollowsRule } from "./follows.js";
 import type { SchemaEntry } from "./manifest.js";
 import type { Table } from "./table.js";
 
@@ -45,7 +47,12 @@ interface ZodNode {
       readonly type: string;
       readonly coerce?: boolean;
       readonly in?: ZodNode;
-      readonly checks?: readonly { readonly _zod: { readonly def: { readonly check: string } } }[];
+      readonly checks?: readonly {
+        readonly _zod: { readonly def: { readonly check: string; readonly pattern?: RegExp } };
+      }[];
+      /** An object's fields, by key. */
+      // oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- zod's own name for an object's fields
+      readonly shape?: Readonly<Record<string, ZodNode>>;
       /** A record's: `loose` states its key patterns as `patternProperties`. */
       readonly mode?: string;
       readonly keyType?: ZodNode;
@@ -64,6 +71,7 @@ interface ZodOverride {
 
 /** The keywords of one converted node {@link loosen} rewrites. */
 interface ConvertedNode {
+  required?: string[];
   minLength?: number;
   multipleOf?: number;
   pattern?: string;
@@ -80,11 +88,27 @@ const clear = (json: ZodOverride["jsonSchema"], keep: readonly string[] = []) =>
   for (const key of Object.keys(json)) if (!keep.includes(key)) delete json[key];
 };
 
+/**
+ * The regexes one node's own checks carry. zod kept them in `bag.patterns` up to 4.5 and keeps
+ * them on each check's own def since; both are read, so neither version states a pattern a port
+ * would read more strictly than the check runs it.
+ */
+const ownPatterns = ({ def, bag }: ZodNode["_zod"]): readonly RegExp[] => [
+  ...(bag?.patterns ?? []),
+  ...(def.checks ?? []).flatMap((check) =>
+    check._zod.def.pattern === undefined ? [] : [check._zod.def.pattern],
+  ),
+];
+
 /** The regexes a node's JSON Schema states, each as zod wrote it and as a port reads it. */
-const statedPatterns = ({ def, bag, pattern }: ZodNode["_zod"]) => {
-  const keys = def.type === "record" && def.mode === "loose" ? def.keyType?._zod.bag?.patterns : [];
+const statedPatterns = (node: ZodNode["_zod"]) => {
+  const { def, pattern } = node;
+  const keys =
+    def.type === "record" && def.mode === "loose" && def.keyType !== undefined
+      ? ownPatterns(def.keyType._zod)
+      : [];
   const whole = def.type === "template_literal" && pattern !== undefined ? [pattern] : [];
-  return [...(bag?.patterns ?? []), ...(keys ?? []), ...whole].map(
+  return [...ownPatterns(node), ...keys, ...whole].map(
     (regex) => [regex.source, spelledPattern(regex)] as const,
   );
 };
@@ -109,6 +133,15 @@ const respell = (json: ConvertedNode, spellings: ReadonlyMap<string, string>) =>
 const loosen = ({ zodSchema, jsonSchema }: ZodOverride) => {
   const { def } = zodSchema._zod;
   if (acceptsAnything(def)) return clear(jsonSchema);
+  // a field that takes anything takes nothing at all too (a `catch` answers for a missing one),
+  // which zod's converter stopped saying in 4.6: such a field is never required of a port
+  // oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- zod's own name for an object's fields
+  const fields = def.shape;
+  if (fields !== undefined && jsonSchema.required !== undefined)
+    jsonSchema.required = jsonSchema.required.filter((key) => {
+      const field = fields[key];
+      return field === undefined || !acceptsAnything(field._zod.def);
+    });
   const rewrites = def.checks?.some((check) => check._zod.def.check === "overwrite") === true;
   const patterns = statedPatterns(zodSchema._zod);
   const unportable = patterns.some(([, spelled]) => spelled === undefined);
@@ -151,6 +184,12 @@ export interface PortableTable extends Omit<ShippedTable, "columns" | "dropped">
   readonly columns: Readonly<Record<string, PortableColumn>>;
   /** Absent for a table in a reserved kind (`global`, `user`, `local`) and an authority table. */
   readonly allow?: AllowBlock;
+  /** What is true of every row, whoever writes it. */
+  readonly check?: PolicyNode;
+  /** The row its rows belong with, whose delete takes them. */
+  readonly follows?: FollowsRule;
+  /** What each column that holds files takes. */
+  readonly files?: Readonly<Record<string, Pick<FileRules, "maxBytes" | "accept">>>;
 }
 
 /**
@@ -170,6 +209,8 @@ export interface PortableSchema {
   readonly reserved: Readonly<Record<string, Pick<PortableTable, "columns">>>;
   /** Every declared kind's roles; a kind not named here has none. */
   readonly roles: Readonly<Record<string, RoleSet>>;
+  /** Each kind within others, with the kinds around it, outermost first and itself last. */
+  readonly paths?: Readonly<Record<string, readonly string[]>>;
   readonly dropped: readonly string[];
 }
 
@@ -177,11 +218,20 @@ export interface PortableSchema {
 export interface PortingSchema {
   readonly entries: readonly Pick<
     SchemaEntry,
-    "table" | "partition" | "visibility" | "sync" | "retired" | "allow"
+    | "table"
+    | "partition"
+    | "visibility"
+    | "sync"
+    | "retired"
+    | "allow"
+    | "check"
+    | "follows"
+    | "files"
   >[];
   readonly reserved: readonly Table[];
   readonly kinds: readonly string[];
-  readonly rolesFor: (kind: string) => RoleSet;
+  readonly kindRoles: (kind: string) => RoleSet;
+  readonly kindPath?: (kind: string) => readonly string[];
   readonly schemaVersion?: number;
   readonly dropped: ReadonlySet<string>;
 }
@@ -205,6 +255,23 @@ const portableColumns = (table: Table): Readonly<Record<string, PortableColumn>>
     ]),
   );
 
+const portableFiles = (files: TableFiles): NonNullable<PortableTable["files"]> =>
+  Object.fromEntries(
+    [...files].map(([column, { maxBytes, accept }]) => [
+      column,
+      omitUndefined({ maxBytes, accept }),
+    ]),
+  );
+
+/** The kinds within others; nothing where the schema has none. */
+const nestedPaths = ({ kinds, kindPath }: PortingSchema): Pick<PortableSchema, "paths"> => {
+  const paths = kinds.flatMap((kind) => {
+    const path = kindPath?.(kind) ?? [kind];
+    return path.length === 1 ? [] : [[kind, path] as const];
+  });
+  return paths.length === 0 ? {} : { paths: Object.fromEntries(paths) };
+};
+
 /**
  * The schema as the data a port's validator runs on. Write it beside the app, or hand it to the
  * Rust device at open; regenerate it whenever the manifest changes.
@@ -217,12 +284,14 @@ export function portableSchema(schema: PortingSchema): PortableSchema {
     schema.entries.map((entry): [string, PortableTable] => [
       entry.table.name,
       {
+        ...(entry.table.relation && { relation: entry.table.relation }),
         partition: entry.partition,
         visibility: entry.visibility,
         ...(entry.sync !== undefined && { sync: entry.sync }),
         ...(entry.retired === true && { retired: true as const }),
         columns: portableColumns(entry.table),
-        ...(entry.allow !== undefined && { allow: entry.allow }),
+        ...omitUndefined({ allow: entry.allow, check: entry.check, follows: entry.follows }),
+        ...(entry.files !== undefined && { files: portableFiles(entry.files) }),
       },
     ]),
   );
@@ -233,7 +302,8 @@ export function portableSchema(schema: PortingSchema): PortableSchema {
     reserved: Object.fromEntries(
       schema.reserved.map((table) => [table.name, { columns: portableColumns(table) }]),
     ),
-    roles: Object.fromEntries(schema.kinds.map((kind) => [kind, schema.rolesFor(kind)])),
+    roles: Object.fromEntries(schema.kinds.map((kind) => [kind, schema.kindRoles(kind)])),
+    ...nestedPaths(schema),
     dropped: [...schema.dropped],
   };
 }

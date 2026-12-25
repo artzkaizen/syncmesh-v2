@@ -1,4 +1,4 @@
-import type { DocColumns, State, SyncEvent } from "@syncmesh/kernel";
+import type { DocColumns, RowKey, RowRecord, State, SyncEvent, TableName } from "@syncmesh/kernel";
 
 import {
   docLineage,
@@ -14,10 +14,12 @@ import type { RowWrite, StateStore } from "./state-store.js";
 import type { EventStore, StoredEvent } from "./store.js";
 import type { Coverage, Cursors } from "./sync.js";
 
+import { checkCounterState } from "./counter-rows.js";
 import { heldBelowCursors } from "./coverage.js";
 import { docColumnWrites, rowDocs } from "./doc-column.js";
 import { docAppends, recordDocs } from "./doc-log.js";
 import { createEngine } from "./engine.js";
+import { residentTables } from "./residency.js";
 import { StateCorrupt, allRows, rowWrites, eventWriteKeys } from "./state-store.js";
 import { StoreFailure, orThrow } from "./store.js";
 import { strandedWrites } from "./stranded.js";
@@ -158,6 +160,7 @@ export function openEngine(
     const cached =
       stateStore === undefined ? undefined : yield* Result.await(load(store, stateStore, options));
     const state = cached?.state ?? emptyState();
+    yield* checkCounterState(state, options.merge);
     const coverage = cached?.coverage ?? EMPTY_COVERAGE;
     const synced = yield* Result.await(store.allSince(coverage.synced, "synced"));
     const local = yield* Result.await(store.allSince(coverage.local, "local"));
@@ -168,6 +171,10 @@ export function openEngine(
     const compacted = (yield* Result.await(store.compactedBelow())).synced;
     const installed = yield* Result.await(store.installedBelow());
 
+    if (options.rows === "on-demand") {
+      const tail = { state, coverage, replay, compacted, held, installed };
+      return Result.ok(yield* Result.await(openOnDemand(options, tail)));
+    }
     const engine = createEngine({
       ...options,
       boot: { state, coverage, replay, compacted, held, installed },
@@ -200,6 +207,35 @@ export function openEngine(
   });
 }
 
+/** Rows as a state: what an engine that loads rows on demand starts with, its resident tables. */
+const rowsState = (rows: readonly RowWrite[]): State => {
+  const state = new Map<TableName, Map<RowKey, RowRecord>>();
+  for (const { table, key, record } of rows)
+    state.set(table, (state.get(table) ?? new Map<RowKey, RowRecord>()).set(key, record));
+  return state;
+};
+
+/** Events folded per transaction when an engine that loads rows on demand folds its log's tail. */
+const REPLAY_BATCH = 500;
+
+/**
+ * An engine that loads rows on demand, opened: it starts with no row in memory, and the log's
+ * tail above the state's cursors is folded in transactions that read the rows they touch.
+ */
+function openOnDemand(
+  options: EngineOptions,
+  boot: Boot,
+): Promise<Result<Engine, StoreFailure | StateCorrupt>> {
+  return Result.gen(async function* () {
+    // what it starts with in memory is its resident tables, and nothing else
+    const engine = createEngine({ ...options, boot: { ...boot, replay: [] } });
+    const refold = engine["~replay"];
+    for (let at = 0; refold !== undefined && at < boot.replay.length; at += REPLAY_BATCH)
+      yield* Result.await(refold(boot.replay.slice(at, at + REPLAY_BATCH)));
+    return Result.ok(engine);
+  });
+}
+
 /**
  * The log between the held run and the cursors: every synced event above the run a receipt signs
  * and at or below the cursor, which boot does not replay. Read only when the run can stand below
@@ -221,12 +257,32 @@ function heldTail(
     );
 }
 
+/**
+ * What an engine that loads rows on demand reads at open: the cursors, and the few tables it
+ * keeps whole. A row is checked when a batch reads it, and nothing here clears the state to fold
+ * it again: a damaged database is restored from a backup.
+ */
+function loadOnDemand(
+  stateStore: StateStore,
+  options: Pick<EngineOptions, "resident">,
+): Promise<Result<Cached | undefined, StoreFailure | StateCorrupt>> {
+  return Result.gen(async function* () {
+    if (yield* Result.await(stateStore.isEmpty())) return Result.ok(undefined);
+    const coverage = yield* Result.await(stateStore.loadCursors());
+    const kept = stateStore.loadTables?.([...residentTables(options)]);
+    const held = kept === undefined ? [] : yield* Result.await(kept);
+    return Result.ok({ state: rowsState(held), coverage });
+  });
+}
+
 /** The cache if it is usable; `undefined` when it is empty or was corrupt and has been cleared. */
 function load(
   store: EventStore,
   stateStore: StateStore,
-  { docs, onError }: Pick<EngineOptions, "docs" | "onError">,
+  options: Pick<EngineOptions, "docs" | "onError" | "rows" | "resident">,
 ): Promise<Result<Cached | undefined, StoreFailure | StateCorrupt>> {
+  const { docs, onError } = options;
+  if (options.rows === "on-demand") return loadOnDemand(stateStore, options);
   return Result.gen(async function* () {
     /**
      * Whether the log can still answer for everything, which is what "rebuild it from the log"

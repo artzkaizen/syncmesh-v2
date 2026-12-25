@@ -2,7 +2,7 @@ import type { Interest } from "@syncmesh/engine";
 import type { KeyedRecord, PeerId, SeqNum } from "@syncmesh/kernel";
 import type { PageCheckpoint } from "@syncmesh/wire";
 
-import { LineageCellRefused, readRow } from "@syncmesh/kernel";
+import { LineageCellRefused } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import {
   checkpointHash,
@@ -24,7 +24,18 @@ import { PAGE_DOCS_BUDGET } from "../join-docs.js";
 import { createJoinExchange } from "../join.js";
 import { loopbackPair } from "../link.js";
 import { snapChunkFrame, snapManifestFrame } from "../snap-frame.js";
-import { ACME, BODY, CREATE, GLOBEX, NOTES, T0, key, mintFor, peer, write } from "./fixtures.js";
+import {
+  ACME,
+  BODY,
+  CREATE,
+  GLOBEX,
+  NOTES,
+  T0,
+  key,
+  createPeerGrant,
+  peer,
+  write,
+} from "./fixtures.js";
 
 interface JoinOptions {
   /** Pages of this size, so a test can prove the paging rather than assume it. */
@@ -98,7 +109,7 @@ const connect = (holder: Peer, joiner: Peer, options: JoinOptions = {}) => {
 };
 
 /** The rows a holder is about to send, hashed the way a receiver will hash them. */
-const stateOf = (holder: Peer) =>
+const checkpointState = (holder: Peer) =>
   [...holder.engine.state()].flatMap(([table, rows]) =>
     [...rows].map(([key, record]) => ({
       table: String(table),
@@ -117,7 +128,7 @@ describe("the join exchange", () => {
     link.request();
     await link.settle();
 
-    expect(readRow(joiner.engine.state(), NOTES, key("n7"))?.get(BODY)).toBe("body 7");
+    expect(joiner.engine.row(NOTES, key("n7"))?.get(BODY)).toBe("body 7");
     expect(link.installed).toEqual([{ rows: 12, provisional: true }]);
     // the coverage travelled with the rows, so the joiner never asks for those events
     expect(Number(joiner.engine.coverage().synced.get(holder.identity.peerId))).toBe(12);
@@ -137,7 +148,7 @@ describe("the join exchange", () => {
     await link.settle();
 
     // the rows are in — they merge like any other source, and a later event still wins
-    expect(readRow(joiner.engine.state(), NOTES, key("n7"))?.get(BODY)).toBe("body 7");
+    expect(joiner.engine.row(NOTES, key("n7"))?.get(BODY)).toBe("body 7");
     expect(link.installed).toEqual([{ rows: 12, provisional: true }]);
     // but the coverage was not bought: the joiner still asks for every one of those events
     expect(joiner.engine.coverage().synced.get(holder.identity.peerId)).toBeUndefined();
@@ -203,7 +214,7 @@ describe("the join exchange", () => {
     await link.settle();
 
     expect(joiner.engine.state().get(NOTES)?.size).toBe(1);
-    expect(readRow(joiner.engine.state(), NOTES, key("n1"))?.get(BODY)).toBe("acme");
+    expect(joiner.engine.row(NOTES, key("n1"))?.get(BODY)).toBe("acme");
     expect(link.installed[0]?.scope?.partitions?.map(String)).toEqual(["org:acme"]);
     link.close();
   });
@@ -249,7 +260,7 @@ describe("who vouches for a snapshot (book ch. 4)", () => {
     for (let i = 1; i <= 4; i += 1) (await write(holder, `n${i}`, `body ${i}`)).unwrap();
 
     const certificate = issueCheckpoint(authority, {
-      stateHash: checkpointHash(stateOf(holder)),
+      stateHash: checkpointHash(checkpointState(holder)),
       coverage: new Map([[holder.identity.peerId, 4]]),
       now: T0,
     });
@@ -273,7 +284,7 @@ describe("who vouches for a snapshot (book ch. 4)", () => {
 
     // the relaying peer mints its own over the very same rows: the hash is right, the key is not
     const forged = issueCheckpoint(impostor, {
-      stateHash: checkpointHash(stateOf(holder)),
+      stateHash: checkpointHash(checkpointState(holder)),
       coverage: new Map([[holder.identity.peerId, 1]]),
       now: T0,
     });
@@ -373,7 +384,7 @@ describe("only an answer is taken (D46, gaps U20)", () => {
       expect(far.installed).toEqual([]);
       expect(victim.engine.coverage().synced.get(author.identity.peerId)).toBeUndefined();
       expect(victim.engine.coverage().synced).toEqual(before);
-      expect(readRow(victim.engine.state(), NOTES, key("forged"))).toBeUndefined();
+      expect(victim.engine.row(NOTES, key("forged"))).toBeUndefined();
       far.bridge.close();
     });
   }
@@ -388,7 +399,7 @@ describe("only an answer is taken (D46, gaps U20)", () => {
       const a = author.identity.peerId;
       // a genuine certificate over the author's real rows, covering its three events
       const certificate = issueCheckpoint(authority, {
-        stateHash: checkpointHash(stateOf(author)),
+        stateHash: checkpointHash(checkpointState(author)),
         coverage: new Map([[a, 3]]),
         now: T0,
       });
@@ -508,7 +519,7 @@ describe("what an install below a floor adopts (D46)", () => {
     const joiner = peer(80, "acct_y");
     for (let i = 1; i <= 5; i += 1) (await write(holder, `n${i}`, `body ${i}`)).unwrap();
     for (let i = 1; i <= 3; i += 1) (await write(other, `o${i}`, `other ${i}`)).unwrap();
-    holder.grants.register(mintFor(other.identity, "acct_z")).unwrap();
+    holder.grants.register(createPeerGrant(other.identity, "acct_z")).unwrap();
     (
       await holder.engine.receiveBatch((await other.engine.eventsSince(new Map())).unwrap())
     ).unwrap();
@@ -774,7 +785,7 @@ describe("a holder under a window (D23, O13)", () => {
     const link = connect(device, joiner);
     link.request(windowed);
     await link.settle();
-    expect(readRow(joiner.engine.state(), NOTES, key("n1"))?.get(BODY)).toBe("edited");
+    expect(joiner.engine.row(NOTES, key("n1"))?.get(BODY)).toBe("edited");
     expect(joiner.engine.coverage().synced.size).toBe(0);
     link.close();
   });

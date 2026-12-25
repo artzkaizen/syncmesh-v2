@@ -2,27 +2,12 @@
   "name": "@syncmesh/examples",
   "version": "0.0.0",
   "private": true,
-  "description": "The two hosting shapes you run yourself: a relay embedded in a backend process, and a fleet behind a load balancer",
+  "description": "A relay embedded in a backend, and a fleet of them behind Redis",
   "type": "module",
-  "exports": {
-    "./rounds/practice": {
-      "@syncmesh/source": "./src/rounds/practice.ts",
-      "default": "./src/rounds/practice.ts"
-    },
-    "./rounds/schema": {
-      "@syncmesh/source": "./src/rounds/schema.ts",
-      "default": "./src/rounds/schema.ts"
-    },
-    "./rounds/api": {
-      "@syncmesh/source": "./src/rounds/api.ts",
-      "default": "./src/rounds/api.ts"
-    }
-  },
   "scripts": {
     "device": "bun --conditions=@syncmesh/source src/embedded/device.ts",
     "fleet": "docker compose -f src/fleet/compose.yaml up --build",
     "fleet:check": "bun --conditions=@syncmesh/source src/fleet/check.ts",
-    "rounds": "bun --conditions=@syncmesh/source src/rounds/device.ts",
     "server": "bun --conditions=@syncmesh/source src/embedded/server.ts"
   },
   "devDependencies": {
@@ -31,7 +16,7 @@
     "@syncmesh/drizzle": "workspace:*",
     "@syncmesh/engine": "workspace:*",
     "@syncmesh/kernel": "workspace:*",
-    "@syncmesh/orpc": "workspace:*",
+    "@syncmesh/procedures": "workspace:*",
     "@syncmesh/relay": "workspace:*",
     "@syncmesh/result": "workspace:*",
     "@syncmesh/schema": "workspace:*",

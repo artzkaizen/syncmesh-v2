@@ -5,7 +5,7 @@ import type { Ordering } from "./primitives.js";
 import type { KeyedRecord } from "./state.js";
 
 import { parseLineageId } from "./doc.js";
-import { LOGICAL_MAX, hlcOf } from "./hlc.js";
+import { LOGICAL_MAX, createHlc } from "./hlc.js";
 import { parsePeerId } from "./peer-id.js";
 import {
   isJsonArray,
@@ -99,7 +99,7 @@ function entryStamp(
   /* oxlint-disable-next-line anti-slop/no-runtime-typeof -- a foreign cell is read at its runtime shape, like `jsonObject` */
   const author = typeof peer === "string" ? parsePeerId(peer) : undefined;
   if (author?.isOk() !== true || !isCount(ms) || !isCount(logical, LOGICAL_MAX)) return undefined;
-  return { hlc: hlcOf(ms, logical), peer: author.value };
+  return { hlc: createHlc(ms, logical), peer: author.value };
 }
 
 /** One entry back, or `undefined` for anything that is not exactly the shape {@link genesisEntry} writes. */

@@ -11,7 +11,8 @@ concurrency:
 jobs:
   ci:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # a whole run takes some 23: every suite, the browsers and the processes that are killed
+    timeout-minutes: 35
     # a real Postgres for @syncmesh/postgres's logical-replication suite (PGlite has no
     # replication) and its store contract. A service cannot be given server flags, so wal_level
     # is set and the container restarted in the first step.
@@ -32,6 +33,9 @@ jobs:
       SYNCMESH_PG_REPLICATION_URL: postgres://postgres:postgres@localhost:5432/postgres
       # the store contract against a real server, on a client as postgres.js and Drizzle leave it
       SYNCMESH_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
+      # apps/notes makes a database of its own on that server, migrates it with drizzle-kit and
+      # drives the app end to end, the second time in Chromium
+      NOTES_TEST_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
       - name: Turn on logical replication
         run: |

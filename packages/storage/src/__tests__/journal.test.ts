@@ -59,7 +59,7 @@ const device = async (driver: SqlDriver) => {
     })
   ).unwrap();
   const operations = (await operationStore(stores.driver)).unwrap();
-  const validate = createValidator({ schema, grantFor: null, authority: DEVICE });
+  const validate = createValidator({ schema, getGrant: null, authority: DEVICE });
   const write = createWriter({
     engine,
     validate,

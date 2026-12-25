@@ -2,8 +2,8 @@ import type { SyncEvent } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
 import { createMemoryEventStore, createValidator, openEngine } from "@syncmesh/engine";
-import { createHlcClock, parsePartitionKey, readRow } from "@syncmesh/kernel";
-import { ladder, local, partition, syncSchema, t, user } from "@syncmesh/schema";
+import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
+import { ranked, deviceOnly, partition, syncSchema, t, personal } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { installCapture } from "@syncmesh/storage";
 import { createWriter } from "@syncmesh/storage";
@@ -12,7 +12,7 @@ import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, verifyGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
-const org = partition("org", { roles: ladder("dispatcher", "viewer") });
+const org = partition("org", { roles: ranked("dispatcher", "viewer") });
 const schema = syncSchema({
   tables: {
     jobs: {
@@ -25,7 +25,7 @@ const schema = syncSchema({
       partition: org,
       allow: ({ role }) => ({ $default: role("viewer"), update: role("dispatcher") }),
     },
-    drafts: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: local },
+    drafts: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: deviceOnly },
   },
 });
 const tables = [schema.tables.jobs, schema.tables.drafts];
@@ -61,7 +61,7 @@ const setup = async (role?: string) => {
         ).unwrap();
   const validate = createValidator({
     schema,
-    grantFor: grant === undefined ? null : () => grant,
+    getGrant: grant === undefined ? null : () => grant,
   });
   const store = createMemoryEventStore();
   const engine = (
@@ -97,7 +97,7 @@ describe("write — the app's SQL transaction becomes one event", () => {
     expect(events[0]?.event.changes.map((c) => c.kind)).toEqual(["insert"]);
     expect(events[0]?.event.partition).toBe(ACME);
     // SAFETY: test fixture — the key text the INSERT above used; keys are opaque strings in the kernel
-    const row = readRow(engine.state(), schema.tables.jobs.name, "j1" as never);
+    const row = engine.row(schema.tables.jobs.name, "j1" as never);
     expect(row?.get(schema.tables.jobs.columnNames.title)).toBe("one!");
     expect(await count()).toBe(1);
     // the app's INSERT named no partition; the write's stamped it on the row it inserted
@@ -196,7 +196,7 @@ describe("the fold writes the same tables", () => {
     const { openStores } = await import("@syncmesh/storage");
     const bStores = (await openStores(bDriver, { tables })).unwrap();
     const bKey = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 140 + i)).unwrap();
-    const validate = createValidator({ schema, grantFor: null });
+    const validate = createValidator({ schema, getGrant: null });
     const b = (
       await openEngine({
         peerId: bKey.peerId,
@@ -225,7 +225,7 @@ describe("the fold writes the same tables", () => {
     expect(String(last?.peerId)).toBe(String(bKey.peerId));
     expect(last?.changes[0]?.kind).toBe("update");
     // SAFETY: test fixture — the key text the INSERT used; keys are opaque strings in the kernel
-    const bRow = readRow(b.state(), schema.tables.jobs.name, "j1" as never);
+    const bRow = b.row(schema.tables.jobs.name, "j1" as never);
     expect(bRow?.get(schema.tables.jobs.columnNames.title)).toBe("from b");
   });
 });
@@ -276,7 +276,7 @@ describe("a retired column (D31) through change capture", () => {
           body: t.text(),
           owner: t.text().nullable().retired(),
         },
-        partition: user,
+        partition: personal,
       },
     },
   });
@@ -288,7 +288,7 @@ describe("a retired column (D31) through change capture", () => {
   const device = async () => {
     const driver = bunSqliteDriver(":memory:");
     (await installCapture(driver, notes)).unwrap();
-    const validate = createValidator({ schema: retiring, grantFor: null });
+    const validate = createValidator({ schema: retiring, getGrant: null });
     const store = createMemoryEventStore();
     const engine = (
       await openEngine({

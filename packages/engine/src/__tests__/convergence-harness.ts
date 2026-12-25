@@ -1,7 +1,7 @@
 import type { PeerId, RowKey, TableName } from "@syncmesh/kernel";
 import type { Stamp } from "@syncmesh/kernel";
 
-import { compareStamp, parsePeerId, readRow, eventStamp } from "@syncmesh/kernel";
+import { compareStamp, parsePeerId, eventStamp } from "@syncmesh/kernel";
 
 import type { Engine } from "../engine.js";
 import type { Link } from "../link.js";
@@ -121,7 +121,7 @@ export function mesh(topology: Topology, size = topology === "pair" ? 2 : 3) {
 export type Mesh = ReturnType<typeof mesh>;
 
 const cellOn = (device: Device, table: TableName, key: RowKey, name: string) =>
-  readRow(device.engine.state(), table, key)?.get(column(name));
+  device.engine.row(table, key)?.get(column(name));
 
 /** What every device must hold for one cell, and what it actually holds — as comparable text. */
 export interface CellCheck {
@@ -135,7 +135,8 @@ export interface CellCheck {
  *
  * Per cell, the last write to it wins — "last" by the stamp the author used, which is what the
  * engine compares and has nothing to do with who synced first. A row deleted after its last write
- * is gone; one written after the delete is back.
+ * is gone; one written after the delete is back with the cells written since: what a delete
+ * passed went with it, as it does on a device that collected the tombstone.
  */
 export function noLoss(m: Mesh): readonly CellCheck[] {
   const cells = new Map<string, { stamp: Stamp; value: string }>();
@@ -166,7 +167,10 @@ export function noLoss(m: Mesh): readonly CellCheck[] {
     const removed = deletes.get(rowId);
     const written = lastWrite.get(rowId);
     const gone =
-      removed !== undefined && (written === undefined || compareStamp(removed, written) > 0);
+      removed !== undefined &&
+      (written === undefined ||
+        compareStamp(removed, written) > 0 ||
+        compareStamp(removed, winner.stamp) >= 0);
     for (const device of m.devices) {
       /* oxlint-disable-next-line anti-slop/require-safety-comment-for-type-assertion -- the id was built from a TableName and a RowKey three lines above */
       const held = cellOn(device, table as TableName, key as RowKey, name);

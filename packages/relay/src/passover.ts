@@ -1,20 +1,42 @@
 import type { Interest } from "@syncmesh/engine";
+import type { Cursors } from "@syncmesh/engine";
 import type { PartitionKey, PeerId, SeqNum, SyncEvent } from "@syncmesh/kernel";
 
 import { entitledInterest, matchesInterest, scopeText } from "@syncmesh/engine";
+import { grantFrame } from "@syncmesh/transport";
 
 import type { Entitlement } from "./admission.js";
 import type { CatchUpViewer } from "./catchup.js";
 import type { Sender } from "./sender.js";
-import type { Offered, RoomState } from "./state.js";
+import type { Offered, Repair, RoomState } from "./state.js";
 
+import { createAccessView } from "./access-view.js";
 import { admitted } from "./admission.js";
 import { pageFrame } from "./frames.js";
+import { createRunClaims } from "./shared-log.js";
+
+/** An empty page after a repair keeps the seat's scope and advances no author's run. */
+const repairPosition = (position: number, scope: string | undefined) =>
+  pageFrame(
+    [],
+    [],
+    false,
+    position,
+    scope === undefined
+      ? undefined
+      : {
+          synced: new Map<PeerId, SeqNum>(),
+          local: new Map<PeerId, SeqNum>(),
+          scope,
+        },
+  );
 
 /** What one join asked for, and how the socket says no when the authority cannot answer. */
 export interface Viewing {
   readonly peer: PeerId;
   readonly interest: Interest | undefined;
+  /** What the socket said it holds at its join; read by a room over a shared log. */
+  readonly cursors?: Cursors;
   /** Whether the socket has already hung up, so an answer arriving after it is dropped. */
   readonly closed: () => boolean;
   readonly refuse: (code: string, message: string, fatal?: boolean) => void;
@@ -36,6 +58,8 @@ export interface Viewing {
  */
 export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) {
   const { peer, interest, seat } = viewing;
+  /** Which access records the socket is handed: every one in an open room. */
+  const access = seat && createAccessView(room, { device: peer, partitions: seat.partitions });
   /**
    * What the authority said this socket may read of the gated tables; `undefined` until it has
    * said, and every gated event is withheld until then — the catch-up that follows the answer
@@ -79,6 +103,12 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
     return 1;
   };
 
+  /** An author's access record, ahead of the first event of theirs this socket is sent. */
+  const handRecord = (author: PeerId): void => {
+    const record = access?.before(author);
+    if (record !== undefined) sender.send(grantFrame(record));
+  };
+
   /**
    * Live fan-out obeys the same interest, grant and gate the catch-up did. An `admits` that
    * throws refuses the socket, so nothing after it — no page, no pass-over — claims the event as
@@ -92,10 +122,11 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
     admitted(room.gate, entitlement, event).match({
       ok: (yes) => yes,
       err: (error) => {
-        // oxlint-disable-next-line no-console -- an app bug the room survives; the device's own error frame does not reach the operator
-        console.warn(
-          `admits threw on ${event.id}; refusing ${peer} until it joins again:`,
-          error.cause,
+        // an app bug the room survives; the device's own error frame does not reach the operator
+        room.said.log.warn(
+          "relay.notice",
+          "admits threw on an event; the socket is refused until it joins again",
+          { fields: room.said.named({ peer, event: event.id }), cause: error.cause },
         );
         viewing.refuse("admission", error.message, true);
         return false;
@@ -122,6 +153,53 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
       ? undefined
       : scopeText(served, entitlement?.scope);
 
+  const { shared } = room.store;
+  /** Over a shared log: how far each author's run goes, said to this socket as it moves. */
+  const claims =
+    shared === undefined
+      ? undefined
+      : createRunClaims({
+          shared,
+          partitions: seat?.partitions,
+          scope,
+          send: (frame) => sender.send(frame),
+          unsent: (author) => room.unsent.get(author),
+        });
+  /** The authors whose run is to be said on the room's queue, over a shared log. */
+  const moved = new Set<PeerId>();
+  /** Queues the socket being told how far `author`'s run goes; answers the frames that will cost. */
+  const nudge = (author: PeerId): number => {
+    if (claims === undefined || !paged || viewing.closed()) return 0;
+    moved.add(author);
+    if (queued) return 0;
+    queued = true;
+    room.enqueue(async () => {
+      queued = false;
+      const authors = [...moved];
+      moved.clear();
+      if (!viewing.closed()) for (const each of authors) claims.claim(each);
+    });
+    // charged now, for the frame the queue will send: by then the write that caused it is gone
+    return 1;
+  };
+
+  /** Sends a live event and its repair together. Zero means the read failed and the socket closed. */
+  const deliver = (frame: Uint8Array, event: SyncEvent, repair?: Repair) => {
+    if (repair !== undefined && repair.isErr()) {
+      viewing.refuse("store", repair.error.message, true);
+      return 0;
+    }
+    handRecord(event.peerId);
+    sender.send(frame);
+    if (repair === undefined) return 1;
+    sender.send(repair.value.rows);
+    // Before catch-up the real last page carries the offset. An empty last page here
+    // would tell the session to start pushing outstanding writes too soon.
+    if (!paged) return 2;
+    sender.send(repairPosition(repair.value.position, scope()));
+    return 3;
+  };
+
   const catchUp: CatchUpViewer = {
     entitle: () => {
       const gate = room.gate;
@@ -140,12 +218,21 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
     // only a filtered run needs the coverage: an unfiltered one leaves the joiner's own fold able
     // to compute the same number
     scope,
-    paged: () => void (paged = true),
+    buffered: (entries) => claims?.paged(entries),
+    paged: (claimed, admitted) => {
+      paged = true;
+      claims?.seed(viewing.cursors ?? new Map());
+      claims?.seed(claimed?.synced ?? new Map());
+      claims?.paged(admitted);
+    },
     closed: viewing.closed,
+    ...(seat !== undefined && { partitions: seat.partitions }),
   };
 
   return {
     catchUp,
+    /** Which access records this socket is handed; `undefined` where it is handed every one. */
+    access,
     /**
      * One live event: sent when wanted, otherwise withheld and remembered. Returns what it put on
      * this socket, so the sender can be charged for the frames its write caused (gap audit №7).
@@ -155,8 +242,19 @@ export function createViewer(room: RoomState, sender: Sender, viewing: Viewing) 
      * event of an owed author sends it straight away, behind itself, so that event never waits in
      * the device's holdback for the queue to drain.
      */
-    offer: (frame: Uint8Array, event: SyncEvent): Offered => {
+    nudge,
+    offer: (frame: Uint8Array, event: SyncEvent, repair?: Repair): Offered => {
+      if (claims !== undefined) {
+        // over a shared log nothing is withheld to be passed over: the socket is sent its own
+        // slice, and told how far a run goes when an event does not follow what it holds
+        // a run said to a socket that is not sent the event is a send its writer caused
+        if (!wants(event)) return { sent: false, frames: nudge(event.peerId) };
+        const frames = deliver(frame, event, repair);
+        if (frames === 0) return { sent: false, frames: 1 };
+        return { sent: true, frames: frames + (paged ? claims.sent(event) : 0) };
+      }
       if (wants(event)) {
+        handRecord(event.peerId);
         sender.send(frame);
         if (paged) fills(event);
         return { sent: true, frames: 1 + (withheld.has(event.peerId) ? passOver() : 0) };

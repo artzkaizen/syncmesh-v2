@@ -1,3 +1,10 @@
+import type {
+  DrizzleColumnInfo,
+  DrizzleColumnLike,
+  DrizzleTableLike,
+  DrizzleWarning,
+} from "./drizzle-source.js";
+export type { DrizzleColumnLike, DrizzleTableLike, DrizzleWarning } from "./drizzle-source.js";
 import type { StrategyName } from "@syncmesh/kernel";
 import type { Temporal } from "@syncmesh/temporal";
 
@@ -22,51 +29,7 @@ import {
   type MergeFor,
   type Value,
 } from "./column.js";
-
-/** The parts of a Drizzle column syncmesh reads, declared structurally so drizzle-orm is not a dependency. */
-export interface DrizzleColumnLike {
-  readonly _: {
-    readonly data: unknown;
-    readonly notNull: boolean;
-    readonly isPrimaryKey: boolean;
-  };
-}
-
-export interface DrizzleTableLike {
-  readonly _: {
-    readonly name: string;
-    readonly columns: Readonly<Record<string, DrizzleColumnLike>>;
-  };
-}
-
-interface DrizzleColumnInfo {
-  readonly name: string;
-  readonly dataType: string;
-  readonly columnType: string;
-  readonly notNull: boolean;
-  readonly primary: boolean;
-  readonly hasDefault: boolean;
-  readonly isUnique: boolean;
-  readonly generated?: object;
-  readonly generatedIdentity?: object;
-  /** Array depth; Drizzle 1.0 keeps the element's type in `dataType` and marks an array here. */
-  readonly dimensions?: number;
-}
-
-/** Drizzle keeps a table's runtime metadata under these symbols; reading them keeps drizzle-orm out of our runtime. */
-interface DrizzleRuntime {
-  readonly [NAME]: string;
-  readonly [COLUMNS]: Readonly<Record<string, DrizzleColumnInfo>>;
-}
-// SAFETY: a unique symbol type can only be declared, so the registry symbol is asserted onto it; the value is the registered symbol either way
-const NAME: unique symbol = Symbol.for("drizzle:Name") as never;
-// SAFETY: as above
-const COLUMNS: unique symbol = Symbol.for("drizzle:Columns") as never;
-
-export interface DrizzleWarning {
-  readonly column: string;
-  readonly message: string;
-}
+import { readRuntime, bindSource, compositeKey, type ImportedRelation } from "./drizzle-source.js";
 
 /**
  * Whether a Drizzle table names its key in its types. SQLite and MySQL columns still carry
@@ -88,7 +51,11 @@ type KeyFlag<D extends DrizzleTableLike, C extends DrizzleColumnLike> =
       ? boolean
       : false;
 
-export type ColumnsFromDrizzle<D extends DrizzleTableLike> = {
+export type ColumnsFromDrizzle<D extends DrizzleTableLike> = (D["_"] extends {
+  schema: infer G extends string;
+}
+  ? ImportedRelation<G, D["_"]["name"]>
+  : unknown) & {
   readonly [K in keyof D["_"]["columns"] & string]: Column<
     DrizzleValue<D["_"]["columns"][K]>,
     D["_"]["columns"][K]["_"]["isPrimaryKey"] extends true
@@ -116,6 +83,11 @@ export interface FromDrizzleOptions<D extends DrizzleTableLike> {
   };
   readonly onWarn?: (warning: DrizzleWarning) => void;
   /**
+   * Only the server writes the table, so it may have what two offline devices could not agree on:
+   * a serial key, and `numeric`, which travels as its exact text.
+   */
+  readonly byServer?: boolean;
+  /**
    * Columns to mark retired (D31), as `t.text().nullable().retired()` marks one: still declared
    * and read, still folded from older builds, refused for this device's own writes.
    */
@@ -131,6 +103,9 @@ export interface FromDrizzleOptions<D extends DrizzleTableLike> {
  * — and {@link frozenBase} reads the old base back out of it, so no entry moved in the upgrade.
  */
 const INTEGER_TYPES = new Set([
+  "PgSerial",
+  "PgBigSerial53",
+  "PgSmallSerial",
   "PgInteger",
   "PgSmallInt",
   "PgBigInt53",
@@ -148,11 +123,15 @@ const FLOAT_TYPES = new Set([
 ]);
 const REFUSED = {
   PgSerial:
-    "serial has no value to sync: two offline devices cannot both be given the next number. Use t.uuid()",
-  PgBigSerial53: "bigserial has no value to sync. Use t.uuid()",
-  PgSmallSerial: "smallserial has no value to sync. Use t.uuid()",
-  PgNumeric: "unbounded numeric has no exact JavaScript representation; use integer, real, or text",
-  MySqlDecimal: "decimal has no exact JavaScript representation; use integer, real, or text",
+    'serial has no value to sync: two offline devices cannot both be given the next number. Use t.uuid(), or say writes: "server" where only the server writes the table',
+  PgBigSerial53:
+    'bigserial has no value to sync. Use t.uuid(), or say writes: "server" where only the server writes the table',
+  PgSmallSerial:
+    'smallserial has no value to sync. Use t.uuid(), or say writes: "server" where only the server writes the table',
+  PgNumeric:
+    'unbounded numeric has no exact JavaScript representation; use integer, real, or text, or say writes: "server" where only the server writes the table',
+  MySqlDecimal:
+    'decimal has no exact JavaScript representation; use integer, real, or text, or say writes: "server" where only the server writes the table',
 } satisfies Readonly<Record<string, string>>;
 
 const isRefused = (columnType: string): columnType is keyof typeof REFUSED => columnType in REFUSED;
@@ -179,12 +158,18 @@ function frozenBase(dataType: string): string {
   }
 }
 
-function columnKind(info: DrizzleColumnInfo): ColumnKind {
-  if (isRefused(info.columnType)) panic(`${info.name}: ${REFUSED[info.columnType]}`);
+/** Refuses a column whose value the database alone works out, and one that holds an array. */
+function refuseUnsynced(info: DrizzleColumnInfo): void {
   if (info.generated !== undefined || info.generatedIdentity !== undefined)
     panic(`${info.name}: generated columns have no value to sync`);
   if ((info.dimensions ?? 0) > 0)
     panic(`${info.name}: array (${info.columnType}[]) is not in the frozen mapping`);
+}
+
+function columnKind(info: DrizzleColumnInfo, byServer: boolean): ColumnKind {
+  // one writer: the database gives the number, and an exact number travels as the text it is
+  if (!byServer && isRefused(info.columnType)) panic(`${info.name}: ${REFUSED[info.columnType]}`);
+  refuseUnsynced(info);
   switch (frozenBase(info.dataType)) {
     case "string":
       return info.columnType === "PgUUID" ? "uuid" : "text";
@@ -211,12 +196,14 @@ function drizzleDef(
   info: DrizzleColumnInfo,
   merge: StrategyName | DocumentAdapter | undefined,
   warn: (message: string) => void,
+  byServer: boolean,
+  inKey: boolean,
 ): ColumnDef {
-  const kind = columnKind(info);
+  const kind = columnKind(info, byServer);
   const def: ColumnDef = {
     kind,
-    nullable: !info.primary && !info.notNull,
-    primaryKey: info.primary,
+    nullable: !info.primary && !inKey && !info.notNull,
+    primaryKey: info.primary || inKey,
     unique: info.isUnique,
   };
   if (info.isUnique)
@@ -232,13 +219,27 @@ function drizzleDef(
   return { ...def, ...mergeDef(merge) };
 }
 
-// SAFETY: a unique symbol type can only be declared, so the registry symbol is asserted onto it
-const SOURCE: unique symbol = Symbol.for("syncmesh:drizzleSource") as never;
+/**
+ * The column syncmesh keeps on every synced table: the partition a row belongs to. On Postgres
+ * the app's own migrations create it (`syncedColumns()` from `@syncmesh/drizzle`).
+ */
+export const PARTITION_COLUMN = "_partition";
 
-/** The Drizzle table a set of columns was imported from, if any; the manifest refuses a mismatched key. */
-export function sourceName(columns: Columns): string | undefined {
-  // SAFETY: SOURCE is set only by fromDrizzle, always to the table's name
-  return (columns as Columns & { readonly [SOURCE]?: string })[SOURCE];
+/** Refuses a key a device could not write a row under, and a table with none. */
+function checkKey(
+  { name, columns }: ReturnType<typeof readRuntime>,
+  several: readonly string[],
+  byServer: boolean,
+): void {
+  if (several.length > 1 && !byServer)
+    panic(
+      `${name}: its key is of several columns (${several.join(", ")}), and a device writes a row under one it makes itself. Use t.uuid(), or say writes: "server" where only the server writes the table`,
+    );
+  const primary = Object.values(columns).filter((column) => column.primary);
+  if (primary.length !== 1 && several.length === 0)
+    panic(
+      `${name}: syncmesh needs one primary-key column, or primaryKey({ columns }) on a table only the server writes; found ${primary.length}`,
+    );
 }
 
 /** One definition: a Drizzle table's columns with the frozen type mapping. Refusals throw; the rest warns. */
@@ -250,9 +251,16 @@ export function fromDrizzle<const D extends DrizzleTableLike>(
   const rules: Readonly<Record<string, StrategyName | DocumentAdapter | undefined>> =
     options.merge ?? {};
   const mapped: Record<string, Column<AppValue, boolean, boolean>> = {};
-  for (const [key, info] of Object.entries(runtime[COLUMNS])) {
-    const def = drizzleDef(info, rules[key], (message) =>
-      options.onWarn?.({ column: key, message }),
+  const several = compositeKey(drizzle);
+  for (const [key, info] of Object.entries(runtime.columns)) {
+    // the mesh's own column, declared on the table so the app's migrations keep it: not app data
+    if (key === PARTITION_COLUMN) continue;
+    const def = drizzleDef(
+      info,
+      rules[key],
+      (message) => options.onWarn?.({ column: key, message }),
+      options.byServer === true,
+      several.includes(info.name),
     );
     mapped[key] = columnFromDef(
       options.retire?.includes(key) === true ? { ...def, retired: true } : def,
@@ -260,29 +268,15 @@ export function fromDrizzle<const D extends DrizzleTableLike>(
   }
   for (const key of options.retire ?? [])
     if (!(key in mapped))
-      panic(`${runtime[NAME]}.${key}: retire names a column the table does not have`);
+      panic(`${runtime.name}.${key}: retire names a column the table does not have`);
   for (const key of Object.keys(rules))
     if (!(key in mapped))
-      panic(`${runtime[NAME]}.${key}: merge names a column the table does not have`);
-  const primary = Object.values(runtime[COLUMNS]).filter((c) => c.primary);
-  if (primary.length !== 1)
-    panic(
-      `${runtime[NAME]}: syncmesh needs exactly one primary-key column; found ${primary.length} (composite keys are not supported)`,
-    );
-  Object.defineProperty(mapped, SOURCE, { value: runtime[NAME], enumerable: false });
+      panic(`${runtime.name}.${key}: merge names a column the table does not have`);
+  checkKey(runtime, several, options.byServer === true);
+  bindSource(mapped, runtime.schema, runtime.name);
   // SAFETY: mapped has one entry per Drizzle column, built by the frozen mapping that ColumnsFromDrizzle mirrors
   // oxlint-disable-next-line anti-slop/no-chained-type-assertions, anti-slop/no-known-value-widening -- the runtime record is shaped by the same mapping the type describes; TypeScript cannot relate them
   return mapped as Columns as ColumnsFromDrizzle<D>;
-}
-
-const isDrizzleTable = (value: DrizzleTableLike): boolean =>
-  Object.getOwnPropertySymbols(value).includes(NAME);
-
-function readRuntime(drizzle: DrizzleTableLike): DrizzleRuntime {
-  if (!isDrizzleTable(drizzle)) panic("fromDrizzle: not a Drizzle table");
-  // SAFETY: the drizzle:Name symbol is present, which only a Drizzle table carries; drizzle:Columns comes with it
-  // oxlint-disable-next-line anti-slop/no-chained-type-assertions, anti-slop/no-known-value-widening -- reading a foreign object's symbol-keyed runtime fields; there is no parser to run
-  return drizzle as unknown as DrizzleRuntime;
 }
 
 /**

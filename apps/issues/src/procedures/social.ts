@@ -1,12 +1,10 @@
-import { mutation, query } from "@syncmesh/orpc";
-import { Temporal } from "@syncmesh/temporal";
 import { and, asc, count, eq } from "drizzle-orm";
-import * as z from "zod";
+import { z } from "zod";
 
-import { Id, ReactionSubject, scoped } from "../domain.js";
+import { Id, ReactionSubject } from "../domain.js";
 import { record } from "../history.js";
+import { mutation, query, workspace } from "../schema.js";
 import { activity, comment, issueLabel, reaction } from "../tables.js";
-import { at } from "../time.js";
 
 /**
  * The conversation around an issue: comments, reactions, labels, and the history feed.
@@ -20,21 +18,23 @@ import { at } from "../time.js";
 
 export const comments = {
   post: mutation
+    .partition(workspace)
     .input(
-      scoped({
+      z.object({
         issueId: Id,
-        authorId: Id,
         body: z.string().min(1).max(20_000),
         replyTo: Id.nullable().optional(),
       }),
     )
-    .handler(async ({ input, db }) => {
+    .handler(async ({ input, db, user }) => {
       const id = crypto.randomUUID();
       await db.insert(comment).values({
-        ...input,
         id,
+        issueId: input.issueId,
+        body: input.body,
+        authorId: user.id,
         replyTo: input.replyTo ?? null,
-        createdAt: at(Temporal.Now.instant()),
+        createdAt: new Date(),
         editedAt: null,
       });
       return { id };
@@ -47,26 +47,31 @@ export const comments = {
    * device, where the author is who they say they are. The rule runs on every receiver.
    */
   edit: mutation
-    .input(scoped({ id: Id, body: z.string().min(1).max(20_000) }))
+    .partition(workspace)
+    .input(z.object({ id: Id, body: z.string().min(1).max(20_000) }))
     .handler(async ({ input, db }) => {
       await db
         .update(comment)
-        .set({ body: input.body, editedAt: at(Temporal.Now.instant()) })
+        .set({ body: input.body, editedAt: new Date() })
         .where(eq(comment.id, input.id));
       return { id: input.id };
     }),
 
   /** Widened where `update` is not: an admin moderates, which is a job, but never rewrites. */
-  remove: mutation.input(scoped({ id: Id })).handler(async ({ input, db }) => {
-    await db.delete(comment).where(eq(comment.id, input.id));
-    return { id: input.id };
-  }),
+  remove: mutation
+    .partition(workspace)
+    .input(z.object({ id: Id }))
+    .handler(async ({ input, db }) => {
+      await db.delete(comment).where(eq(comment.id, input.id));
+      return { id: input.id };
+    }),
 };
 
 export const reactions = {
   /** Every reaction on a thing, so a UI can group them by emoji and name the people. */
   forSubject: query
-    .input(scoped({ subject: ReactionSubject, subjectId: Id }))
+    .partition(workspace)
+    .input(z.object({ subject: ReactionSubject, subjectId: Id }))
     .handler(({ input, db }) =>
       db
         .select()
@@ -76,14 +81,17 @@ export const reactions = {
     ),
 
   /** The tally a card renders, without the names. Counted from the rows, never stored. */
-  tally: query.input(scoped({ subject: ReactionSubject, subjectId: Id })).handler(({ input, db }) =>
-    db
-      .select({ emoji: reaction.emoji, total: count() })
-      .from(reaction)
-      .where(and(eq(reaction.subject, input.subject), eq(reaction.subjectId, input.subjectId)))
-      .groupBy(reaction.emoji)
-      .orderBy(asc(reaction.emoji)),
-  ),
+  tally: query
+    .partition(workspace)
+    .input(z.object({ subject: ReactionSubject, subjectId: Id }))
+    .handler(({ input, db }) =>
+      db
+        .select({ emoji: reaction.emoji, total: count() })
+        .from(reaction)
+        .where(and(eq(reaction.subject, input.subject), eq(reaction.subjectId, input.subjectId)))
+        .groupBy(reaction.emoji)
+        .orderBy(asc(reaction.emoji)),
+    ),
 
   /**
    * The id is derived from `(actor, subject, emoji)` rather than random, which makes reacting
@@ -92,35 +100,42 @@ export const reactions = {
    * for one person.
    */
   add: mutation
+    .partition(workspace)
     .input(
-      scoped({
+      z.object({
         subject: ReactionSubject,
         subjectId: Id,
         emoji: z.string().min(1).max(16),
-        actorId: Id,
       }),
     )
-    .handler(async ({ input, db }) => {
-      const id = reactionId(input);
+    .handler(async ({ input, db, user }) => {
+      const id = reactionId({ ...input, actorId: user.id });
       await db
         .insert(reaction)
-        .values({ ...input, id, reactedAt: at(Temporal.Now.instant()) })
+        .values({
+          id,
+          subject: input.subject,
+          subjectId: input.subjectId,
+          emoji: input.emoji,
+          actorId: user.id,
+          reactedAt: new Date(),
+        })
         .onConflictDoNothing();
       return { id };
     }),
 
   /** Taking it back. `owner("actorId")` on `delete`, so nobody removes anyone else's. */
   remove: mutation
+    .partition(workspace)
     .input(
-      scoped({
+      z.object({
         subject: ReactionSubject,
         subjectId: Id,
         emoji: z.string().min(1).max(16),
-        actorId: Id,
       }),
     )
-    .handler(async ({ input, db }) => {
-      const id = reactionId(input);
+    .handler(async ({ input, db, user }) => {
+      const id = reactionId({ ...input, actorId: user.id });
       await db.delete(reaction).where(eq(reaction.id, id));
       return { id };
     }),
@@ -138,21 +153,22 @@ export const issueLabels = {
   /**
    * Every attachment in the workspace, in one read.
    *
-   * `issues.labelsOf` is the same fact for one issue and is what a detail view wants; a *list*
+   * `issues.labels` is the same fact for one issue and is what a detail view wants; a *list*
    * wants it for every row at once, and asking the per-issue read once per card would be a
    * hundred subscriptions to draw one screen of chips. The whole table is a few hundred rows of
    * three short columns — smaller than the issues it decorates — so the cheap thing and the
    * correct thing are the same thing here.
    */
-  list: query.input(scoped({})).handler(({ db }) => {
+  list: query.partition(workspace).handler(({ db }) => {
     const source = issueLabel;
     return db.select().from(source).orderBy(asc(source.issueId), asc(source.labelId));
   }),
 
   attach: mutation
-    .input(scoped({ issueId: Id, labelId: Id, actorId: Id }))
-    .handler(async ({ input, db }) => {
-      const now = Temporal.Now.instant();
+    .partition(workspace)
+    .input(z.object({ issueId: Id, labelId: Id }))
+    .handler(async ({ input, db, user }) => {
+      const now = new Date();
       const id = `${input.issueId}:${input.labelId}`;
       await db
         .insert(issueLabel)
@@ -160,13 +176,13 @@ export const issueLabels = {
           id,
           issueId: input.issueId,
           labelId: input.labelId,
-          addedBy: input.actorId,
-          addedAt: at(now),
+          addedBy: user.id,
+          addedAt: now,
         })
         .onConflictDoNothing();
       await record(db, {
         issueId: input.issueId,
-        actorId: input.actorId,
+        actorId: user.id,
         kind: "label",
         to: input.labelId,
         when: now,
@@ -175,13 +191,14 @@ export const issueLabels = {
     }),
 
   detach: mutation
-    .input(scoped({ issueId: Id, labelId: Id, actorId: Id }))
-    .handler(async ({ input, db }) => {
-      const now = Temporal.Now.instant();
+    .partition(workspace)
+    .input(z.object({ issueId: Id, labelId: Id }))
+    .handler(async ({ input, db, user }) => {
+      const now = new Date();
       await db.delete(issueLabel).where(eq(issueLabel.id, `${input.issueId}:${input.labelId}`));
       await record(db, {
         issueId: input.issueId,
-        actorId: input.actorId,
+        actorId: user.id,
         kind: "label",
         from: input.labelId,
         when: now,
@@ -196,7 +213,8 @@ export const issueLabels = {
  */
 export const history = {
   forIssue: query
-    .input(scoped({ issueId: Id, limit: z.int().min(1).max(200).optional() }))
+    .partition(workspace)
+    .input(z.object({ issueId: Id, limit: z.int().min(1).max(200).optional() }))
     .handler(({ input, db }) =>
       db
         .select()

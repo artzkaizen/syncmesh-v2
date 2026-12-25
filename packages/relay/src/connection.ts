@@ -1,15 +1,13 @@
-import type { Cursors } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
 import { timed } from "@syncmesh/engine";
 import { omitUndefined } from "@syncmesh/result";
-import { SEAL_OVERHEAD, cursorsFrame, presenceFrame, presenceSlot } from "@syncmesh/transport";
+import { SEAL_OVERHEAD, presenceFrame, presenceSlot } from "@syncmesh/transport";
 import { decodeAndVerifyPresence } from "@syncmesh/wire";
 
 import type { RelayFrame } from "./frames.js";
-import type { TrafficClass } from "./limits.js";
-import type { LinkOffer, LinkSession, SecureLink } from "./secure.js";
+import type { LinkOffer, LinkSession } from "./secure.js";
 import type { RelaySocket } from "./sender.js";
 import type { Client, Conversation, RoomState } from "./state.js";
 
@@ -19,7 +17,6 @@ import { decodeRelayFrame } from "./frame-decode.js";
 import {
   challengeFrame,
   errorFrame,
-  helloFrame,
   seatedFrame,
   seatedSlot,
   selectVersion,
@@ -30,11 +27,13 @@ import { createBudget } from "./limits.js";
 import { createViewer } from "./passover.js";
 import { proofFailure } from "./proof-failure.js";
 import { newChallenge } from "./proof.js";
-import { refusedBelowFloor } from "./retention.js";
+import { belowFloor, handsOver } from "./retention.js";
 import { createSeat, type Seat } from "./seat.js";
 import { secureLink } from "./secure.js";
 import { createSender } from "./sender.js";
-import { admitGrant } from "./trust.js";
+import { UNOFFERED, greetHolder, servesStanding, sharedSeat } from "./shared-log.js";
+import { sealing, trafficClass } from "./socket-traffic.js";
+import { forwardGrant, takeGrant } from "./trust.js";
 
 /** What the host wires each accepted socket to. */
 export interface RelayConnection {
@@ -62,11 +61,12 @@ export interface RelayConnection {
   /** The host's socket buffer drained: flush this connection's backlog in order. */
   readonly drain: () => void;
   /** The socket is gone; the host must call this exactly once. */
-  readonly closed: () => void;
+  readonly closed: (code?: number) => void;
 }
 
 /** How a host opens a connection it is picking back up rather than starting. */
 export interface ConnectionOptions {
+  readonly authorized?: () => boolean;
   /**
    * The challenge this socket already holds — a hibernating host waking a socket it challenged
    * before it slept. Given, no new one is sent, because the client is about to answer the old one.
@@ -78,23 +78,14 @@ export interface ConnectionOptions {
   readonly session?: LinkSession;
   /** The handshake completed on this socket: what a host must keep to open it again after a sleep. */
   readonly onSecured?: (session: LinkSession) => void;
+  /** This socket's label in the room's log, given by whoever watches it (D51). */
+  readonly label?: string;
 }
-
-/** A socket that seals what the room sends once the link has a key, and passes the hello before. */
-const sealing = (socket: RelaySocket, link: SecureLink): RelaySocket => ({
-  // before the key exists the only things the room says are its hello and a handshake refusal,
-  // both of which have to be readable by an end that cannot open anything yet
-  send: (frame) => socket.send(link.seal(frame) ?? frame),
-  close: socket.close,
-});
-
-/** Which bucket a frame spends from: bulk is priced apart from everything else. */
-const trafficClass = (kind: RelayFrame["kind"]): TrafficClass =>
-  kind === "blob-put" || kind === "blob-get" ? "blob" : "event";
 
 /**
  * A proven, admitted joiner takes its seat: the old socket for the same key goes, the hello and
- * who is here go out, and the catch-up is queued under the grant it sat down with (D40).
+ * who is here go out, and the catch-up is queued under the grant it sat down with (D40). One
+ * below the room's floor only hands over (`handsOver`).
  */
 function sitDown(
   conversation: Conversation,
@@ -109,30 +100,39 @@ function sitDown(
   const { peerId: peer, cursors: theirs, interest: wanted, selected } = join;
   const { seat, socket, refuse, closed } = held;
   seat.take(wanted, grant);
+  // a room over a log that serves rows as they stand has an answer for a joiner below its floor
+  if (!servesStanding(room) && belowFloor(theirs, room.floor()))
+    return handsOver(conversation, join);
   // what this socket is sent, withheld and told it was passed over: its interest, its grant and
   // the authority's gate, one view for the catch-up and the live fan-out alike (D23, D24, D40)
+  const at = sharedSeat(room, peer, grant);
   const view = createViewer(room, sender, {
     peer,
     interest: wanted,
+    cursors: theirs,
     closed,
     refuse: conversation.refuse,
     ...omitUndefined({
       seat: grant === undefined ? undefined : { wants: seat.wants, partitions: grant.partitions },
     }),
   });
-  const client = { peer, sender, socket, offer: view.offer, refuse };
+  // the log's holder has every event before the room does: it is sent none, and paged nothing
+  const seen = at.holds ? UNOFFERED : { offer: view.offer, nudge: view.nudge };
+  const charge = (frames: number): void => conversation.budget.charge("fanout", frames);
+  const client = { peer, sender, socket, refuse, charge, ...seen, access: view.access };
   const [greeted, duration] = timed(() => {
     // one socket per peer, never a silent room switch: the old socket goes first
     room.clients.get(peer)?.socket.close("superseded by a newer join");
     room.clients.delete(peer);
     room.clients.set(peer, grant === undefined ? client : { ...client, granted: grant });
-    const { keepaliveMs, epoch, durable } = room;
-    sender.send(helloFrame(selected, keepaliveMs, epoch, room.cursors(), room.floor(), durable));
+    at.greet(sender, selected);
     // who is here now — never how they got here: presence has no history to page through
     const here = room.presence.all();
     for (const entry of here)
       sender.sendLatest(presenceSlot(entry.wire), presenceFrame(entry.wire));
-    sendCatchUp(conversation, theirs, view.catchUp);
+    if (at.holds) greetHolder(room, sender, peer);
+    else
+      sendCatchUp(conversation, theirs, view.catchUp, { heard: seat.heard, access: view.access });
     // what the room holds of the joiner's writes, signed to it (U38)
     room.receipts?.seated(peer);
     // a new seating, here and on every other instance: each holder says again, once, what of the
@@ -141,14 +141,13 @@ function sitDown(
     room.toClientsLatest(seatedSlot(peer), seated, peer);
     room.publish(seated);
     // what the joiner holds, in its own words, for everyone else's `delivered`
-    room.toClients(cursorsFrame(peer, theirs), peer);
+    room.reports.hand({ kind: "cursors", from: peer, cursors: theirs });
     return here.length;
   });
-  room.report({
-    type: "relay.join",
-    sizes: { cursors: theirs.size, presence: greeted },
-    duration,
-  });
+  room.report(
+    { type: "relay.join", sizes: { cursors: theirs.size, presence: greeted }, duration },
+    omitUndefined({ socket: conversation.socket, peer }),
+  );
 }
 
 /**
@@ -189,7 +188,7 @@ export function createConnection(
    * N+1 without N — a hole every later joiner is paged and no author ever re-sends.
    */
   let closed = false;
-  const refuse = (code: string, message: string, fatal = false, floor?: Cursors): void => {
+  const refuse: Conversation["refuse"] = (code, message, fatal = false, floor?) => {
     sender.send(errorFrame(code, message, floor));
     if (fatal) {
       closed = true;
@@ -200,6 +199,7 @@ export function createConnection(
   const conversation: Conversation = {
     room,
     sender,
+    ...omitUndefined({ authorized: options.authorized, socket: options.label }),
     budget: createBudget(room.limits, room.now),
     refuse,
   };
@@ -209,10 +209,10 @@ export function createConnection(
   const seat = createSeat(room, hangUp);
 
   const onJoin = (frame: Extract<RelayFrame, { kind: "join" }>): void => {
-    const { versions, peerId: peer, cursors: theirs } = frame;
+    const { versions, peerId: peer } = frame;
     const selected = selectVersion(versions, room.versions);
     if (selected === undefined) {
-      refuse("version", `this relay speaks ${room.versions.join(", ")}`, true);
+      refuse("version", `this relay speaks ${room.versions.join(", ")}`, true, room.versions);
       return;
     }
     /**
@@ -239,10 +239,10 @@ export function createConnection(
      * its holdback until that overflowed into a re-join, which re-requests the same missing run
      * from the same room, forever.
      *
-     * Not permanent the way a version refusal is: the socket closes and the refusal names the
-     * floor, so the client raises `BelowRelayFloor` and holds off its redial until its next join
-     * would be at or above that floor, or it is woken (gaps U30). The join after that succeeds.
-     * This room simply is not where that history lives any more.
+     * Not permanent the way a version refusal is: the refusal names the floor, so the client
+     * raises `BelowRelayFloor`, hands over what the room lacks, closes, and holds off its redial
+     * until its next join would be at or above that floor, or it is woken (gaps U30). The join
+     * after that succeeds. This room simply is not where that history lives any more.
      *
      * This is the cheap half — before hello, before registration, before any page — and it reads
      * the floor as it stands right now. A sweep already on the room's queue has not moved it yet,
@@ -257,7 +257,6 @@ export function createConnection(
     // a gated room seats a proven key only under a grant for it (D40): the one already cached
     // from an earlier visit, or the one the device is about to send
     seat.admit(peer, (grant) => {
-      if (refusedBelowFloor(refuse, theirs, room.floor())) return;
       me = peer;
       const held = { socket, seat, refuse: hangUp, closed: () => closed };
       sitDown(conversation, { ...frame, selected }, held, grant);
@@ -275,10 +274,11 @@ export function createConnection(
   };
 
   const onGrant = (bytes: Uint8Array, wire: Uint8Array): void => {
-    const admitted = admitGrant(room, wire);
-    // the received frame bytes, untouched: grants forward byte-identical, never re-encoded
-    if (admitted) room.toClients(bytes, me);
-    if (admitted) room.publish(bytes);
+    const admitted = takeGrant(room, wire);
+    if (admitted === undefined) return;
+    // records forward byte-identical, never re-encoded: each seat is handed the ones it may read
+    forwardGrant(room, bytes, admitted, me);
+    room.publish(bytes);
   };
 
   const onSession = (bytes: Uint8Array, frame: Extract<RelayFrame, { kind: "session" }>): void => {
@@ -290,12 +290,10 @@ export function createConnection(
       room.toClients(bytes, me);
       room.publish(bytes);
     }
-    // peer-to-peer facts pass through byte-identical, cursors only from the key that joined: a
-    // peer's cursors make every holder say again what of theirs it parked (D32), so one naming
-    // somebody else is dropped
-    else if (frame.frame.kind === "cursors") {
-      if (frame.frame.from === me) room.toClients(bytes, me);
-    }
+    // Only the key that joined can announce its progress. A shared room also cuts
+    // the list of authors to the ones each recipient already knows.
+    else if (frame.frame.kind === "cursors" && frame.frame.from === me)
+      room.reports.hand(frame.frame, bytes);
     // a signed receipt goes to the author it is about, here and across the fleet (D32)
     else if (frame.frame.kind === "receipt") forwardCustody(room, bytes, frame.frame, me);
   };
@@ -345,6 +343,7 @@ export function createConnection(
       refuse("rate", "this socket is over its fanout rate", true);
       return;
     }
+    if (seat.note(frame)) return;
     if (frame.kind === "join") {
       onJoin(frame);
       return;

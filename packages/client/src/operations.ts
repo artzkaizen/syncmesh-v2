@@ -14,7 +14,6 @@ import type { CustodyReceipt, RefusalReceipt } from "@syncmesh/wire";
 import { corrections } from "@syncmesh/engine";
 import { parseEventId } from "@syncmesh/kernel";
 
-import type { HandleExtras } from "./handles.js";
 import type { OperationRef } from "./operation-refs.js";
 
 import { operationRefs } from "./operation-refs.js";
@@ -51,13 +50,13 @@ export interface OperationsView {
    */
   readonly unsettled: () => Promise<Result<readonly OperationRow[], StoreFailure>>;
   /**
-   * Who holds the event, and since when. Delivery, never approval.
+   * Who holds the event, and when it last said it holds more. Delivery, never approval.
    *
    * A holder here has **claimed** custody in its cursors, not signed for it: the signed path
    * exists (`transport/src/custody.ts`) and reaches nothing yet, so a row is a peer's word.
    * Enough to report; not yet enough to license an eviction — see D28.
    */
-  readonly receiptsOf: (
+  readonly receipts: (
     peer: PeerId,
     seq: SeqNum,
   ) => Promise<Result<readonly ReceiptRow[], StoreFailure>>;
@@ -71,7 +70,7 @@ export interface OperationsView {
    */
   readonly soleCustody: () => Promise<Result<readonly OperationRow[], StoreFailure>>;
   /** Who signed for the event, out of which store, and when. */
-  readonly vouchesOf: (
+  readonly vouches: (
     peer: PeerId,
     seq: SeqNum,
   ) => Promise<Result<readonly VouchRow[], StoreFailure>>;
@@ -91,6 +90,16 @@ export interface OperationsView {
    * read the ledger from there would see a row a rollback can still take away.
    */
   readonly onChange: (listener: () => void) => () => void;
+  /**
+   * Every write of this device the key holder refused, oldest first, each with the answer and
+   * the write as it was signed, until the app dismisses it (plan/api-redesign.md, 5.7). Present
+   * where this device keeps the key holder's answers.
+   */
+  readonly refused?: () => Promise<Result<readonly OperationRow[], StoreFailure>>;
+  /** Forgets a refused write the app has dismissed: it leaves {@link OperationsView.refused}. */
+  readonly dismiss?: (peer: PeerId, seq: SeqNum) => Promise<Result<void, StoreFailure>>;
+  /** Forgets what a write wrote and was made with, keeping the answer to it: for rows that were erased. */
+  readonly forget?: (peer: PeerId, seq: SeqNum) => Promise<Result<void, StoreFailure>>;
 }
 
 export interface OpenedOperations {
@@ -114,52 +123,9 @@ export interface OpenedOperations {
    * nothing watching the ledger ever hears about.
    */
   readonly store: OperationStore;
+  /** Tells the ledger's listeners a row reads differently, for something kept beside the ledger. */
+  readonly touched: () => void;
   readonly stop: () => void;
-}
-
-export interface WiredOperations {
-  /** What every handle's writer needs threaded in ({@link HandleExtras}). */
-  readonly extras: HandleExtras;
-  readonly view?: OperationsView;
-  /**
-   * Where the transports hand what arrives about this device's own writes, under the
-   * `TransportContext` names. Absent for a mesh over a bare event store: nowhere to put a vouch,
-   * so none is asked for.
-   */
-  readonly custody?: {
-    readonly onReceipt: (receipt: CustodyReceipt) => void;
-    readonly onRefusal: (refusal: RefusalReceipt) => void;
-    readonly onLineage: (holder: PeerId, incarnation: string, held: Cursors) => void;
-  };
-  readonly stop: () => void;
-}
-
-/** The whole ledger seam in one call: no store, no ledger — a mesh over a bare event store. */
-export function wireOperations(deps: {
-  readonly engine: Engine;
-  readonly self: PeerId;
-  readonly now: () => Temporal.Instant;
-  readonly store?: OperationStore;
-}): WiredOperations {
-  const extras: HandleExtras = { now: deps.now };
-  if (deps.store === undefined) return { extras, stop: () => undefined };
-  const opened = openOperations({
-    engine: deps.engine,
-    store: deps.store,
-    self: deps.self,
-    now: deps.now,
-  });
-  Object.assign(extras, { operations: opened.store });
-  return {
-    extras,
-    view: opened.view,
-    custody: {
-      onReceipt: opened.vouched,
-      onRefusal: opened.refused,
-      onLineage: opened.relineaged,
-    },
-    stop: opened.stop,
-  };
 }
 
 /**
@@ -199,6 +165,11 @@ export function openOperations(deps: {
       return written;
     },
   };
+  /** A ledger write that failed is evidence, not silence: said on the engine's log. */
+  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- a cause is whatever the store returned or threw
+  const unrecorded = (message: string, cause: unknown): void =>
+    engine.log.warn("mesh.custody.unrecorded", message, { cause });
+
   /** The commits recorded since the last fold, cleared as they are announced. */
   const announce = (): void => {
     if (unannounced === 0) return;
@@ -212,7 +183,7 @@ export function openOperations(deps: {
       if (through === undefined) continue;
       void store.acknowledge(holder, self, through, now().epochMilliseconds).then((written) => {
         // a failed receipt is evidence, not silence: the next acknowledgement retries it anyway
-        if (written.isErr()) console.warn(`receipt for ${holder} failed:`, written.error);
+        if (written.isErr()) unrecorded(`a receipt for ${holder} was not recorded`, written.error);
         else changed();
       });
     }
@@ -228,7 +199,7 @@ export function openOperations(deps: {
     // a write that throws is logged and does not stop the ones queued behind it
     custodyWrites = custodyWrites
       .then(write)
-      .catch((cause: unknown) => console.warn("custody ledger write failed:", cause));
+      .catch((cause: unknown) => unrecorded("a custody ledger write failed", cause));
   };
 
   /**
@@ -252,7 +223,8 @@ export function openOperations(deps: {
         .then((written) => {
           // evidence, not silence: a holder signs again only when its run moves or this device
           // sits down again (U38), so a lost row stays lost until then
-          if (written.isErr()) console.warn(`vouch for ${receipt.holder} failed:`, written.error);
+          if (written.isErr())
+            unrecorded(`a vouch from ${receipt.holder} was not recorded`, written.error);
           else changed();
         }),
     );
@@ -276,7 +248,7 @@ export function openOperations(deps: {
           // evidence, not silence: the refuser says it again once per seating while it is parked
           // (D32, U38), so a lost row comes back when this device next sits down
           if (written.isErr())
-            console.warn(`refusal from ${refusal.refuser} failed:`, written.error);
+            unrecorded(`a refusal from ${refusal.refuser} was not recorded`, written.error);
           else changed();
         }),
     );
@@ -291,14 +263,19 @@ export function openOperations(deps: {
     inOrder(() =>
       store.retireLineages(holder, incarnation, self, held.get(self)).then((written) => {
         // evidence, not silence: the holder's stale vouches keep counting until it next signs
-        if (written.isErr()) console.warn(`lineage of ${holder} not recorded:`, written.error);
+        if (written.isErr()) unrecorded(`the lineage of ${holder} was not recorded`, written.error);
         else changed();
       }),
     );
   };
 
-  /** A folded `_corrections` row naming one of this device's writes marks its record superseded. */
+  /**
+   * A folded `_corrections` row naming one of this device's writes marks its record superseded.
+   * An engine that loads rows on demand is the key holder's own: nobody overrules what it wrote,
+   * and it does not hold the table to walk.
+   */
   const overruled = (): void => {
+    if (engine["~rows"] !== undefined) return;
     for (const row of corrections(engine)) {
       if (!row.event.startsWith(`${self}-`)) continue;
       const parsed = parseEventId(row.event);
@@ -308,7 +285,7 @@ export function openOperations(deps: {
       void store
         .correct(parsed.value.peerId, parsed.value.seqNum, by, row.reason)
         .then((marked) => {
-          if (marked.isErr()) console.warn(`correction mark failed:`, marked.error);
+          if (marked.isErr()) unrecorded("a correction was not marked on its write", marked.error);
           else changed();
         });
     }
@@ -333,10 +310,16 @@ export function openOperations(deps: {
     listeners.add(listener);
     return () => void listeners.delete(listener);
   };
-  const openRef = operationRefs({ get: store.get, vouchesOf: store.vouchesOf, onChange });
+  const openRef = operationRefs({
+    get: store.get,
+    vouches: store.vouches,
+    onChange,
+    unread: (message, cause) => engine.log.warn("mesh.operation.unread", message, { cause }),
+  });
 
   return {
     store: recording,
+    touched: changed,
     vouched,
     refused,
     relineaged,
@@ -345,8 +328,8 @@ export function openOperations(deps: {
       byEvent: (peer, seq) => store.byEvent(peer, seq),
       unsettled: () => store.unsettled(),
       soleCustody: () => store.soleCustody(),
-      receiptsOf: (peer, seq) => store.receiptsOf(peer, seq),
-      vouchesOf: (peer, seq) => store.vouchesOf(peer, seq),
+      receipts: (peer, seq) => store.receipts(peer, seq),
+      vouches: (peer, seq) => store.vouches(peer, seq),
       refusals: (peer, seq) => store.refusals(peer, seq),
       onChange,
     },

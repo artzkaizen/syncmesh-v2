@@ -1,13 +1,20 @@
 import type { Coverage, StoredEvent } from "@syncmesh/engine";
-import type { PeerId, SeqNum, SyncEvent } from "@syncmesh/kernel";
+import type { PartitionKey, PeerId, SeqNum, SyncEvent } from "@syncmesh/kernel";
 
 import { timed, trackCoverage } from "@syncmesh/engine";
 import { isRelayable, relayEnvelope } from "@syncmesh/wire";
 
+import type { AccessView } from "./access-view.js";
+import type { Sender } from "./sender.js";
 import type { Conversation } from "./state.js";
 
+import { sendBlanks } from "./blank-offer.js";
 import { pageFrame } from "./frames.js";
+import { RELAY_GAP_LIMIT } from "./gap-limit.js";
+import { readerCaughtUp, readerOffset } from "./reader-position.js";
 import { refusedBelowFloor } from "./retention.js";
+import { claimedCoverage, servesStanding } from "./shared-log.js";
+import { sendStanding } from "./standing-send.js";
 
 /**
  * What a filtered catch-up hands over at its end (D23): per author, how far the *unfiltered* run
@@ -55,8 +62,15 @@ export interface CatchUpViewer {
   readonly wants: (event: SyncEvent) => boolean;
   /** The slice the scan is true for — interest and entitlement — or `undefined` when nothing was filtered. */
   readonly scope: () => string | undefined;
-  /** The pages are on the socket: from here a pass-over can no longer outrun them. */
-  readonly paged: () => void;
+  /**
+   * The pages are on the socket: from here a pass-over can no longer outrun them. `claimed` is the
+   * coverage they ended with, where there was one.
+   */
+  readonly paged: (claimed: Coverage | undefined, admitted: readonly StoredEvent[]) => void;
+  /** A non-final page has delivered these entries beyond a gap, without claiming coverage. */
+  readonly buffered?: (entries: readonly StoredEvent[]) => void;
+  /** The partitions the socket's access names, in a grant-gated room; absent in an open one. */
+  readonly partitions?: readonly PartitionKey[];
   /** The socket was refused, possibly by {@link wants} itself, so nothing scanned may be sent. */
   readonly closed: () => boolean;
 }
@@ -109,6 +123,52 @@ export function paged(
 }
 
 /**
+ * A shared scan is in author and sequence order. A long run behind a gap
+ * must reach the validator before the next page can overflow the holdback.
+ * The final page alone claims coverage and finishes catch-up.
+ */
+function sendPages(
+  { room, sender }: Conversation,
+  viewer: CatchUpViewer,
+  {
+    admitted,
+    grants,
+    offset,
+    from,
+    scoped,
+  }: {
+    readonly admitted: readonly StoredEvent[];
+    readonly grants: readonly Uint8Array[];
+    readonly offset: number;
+    readonly from: ReadonlyMap<PeerId, SeqNum>;
+    readonly scoped: Coverage | undefined;
+  },
+) {
+  const chunked =
+    room.store.shared?.partitionRun !== undefined && admitted.length > RELAY_GAP_LIMIT;
+  const size = chunked ? Math.min(room.pageSize, RELAY_GAP_LIMIT) : room.pageSize;
+  const history = paged(admitted, grants, size, offset, scoped);
+  const sent = chunked && history.unsendable > 0 ? admitted.filter(isRelayable) : admitted;
+  const contiguous = new Map<PeerId, SeqNum>();
+  let start = 0;
+  for (const [index, page] of history.pages.entries()) {
+    sender.send(page);
+    if (!chunked || index === history.pages.length - 1) continue;
+    const behind = sent.slice(start, start + size).filter(({ event }) => {
+      const { peerId, seqNum } = event;
+      if (seqNum > (contiguous.get(peerId) ?? from.get(peerId) ?? 0) + 1) return true;
+      contiguous.set(peerId, seqNum);
+      return false;
+    });
+    if (behind.length > 0) viewer.buffered?.(behind);
+    start += size;
+  }
+  readerCaughtUp(sender);
+  viewer.paged(scoped, start === 0 ? sent : sent.slice(start));
+  return history;
+}
+
+/**
  * The catch-up half of a join, on the room's queue so its offset cannot move under it. The
  * interest arrives by value rather than read back from the socket: a second join landing while
  * this one is queued must not retarget the pages the first one asked for.
@@ -135,17 +195,43 @@ export function sendCatchUp(
   conversation: Conversation,
   theirs: ReadonlyMap<PeerId, SeqNum>,
   viewer: CatchUpViewer,
+  seat: {
+    /** The position of this room's log the socket said it was last told. */
+    readonly heard?: (sender: Sender) => number;
+    /** Which access records the socket is handed; absent, every one the room holds. */
+    readonly access?: AccessView | undefined;
+  } = {},
 ): void {
   const { room, sender, refuse } = conversation;
   const scan = async (): Promise<void> => {
-    if (refusedBelowFloor(refuse, theirs, room.floor())) return;
+    const { shared } = room.store;
+    // rows as they stand first, for a reader with nothing or one below the floor; the events
+    // after them are paged from the positions those rows stand for (15.1 part 7). Where none
+    // could be sent the room is a log and nothing more: a reader below its floor is refused
+    const stood = servesStanding(room)
+      ? await sendStanding(room, sender, {
+          theirs,
+          scope: viewer.scope(),
+          partitions: viewer.partitions,
+          wants: viewer.wants,
+        })
+      : undefined;
+    if (stood === undefined && refusedBelowFloor(refuse, theirs, room.floor())) return;
+    const from = stood ?? theirs;
     const [sizes, duration] = await timed(async () => {
-      const entries = await room.store.allSince(theirs);
-      if (entries.isErr()) {
-        refuse("store", entries.error.message);
+      // a shared log answers the reader's own slice, and how far each author's run went as of it
+      // Another room can commit while this scan awaits the database. Only advertise a
+      // position the scan and the blank lookup below are both certain to cover.
+      const offset = readerOffset(room, sender);
+      const scanned =
+        shared === undefined
+          ? (await room.store.allSince(theirs)).map((entries) => ({ entries, runs: undefined }))
+          : await shared.scan(from, viewer.partitions);
+      if (scanned.isErr()) {
+        refuse("store", scanned.error.message);
         return undefined;
       }
-      const found = entries.value;
+      const { entries: found, runs } = scanned.value;
       // narrowed at the sender: an event this device did not ask for, or was not admitted to,
       // never becomes a page
       const scope = viewer.scope();
@@ -158,19 +244,37 @@ export function sendCatchUp(
       // can never leave is a hole in the scan, not a refusal: the coverage stops below it, as the
       // room's advertised cursors do, so a re-paged device never reads it as withheld (D45)
       const scoped =
-        scope === undefined ? undefined : scannedCoverage(passable(found, admitted), theirs, scope);
-      const { pages, unsendable } = paged(
+        scope === undefined
+          ? undefined
+          : runs === undefined
+            ? scannedCoverage(passable(found, admitted), theirs, scope)
+            : claimedCoverage(runs, from, admitted, scope);
+      // A reconnect repeats only the blanks above the last offset the reader heard.
+      // Send repairs first, so losing the socket before a repair cannot skip it forever.
+      const { partitions, wants } = viewer;
+      const repaired = await sendBlanks(room, sender, {
+        theirs,
+        heard: seat.heard?.(sender) ?? 0,
+        partitions,
+        wants,
+      });
+      if (repaired.isErr()) {
+        refuse("store", repaired.error.message, true);
+        return undefined;
+      }
+      if (viewer.closed()) return undefined;
+      const authors = new Set(admitted.map(({ event }) => event.peerId));
+      const { pages, unsendable } = sendPages(conversation, viewer, {
         admitted,
-        room.grants.all(),
-        room.pageSize,
-        room.offset(),
+        grants: seat.access?.paged(authors) ?? room.grants.all(),
+        offset,
+        from,
         scoped,
-      );
-      for (const page of pages) sender.send(page);
-      viewer.paged();
+      });
       return { found: found.length, admitted: admitted.length, unsendable, pages: pages.length };
     });
-    if (sizes !== undefined) room.report({ type: "relay.catchup", sizes, duration });
+    if (sizes === undefined) return;
+    room.report({ type: "relay.catchup", sizes, duration });
   };
   const entitled = viewer.entitle();
   // an ungated room queues the scan where the join stood, exactly as it did before there was a gate

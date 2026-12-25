@@ -1,18 +1,22 @@
 import type { PeerId } from "@syncmesh/kernel";
-import type { Transport, TransportContext, Upgraded } from "@syncmesh/transport";
+import type { Transport, TransportContext } from "@syncmesh/transport";
 
-import { Result, omitUndefined } from "@syncmesh/result";
-import { createBackoff, createFrameTransport, createLiveness } from "@syncmesh/transport";
+import { omitUndefined } from "@syncmesh/result";
+import { DEFAULT_KEEPALIVE_MS, createBackoff, createFrameTransport } from "@syncmesh/transport";
 
+import type { Held } from "./held.js";
 import type { BleRadio, Unsubscribe } from "./radio.js";
 import type { BleSighting } from "./sighting.js";
 
-import { advertisement, groupTag, hintOf } from "./advert.js";
+import { carrying } from "./carrying.js";
 import { discovery } from "./dial.js";
-import { createRestart, stopRadio, watchPower } from "./lifecycle.js";
-import { bleLink } from "./link.js";
-import { notifyLimit, subscriberLimit, writeLimit } from "./radio.js";
-import { judgeAdvert } from "./sighting.js";
+import { createChecks, createDials, dropPeer, endLinks, hearLinks, linkDeadline } from "./held.js";
+import { createLane } from "./lane.js";
+import { createPower, createRestart, createTurns, stopRadio } from "./lifecycle.js";
+import { createLooking } from "./looking.js";
+import { openLink, type LinkEnds, type LinkFates } from "./open-link.js";
+import { notifyLimit } from "./radio.js";
+import { createJudge } from "./sighting.js";
 
 /**
  * BLE as a `FrameTransport`.
@@ -70,6 +74,15 @@ export interface BleOptions {
    * across every phone, not because an app has a view.
    */
   readonly maxLinks?: number;
+  /** Within how long the devices of a room dial one that has a place; 600 ms where nothing is said. */
+  readonly spreadMs?: number;
+  /** How often it is looked at who holds something else (`islands.ts`), and how often what this one holds is said. */
+  readonly tickMs?: number;
+  readonly markMs?: number;
+  /** How long this device is called the same in the air, about; a quarter of an hour. */
+  readonly renameMs?: number;
+  /** What its name in the air is mixed with, new each time; random where nothing is said. */
+  readonly salt?: () => Uint8Array;
   /**
    * The fleet this device belongs to, advertised in four bytes so a stranger's phone can be
    * refused **before** a connection is spent (book ch. 17).
@@ -88,7 +101,7 @@ export interface BleOptions {
 /** What a BLE controller sustains before throughput and latency degrade across every link. */
 export const DEFAULT_MAX_LINKS = 6;
 
-export const DEFAULT_MTU = 517;
+export { DEFAULT_MTU } from "./held.js";
 
 /**
  * What a BLE link moves once the stack's overhead is paid, near enough (RFC-0012 §2). Nominal,
@@ -97,84 +110,6 @@ export const DEFAULT_MTU = 517;
  * radio without anyone having to name BLE inside the scorer.
  */
 const BLE_BANDWIDTH_BPS = 24_000;
-
-/** One peer's link and what the radio needs to find it again. */
-interface Held {
-  /** The radio end, which takes packets in; the bridge never sees it. */
-  readonly link: ReturnType<typeof bleLink>;
-  /** The upgraded end, which is what was attached and what closing has to go through. */
-  readonly session: Upgraded;
-  readonly connectionId?: string | undefined;
-}
-
-/** Closes whichever link is holding this peer, by the hint the radio knows it by. */
-const dropPeer = (
-  proven: ReadonlyMap<string, PeerId>,
-  peer: PeerId,
-  close: (hint: string) => void,
-): void => {
-  for (const [hint, id] of proven) if (id === peer) close(hint);
-};
-
-/** The one link nobody dialled, when the platform will not say which central wrote. */
-const onlyInbound = (held: ReadonlyMap<string, Held>): string | undefined => {
-  const inbound = [...held].filter(([, entry]) => entry.connectionId === undefined);
-  return inbound.length === 1 ? inbound[0]?.[0] : undefined;
-};
-
-/**
- * A deadline per link, because on this medium silence is the only evidence of an ending.
- *
- * The adapter watch in `open` recovers *this* device when its own radio cycles. It cannot recover
- * the device on the other side, which was told nothing and is holding a link that ended without a
- * disconnect — and a peer this radio believes it is already linked to is one it will not dial when
- * the advertisement comes back. Reproduced in `one-radio-cycles.test.ts`: one handset toggled, and
- * the pair never converges again. That is why BLE needs this as much as a LAN stream does, despite
- * having an adapter callback a socket has no equivalent of.
- *
- * The prod is `resync`: the far side answers cursors with a digest, always, so a re-request is this
- * protocol's keepalive and the only frame both ends already handle. A busy link is never prodded —
- * anything arriving re-arms the deadline.
- */
-const linkDeadline = (
-  options: BleOptions,
-  on: {
-    readonly drop: (why: string) => void;
-    readonly close: (hint: string) => void;
-    readonly probe: () => void;
-  },
-) =>
-  createLiveness<string>({
-    ...omitUndefined({ everyMs: options.keepaliveMs }),
-    probe: on.probe,
-    dead: (hint) => {
-      on.drop(`${hint} went quiet and was hung up on`);
-      on.close(hint);
-    },
-  });
-
-/**
- * Connect, find the characteristic, subscribe, and take whatever MTU we are given.
- *
- * Four platform calls that only ever run together: a connection without a subscription carries
- * nothing back, and an MTU learned after the link exists is learned too late — the session's
- * hello is the first thing out, and a link built at the 20-byte floor would fragment it eleven
- * ways. A failure is a value because a peer that will not connect is ordinary on this medium.
- */
-const openConnection = (peripheralId: string, options: BleOptions) =>
-  Result.tryPromise({
-    try: async () => {
-      const { radio, serviceUuid, characteristicUuid } = options;
-      const connection = await radio.connect(peripheralId);
-      await radio.discoverServices(connection.connectionId);
-      await radio.subscribe(connection.connectionId, serviceUuid, characteristicUuid);
-      const mtu =
-        (await radio.requestMtu?.(connection.connectionId, options.mtu ?? DEFAULT_MTU)) ??
-        connection.mtu;
-      return { connectionId: connection.connectionId, mtu };
-    },
-    catch: (cause) => cause,
-  });
 
 export function bleTransport(options: BleOptions): Transport {
   const { radio, serviceUuid, characteristicUuid } = options;
@@ -187,8 +122,12 @@ export function bleTransport(options: BleOptions): Transport {
    * signature nobody checked (E28).
    */
   const proven = new Map<string, PeerId>();
-  const drop = (why: string) => options.onDropped?.(why);
+  let drop = (why: string): void => options.onDropped?.(why);
   let notifySize = notifyLimit(undefined);
+  let aware = false;
+  const looking = createLooking(radio, serviceUuid, (why) => drop(why));
+  /** Has every link of this radio asked whether it still carries. */
+  const checks = createChecks();
 
   /**
    * Forgets a link, and the peer with it.
@@ -197,11 +136,13 @@ export function bleTransport(options: BleOptions): Transport {
    * advertisement reads as one it has already seen and nothing re-dials — the device would be
    * gone until the process restarted. A link ending is exactly the moment to stop knowing it.
    */
-  let closeLink = (hint: string): void => void hint;
-  /** The link deadline's timer, let go on close so a stopped radio leaves nothing running. */
-  let stopLiveness: (() => void) | undefined;
+  const seen = discovery(omitUndefined({ ttlMs: options.ttlMs }));
+  let closeLink = (hint: string, _why?: string): void => void hint;
   /** Holds the two reasons to restart to one at a time. See {@link createRestart}. */
   const restart = createRestart<TransportContext>();
+  const turns = createTurns();
+  const power = createPower(radio);
+  const working = carrying(proven, options.keepaliveMs ?? DEFAULT_KEEPALIVE_MS);
 
   /**
    * What `open` was called with, kept so the radio coming back can repeat it.
@@ -212,10 +153,9 @@ export function bleTransport(options: BleOptions): Transport {
    * kept what it was called with.
    */
   let reopen: (() => Promise<void>) | undefined;
-  /** Dropped on `close`, so a stopped transport is not still listening to a radio it left. */
-  let watchAdapter: Unsubscribe | undefined;
   /**
-   * Everything this `open` subscribed to on the radio, dropped when it closes.
+   * Everything this `open` left running: what it subscribed to on the radio, and the link
+   * deadline's timer. Dropped when it closes.
    *
    * **A transport that restarts subscribes again, and the platform keeps both.** Recovering from
    * an adapter that cycled means running `open` a second time (see `reopen`), and every
@@ -235,170 +175,151 @@ export function bleTransport(options: BleOptions): Transport {
      * low energy is the whole of what BLE is, which is why presence may ride it where an
      * expensive radio would refuse the same frame.
      */
+    condition: () => (power.isOff() ? "radio-off" : undefined),
     route: () => ({ direct: true, bandwidthBps: BLE_BANDWIDTH_BPS }),
-    open: async (ctx, _attach, upgrade) => {
-      reopen = () => restart(transport, ctx);
-      // the first `poweredOn` is skipped: `open` is already doing that work (see `watchPower`)
-      watchAdapter?.();
-      watchAdapter = watchPower(radio, () => {
-        void reopen?.().catch((cause: unknown) => drop(String(cause)));
-      });
-      /**
-       * A peer that will not connect is re-advertised every second or so, and dialling each
-       * sighting spends the controller on a link that is not going to open. Keyed by hint,
-       * because a dial that fails has not proved a peer id to key by.
-       */
-      const backoff = createBackoff();
-      const alive = linkDeadline(options, {
-        drop,
-        close: (hint) => closeLink(hint),
-        probe: () => transport.resync?.(),
-      });
-      stopLiveness = alive.stop;
-      const seen = discovery(options.ttlMs === undefined ? {} : { ttlMs: options.ttlMs });
-      const judging = {
-        self: hintOf(ctx.identity.peerId),
-        serviceUuid,
-        // our fleet's group tag, which `inFleet` holds an advertisement to
-        ours: options.group === undefined ? undefined : groupTag(options.group),
-        seen,
-        backoff,
-      };
+    open: (ctx, _attach, upgrade, _mayDial, dropped) =>
+      turns.open(async (current) => {
+        drop = dropped;
+        aware = ctx.neighbourhood !== undefined;
+        reopen = () => restart(transport, ctx);
+        const back = (): void => void reopen?.().catch((cause: unknown) => drop(String(cause)));
+        listening.push(power.watch(back));
+        // switched off, it opens as soon as it is switched on, and is no radio that failed
+        if ((await power.ask()) === "poweredOff" || !current()) return;
+        /**
+         * A peer that will not connect is re-advertised every second or so, and dialling each
+         * sighting spends the controller on a link that is not going to open. Keyed by hint,
+         * because a dial that fails has not proved a peer id to key by.
+         */
+        const backoff = createBackoff();
+        const lane = createLane();
+        const dials = createDials(options, lane);
+        /**
+         * Where the mesh keeps one session per peer, that asks a proven link by itself, and a quiet
+         * one hardly ever: this deadline is then for a link nobody has proven yet.
+         */
+        const alive = linkDeadline(options, {
+          drop,
+          close: (hint, why) => closeLink(hint, why),
+          probe: () => transport.resync?.(),
+          working,
+        });
+        seen.forgetAll();
+        let dialling = 0;
+        const air = createJudge(ctx.identity.peerId, options, {
+          backoff,
+          linked: () => proven.values(),
+          links: () => held.size + dialling,
+          most: options.maxLinks ?? DEFAULT_MAX_LINKS,
+          ask: (hint) => void dial(hint, true),
+          hood: ctx.neighbourhood,
+          release: (peer) => dropPeer(proven, peer, closeLink),
+          say: looking.say,
+          seen,
+        });
+        listening.push(alive.stop, air.stop);
 
-      closeLink = (hint) => {
-        const link = held.get(hint);
-        if (link === undefined) return;
-        held.delete(hint);
-        proven.delete(hint);
-        if (link.connectionId !== undefined) byConnection.delete(link.connectionId);
-        seen.forget(hint);
-        alive.forget(hint);
-        link.session.close();
-      };
-
-      /**
-       * A link handed to the upgrader, remembered under the hint the radio knows it by.
-       *
-       * The radio fragments below this line, so what comes out of `bleLink` is already whole
-       * frames — `upgrade.frames` rather than `upgrade.bytes`, and no length prefix is paid for
-       * boundaries the medium already has.
-       */
-      const hold = (hint: string, connectionId: string | undefined, mtu?: number): Held => {
-        const end = (why: string): void => {
-          drop(why);
-          closeLink(hint);
+        closeLink = (hint, why) => {
+          const link = held.get(hint);
+          if (link === undefined) return;
+          held.delete(hint);
+          proven.delete(hint);
+          if (link.connectionId !== undefined) byConnection.delete(link.connectionId);
+          seen.forget(hint);
+          alive.forget(hint);
+          link.session.close(why);
+          air.counted();
         };
-        const link = bleLink({
-          radio,
-          serviceUuid,
-          characteristicUuid,
-          peer: hint,
-          // its presence is the role: a link with a connection writes, one without notifies
-          connectionId,
-          // read per send, not captured: a notification's size is renegotiated as subscribers change
-          limit: () => (connectionId === undefined ? notifySize : writeLimit(mtu)),
-          onDropped: drop,
-          // a write that did not leave ends the link; the next advertisement rebuilds it, and
-          // the bridge resyncs from its cursors, which is the recovery every loud failure uses
-          onFailed: (cause) => end(`the link to ${hint} failed: ${String(cause)}`),
-        });
-        const session = upgrade.frames(link, {
-          onProven: (peer) => void proven.set(hint, peer),
-          /**
-           * The one ending worth remembering on this medium.
-           *
-           * BLE cannot ask the door before it dials — four bytes of advertisement name no peer
-           * — so a refusal costs a connection, a subscription and a handshake. Remembering it by
-           * hint is what stops the *next* advertisement costing the same, which on a radio that
-           * sustains six links and runs on a battery is the difference that matters.
-           */
-          onRefused: () => backoff.failed(hint),
-          onClosed: end,
-        });
-        const entry: Held = { link, session, connectionId };
-        held.set(hint, entry);
-        if (connectionId !== undefined) byConnection.set(connectionId, hint);
-        return entry;
-      };
 
-      const dial = async (hint: string, peripheralId: string): Promise<void> => {
-        const opened = await openConnection(peripheralId, options);
-        if (opened.isErr()) {
-          drop(`could not dial ${hint}: ${String(opened.error)}`);
-          backoff.failed(hint);
-          seen.forget(hint); // the next advertisement is a fresh sighting; backoff decides if it dials
-          return;
-        }
-        backoff.succeeded(hint);
-        // the MTU is known before the link exists, and has to be: the session's hello is the
-        // first thing out, and a link built at the 20-byte floor would fragment it eleven ways
-        hold(hint, opened.value.connectionId, opened.value.mtu);
-      };
+        const fates: LinkFates = {
+          checks,
+          drop,
+          end: (hint, why) => closeLink(hint, why),
+          // turned away before it was a link: the next one in the air is asked first
+          failed: (hint) => void (proven.has(hint) || backoff.failed(hint)),
+          notifySize: () => notifySize,
+          proven: (hint, peer) => {
+            proven.set(hint, peer);
+            // the mesh keeps a session per peer that asks a proven link by itself, and seldom
+            if (ctx.sessions !== undefined) alive.release(hint);
+          },
+          refused: backoff.failed,
+          upgrade,
+        };
+        /** Opens a link, remembered under the hint the radio knows its peer by. */
+        const hold = (hint: string, ends: LinkEnds): Held => {
+          const entry = openLink(hint, ends, options, fates);
+          held.set(hint, entry);
+          if (ends.connectionId !== undefined) byConnection.set(ends.connectionId, hint);
+          air.counted();
+          return entry;
+        };
 
-      await radio.publishServices({
-        services: [{ uuid: serviceUuid, characteristics: [{ uuid: characteristicUuid }] }],
-      });
-      await radio.startAdvertising(advertisement(ctx.identity.peerId, serviceUuid, options.group));
-      // nothing awaited between the scan starting and the listeners below: what is already in the
-      // air arrives a tick later, and a listener not yet subscribed would miss it
-      await radio.startScan({ serviceUuids: [serviceUuid] });
-
-      listening.push(
-        radio.onScanResult((advert) => {
-          const { hint, key, verdict } = judgeAdvert(advert, judging);
-          options.onSighting?.({ hint, peripheralId: advert.peripheralId, verdict });
-          if (verdict !== "dialling" && verdict !== "dialling-unnamed") return;
-          void dial(key, advert.peripheralId);
-        }),
-        radio.onCharacteristicValueChanged((event) => {
-          const hint = byConnection.get(event.connectionId);
-          if (hint === undefined) return drop("a notification arrived on no link of ours");
+        const dial = async (hint: string, asked = false): Promise<void> => {
+          const opened = await dials(() => {
+            dialling = current() && (asked || air.looks()) ? 1 : 0;
+            return dialling === 1 ? seen.peripheralFor(hint) : undefined;
+          });
+          dialling = 0;
+          if (opened === undefined) return seen.forget(hint);
+          if (opened.isErr()) {
+            backoff.failed(hint);
+            seen.forget(hint); // heard again, it is a fresh sighting; backoff decides if it dials
+            return drop(`could not dial ${hint}: ${String(opened.error)}`);
+          }
+          backoff.succeeded(hint);
+          // the MTU is known before the link exists, and has to be: the session's hello is the
+          // first thing out, and a link built at the 20-byte floor would fragment it eleven ways
+          hold(hint, opened.value);
+          // The first write may vanish before the peripheral hears us. Start the deadline
+          // now so this dial cannot suppress every later advertisement while awaiting a reply.
           alive.heard(hint);
-          held.get(hint)?.link.accept(event.valueBase64);
-        }),
-        radio.onCharacteristicWriteRequested((event) => {
-          // the dialled side: whoever wrote is the peer, and this is the first we hear of them.
-          // A platform that does not name the central leaves one inbound link the only answer —
-          // stated rather than guessed at, because guessing would cross two peers' frames
-          const hint = event.centralId ?? onlyInbound(held);
-          if (hint === undefined) return drop("a write arrived and no peer could be named for it");
-          const entry = held.get(hint) ?? hold(hint, undefined);
-          alive.heard(hint);
-          entry.link.accept(event.valueBase64);
-        }),
-        // one number for every notification this peripheral sends, which is how the platform
-        // reports it; a link reads it per send rather than holding a copy that could go stale
-        radio.onSubscribersChanged((event) => {
-          notifySize = subscriberLimit(event.maximumUpdateValueLength);
-        }),
-        radio.onConnectionStateChanged((event) => {
-          if (event.state === "connected") return;
-          const hint = byConnection.get(event.connectionId);
-          if (hint !== undefined) closeLink(hint);
-        }),
-      );
-    },
+        };
+
+        await radio.publishServices({
+          services: [{ uuid: serviceUuid, characteristics: [{ uuid: characteristicUuid }] }],
+        });
+        if (!current()) return;
+        listening.push(
+          radio.onScanResult((advert) => {
+            const { hint, key, verdict } = air.judge(advert);
+            options.onSighting?.({ hint, peripheralId: advert.peripheralId, verdict });
+            if (verdict === "dialling" || verdict === "dialling-unnamed") void dial(key);
+          }),
+          ...hearLinks(radio, {
+            options,
+            held,
+            byConnection,
+            drop,
+            alive,
+            hold: (hint, central) => hold(hint, { central }),
+            // one more than it keeps: it may be somebody who has nobody, for whom another one goes
+            hasPlace: () => held.size <= (options.maxLinks ?? DEFAULT_MAX_LINKS),
+            close: (hint, why) => closeLink(hint, why),
+            notifies: (bytes) => (notifySize = bytes),
+          }),
+        );
+        // after the listeners: what is already in the air arrives as soon as the scan starts
+        await looking.open(air.says(), lane);
+      }),
     close: async () => {
-      stopLiveness?.();
-      stopLiveness = undefined;
-      watchAdapter?.();
-      watchAdapter = undefined;
+      turns.close();
+      looking.close();
       // before the links, and unconditionally: a restart re-subscribes, and a listener left
       // behind by the previous `open` delivers every packet a second time
       for (const off of listening) off();
       listening = [];
-      for (const [, entry] of held) entry.session.close();
-      held.clear();
-      byConnection.clear();
-      proven.clear(); // a stopped radio reaches nobody, whatever it proved while it was up
+      endLinks(held, byConnection, proven);
+      working.forget();
       // a radio that will not stop is already gone; there is nobody left to report it to
-      const stopped = await stopRadio(radio);
-      if (stopped.isErr()) drop(`the radio did not shut down cleanly: ${String(stopped.error)}`);
+      await stopRadio(radio, drop);
     },
   });
 
   return {
     ...transport,
+    /** An iPhone hears this too and keeps its own pace: there it is only on or off. */
+    search: looking.search,
     /**
      * The peers with an open session on this radio (E28), so a frame addressed to one of them
      * can be routed here instead of broadcast everywhere.
@@ -419,25 +340,20 @@ export function bleTransport(options: BleOptions): Transport {
      * seen — which is what makes a dropped peer re-dialable rather than banished.
      */
     drop: (peer) => dropPeer(proven, peer, closeLink),
+    // one that knows who is cut off looks for them, and has no need to mix links for it
+    unlinked: () => (aware ? 0 : seen.others((hint) => held.has(hint))),
     /**
-     * Look for peers again, because the radio may have come back.
+     * Look for peers again, because something says that they may be there.
      *
-     * **An adapter switching off is not a link ending.** No peer disconnected and no session
-     * closed — the medium stopped existing — so nothing in the session layer notices and nothing
-     * restarts discovery. A phone whose Bluetooth was toggled off and on therefore never found
-     * anybody again until the app was relaunched, which is the same shape as a Wi-Fi drop leaving
-     * a socket abandoned rather than closed, and wants the same answer.
-     *
-     * Stopping before starting is what makes it safe to call on a healthy radio: `stop` forgets
-     * every peer and tears down scanning and advertising, so `start` is publishing into a clean
-     * state rather than stacking a second scan on a live one. `@syncmesh/ble`'s own radio bridge
-     * waits for `poweredOn` before any of it reaches the platform, so calling this while the
-     * adapter is still off costs a promise and nothing else.
+     * A radio that says when its adapter comes back is never restarted for this: that takes down
+     * every link and every dial under way, and tells the other side nothing. Each link is asked
+     * whether it still carries, and the search begins again. One that cannot say so is restarted
+     * where it holds no link, because its adapter may have been off, and that ends the search.
      */
     wake: () => {
-      void reopen?.().catch((cause: unknown) =>
-        drop(`the radio would not restart: ${cause instanceof Error ? cause.message : "unknown"}`),
-      );
+      if (turns.opening() || working.recently()) return;
+      if (checks.askAll() || radio.onAdapterStateChanged !== undefined) return looking.again();
+      void reopen?.().catch((cause: unknown) => drop(`it would not restart: ${String(cause)}`));
     },
   };
 }

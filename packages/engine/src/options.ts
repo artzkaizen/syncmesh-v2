@@ -1,19 +1,27 @@
 import type {
+  EventUser,
+  Hlc,
   HlcClock,
   MergeSpec,
   PartitionKey,
   PeerId,
+  TableName,
   SchemaVersion,
+  SeqNum,
   SyncEvent,
 } from "@syncmesh/kernel";
+import type { Result } from "@syncmesh/result";
+import type { GrantRegistry } from "@syncmesh/wire";
 
 import type { Boot } from "./boot.js";
 import type { DocStore } from "./doc-log.js";
 import type { DocEngineOptions } from "./doc-path.js";
-import type { EngineError } from "./errors.js";
+import type { EngineError, ValidationError } from "./errors.js";
+import type { Log } from "./log.js";
+import type { NoticeArchive } from "./notices.js";
 import type { UnknownHandling } from "./quarantine.js";
 import type { DerivedRow, StateStore } from "./state-store.js";
-import type { EventStore } from "./store.js";
+import type { EventStore, StoreFailure, StoredEvent } from "./store.js";
 import type { Validator } from "./validate.js";
 
 /**
@@ -26,12 +34,17 @@ import type { Validator } from "./validate.js";
  */
 
 export interface EngineOptions extends DocEngineOptions {
+  /** Current issuer view for detecting a cutoff overtaken by a newer grant. */
+  readonly getGrant?: GrantRegistry["get"];
+  readonly notices?: NoticeArchive;
   readonly peerId: PeerId;
   readonly clock: HlcClock;
   readonly store: EventStore;
   readonly merge?: MergeSpec;
   /** How many of this engine's own writes stay revertable. Default 0. */
   readonly undoDepth?: number;
+  /** Earliest local write still needing its original bytes for delivery to the key holder. */
+  readonly firstUnanswered?: (through: SeqNum) => Promise<Result<SeqNum | undefined, StoreFailure>>;
   /**
    * The app schema this build declares (D31): stamped on every event it writes (key 9) and sent
    * on its cursors frame. A reading for the fleet, never a gate; absent, nothing is stamped.
@@ -47,6 +60,28 @@ export interface EngineOptions extends DocEngineOptions {
   readonly unknownHandling?: UnknownHandling;
   /** Parked events kept per reason before the oldest is dropped — loudly, on `onError`. */
   readonly quarantineLimit?: number;
+  /**
+   * Who keeps an event this engine judged and did not take. `"memory"`, the default, parks it in
+   * the engine and offers it again as state moves: what a device does. With `"caller"` the engine
+   * keeps nothing of it: `receiveJudged` reports it with its verdict, and whoever called keeps it
+   * and offers it again, which is what a server that keeps its waiting writes in its database
+   * does (plan/api-redesign.md, 15.1 part 5).
+   */
+  readonly parks?: "memory" | "caller";
+  /**
+   * The key holder: the device whose blanks this engine believes (plan/api-redesign.md, 15.0
+   * part 3). A blank signed by anyone else is dropped; absent, every blank is.
+   */
+  readonly keyHolder?: PeerId | undefined;
+  /** Keys the key holder had before the one it has now. */
+  readonly retiredHolders?: ReadonlySet<PeerId> | undefined;
+  /**
+   * Where this engine and everything built on it report (D51): {@link Engine.log} writes to it.
+   * Absent, `consoleLog`.
+   */
+  readonly log?: Log;
+  /** The W3C `traceparent` of the work in progress, read when this engine writes an event. */
+  readonly traceparent?: () => string | undefined;
   /**
    * An error listener from before the engine exists, subscribed to the same hub `Engine.onError`
    * hands out.
@@ -68,6 +103,37 @@ export interface EngineOptions extends DocEngineOptions {
    * every boot (gaps U33).
    */
   readonly stateStore?: StateStore;
+  /**
+   * Where the engine keeps the rows it has folded while it runs. `"memory"`, the default, holds
+   * every row: what a device does. `"on-demand"` holds only the rows of the batch in progress,
+   * read from `stateStore` in one query and written back in the batch's transaction, so what the
+   * engine uses does not grow with the rows it has folded: what a server over a database does.
+   *
+   * On demand needs a `stateStore` that declares `load`, and `atomic`. Every read by key of a row
+   * the engine does not hold throws `RowNotHeld`, which `Engine.read` answers by loading it; a
+   * walk of a whole table throws `TableNotHeld`. Snapshots, digests, repair, purge and the
+   * tombstone sweep read the whole state and are not available.
+   */
+  readonly rows?: "memory" | "on-demand";
+  /**
+   * With rows on demand, the tables kept whole in memory all the same: small ones that are read
+   * by walking them, or by key from code that cannot wait for a read. Loaded when the engine
+   * opens. Absent, the reserved tables the ladder reads: `_policy`, `_revocations` and `_links`.
+   */
+  readonly resident?: readonly TableName[];
+  /**
+   * Signs an event this engine writes, as the write is made: the entry is stored with the core
+   * bytes and the signature beside it, as an event that arrived is. Absent, an own event is
+   * stored unsigned and signed as it leaves. A refusal fails the write with it, and nothing of
+   * the write is stored: what a sealed partition this engine holds no key for answers.
+   */
+  readonly sign?: (event: SyncEvent) => Result<StoredEvent, ValidationError>;
+  /**
+   * Whoever this device's own writes are made for, asked as each is made: the person at it, where
+   * its key is the one that may write for itself. A write that says neither its `user` nor
+   * `server` names them. Absent, or answering nobody, such a write is the server's own.
+   */
+  readonly person?: (partition: PartitionKey | undefined) => EventUser | undefined;
   /** What to start from; `openEngine` builds it. Absent, the engine starts empty. */
   readonly boot?: Boot;
   /**
@@ -96,10 +162,33 @@ export interface AtomicStores {
   readonly docs?: DocStore;
 }
 
-/** Where a write goes, and the action it belongs to (event keys 10 and 11, RFC-0023 §5.2). */
-export interface MutateOptions extends Pick<SyncEvent, "action" | "undoOf"> {
+/**
+ * Where a write goes, and the action it belongs to (event keys 10 and 11, RFC-0023 §5.2). `user`
+ * is the server's to pass: any other device's write that names somebody is refused.
+ */
+export interface MutateOptions extends Pick<SyncEvent, "action" | "undoOf" | "user"> {
+  /** Rechecks local authorization after waiting for the writer, immediately before append. */
+  readonly beforeAppend?: () => void;
   readonly partition?: PartitionKey;
   readonly local?: boolean;
+  /**
+   * The server makes this write for itself: it names nobody, and the tables' rules, which are the
+   * members', do not bind it. Without it, a write made where a person is at work names them
+   * ({@link EngineOptions.person}). Says nothing on a device that is not the authority.
+   */
+  readonly server?: true;
+  /**
+   * The write records what the database already holds: a row that was there before syncmesh, or one
+   * other code wrote with plain SQL. It is not held to its table's `check`, which the row may have
+   * been written before. Only the server's own writes may say so.
+   */
+  readonly recorded?: true;
+  /**
+   * A stamp this write must be stamped after. A correction names the stamp of the write it
+   * overrules: that write was refused, so this engine's clock never took its stamp, and an
+   * overwrite stamped at or before it would lose to the very value it corrects.
+   */
+  readonly after?: Hlc;
   /**
    * Runs inside the same transaction as the append, once the event is built — the operation
    * record's seat (book ch. 10): record and event land together or neither does. A throw here

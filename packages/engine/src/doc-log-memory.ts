@@ -49,7 +49,8 @@ export function createMemoryDocStore(): DocStore {
       return ok(undefined);
     },
     heads: () => ok([...heads.values()]),
-    entriesOf: (doc) => ok(ofDoc(doc).sort(byPosition)),
+    readHead: (doc) => ok(heads.get(docKey(doc))),
+    readEntries: (doc) => ok(ofDoc(doc).sort(byPosition)),
     cover: (doc, cover) => {
       for (const [refs, state] of [
         [cover.covered, "covered"],
@@ -77,7 +78,7 @@ export function createMemoryDocStore(): DocStore {
       });
       return ok(undefined);
     },
-    snapshotOf: (doc) => ok(snapshots.get(docKey(doc))),
+    readSnapshot: (doc) => ok(snapshots.get(docKey(doc))),
     forget: (keys) => {
       const gone = (doc: Pick<DocAddress, "table" | "key">) =>
         keys.get(doc.table)?.has(doc.key) === true;

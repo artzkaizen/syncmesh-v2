@@ -23,6 +23,8 @@
 export * from "../index.js";
 export * from "../dom.js";
 
+export type { DevtoolsProps } from "./client-devtools.js";
+export { Devtools } from "./client-devtools.js";
 export type { SyncmeshDevtoolsProps } from "./devtools.js";
 export { SyncmeshDevtools } from "./devtools.js";
 export type {

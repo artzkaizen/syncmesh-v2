@@ -1,6 +1,5 @@
 import type { RowKey, RowRecord } from "@syncmesh/kernel";
 
-import { readRow } from "@syncmesh/kernel";
 import { describe, expect, test } from "bun:test";
 
 import { divergentRows, divergentTables, rowDigest } from "../digest.js";
@@ -88,8 +87,8 @@ describe("repair", () => {
     await a.engine.repairRows(NOTES, b.engine.rowRecords(NOTES, keys));
     await b.engine.repairRows(NOTES, a.engine.rowRecords(NOTES, keys));
     expect(divergentTables(a.engine.digest(), b.engine.digest())).toEqual([]);
-    expect(readRow(a.engine.state(), NOTES, N2)).toEqual(row({ title: "from b" }));
-    expect(readRow(b.engine.state(), NOTES, N1)).toEqual(row({ title: "from a" }));
+    expect(a.engine.row(NOTES, N2)).toEqual(row({ title: "from b" }));
+    expect(b.engine.row(NOTES, N1)).toEqual(row({ title: "from a" }));
 
     // a repaired row says what it is, never that this peer holds the events behind it
     expect(a.engine.coverage().synced.get(PEER_B)).toBe(cursorsBefore.get(PEER_B));

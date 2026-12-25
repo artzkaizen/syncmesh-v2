@@ -32,7 +32,7 @@ import { TaggedError } from "@syncmesh/result";
  *
  * Three things are absent on purpose and must not be added back. `engine.state()` hands over the
  * device's entire folded state by reference; `$recovery.export` hands over somebody's signed
- * envelope; `$grants.wireFor` hands over a bearer credential. A grant rendered as fields is a
+ * envelope; `$grants.wire` hands over a bearer credential. A grant rendered as fields is a
  * diagnosis, and a grant rendered as bytes is a password on a screen.
  */
 
@@ -44,15 +44,19 @@ import { TaggedError } from "@syncmesh/result";
  * rest — Timings must never re-render on `fold`, and Storage must never re-read on it either: a
  * catch-up folds in batches and would turn a `COUNT(*)` into a render storm.
  */
-export type DevtoolsChannel =
-  | "fold"
-  | "ack"
-  | "link"
-  | "route"
-  | "grant"
-  | "auth"
-  | "quarantine"
-  | "writes";
+export const DEVTOOLS_CHANNELS = [
+  "fold",
+  "ack",
+  "link",
+  "route",
+  "grant",
+  "auth",
+  "quarantine",
+  "writes",
+] as const;
+
+/** One of {@link DEVTOOLS_CHANNELS}. */
+export type DevtoolsChannel = (typeof DEVTOOLS_CHANNELS)[number];
 
 /** Who this device is, and who it is currently acting as. Two questions, and they differ. */
 export interface DevtoolsIdentity {
@@ -425,6 +429,20 @@ export interface DevtoolsSql {
   ) => Promise<Result<readonly SqlRow[], QueryRefused | QueryFailed>>;
 }
 
+/** One device that holds a write, and since when. */
+export interface DevtoolsReceipt {
+  readonly holder: PeerId;
+  readonly at: Temporal.Instant;
+}
+
+/** One `_corrections` row as fields: which write, which row, and the reason given for overruling it. */
+export interface DevtoolsCorrection {
+  readonly event: string;
+  readonly table: string;
+  readonly key: string;
+  readonly reason: string;
+}
+
 export interface DevtoolsSource {
   readonly identity: () => DevtoolsIdentity;
   readonly overview: () => DevtoolsOverview;
@@ -458,6 +476,12 @@ export interface DevtoolsSource {
    * between processes, never during one, so the set is fixed before the first frame is drawn.
    */
   readonly stranded: () => Promise<Result<readonly DevtoolsStranded[], StoreFailure>>;
+  /** Who holds one of this device's writes; absent on a mesh that keeps no write ledger. */
+  readonly receipts?:
+    | ((write: DevtoolsWrite) => Promise<Result<readonly DevtoolsReceipt[], StoreFailure>>)
+    | undefined;
+  /** What an authority overruled of this device's own writes; absent where a source cannot say. */
+  readonly corrections?: (() => readonly DevtoolsCorrection[]) | undefined;
   readonly grants: () => DevtoolsGrants;
   /**
    * The shared inspector's aggregates, busiest first. **Poll this; never subscribe.** A device

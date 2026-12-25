@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 
 import type { SyncmeshDevtoolsProps } from "./devtools.js";
 
-import { documentOf } from "../dom.js";
+import { browserDocument } from "../dom.js";
 import { SyncmeshDevtools } from "./devtools.js";
 
 /**
@@ -23,7 +23,7 @@ export interface Mounted {
 
 /** `undefined` where there is no document, which is the same answer the component gives. */
 export function mount<Source>(props: SyncmeshDevtoolsProps<Source>): Mounted | undefined {
-  const doc = documentOf();
+  const doc = browserDocument();
   if (doc === undefined) return undefined;
   const container = doc.createElement("div");
   doc.body.append(container);

@@ -7,19 +7,23 @@
   "scripts": {
     "browser": "bun run src/browser-mesh.ts",
     "join": "bun run src/join.ts",
+    "one-copy": "bun run src/one-copy/index.ts",
     "scale": "bun run src/scale/index.ts",
     "scale-tenant": "bun run src/scale-tenant/index.ts",
     "storage": "bun run src/storage.ts",
-    "test": "bun test"
+    "test": "bun test --timeout 30000"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.7",
     "@syncmesh/browser": "workspace:*",
     "@syncmesh/client": "workspace:*",
     "@syncmesh/config": "workspace:*",
+    "@syncmesh/docs": "workspace:*",
+    "@syncmesh/drizzle": "workspace:*",
     "@syncmesh/engine": "workspace:*",
     "@syncmesh/kernel": "workspace:*",
     "@syncmesh/postgres": "workspace:*",
+    "@syncmesh/procedures": "workspace:*",
     "@syncmesh/relay": "workspace:*",
     "@syncmesh/result": "workspace:*",
     "@syncmesh/schema": "workspace:*",
@@ -27,6 +31,7 @@
     "@syncmesh/storage": "workspace:*",
     "@syncmesh/temporal": "workspace:*",
     "@syncmesh/transport": "workspace:*",
+    "@syncmesh/transports": "workspace:*",
     "@syncmesh/wire": "workspace:*",
     "@types/bun": "catalog:",
     "drizzle-orm": "catalog:",

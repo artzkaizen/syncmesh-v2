@@ -183,7 +183,7 @@ the next flush or materialisation writes the new values.
 
 ## Serving `sync: "window"` reads from Postgres (D43)
 
-A `sync: "window"` table stays on the server, and `servedReads` (in `@syncmesh/orpc`) runs a
+A `sync: "window"` table stays on the server, and `servedReads` (in `@syncmesh/procedures`) runs a
 device's `query` procedure against it, a page at a time. Postgres bounds those reads, not only
 the procedure: each one runs as a **read role** that may `SELECT` the served tables and nothing
 else, with each table's read rule as its row-level policy. Two pieces put that in place:
@@ -251,7 +251,7 @@ when the table loses its last ruled column.
 ### In the server
 
 ```ts
-import { servedReads } from "@syncmesh/orpc";
+import { servedReads } from "@syncmesh/procedures";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 

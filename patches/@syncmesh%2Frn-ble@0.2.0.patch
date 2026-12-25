@@ -1,0 +1,795 @@
+diff --git a/android/src/main/java/io/syncmesh/rnble/BleCentralController.kt b/android/src/main/java/io/syncmesh/rnble/BleCentralController.kt
+index 04ded03662a485222432a4eee87caa2f1acd70cf..12c108a891a12cb001742199331be5373600ecb3 100644
+--- a/android/src/main/java/io/syncmesh/rnble/BleCentralController.kt
++++ b/android/src/main/java/io/syncmesh/rnble/BleCentralController.kt
+@@ -229,7 +229,8 @@ class BleCentralController(
+ 
+   // ── GATT client connection lifecycle ────────────────────────────────────────
+ 
+-  internal val connectionsById = mutableMapOf<String, Connection>()
++  /** Read by the deadline sweep while a call from the app adds to it. */
++  internal val connectionsById = java.util.concurrent.ConcurrentHashMap<String, Connection>()
+ 
+   private fun gattCallback(): BluetoothGattCallback = object : BluetoothGattCallback() {
+     override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+@@ -360,6 +361,8 @@ class BleCentralController(
+     }
+ 
+     override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: android.bluetooth.BluetoothGattCharacteristic) {
++      // read now: the next notification writes over it, and this one would be lost
++      val value = characteristic.value?.copyOf() ?: ByteArray(0)
+       handler.post {
+         module.emit(
+           "onCharacteristicValueChanged",
+@@ -368,7 +371,7 @@ class BleCentralController(
+             "peripheralId" to gatt.device.address,
+             "serviceUuid" to characteristic.service.uuid.toString().lowercase(),
+             "characteristicUuid" to characteristic.uuid.toString().lowercase(),
+-            "valueBase64" to BleCodec.encodeBase64(characteristic.value),
++            "valueBase64" to BleCodec.encodeBase64(value),
+           ),
+         )
+       }
+@@ -530,7 +533,11 @@ class BleCentralController(
+       val pending = connection.pendingConnect.toList()
+       connection.pendingConnect.clear()
+       pending.forEach { it.reject(BleTimeoutException("connect")) }
++      // one that never connected is never said to have ended: closed and forgotten here, or the
++      // next attempt would wait for this one
+       runCatching { connection.gatt.disconnect() }
++      runCatching { connection.gatt.close() }
++      if (connectionsById[peripheralId] === connection) connectionsById.remove(peripheralId)
+     }
+ 
+     module.emit(
+@@ -805,7 +812,7 @@ class BleCentralController(
+     }
+     c.operationQueue.submit {
+       if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+-        c.gatt.writeDescriptor(descriptor, data)
++        c.gatt.writeDescriptor(descriptor, data) == android.bluetooth.BluetoothStatusCodes.SUCCESS
+       } else {
+         @Suppress("DEPRECATION")
+         run {
+diff --git a/android/src/main/java/io/syncmesh/rnble/BleErrors.kt b/android/src/main/java/io/syncmesh/rnble/BleErrors.kt
+index 7614f696953784a3f34bba302f5a56b381d71b57..b9951654eb1b693e40e3231b7116b2902a294b82 100644
+--- a/android/src/main/java/io/syncmesh/rnble/BleErrors.kt
++++ b/android/src/main/java/io/syncmesh/rnble/BleErrors.kt
+@@ -38,35 +38,16 @@ private fun gattStatusLabel(status: Int): String = when (status) {
+   else -> "STATUS_$status"
+ }
+ 
+-class BleException(message: String, cause: Throwable? = null) : CodedException(message, cause) {
+-  override val code: String = BleErrorCodes.GENERIC
+-}
+-class BleNotSupportedException(message: String = "Operation is not supported on this device.") : CodedException(message) {
+-  override val code: String = BleErrorCodes.NOT_SUPPORTED
+-}
+-class BleAdapterUnavailableException(message: String = "Bluetooth adapter is unavailable.") : CodedException(message) {
+-  override val code: String = BleErrorCodes.ADAPTER_UNAVAILABLE
+-}
+-class BleNotPoweredOnException(message: String = "Bluetooth is not powered on.") : CodedException(message) {
+-  override val code: String = BleErrorCodes.NOT_POWERED_ON
+-}
+-class BleConnectionNotFoundException(connectionId: String) : CodedException("Connection '$connectionId' was not found.") {
+-  override val code: String = BleErrorCodes.CONNECTION_NOT_FOUND
+-}
++class BleException(message: String, cause: Throwable? = null) :
++  CodedException(BleErrorCodes.GENERIC, message, cause)
++class BleNotSupportedException(message: String = "Operation is not supported on this device.") : CodedException(BleErrorCodes.NOT_SUPPORTED, message, null)
++class BleAdapterUnavailableException(message: String = "Bluetooth adapter is unavailable.") : CodedException(BleErrorCodes.ADAPTER_UNAVAILABLE, message, null)
++class BleNotPoweredOnException(message: String = "Bluetooth is not powered on.") : CodedException(BleErrorCodes.NOT_POWERED_ON, message, null)
++class BleConnectionNotFoundException(connectionId: String) : CodedException(BleErrorCodes.CONNECTION_NOT_FOUND, "Connection '$connectionId' was not found.", null)
+ class BleCharacteristicNotFoundException(serviceUuid: String, characteristicUuid: String) :
+-  CodedException("Characteristic '$serviceUuid/$characteristicUuid' is unavailable.") {
+-  override val code: String = BleErrorCodes.CHARACTERISTIC_NOT_FOUND
+-}
+-class BlePermissionMissingException(permission: String) : CodedException("Missing runtime permission: $permission.") {
+-  override val code: String = BleErrorCodes.PERMISSION_MISSING
+-}
+-class BleInvalidArgumentException(message: String) : CodedException(message) {
+-  override val code: String = BleErrorCodes.INVALID_ARGUMENT
+-}
++  CodedException(BleErrorCodes.CHARACTERISTIC_NOT_FOUND, "Characteristic '$serviceUuid/$characteristicUuid' is unavailable.", null)
++class BlePermissionMissingException(permission: String) : CodedException(BleErrorCodes.PERMISSION_MISSING, "Missing runtime permission: $permission.", null)
++class BleInvalidArgumentException(message: String) : CodedException(BleErrorCodes.INVALID_ARGUMENT, message, null)
+ class BleOperationFailedException(operation: String, val status: Int) :
+-  CodedException("BLE operation '$operation' failed with status $status (${gattStatusLabel(status)}).") {
+-  override val code: String = BleErrorCodes.OPERATION_FAILED
+-}
+-class BleTimeoutException(operation: String) : CodedException("BLE operation '$operation' timed out.") {
+-  override val code: String = BleErrorCodes.TIMEOUT
+-}
++  CodedException(BleErrorCodes.OPERATION_FAILED, "BLE operation '$operation' failed with status $status (${gattStatusLabel(status)}).", null)
++class BleTimeoutException(operation: String) : CodedException(BleErrorCodes.TIMEOUT, "BLE operation '$operation' timed out.", null)
+diff --git a/android/src/main/java/io/syncmesh/rnble/BlePeripheralController.kt b/android/src/main/java/io/syncmesh/rnble/BlePeripheralController.kt
+index b7e70b6165f822ba6482131c3f0481857cc3d99c..486ef2a756f50385dd58791db54b65d34e7b66ca 100644
+--- a/android/src/main/java/io/syncmesh/rnble/BlePeripheralController.kt
++++ b/android/src/main/java/io/syncmesh/rnble/BlePeripheralController.kt
+@@ -6,14 +6,24 @@ import android.bluetooth.BluetoothGattServer
+ import android.bluetooth.BluetoothGattServerCallback
+ import android.bluetooth.BluetoothGattService
+ import android.bluetooth.BluetoothManager
++import android.bluetooth.BluetoothProfile
+ import android.bluetooth.le.AdvertiseCallback
+ import android.bluetooth.le.AdvertiseData
+ import android.bluetooth.le.AdvertiseSettings
++import android.bluetooth.le.AdvertisingSet
++import android.bluetooth.le.AdvertisingSetCallback
++import android.bluetooth.le.AdvertisingSetParameters
+ import android.bluetooth.le.BluetoothLeAdvertiser
+ import android.content.Context
++import android.os.Build
+ import android.os.Handler
+ import android.os.HandlerThread
+ import android.os.ParcelUuid
++import androidx.annotation.RequiresApi
++import java.util.concurrent.ConcurrentHashMap
++
++/** The longest value a characteristic has, whatever a packet would hold: Android throws past it. */
++private const val LONGEST_VALUE = 512
+ 
+ class BlePeripheralController(
+   private val module: RNBleModule,
+@@ -26,29 +36,79 @@ class BlePeripheralController(
+   internal val adapter: BluetoothAdapter? = bluetoothManager?.adapter
+ 
+   private var advertiser: BluetoothLeAdvertiser? = null
+-  private var isAdvertising = false
++  /** From Android 8: one that is in the air, whose words can be changed there. */
++  private var onAir: OnAir? = null
++
++  @RequiresApi(Build.VERSION_CODES.O)
++  private inner class OnAir(val mode: String?) : AdvertisingSetCallback() {
++    private var set: AdvertisingSet? = null
++    private var waiting: Pair<AdvertiseData, AdvertiseData>? = null
++
++    /** Changes what is said. The address stays, so whoever is dialling this device still finds it. */
++    fun say(data: AdvertiseData, answer: AdvertiseData) {
++      val running = set
++      if (running == null) {
++        waiting = Pair(data, answer)
++        return
++      }
++      running.setAdvertisingData(data)
++      running.setScanResponseData(answer)
++    }
++
++    override fun onAdvertisingSetStarted(started: AdvertisingSet?, txPower: Int, status: Int) {
++      handler.post {
++        if (onAir !== this) return@post
++        if (status != ADVERTISE_SUCCESS) {
++          onAir = null
++          return@post failed(status)
++        }
++        set = started
++        waiting?.let { (data, answer) -> say(data, answer) }
++        waiting = null
++        module.emitLog("info", "didStartAdvertising")
++        module.emit("onAdvertisingStateChanged", mapOf("isAdvertising" to true))
++      }
++    }
++  }
++
++  private fun failed(errorCode: Int) {
++    module.emitLog("error", "didStartAdvertising error: errorCode=$errorCode")
++    module.emit("onAdvertisingStateChanged", mapOf("isAdvertising" to false))
++    module.emit(
++      "onError",
++      mapOf("code" to "advertising_failed", "message" to "BLE advertising failed.", "cause" to "errorCode=$errorCode"),
++    )
++  }
+ 
+-  private val advertiseCallback = object : AdvertiseCallback() {
++  /** The advertisement that is wanted now: an answer to an earlier one says nothing any more. */
++  private var advertising: Advertising? = null
++
++  private inner class Advertising : AdvertiseCallback() {
+     override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+       handler.post {
+-        isAdvertising = true
++        if (advertising !== this) return@post
+         module.emitLog("info", "didStartAdvertising")
+         module.emit("onAdvertisingStateChanged", mapOf("isAdvertising" to true))
+       }
+     }
+     override fun onStartFailure(errorCode: Int) {
+       handler.post {
+-        isAdvertising = false
+-        module.emitLog("error", "didStartAdvertising error: errorCode=$errorCode")
+-        module.emit("onAdvertisingStateChanged", mapOf("isAdvertising" to false))
+-        module.emit(
+-          "onError",
+-          mapOf("code" to "advertising_failed", "message" to "BLE advertising failed.", "cause" to "errorCode=$errorCode"),
+-        )
++        if (advertising !== this) return@post
++        advertising = null
++        failed(errorCode)
+       }
+     }
+   }
+ 
++  private fun advertiseMode(name: String?): Int = when (name) {
++    null, "lowLatency" -> AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
++    "balanced" -> AdvertiseSettings.ADVERTISE_MODE_BALANCED
++    "lowPower" -> AdvertiseSettings.ADVERTISE_MODE_LOW_POWER
++    else -> throw BleInvalidArgumentException(
++      "Unsupported mode '$name' (expected 'lowLatency', 'balanced', 'lowPower')."
++    )
++  }
++
+   fun startAdvertising(options: Map<String, Any>) {
+     BlePermissions.ensure(context, BlePermissions.Op.Advertise)
+     val adapter = adapter ?: throw BleAdapterUnavailableException()
+@@ -69,22 +129,27 @@ class BlePeripheralController(
+     }
+ 
+     val settings = AdvertiseSettings.Builder()
+-      .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
++      .setAdvertiseMode(advertiseMode(options["mode"] as? String))
+       .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+       .setConnectable(true)
+       .build()
+ 
+     val builder = AdvertiseData.Builder()
+-    builder.setIncludeDeviceName(localName != null)
++    // the only name Android can send is the phone's own, so a name costs its owner theirs
++    val named = localName != null && serviceData.isEmpty()
++    builder.setIncludeDeviceName(named)
+     serviceUuids.forEach { builder.addServiceUuid(ParcelUuid(it)) }
+     if (manufacturerBytes != null && manufacturerBytes.size >= 2) {
+       val mfgId = (manufacturerBytes[0].toInt() and 0xFF) or
+         ((manufacturerBytes[1].toInt() and 0xFF) shl 8)
+       builder.addManufacturerData(mfgId, manufacturerBytes.copyOfRange(2, manufacturerBytes.size))
+     }
+-    serviceData.forEach { (uuid, bytes) -> builder.addServiceData(uuid, bytes) }
++    // an advertisement has 31 bytes and a service uuid takes 18 of them: the rest is the answer a
++    // scanner is given when it asks for more, which has 31 of its own
++    val answer = AdvertiseData.Builder()
++    serviceData.forEach { (uuid, bytes) -> answer.addServiceData(uuid, bytes) }
+ 
+-    if (localName != null && localName != adapter.name) {
++    if (named && localName != adapter.name) {
+       runCatching { adapter.name = localName }
+     }
+ 
+@@ -92,15 +157,46 @@ class BlePeripheralController(
+       "info",
+       "startAdvertising: localName=${localName ?: "<nil>"} serviceUuids=${serviceUuids.joinToString(",") { it.toString() }}",
+     )
+-    advertiser!!.startAdvertising(settings, builder.build(), advertiseCallback)
++    val mode = options["mode"] as? String
++    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++      val running = onAir
++      if (running != null && running.mode == mode) return running.say(builder.build(), answer.build())
++      running?.let { advertiser!!.stopAdvertisingSet(it) }
++      val started = OnAir(mode)
++      onAir = started
++      advertiser!!.startAdvertisingSet(setParameters(mode), builder.build(), answer.build(), null, null, started)
++      return
++    }
++    advertising?.let { advertiser!!.stopAdvertising(it) }
++    val next = Advertising()
++    advertising = next
++    advertiser!!.startAdvertising(settings, builder.build(), answer.build(), next)
+   }
+ 
++  @RequiresApi(Build.VERSION_CODES.O)
++  private fun setParameters(mode: String?): AdvertisingSetParameters =
++    AdvertisingSetParameters.Builder()
++      .setLegacyMode(true)
++      .setConnectable(true)
++      .setScannable(true)
++      .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_MEDIUM)
++      .setInterval(
++        when (advertiseMode(mode)) {
++          AdvertiseSettings.ADVERTISE_MODE_LOW_POWER -> AdvertisingSetParameters.INTERVAL_HIGH
++          AdvertiseSettings.ADVERTISE_MODE_BALANCED -> AdvertisingSetParameters.INTERVAL_MEDIUM
++          else -> AdvertisingSetParameters.INTERVAL_LOW
++        },
++      )
++      .build()
++
+   fun stopAdvertising() {
+     val advertiser = advertiser ?: return
+-    if (!isAdvertising) return
++    if (advertising == null && onAir == null) return
+     BlePermissions.ensure(context, BlePermissions.Op.Advertise)
+-    advertiser.stopAdvertising(advertiseCallback)
+-    isAdvertising = false
++    advertising?.let { advertiser.stopAdvertising(it) }
++    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) onAir?.let { advertiser.stopAdvertisingSet(it) }
++    advertising = null
++    onAir = null
+     module.emit("onAdvertisingStateChanged", mapOf("isAdvertising" to false))
+   }
+ 
+@@ -117,17 +213,19 @@ class BlePeripheralController(
+   internal data class Published(
+     val key: PublishedKey,
+     val characteristic: BluetoothGattCharacteristic,
++    val writesFromSubscribersOnly: Boolean,
+   )
+ 
+-  internal val published = mutableMapOf<PublishedKey, Published>()
+-  internal val subscribers = mutableMapOf<PublishedKey, MutableSet<String>>()
++  // written by the app's calls and read by the system's callbacks, which come on other threads
++  internal val published = ConcurrentHashMap<PublishedKey, Published>()
++  internal val subscribers = ConcurrentHashMap<PublishedKey, MutableSet<String>>()
+ 
+   /**
+    * The MTU each connected central negotiated, as the server side hears it. Android tells a
+    * peripheral only through `onMtuChanged`; there is no property to read it back from later, so
+    * it is kept here or it is lost.
+    */
+-  private val mtuByDevice = mutableMapOf<String, Int>()
++  private val mtuByDevice = ConcurrentHashMap<String, Int>()
+ 
+   /** ATT's own bytes, which come off an MTU before anything of ours fits in the packet. */
+   private val attOverhead = 3
+@@ -140,7 +238,8 @@ class BlePeripheralController(
+    * subscriber has told us its MTU yet, which is not the same as knowing it is small.
+    */
+   private fun updateLimitFor(key: PublishedKey): Int? =
+-    subscribers[key].orEmpty().mapNotNull { mtuByDevice[it] }.minOrNull()?.minus(attOverhead)
++    subscribers[key].orEmpty().mapNotNull { mtuByDevice[it] }.minOrNull()
++      ?.minus(attOverhead)?.coerceAtMost(LONGEST_VALUE)
+ 
+   /** Who is subscribed, and how much a notification to the tightest of them may carry. */
+   private fun emitSubscribersChanged(key: PublishedKey) {
+@@ -153,7 +252,50 @@ class BlePeripheralController(
+     module.emit("onSubscribersChanged", payload)
+   }
+ 
++  /**
++   * Devices that were connected before this app opened its server. The phone kept them connected
++   * while the app was gone, they are subscribed to nothing, and as long as that connection stands
++   * neither side can make another one.
++   */
++  private val fromBefore: MutableSet<String> = ConcurrentHashMap.newKeySet()
++
++  /** Centrals the app let go of: each write is refused until they are gone. */
++  private val refused: MutableSet<String> = ConcurrentHashMap.newKeySet()
++
++  /** A server ends only what it holds, and it does not hold a connection it was dialled on. */
++  private fun hangUp(device: android.bluetooth.BluetoothDevice) {
++    gattServer?.connect(device, false)
++    gattServer?.cancelConnection(device)
++  }
++
++  fun refuseCentral(centralId: String) {
++    BlePermissions.ensure(context, BlePermissions.Op.Connect)
++    if (subscribers.values.none { it.contains(centralId) }) return
++    module.emitLog("info", "refuseCentral: centralId=$centralId")
++    refused.add(centralId)
++    adapter?.getRemoteDevice(centralId)?.let { hangUp(it) }
++  }
++
+   private val serverCallback = object : BluetoothGattServerCallback() {
++    override fun onConnectionStateChange(
++      device: android.bluetooth.BluetoothDevice,
++      status: Int,
++      newState: Int,
++    ) {
++      if (newState == BluetoothProfile.STATE_CONNECTED && fromBefore.remove(device.address)) {
++        module.emitLog("info", "hung up on a central from before: centralId=${device.address}")
++        hangUp(device)
++        return
++      }
++      if (newState != BluetoothProfile.STATE_DISCONNECTED) return
++      refused.remove(device.address)
++      mtuByDevice.remove(device.address)
++      synchronized(outgoing) { outgoing.remove(device.address) }
++      for ((key, devices) in subscribers) {
++        if (devices.remove(device.address)) emitSubscribersChanged(key)
++      }
++    }
++
+     override fun onMtuChanged(device: android.bluetooth.BluetoothDevice, mtu: Int) {
+       mtuByDevice[device.address] = mtu
+       // every characteristic this device is subscribed to has just learned how much it may send
+@@ -226,6 +368,14 @@ class BlePeripheralController(
+         }
+         return
+       }
++      val stranger = pub.writesFromSubscribersOnly && subscribers[key]?.contains(device.address) != true
++      if (stranger || refused.contains(device.address)) {
++        module.emitLog("info", "a write was refused: centralId=${device.address}")
++        if (responseNeeded) {
++          server.sendResponse(device, requestId, android.bluetooth.BluetoothGatt.GATT_WRITE_NOT_PERMITTED, 0, null)
++        }
++        return
++      }
+       pub.characteristic.value = value
+       module.emit(
+         "onCharacteristicWriteRequested",
+@@ -263,7 +413,7 @@ class BlePeripheralController(
+         ch.service.uuid.toString().lowercase(),
+         ch.uuid.toString().lowercase(),
+       )
+-      val set = subscribers.getOrPut(key) { mutableSetOf() }
++      val set = subscribers.getOrPut(key) { ConcurrentHashMap.newKeySet() }
+       if (value.contentEquals(android.bluetooth.BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE)) {
+         set.remove(device.address)
+       } else {
+@@ -276,29 +426,10 @@ class BlePeripheralController(
+     }
+ 
+     override fun onNotificationSent(device: android.bluetooth.BluetoothDevice, status: Int) {
+-      while (pendingNotifications.isNotEmpty()) {
+-        val next = pendingNotifications.first()
+-        val pub = published[next.key]
+-        if (pub == null) {
+-          pendingNotifications.removeFirst()
+-          continue
+-        }
+-        // the same recipients the notification was addressed to, not everyone subscribed now
+-        val subscribedNow = subscribers[next.key].orEmpty()
+-        val named =
+-          if (next.centralIds.isNullOrEmpty()) emptyList()
+-          else subscribedNow.filter { it in next.centralIds }
+-        val targets = named.ifEmpty { subscribedNow }
+-        var allSent = true
+-        for (addr in targets) {
+-          val target = adapter?.getRemoteDevice(addr) ?: continue
+-          val server = gattServer ?: return
+-          if (!sendNotification(server, target, pub.characteristic, next.data)) {
+-            allSent = false
+-            break
+-          }
+-        }
+-        if (allSent) pendingNotifications.removeFirst() else return
++      synchronized(outgoing) {
++        val waiting = outgoing[device.address] ?: return
++        waiting.removeFirstOrNull()
++        sendNext(device, waiting)
+       }
+     }
+   }
+@@ -314,6 +445,14 @@ class BlePeripheralController(
+     }
+     module.emitLog("info", "publishServices: services=${rawServices.size}")
+ 
++    fromBefore.clear()
++    refused.clear()
++    val strict = rawServices.any { service ->
++      ((service as? Map<*, *>)?.get("characteristics") as? List<*>).orEmpty()
++        .any { (it as? Map<*, *>)?.get("writesFromSubscribersOnly") == true }
++    }
++    if (strict) bluetoothManager?.getConnectedDevices(BluetoothProfile.GATT)?.mapTo(fromBefore) { it.address }
++
+     val server = bluetoothManager?.openGattServer(context, serverCallback)
+       ?: throw BleNotSupportedException("GATT server is unavailable on this device.")
+     gattServer?.let { existing ->
+@@ -323,6 +462,7 @@ class BlePeripheralController(
+     gattServer = server
+     published.clear()
+     subscribers.clear()
++    synchronized(outgoing) { outgoing.clear() }
+     mtuByDevice.clear()
+ 
+     for (raw in rawServices) {
+@@ -353,8 +493,8 @@ class BlePeripheralController(
+         }
+         service.addCharacteristic(char)
+         val key = PublishedKey(sUuid.toString().lowercase(), cUuid.toString().lowercase())
+-        published[key] = Published(key, char)
+-        subscribers[key] = mutableSetOf()
++        published[key] = Published(key, char, cmap["writesFromSubscribersOnly"] as? Boolean ?: false)
++        subscribers[key] = ConcurrentHashMap.newKeySet()
+       }
+       server.addService(service)
+     }
+@@ -365,16 +505,30 @@ class BlePeripheralController(
+     server.clearServices()
+     published.clear()
+     subscribers.clear()
++    synchronized(outgoing) { outgoing.clear() }
+     mtuByDevice.clear()
+   }
+ 
+-  internal data class PendingNotification(
+-    val key: PublishedKey,
+-    val data: ByteArray,
+-    /** Who it was addressed to, so a retry after backpressure is not widened to everyone. */
+-    val centralIds: List<String>?,
+-  )
+-  internal val pendingNotifications = ArrayDeque<PendingNotification>()
++  private class Notification(val characteristic: BluetoothGattCharacteristic, val data: ByteArray)
++
++  /**
++   * What each central is still to be told, in order. The first is the one the radio has now:
++   * Android takes one notification for a central at a time and says when it wants the next.
++   */
++  private val outgoing = mutableMapOf<String, ArrayDeque<Notification>>()
++
++  /** Hands the radio the first in line; one that it refuses is dropped, and the next one tried. */
++  private fun sendNext(device: android.bluetooth.BluetoothDevice, waiting: ArrayDeque<Notification>) {
++    while (true) {
++      val next = waiting.firstOrNull() ?: return
++      val server = gattServer ?: return
++      // whatever goes wrong with one, the ones behind it are not left waiting for it
++      val sent = runCatching { sendNotification(server, device, next.characteristic, next.data) }
++      if (sent.getOrDefault(false)) return
++      waiting.removeFirst()
++      module.emitLog("error", "a notification was refused: centralId=${device.address}")
++    }
++  }
+ 
+   fun setCharacteristicValue(
+     serviceUuid: String,
+@@ -384,11 +538,13 @@ class BlePeripheralController(
+     centralIds: List<String>?,
+   ) {
+     BlePermissions.ensure(context, BlePermissions.Op.Connect)
+-    val server = gattServer ?: throw BleException("Bluetooth GATT server is not initialised.")
++    if (gattServer == null) throw BleException("Bluetooth GATT server is not initialised.")
+     val key = PublishedKey(serviceUuid.lowercase(), characteristicUuid.lowercase())
+     val pub = published[key]
+       ?: throw BleException("Published characteristic '$serviceUuid/$characteristicUuid' was not found.")
+     val data = BleCodec.decodeBase64(valueBase64, "valueBase64") ?: ByteArray(0)
++    if (data.size > LONGEST_VALUE)
++      throw BleInvalidArgumentException("A value has at most $LONGEST_VALUE bytes, and this one ${data.size}.")
+     pub.characteristic.value = data
+     if (!notifySubscribers) return
+ 
+@@ -403,10 +559,10 @@ class BlePeripheralController(
+     val targets = named.ifEmpty { subscribed }
+     for (centralAddress in targets) {
+       val device = adapter?.getRemoteDevice(centralAddress) ?: continue
+-      val sent = sendNotification(server, device, pub.characteristic, data)
+-      if (!sent) {
+-        pendingNotifications.add(PendingNotification(key, data, centralIds))
+-        break
++      synchronized(outgoing) {
++        val waiting = outgoing.getOrPut(centralAddress) { ArrayDeque() }
++        waiting.addLast(Notification(pub.characteristic, data))
++        if (waiting.size == 1) sendNext(device, waiting)
+       }
+     }
+   }
+diff --git a/android/src/main/java/io/syncmesh/rnble/RNBleModule.kt b/android/src/main/java/io/syncmesh/rnble/RNBleModule.kt
+index 78d2783c7592515f048e569b4603890ae45aa319..630fb157917e3e6180ad74787dd617ddd1f8d045 100644
+--- a/android/src/main/java/io/syncmesh/rnble/RNBleModule.kt
++++ b/android/src/main/java/io/syncmesh/rnble/RNBleModule.kt
+@@ -50,6 +50,7 @@ class RNBleModule : Module() {
+     AsyncFunction("setCharacteristicValue") { serviceUuid: String, characteristicUuid: String, valueBase64: String, notifySubscribers: Boolean?, centralIds: List<String>? ->
+       peripheral!!.setCharacteristicValue(serviceUuid, characteristicUuid, valueBase64, notifySubscribers ?: false, centralIds)
+     }
++    AsyncFunction("refuseCentral") { centralId: String -> peripheral!!.refuseCentral(centralId) }
+     AsyncFunction("connect") { peripheralId: String, options: Map<String, Any>?, transactionId: String?, promise: expo.modules.kotlin.Promise ->
+       central!!.connect(peripheralId, options, transactionId, promise)
+     }
+diff --git a/build/types.d.ts b/build/types.d.ts
+index 4b7a310dc4b62f99dfa522b1800fb8068e19d090..4fdd6c1cbd9aa42d7a35bed3443d5152fc94decd 100644
+--- a/build/types.d.ts
++++ b/build/types.d.ts
+@@ -46,6 +46,13 @@ export interface BleCharacteristicSpec {
+     readonly properties: ReadonlyArray<BleCharacteristicProperty>;
+     readonly permissions?: ReadonlyArray<BleCharacteristicPermission>;
+     readonly initialValueBase64?: string;
++    /**
++     * Refuses a write of a central that is not subscribed, which then rejects there. After an app
++     * starts again a central may still be connected to the phone: it writes on, is subscribed to
++     * nothing, and this is the one word it can be told. Android also hangs up on those that are
++     * connected when the service is published. Default `false`.
++     */
++    readonly writesFromSubscribersOnly?: boolean;
+ }
+ export interface BleServiceSpec {
+     readonly uuid: string;
+@@ -54,7 +61,19 @@ export interface BleServiceSpec {
+ export interface BlePeripheralSpec {
+     readonly services: ReadonlyArray<BleServiceSpec>;
+ }
++/**
++ * How often an advertisement is repeated. `lowLatency` is about ten a second and is found at once;
++ * `lowPower` is about one a second and is what a device that waits to be found should use.
++ */
++export type BleAdvertiseMode = "lowLatency" | "balanced" | "lowPower";
++
+ export interface BleAdvertisingOptions {
++    /** Android only. iOS decides for itself. Default `lowLatency`. */
++    readonly mode?: BleAdvertiseMode;
++    /**
++     * On Android a name can only be the phone's own, so it is left out where `serviceDataBase64` says
++     * who this is, and the phone is not renamed.
++     */
+     readonly localName?: string;
+     readonly serviceUuids: ReadonlyArray<string>;
+     readonly manufacturerDataBase64?: string;
+@@ -166,6 +185,11 @@ export interface RNBleModuleContract {
+     startScan(options?: BleScanOptions): Promise<void>;
+     stopScan(): Promise<void>;
+     startAdvertising(options: BleAdvertisingOptions): Promise<void>;
++    /**
++     * Lets go of a central that is connected to this device: each write of it is refused from now on,
++     * which rejects there, until it is gone. Android hangs up on it as well.
++     */
++    refuseCentral(centralId: string): Promise<void>;
+     stopAdvertising(): Promise<void>;
+     publishServices(spec: BlePeripheralSpec): Promise<void>;
+     unpublishServices(): Promise<void>;
+diff --git a/expo-module.config.json b/expo-module.config.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..00b459c212006d6350f30c861d1662f0cbcab3a9
+--- /dev/null
++++ b/expo-module.config.json
+@@ -0,0 +1,10 @@
++{
++  "platforms": ["apple", "android"],
++  "apple": {
++    "modules": ["RNBleModule"],
++    "podspecPath": "RNBle.podspec"
++  },
++  "android": {
++    "modules": ["io.syncmesh.rnble.RNBleModule"]
++  }
++}
+diff --git a/ios/RNBleModule.swift b/ios/RNBleModule.swift
+index a250c62919153d05a219a564caed173585982947..a1f08a23b2907bd3eae03ec887f3907938b39c4d 100644
+--- a/ios/RNBleModule.swift
++++ b/ios/RNBleModule.swift
+@@ -34,6 +34,8 @@ public final class RNBleModule: Module {
+   private var lastAdapterState: String?
+   private var isScanning = false
+   private var isAdvertising = false
++  /// Centrals the app let go of: each write is refused until they are gone.
++  private var refusedCentrals: Set<String> = []
+ 
+   private var discoveredPeripherals: [UUID: CBPeripheral] = [:]
+   private var connectedPeripherals: [String: CBPeripheral] = [:]
+@@ -206,6 +208,12 @@ public final class RNBleModule: Module {
+       self.startAdvertisingIfPossible()
+     }.runOnQueue(.main)
+ 
++    AsyncFunction("refuseCentral") { (centralId: String) in
++      if self.centralsById[centralId] != nil {
++        self.refusedCentrals.insert(centralId)
++      }
++    }
++
+     AsyncFunction("stopAdvertising") {
+       self.ensureManagers()
+       self.desiredAdvertisingOptions = nil
+@@ -734,7 +742,8 @@ public final class RNBleModule: Module {
+           uuid: CBUUID(string: characteristicUUID),
+           properties: properties,
+           permissions: permissions,
+-          initialValue: initialValue
++          initialValue: initialValue,
++          writesFromSubscribersOnly: rawCharacteristic["writesFromSubscribersOnly"] as? Bool ?? false
+         )
+       }
+ 
+@@ -1227,7 +1236,8 @@ public final class RNBleModule: Module {
+           serviceUUID: key.serviceUUID,
+           characteristicUUID: key.characteristicUUID,
+           characteristic: characteristic,
+-          initialValue: characteristicSpec.initialValue
++          initialValue: characteristicSpec.initialValue,
++          writesFromSubscribersOnly: characteristicSpec.writesFromSubscribersOnly
+         )
+         subscribersByCharacteristic[key] = []
+         updateLimitsByCharacteristic[key] = [:]
+@@ -2005,6 +2015,7 @@ public final class RNBleModule: Module {
+       serviceUUID: service.uuid,
+       characteristicUUID: characteristic.uuid
+     )
++    refusedCentrals.remove(central.identifier.uuidString)
+     var subscribers = subscribersByCharacteristic[key] ?? []
+     subscribers.remove(central.identifier.uuidString)
+     subscribersByCharacteristic[key] = subscribers
+@@ -2074,6 +2085,15 @@ public final class RNBleModule: Module {
+         continue
+       }
+ 
++      let writer = request.central.identifier.uuidString
++      let stranger = publishedCharacteristic.writesFromSubscribersOnly
++        && subscribersByCharacteristic[key]?.contains(writer) != true
++      if stranger || refusedCentrals.contains(writer) {
++        emitLog("info", "a write was refused: centralId=\(writer)")
++        peripheral.respond(to: request, withResult: .writeNotPermitted)
++        continue
++      }
++
+       publishedCharacteristic.currentValue = value
+       sendEvent(characteristicWriteRequestedEvent, [
+         "requestId": "\(request.hash)",
+diff --git a/ios/RNBleTypes.swift b/ios/RNBleTypes.swift
+index f2dde2750a39b3390324e6c5ec60f4760cbb62cd..5286d3421177e32cba2a9a7ba7fd3b358d34909d 100644
+--- a/ios/RNBleTypes.swift
++++ b/ios/RNBleTypes.swift
+@@ -26,6 +26,7 @@ struct CharacteristicSpec {
+   let properties: CBCharacteristicProperties
+   let permissions: CBAttributePermissions
+   let initialValue: Data?
++  let writesFromSubscribersOnly: Bool
+ }
+ 
+ struct ServiceSpec {
+@@ -59,18 +60,21 @@ final class PublishedCharacteristic {
+   let serviceUUID: String
+   let characteristicUUID: String
+   let characteristic: CBMutableCharacteristic
++  let writesFromSubscribersOnly: Bool
+   var currentValue: Data?
+ 
+   init(
+     serviceUUID: String,
+     characteristicUUID: String,
+     characteristic: CBMutableCharacteristic,
+-    initialValue: Data?
++    initialValue: Data?,
++    writesFromSubscribersOnly: Bool
+   ) {
+     self.serviceUUID = serviceUUID
+     self.characteristicUUID = characteristicUUID
+     self.characteristic = characteristic
+     self.currentValue = initialValue
++    self.writesFromSubscribersOnly = writesFromSubscribersOnly
+   }
+ }
+ 
+diff --git a/package.json b/package.json
+index f0c56b295c67e32adaab0984034e8698fc82e885..43be05b4c78542dd37475f7c044daf082bcff938 100644
+--- a/package.json
++++ b/package.json
+@@ -23,6 +23,7 @@
+     "ios",
+     "plugin/build",
+     "app.plugin.js",
++    "expo-module.config.json",
+     "*.podspec",
+     "!ios/build",
+     "!android/build",
+diff --git a/src/types.ts b/src/types.ts
+index 68d3ff7eaaf24cb57b7806e20c16848d6ba1738e..e17c077962b7fda27b9e29e381d07bcafc843265 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -76,6 +76,13 @@ export interface BleCharacteristicSpec {
+   readonly properties: ReadonlyArray<BleCharacteristicProperty>;
+   readonly permissions?: ReadonlyArray<BleCharacteristicPermission>;
+   readonly initialValueBase64?: string;
++  /**
++   * Refuses a write of a central that is not subscribed, which then rejects there. After an app
++   * starts again a central may still be connected to the phone: it writes on, is subscribed to
++   * nothing, and this is the one word it can be told. Android also hangs up on those that are
++   * connected when the service is published. Default `false`.
++   */
++  readonly writesFromSubscribersOnly?: boolean;
+ }
+ 
+ export interface BleServiceSpec {
+@@ -87,7 +94,19 @@ export interface BlePeripheralSpec {
+   readonly services: ReadonlyArray<BleServiceSpec>;
+ }
+ 
++/**
++ * How often an advertisement is repeated. `lowLatency` is about ten a second and is found at once;
++ * `lowPower` is about one a second and is what a device that waits to be found should use.
++ */
++export type BleAdvertiseMode = "lowLatency" | "balanced" | "lowPower";
++
+ export interface BleAdvertisingOptions {
++  /** Android only. iOS decides for itself. Default `lowLatency`. */
++  readonly mode?: BleAdvertiseMode;
++  /**
++   * On Android a name can only be the phone's own, so it is left out where `serviceDataBase64` says
++   * who this is, and the phone is not renamed.
++   */
+   readonly localName?: string;
+   readonly serviceUuids: ReadonlyArray<string>;
+   readonly manufacturerDataBase64?: string;
+@@ -227,6 +246,11 @@ export interface RNBleModuleContract {
+   startScan(options?: BleScanOptions): Promise<void>;
+   stopScan(): Promise<void>;
+   startAdvertising(options: BleAdvertisingOptions): Promise<void>;
++  /**
++   * Lets go of a central that is connected to this device: each write of it is refused from now on,
++   * which rejects there, until it is gone. Android hangs up on it as well.
++   */
++  refuseCentral(centralId: string): Promise<void>;
+   stopAdvertising(): Promise<void>;
+   publishServices(spec: BlePeripheralSpec): Promise<void>;
+   unpublishServices(): Promise<void>;

@@ -40,26 +40,53 @@ export const KIND = {
    * the frame.
    */
   seated: 23,
+  /**
+   * The key holder's signed answer to a write (plan/api-redesign.md, 15.1 part 4), the signed
+   * wire unchanged: from the room to the author it names. Its session tag, 11, is `ka` here.
+   */
+  answer: 24,
+  /**
+   * Rows as they stand, as pages of the snapshot codec: what goes out with a blank, and what a
+   * device with nothing, or one below the trim floor, is sent before the events after them
+   * (plan/api-redesign.md, 15.1 part 7).
+   */
+  rows: 25,
+  /**
+   * How far into the room's log a device had been told when it was last here: sent before its
+   * join, so the room hands it the blanks stored since, whatever its positions say
+   * (plan/api-redesign.md, 15.0 part 3). Additive: a room built before it refuses nothing.
+   */
+  heard: 26,
+  /** Release buffered events of this partition only. No cursor is adopted. */
+  partitionReady: 27,
 } as const;
 
 /**
  * The protocol this build speaks; `join` offers, `hello` picks the highest in common.
  *
- * **3** — the socket runs the link handshake: both ends send a signed hello first, everything
- * after travels sealed, and the join names the key the hello proved (D36). **2** — the room
- * challenges first and the join proves the key it names (D33); the link's secrecy is `wss://`'s.
- * **1** — the bare join, believed on its word. Neither 1 nor 2 is offered by this build; a room
- * admits them only when its operator lists them, and a room lists 3 alone or not at all: it speaks
- * a hello first or a challenge first, and a socket cannot be told both.
+ * **5** is the one version of plan/api-redesign.md 15.0: the key holder answers every write, a
+ * refused write is a blank in its author's run, and rows as they stand travel on this link. A
+ * build that speaks less would drop a blank as a forgery and stall behind it, so it is refused
+ * `version` and reads `update-needed`. **6** is 5 with sealed event content. Both run the link
+ * handshake: both ends send a signed hello first, everything after travels sealed, and the join
+ * names the key the hello proved (D36).
+ *
+ * **3** and **4** were the same pair before answers and blanks. **2** — the room challenges first
+ * and the join proves the key it names (D33); the link's secrecy is `wss://`'s. **1** — the bare
+ * join, believed on its word. None of the four is offered by this build; a room admits 1 or 2
+ * only when its operator lists them, and a room lists 5 or 6 alone: it speaks a hello first or a
+ * challenge first, and a socket cannot be told both.
  */
-export const RELAY_PROTOCOL_VERSIONS: readonly number[] = [3];
+export const RELAY_PROTOCOL_VERSIONS: readonly number[] = [5];
 
-/** The version from which a relay socket is a sealed link (D36). */
-export const HANDSHAKE_VERSION = 3;
+/** The version from which a relay socket is a sealed link (D36), and the one this build speaks. */
+export const HANDSHAKE_VERSION = 5;
+/** Rooms carrying end-to-end sealed events require this version on both sides. */
+export const SEALED_EVENT_VERSION = 6;
 
 /** Whether a room or a client offering these versions opens every socket with the link handshake. */
 export const speaksHandshake = (versions: readonly number[]): boolean =>
-  versions.includes(HANDSHAKE_VERSION);
+  versions.includes(HANDSHAKE_VERSION) || versions.includes(SEALED_EVENT_VERSION);
 
 /** What a challenge is: this many bytes, fresh per socket, and nothing else. */
 export const CHALLENGE_BYTES = 32;
@@ -116,6 +143,12 @@ export type RelayFrame =
        * which decodes as `false`, so an older room's acks are never taken for durability.
        */
       readonly durable: boolean;
+      /**
+       * Whether the holder of this room's log signs an answer to every write (protocol 5): a
+       * device then offers again, when it joins, its own writes that have none for good. An
+       * additive element after `durable`; absent reads as `false`.
+       */
+      readonly answers: boolean;
     }
   | {
       readonly kind: "error";
@@ -123,6 +156,8 @@ export type RelayFrame =
       readonly message: string;
       /** On a `retention` refusal, the room's floor as the refusal read it (gaps U30). */
       readonly floor?: Cursors;
+      /** On a `version` refusal, the versions the room speaks. */
+      readonly versions?: readonly number[];
     }
   | { readonly kind: "ka" }
   | { readonly kind: "ack"; readonly id: string; readonly offset: number }
@@ -178,14 +213,40 @@ export type RelayFrame =
   | { readonly kind: "refusal"; readonly wire: Uint8Array }
   /** `peer` sat down in this room, on this instance or another: a new seating begins (U38). */
   | { readonly kind: "seated"; readonly peer: PeerId }
+  /** The key holder's signed answer to a write, the signed wire unchanged. */
+  | { readonly kind: "answer"; readonly wire: Uint8Array }
+  /**
+   * One page of rows as they stand. `more` says another page of the same set follows. The last
+   * page of a room's rows carries the key holder's signed statement over all of them. A reader
+   * is sent one such set for every room its slice covers, and adopts a position only at the set
+   * marked `closing`, once it holds them all. A page with no statement is the rows a blank
+   * names, or with `gated` the rows of tables whose visibility the server decides: joined, and
+   * adopting nothing.
+   */
+  | {
+      readonly kind: "rows";
+      readonly page: Uint8Array;
+      readonly more: boolean;
+      readonly statement?: Uint8Array;
+      /** With the closing statement: the slice the positions are true for, as a scoped last page names it. */
+      readonly scope?: string;
+      readonly role?: RowsRole;
+    }
+  /**
+   * The lineage and position of the room's log this device was last told, ahead of its join: a
+   * blank stored after it is handed over even where the device's positions are past it.
+   */
+  | { readonly kind: "heard"; readonly epoch: string; readonly offset: number }
+  | {
+      readonly kind: "partition-ready";
+      readonly partition: PartitionKey;
+      readonly through: Cursors;
+    }
   /** A tag this build does not know; ignored, never an error (D14's additive vector). */
   | { readonly kind: "unknown" };
 
 /** What a build older than the `hello` floor sent in its place: nothing has been taken away. */
 export const NO_CURSORS = new Map<PeerId, SeqNum>();
-
-const pairs = (cursors: Cursors): CborValue =>
-  [...cursors].map(([peer, seq]): CborValue => [hexToBytes(peer).unwrap(), seq]);
 
 /** The four elements a join is made of, as CBOR values; the frame and the proof both read them. */
 const joinParts = (
@@ -196,7 +257,7 @@ const joinParts = (
 ): readonly CborValue[] => [
   [...versions],
   hexToBytes(peerId).unwrap(),
-  pairs(cursors),
+  cursorPairs(cursors),
   interestText(interest),
 ];
 
@@ -234,8 +295,10 @@ export const helloFrame = (
   cursors: Cursors,
   floor: Cursors = NO_CURSORS,
   durable = false,
+  answers = false,
 ): Uint8Array => {
-  const parts = [KIND.hello, version, keepaliveMs, epoch, pairs(cursors), pairs(floor)];
+  const parts = [KIND.hello, version, keepaliveMs, epoch, cursorPairs(cursors), cursorPairs(floor)];
+  if (answers) return encodeCbor([...parts, durable ? 1 : 0, 1]);
   // absent rather than `0` for a log that dies with the process: the same bytes it always was
   return encodeCbor(durable ? [...parts, 1] : parts);
 };
@@ -244,10 +307,20 @@ export const helloFrame = (
  * A typed refusal. A `retention` refusal carries the floor it was below as one additive element
  * (gaps U30), so the device can name it; an older client reads the two before it and stops.
  */
-export const errorFrame = (code: string, message: string, floor?: Cursors): Uint8Array =>
-  encodeCbor(
-    floor === undefined ? [KIND.error, code, message] : [KIND.error, code, message, pairs(floor)],
-  );
+export const errorFrame = (
+  code: string,
+  message: string,
+  floor?: Cursors | readonly number[],
+): Uint8Array => {
+  if (floor === undefined) return encodeCbor([KIND.error, code, message]);
+  // a `version` refusal names the versions the room speaks in the same additive place
+  return encodeCbor([
+    KIND.error,
+    code,
+    message,
+    floor instanceof Map ? cursorPairs(floor) : [...floor],
+  ]);
+};
 
 export const kaFrame = (): Uint8Array => encodeCbor([KIND.ka]);
 
@@ -265,19 +338,11 @@ export const pageFrame = (
   more: boolean,
   offset: number,
   scoped?: Coverage,
-): Uint8Array =>
-  encodeCbor(
-    scoped === undefined || scoped.scope === undefined
-      ? [KIND.page, [...grants], [...events], more ? 1 : 0, offset]
-      : [
-          KIND.page,
-          [...grants],
-          [...events],
-          more ? 1 : 0,
-          offset,
-          [cursorPairs(scoped.synced), scoped.scope],
-        ],
-  );
+): Uint8Array => {
+  const page = [KIND.page, [...grants], [...events], more ? 1 : 0, offset];
+  if (scoped?.scope === undefined) return encodeCbor(page);
+  return encodeCbor([...page, [cursorPairs(scoped.synced), scoped.scope]]);
+};
 
 export const relayedFrame = (wire: Uint8Array, offset: number): Uint8Array =>
   encodeCbor([KIND.relayed, wire, offset]);
@@ -302,6 +367,44 @@ export const blobStoredFrame = (hash: string): Uint8Array => encodeCbor([KIND.bl
 
 /** `[wire]` — a refusal receipt across a relay, under the control tag its session tag collides with. */
 export const roomRefusalFrame = (wire: Uint8Array): Uint8Array => encodeCbor([KIND.refusal, wire]);
+
+/** `[wire]` — the key holder's signed answer, on its way to the author it names. */
+export const roomAnswerFrame = (wire: Uint8Array): Uint8Array => encodeCbor([KIND.answer, wire]);
+
+/**
+ * What a page of rows is beyond a set's: `closing` ends the sets a reader's slice is made of, and
+ * `gated` rows are the ones the server's gate admitted, outside every statement.
+ */
+export type RowsRole = "closing" | "gated";
+
+const ROLE = { closing: 1, gated: 2 } as const satisfies Record<RowsRole, number>;
+
+/** The role a rows frame's sixth element names; `undefined` for a number this build does not know. */
+export const rowsRole = (code: number): RowsRole | undefined =>
+  code === ROLE.closing ? "closing" : code === ROLE.gated ? "gated" : undefined;
+
+/**
+ * `[page, more, statement?, scope?, role?]` — rows as they stand; the statement rides a set's
+ * last page, the slice its positions are true for rides the closing one, and an element before
+ * one that is present is `null` when it is absent itself.
+ */
+export const rowsFrame = (
+  page: Uint8Array,
+  more = false,
+  statement?: Uint8Array,
+  scope?: string,
+  role?: RowsRole,
+): Uint8Array => {
+  const head = [KIND.rows, page, more ? 1 : 0];
+  if (role !== undefined)
+    return encodeCbor([...head, statement ?? null, scope ?? null, ROLE[role]]);
+  if (statement === undefined) return encodeCbor(head);
+  return encodeCbor(scope === undefined ? [...head, statement] : [...head, statement, scope]);
+};
+
+/** `[epoch, offset]` — the log position a device was last told, sent ahead of its join. */
+export const heardFrame = (epoch: string, offset: number): Uint8Array =>
+  encodeCbor([KIND.heard, epoch, offset]);
 
 /** `[peer]` — a joiner took its seat; the room's own frame, never a client's. */
 export const seatedFrame = (peer: PeerId): Uint8Array =>

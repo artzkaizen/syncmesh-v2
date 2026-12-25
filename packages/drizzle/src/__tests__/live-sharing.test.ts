@@ -1,6 +1,6 @@
 import { createValidator, openEngine } from "@syncmesh/engine";
 import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { openStores } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
@@ -12,7 +12,7 @@ import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { meshDrizzle } from "../index.js";
 
 const jobs = sqliteTable("jobs", { id: text().primaryKey(), title: text().notNull() });
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 const schema = syncSchema({
   tables: {
     jobs: {
@@ -29,7 +29,7 @@ const device = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 40 + i))
 const open = async () => {
   const driver = bunSqliteDriver(":memory:");
   const stores = (await openStores(driver, { tables: [schema.tables.jobs] })).unwrap();
-  const validate = createValidator({ schema, grantFor: null });
+  const validate = createValidator({ schema, getGrant: null });
   const engine = (
     await openEngine({
       peerId: device.peerId,

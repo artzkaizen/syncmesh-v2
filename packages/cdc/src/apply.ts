@@ -7,8 +7,9 @@ import { Result } from "@syncmesh/result";
 import type { CaptureError } from "./errors.js";
 import type { HeldRows, PlannedEvent } from "./plan.js";
 import type { Watermark } from "./source.js";
+import type { CaptureMarks } from "./watermark.js";
 
-import { EventRefused } from "./errors.js";
+import { EventRefused, SourceFailed } from "./errors.js";
 import { CDC_TABLE, watermarkCells, watermarkKey } from "./watermark.js";
 
 export interface ApplyDeps {
@@ -16,6 +17,8 @@ export interface ApplyDeps {
   /** The source's name: the `_cdc` row's key, and what a refusal is reported against. */
   readonly source: string;
   readonly procedure: Procedure;
+  /** Where the source's position is kept in place of the `_cdc` row; see {@link CaptureMarks}. */
+  readonly marks?: CaptureMarks | undefined;
 }
 
 const applyChange = (tx: Tx, change: Change): void => {
@@ -51,7 +54,8 @@ export async function applyPlan(
       (tx) => {
         for (const change of planned.changes) applyChange(tx, change);
       },
-      { partition: planned.partition },
+      // what the database already holds is the server's to say, whoever changed it there
+      { partition: planned.partition, server: true },
     );
     if (written.isErr()) {
       return Result.err(
@@ -86,8 +90,17 @@ export async function writeWatermark(
   deps: ApplyDeps,
   at: Watermark,
 ): Promise<Result<void, CaptureError>> {
-  const written = await deps.engine.mutate(deps.procedure, (tx) =>
-    tx.insert(CDC_TABLE, watermarkKey(deps.source), watermarkCells(deps.source, at)),
+  const { marks, source } = deps;
+  if (marks !== undefined)
+    return Result.tryPromise({
+      try: () => marks.write(source, at),
+      catch: (cause) =>
+        new SourceFailed({ source, message: `${source}: its position could not be stored`, cause }),
+    });
+  const written = await deps.engine.mutate(
+    deps.procedure,
+    (tx) => tx.insert(CDC_TABLE, watermarkKey(deps.source), watermarkCells(deps.source, at)),
+    { server: true },
   );
   if (written.isErr()) {
     return Result.err(
@@ -104,12 +117,14 @@ export async function writeWatermark(
 
 /** What the plan needs to read out of the engine: where a row lives, and which rows are live. */
 export const heldRows = (engine: Engine): HeldRows => ({
-  partitionOf: (table: TableName, key: RowKey): PartitionKey | undefined => {
+  partition: (table: TableName, key: RowKey): PartitionKey | undefined => {
     const record = getRecord(engine.state(), table, key);
     return record !== undefined && isVisible(record) ? record.partition : undefined;
   },
-  liveKeys: (table: TableName): readonly RowKey[] =>
-    [...(engine.state().get(table) ?? [])]
-      .filter(([, record]) => isVisible(record))
-      .map(([key]) => key),
+  liveKeys: (table: TableName): readonly RowKey[] | undefined =>
+    engine["~rows"] === undefined
+      ? [...(engine.state().get(table) ?? [])]
+          .filter(([, record]) => isVisible(record))
+          .map(([key]) => key)
+      : undefined,
 });

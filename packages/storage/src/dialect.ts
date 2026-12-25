@@ -37,6 +37,7 @@ export interface EventSql {
    * always binds three and the statement never has two shapes.
    */
   readonly selectRecent: string;
+  /** `core, local, sig, peer, seq, partition` above per-author cursors, by author and sequence. */
   readonly selectSince: string;
   /**
    * The rows with no signature whose author is not the bound peer — what a device can never send.
@@ -47,12 +48,28 @@ export interface EventSql {
    */
   readonly selectStranded: string;
   readonly selectHas: string;
+  /**
+   * Which of a list of events the log holds, as `peer, seq, local` rows: one statement whatever the
+   * list's length. Binds `(json)`, the list as a JSON array of `{ peer, seq, local }` objects.
+   */
+  readonly selectHeld: string;
+  /**
+   * `core, local, sig` of the synced entries at the stamps named. Binds a JSON array of
+   * `{peer, ms, logical}`.
+   */
+  readonly selectStamped: string;
+  /**
+   * The highest sequence an author has in the log or under its compaction floor, read off the end
+   * of the primary key rather than the author's whole run. Binds `(peer, local)`.
+   */
   readonly selectLastSeq: string;
   readonly selectCompactable: string;
   readonly selectCompactableStamp: string;
   readonly deleteCompactable: string;
   readonly upsertFloor: string;
   readonly selectFloors: string;
+  /** Per author, the stamp of the newest synced event compaction removed, as `peer, hlc_ms, hlc_logical`. */
+  readonly selectFloorStamps: string;
   readonly selectMaxHlc: string;
   /** Deletes one event, recording no floor (D45). Binds `(peer, seq, local)`. */
   readonly deleteEvent: string;
@@ -102,7 +119,12 @@ export interface GapSql {
 export interface StateSql {
   readonly upsertRow: string;
   readonly upsertCursor: string;
-  readonly selectRows: string;
+  /**
+   * One page of the cached rows in key order, after a `(tbl, key)`: binds `(tbl, key, limit)`, and
+   * the empty pair `("", "")` starts before every row. A cache of millions loads as pages rather
+   * than as one result held whole beside the state it becomes.
+   */
+  readonly selectRowsAfter: string;
   readonly selectCursors: string;
   readonly anyCursor: string;
   readonly clearRows: string;
@@ -130,6 +152,8 @@ export interface DocSql {
   /** Binds `tbl, key, col, adapter, lineage, tail_count, tail_bytes`; a new head starts snapshot-less. */
   readonly upsertHead: string;
   readonly selectHeads: string;
+  /** One document's head, in the columns of `selectHeads`. Binds `(tbl, key, col)`. */
+  readonly selectHead: string;
   /** `author, MIN(seq)` over the entries no snapshot covers. */
   readonly selectUncovered: string;
   /** Binds `tbl, key, col, adapter, lineage, covers, version, mode, materialised_at`; the tail is recounted after. */
@@ -208,7 +232,7 @@ export interface StagedSql {
 }
 
 export interface CaptureSql {
-  /** `CREATE TABLE IF NOT EXISTS` for a synced table: its columns plus `_partition`, only the key constrained. */
+  /** `CREATE TABLE IF NOT EXISTS` for a synced table: its columns plus the one that holds a row's partition, only the key constrained. */
   readonly tableDdl: (table: Table) => string;
   /** The log and one trigger set per table; idempotent, so installing twice is installing once. */
   readonly captureDdl: (tables: readonly Table[]) => readonly string[];
@@ -226,7 +250,7 @@ export interface CaptureSql {
     mode: (table: Table) => GuardMode,
   ) => readonly string[];
   /** Drops the strict guard from one table, whether or not it carries one. */
-  readonly unguardDdl: (table: TableName) => readonly string[];
+  readonly unguardDdl: (table: TableName, on?: string) => readonly string[];
   /** One row per table that carries a strict guard now: its name, in the first cell. */
   readonly guardedTables: string;
   /**
@@ -243,7 +267,7 @@ export interface CaptureSql {
   readonly selectLog: string;
   readonly clearLog: string;
   /** Stamps the partition (bind 1) onto the row with this key (bind 2), guard at rest. */
-  readonly stampPartition: (table: TableName, pk: ColumnName, partitionColumn: string) => string;
+  readonly stampPartition: (table: Table, pk: ColumnName, partitionColumn: string) => string;
   /** `name, expression` for each column of the table (bind 1) that declares a SQL `DEFAULT`, as the database stores the expression. */
   readonly selectDefaults: string;
   /**
@@ -252,6 +276,8 @@ export interface CaptureSql {
    * a caller's; a column missing from `defaults` reads as `NULL`.
    */
   readonly defaultImage: (columns: TableColumns, defaults: ReadonlyMap<string, string>) => string;
+  /** The image the triggers log of a row, read from `alias`: what a row that was never logged is read by. */
+  readonly image: (columns: TableColumns, alias: string) => string;
 }
 
 /**
@@ -261,6 +287,10 @@ export interface CaptureSql {
 export interface OperationSql {
   /** Every table and index of the ledger; idempotent, run on open. */
   readonly ddl: readonly string[];
+  /** One row where an earlier build kept a row for each write and holder. */
+  readonly hasRowPerWrite: string;
+  /** Joins those into one row for each holder, and drops them. */
+  readonly joinRows: readonly string[];
   /** `id, peer, seq, label, at_ms, status`. */
   readonly insertOp: string;
   /** The full row by op id. */
@@ -273,8 +303,8 @@ export interface OperationSql {
   readonly selectSoleCustody: string;
   /** `corrected_by, corrected_reason, peer, seq` — the displaced write learns why (ch. 20). */
   readonly markCorrected: string;
-  /** `holder, at_ms, author, through_seq`: one receipt per op the holder's cursor now covers. */
-  readonly insertReceiptsThrough: string;
+  /** `holder, at_ms, author, through_seq`: how far the holder's cursor covers, never back. */
+  readonly upsertAcknowledged: string;
   /** `holder, at_ms` per receipt of one event — `peer, seq`. */
   readonly selectReceipts: string;
   /**
@@ -287,26 +317,21 @@ export interface OperationSql {
   readonly deleteStaleVouches: string;
   /**
    * `holder, at_ms, author, incarnation`: the incarnations this holder vouched under after `at_ms`,
-   * for `author` or under another incarnation. Every receipt re-stamps each vouch up to its
-   * `throughSeq`, so a row under the same incarnation is a newer receipt and the older one arriving
-   * late is not written; a row under another one is a lineage the incoming receipt contradicts,
-   * whose clock is no order between them (D32).
+   * for `author` or under another incarnation. A row under the same incarnation is a newer receipt,
+   * and the older one arriving late is not written; a row under another one is a lineage the
+   * incoming receipt contradicts, whose clock is no order between them (D32).
    */
   readonly selectNewerVouch: string;
+  /** `holder, author`: what this holder signed for `author` before, which its next one replaces. */
+  readonly deleteVouch: string;
   /**
-   * `holder, author, through_seq, at_ms`: the vouches a later receipt from the same holder no
-   * longer reaches — signed before it, above its `throughSeq` — because the holder's run went down
-   * (a purge, D45; a torn log, D39) and it signs for less than it did (D32).
-   */
-  readonly deleteWithdrawnVouches: string;
-  /**
-   * `holder, author, through_seq`: the vouches a holder signed for `author` above what it proved
-   * it holds now, whenever it signed them — its log came back shorter under the same lineage
+   * `held, holder, author, held`: a holder's vouch for `author` ends where what it proved it holds
+   * now ends, whenever it signed it — its log came back shorter under the same lineage
    * (`retireLineages`, D28 §2).
    */
-  readonly deleteUnheldVouches: string;
-  /** `holder, incarnation, at_ms, author, through_seq`: one vouch per op the signature covers. */
-  readonly insertVouchesThrough: string;
+  readonly shortenVouch: string;
+  /** `holder, incarnation, at_ms, author, through_seq`: the last op the signature covers. */
+  readonly insertVouch: string;
   /** `holder, incarnation, at_ms` per vouch of one event — `peer, seq`. */
   readonly selectVouches: string;
   /**

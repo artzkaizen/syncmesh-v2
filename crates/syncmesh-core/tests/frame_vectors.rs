@@ -49,7 +49,7 @@ fn session_frames_decode_to_their_kind_and_reencode_byte_for_byte() {
     assert_eq!(doc["otherId"].as_str(), Some(other.peer_id().as_str()));
 
     let list = doc["vectors"].as_array().unwrap();
-    assert_eq!(list.len(), 22);
+    assert_eq!(list.len(), 32);
     let mut tags: Vec<u8> = Vec::new();
     for v in list {
         let what = v["description"].as_str().unwrap();
@@ -61,11 +61,18 @@ fn session_frames_decode_to_their_kind_and_reencode_byte_for_byte() {
         assert_eq!(class_of(&wire), Some(tag), "{what}");
         let frame = frames::decode_frame(&wire).unwrap_or_else(|e| panic!("{what}: {e}"));
         assert_eq!(frame.kind(), v["kind"].as_str().unwrap(), "{what}");
-        assert_eq!(
-            to_hex(&frame.encode().expect("known")),
-            to_hex(&wire),
-            "{what}"
-        );
+        // a file's bytes are not the session's to read: it passes them by
+        let file = frames::read_file_frame(&wire).map(|file| frames::file_frame(&file));
+        // nor is what a link says of itself
+        let alive = frames::read_alive_frame(&wire).map(|said| frames::alive_frame(&said));
+        let bundle = frames::unbundled(&wire).map(|inner| frames::bundle_frame(&inner));
+        let records = frames::read_records_frame(&wire).map(|said| frames::records_frame(&said));
+        let again = file
+            .or(alive)
+            .or(records)
+            .or(bundle)
+            .unwrap_or_else(|| frame.encode().expect("known"));
+        assert_eq!(to_hex(&again), to_hex(&wire), "{what}");
         if !tags.contains(&tag) {
             tags.push(tag);
         }
@@ -76,6 +83,41 @@ fn session_frames_decode_to_their_kind_and_reencode_byte_for_byte() {
         frames::tag::ALL.to_vec(),
         "the tag space the vector pins"
     );
+}
+
+/// plan/api-redesign.md, 15.0 part 1: the version both runtimes say on a proven link, how each
+/// reads the far side's, and the version frames neither takes.
+#[test]
+fn the_version_gate_reads_the_far_sides_version_as_the_vectors_say() {
+    let doc = vectors("frame-vectors.json");
+    let gate = &doc["versionGate"];
+    assert_eq!(gate["ours"].as_u64(), Some(frames::PROTOCOL_VERSION));
+    assert_eq!(
+        to_hex(&frames::version_frame(frames::PROTOCOL_VERSION)),
+        gate["frameHex"].as_str().unwrap()
+    );
+    for case in gate["cases"].as_array().unwrap() {
+        let what = case["description"].as_str().unwrap();
+        let Frame::Version { version } = frames::decode_frame(&hex(case, "theirsHex")).unwrap()
+        else {
+            panic!("{what}: not a version frame");
+        };
+        let outcome = match version.cmp(&frames::PROTOCOL_VERSION) {
+            std::cmp::Ordering::Equal => "agreed",
+            std::cmp::Ordering::Greater => "update-needed",
+            std::cmp::Ordering::Less => "older",
+        };
+        assert_eq!(outcome, case["outcome"].as_str().unwrap(), "{what}");
+    }
+    let refused = gate["refused"].as_array().unwrap();
+    assert!(!refused.is_empty());
+    for case in refused {
+        let what = case["description"].as_str().unwrap();
+        assert!(
+            frames::decode_frame(&hex(case, "wireHex")).is_err(),
+            "{what}"
+        );
+    }
 }
 
 #[test]
@@ -328,8 +370,8 @@ fn relay_control_frames_decode_to_their_kind_and_reencode_byte_for_byte() {
     tags.sort();
     assert_eq!(
         tags,
-        (8..=23).collect::<Vec<u64>>(),
-        "control tags 8–23, no gaps"
+        (8..=27).collect::<Vec<u64>>(),
+        "control tags 8–27, no gaps"
     );
 }
 
@@ -477,6 +519,16 @@ fn relay_control_frames_are_reproduced_from_the_generator_inputs() {
         ),
         // the room's word that a joiner took its seat (U38)
         (33, relay_frames::seated_frame(&p)),
+        (
+            34,
+            relay_frames::join_frame(
+                &[relay_frames::SEALED_EVENT_VERSION],
+                &p,
+                &cursors,
+                None,
+                None,
+            ),
+        ),
     ];
     for (i, b) in expected {
         assert_eq!(to_hex(&b), to_hex(&wires[i]), "vector {i}");
@@ -489,6 +541,7 @@ fn relay_control_frames_are_reproduced_from_the_generator_inputs() {
             epoch,
             cursors: c,
             floor: f,
+            ..
         } => {
             assert_eq!(
                 (version, keepalive_ms, epoch.as_str()),

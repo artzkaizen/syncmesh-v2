@@ -1,3 +1,4 @@
+declare const protectedResult: unknown;
 import type { Browser, BrowserContext, Page } from "playwright";
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -180,3 +181,26 @@ describe("two tabs of one origin, one database (U11)", () => {
     DRIVE,
   );
 });
+
+test(
+  "OPFS workspace masks the snapshot before an overdue worker timer runs",
+  async () => {
+    const isolated = await browser!.newContext();
+    try {
+      const page = await isolated.newPage();
+      await page.goto(server!.url.href + "?protected");
+      const result = await page.waitForFunction(
+        () => "protectedResult" in globalThis && protectedResult,
+      );
+      expect(await result.jsonValue()).toEqual({
+        before: 1,
+        after: 0,
+        locked: true,
+        storage: "opfs-sahpool",
+      });
+    } finally {
+      await isolated.close();
+    }
+  },
+  DRIVE,
+);

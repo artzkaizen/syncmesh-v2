@@ -2,7 +2,7 @@ import type { PeerId } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
 import { parseAdapterId, parsePartitionKey, parsePeerId } from "@syncmesh/kernel";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, verifyGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
@@ -33,7 +33,7 @@ const schema = syncSchema({
         title: t.text(),
         content: t.blob({ merge: { id: "loro@1" } }).nullable(),
       },
-      partition: partition("workspace", { roles: ladder("editor", "viewer") }),
+      partition: partition("workspace", { roles: ranked("editor", "viewer") }),
       allow: ({ role }) => ({ $default: role("viewer"), update: role("editor") }),
     },
   },
@@ -45,7 +45,7 @@ const roles = new Map<PeerId, string>([
   [PEER_A, "editor"],
   [PEER_B, "viewer"],
 ]);
-const grantFor = (device: PeerId): Grant | undefined => {
+const getGrant = (device: PeerId): Grant | undefined => {
   const role = roles.get(device);
   if (role === undefined) return undefined;
   return verifyGrant(
@@ -67,7 +67,7 @@ const peer = (peerId: PeerId) =>
     peerId,
     clock: fakeClock(NOW.epochMilliseconds),
     store: createMemoryEventStore(),
-    validate: createValidator({ schema, grantFor, authority: PEER_C, docs: DOCS }),
+    validate: createValidator({ schema, getGrant, authority: PEER_C, docs: DOCS }),
     docs: DOCS,
   });
 

@@ -1,6 +1,6 @@
 import type { StrictCapture } from "@syncmesh/storage";
 
-import { local, syncSchema, t } from "@syncmesh/schema";
+import { deviceOnly, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
@@ -18,7 +18,9 @@ import { sqlite } from "../options.js";
 
 const drafts = sqliteTable("drafts", { id: text().primaryKey(), body: text().notNull() });
 const schema = syncSchema({
-  tables: { drafts: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: local } },
+  tables: {
+    drafts: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: deviceOnly },
+  },
 });
 const device = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 90 + i)).unwrap();
 const T0 = Temporal.Instant.fromEpochMilliseconds(1_700_000_000_000);

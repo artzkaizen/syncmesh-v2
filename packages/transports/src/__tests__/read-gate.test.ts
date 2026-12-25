@@ -1,9 +1,8 @@
 import type { ColumnName, PartitionKey, Procedure, RowKey, TableName } from "@syncmesh/kernel";
 import type { Peer } from "@syncmesh/transport/test-fixtures";
 
-import { readRow } from "@syncmesh/kernel";
 import { createReadGate } from "@syncmesh/transport";
-import { ACME, GLOBEX, ISSUER, T0, mintFor, peer } from "@syncmesh/transport/test-fixtures";
+import { ACME, GLOBEX, ISSUER, T0, createPeerGrant, peer } from "@syncmesh/transport/test-fixtures";
 import { describe, expect, test } from "bun:test";
 
 import { lan } from "../lan/transport.js";
@@ -20,10 +19,11 @@ const rowKey = (k: string) => k as RowKey;
 const ROOM = "read-gate";
 
 /** A grant from the fixtures' issuer, minted `at` ms past T0 so a later one supersedes it. */
-const grantFor = (device: Peer, partitions: readonly PartitionKey[], at = 0) =>
-  mintFor(device.identity, `acct_${device.identity.peerId.slice(0, 6)}`, {
+const createTestGrant = (device: Peer, partitions: readonly PartitionKey[], at = 0) =>
+  createPeerGrant(device.identity, `acct_${device.identity.peerId.slice(0, 6)}`, {
     partitions,
     now: T0.add({ milliseconds: at }),
+    replaces: device.grants.latest(device.identity.peerId),
   });
 
 const write = (author: Peer, id: string, body: string, partition: PartitionKey) =>
@@ -41,8 +41,8 @@ const write = (author: Peer, id: string, body: string, partition: PartitionKey) 
     { partition },
   );
 
-const bodyOf = (device: Peer, id: string): string | undefined => {
-  const value = readRow(device.engine.state(), NOTES, rowKey(id))?.get(BODY);
+const gatedNoteBody = (device: Peer, id: string): string | undefined => {
+  const value = device.engine.row(NOTES, rowKey(id))?.get(BODY);
   // SAFETY: this suite is the only writer of this table, and it writes body as text
   return value as string | undefined;
 };
@@ -66,7 +66,7 @@ const openRoom = async (
   const peers = grants.map((_g, i) => peer(60 + i * 3, `acct_${String(i)}`));
   // each device's own grant is the narrower one; the fixture minted both partitions at T0
   peers.forEach((device, i) =>
-    device.grants.register(grantFor(device, grants[i] ?? [], 1)).unwrap(),
+    device.grants.register(createTestGrant(device, grants[i] ?? [], 1)).unwrap(),
   );
   for (const device of peers)
     for (const other of peers)
@@ -75,8 +75,9 @@ const openRoom = async (
   const names = peers.map((_p, i) => `device-${String(i)}`);
   const transports = peers.map((_p, i) =>
     lan({
+      spreadMs: 0,
       id: ROOM,
-      network: air.networkFor(
+      network: air.createNetwork(
         names[i] ?? String(i),
         hears?.(names, i) ?? names.filter((_n, j) => j !== i),
       ),
@@ -112,11 +113,11 @@ describe("the read gate on peer links (D40)", () => {
     (await write(author, "a1", "acme one", ACME)).unwrap();
     (await write(author, "g1", "globex secret", GLOBEX)).unwrap();
     (await write(author, "a2", "acme two", ACME)).unwrap();
-    await room.settle(() => bodyOf(reader, "a2") !== undefined);
+    await room.settle(() => gatedNoteBody(reader, "a2") !== undefined);
 
-    expect(bodyOf(reader, "a1")).toBe("acme one");
-    expect(bodyOf(reader, "a2")).toBe("acme two");
-    expect(bodyOf(reader, "g1")).toBeUndefined();
+    expect(gatedNoteBody(reader, "a1")).toBe("acme one");
+    expect(gatedNoteBody(reader, "a2")).toBe("acme two");
+    expect(gatedNoteBody(reader, "g1")).toBeUndefined();
     expect(await holds(reader, GLOBEX)).toBe(false);
     // the hole the gate left is accounted for: the reader's cursor stands past it
     expect(Number(reader.engine.coverage().synced.get(author.identity.peerId))).toBe(3);
@@ -136,8 +137,9 @@ describe("the read gate on peer links (D40)", () => {
     const again = virtualLan();
     const transports = [author, reader].map((_device, i) =>
       lan({
+        spreadMs: 0,
         id: ROOM,
-        network: again.networkFor(`d${String(i)}`, [`d${String(1 - i)}`]),
+        network: again.createNetwork(`d${String(i)}`, [`d${String(1 - i)}`]),
         name: `lan:again:${String(i)}`,
       }),
     );
@@ -154,12 +156,12 @@ describe("the read gate on peer links (D40)", () => {
         });
       }),
     );
-    for (let round = 0; round < 40 && bodyOf(reader, "a2") === undefined; round += 1) {
+    for (let round = 0; round < 40 && gatedNoteBody(reader, "a2") === undefined; round += 1) {
       await again.settle();
       for (const transport of transports) await transport.flush?.();
     }
-    expect(bodyOf(reader, "a2")).toBe("acme two");
-    expect(bodyOf(reader, "g1")).toBeUndefined();
+    expect(gatedNoteBody(reader, "a2")).toBe("acme two");
+    expect(gatedNoteBody(reader, "g1")).toBeUndefined();
     expect(await holds(reader, GLOBEX)).toBe(false);
     await Promise.all(transports.map((transport) => transport.stop()));
   });
@@ -175,13 +177,13 @@ describe("the read gate on peer links (D40)", () => {
     await room.settle();
     (await write(left, "a1", "acme", ACME)).unwrap();
     (await write(left, "g1", "globex", GLOBEX)).unwrap();
-    await room.settle(() => bodyOf(right, "a1") !== undefined);
+    await room.settle(() => gatedNoteBody(right, "a1") !== undefined);
 
-    expect(bodyOf(right, "a1")).toBe("acme");
+    expect(gatedNoteBody(right, "a1")).toBe("acme");
     expect(await holds(middle, GLOBEX)).toBe(false);
     // the price of the rule, stated rather than hidden: the far end gets globex from someone
     // who may read it, or not at all — a sealed partition is how content crosses a stranger
-    expect(bodyOf(right, "g1")).toBeUndefined();
+    expect(gatedNoteBody(right, "g1")).toBeUndefined();
     await room.stop();
   });
 
@@ -194,20 +196,21 @@ describe("the read gate on peer links (D40)", () => {
     if (author === undefined || reader === undefined) throw new Error("two peers");
     await room.settle();
     (await write(author, "g1", "globex before", GLOBEX)).unwrap();
-    await room.settle(() => bodyOf(reader, "g1") !== undefined);
-    expect(bodyOf(reader, "g1")).toBe("globex before");
+    await room.settle(() => gatedNoteBody(reader, "g1") !== undefined);
+    expect(gatedNoteBody(reader, "g1")).toBe("globex before");
 
     // the authority re-issues the reader's grant without globex; the author learns it
-    author.grants.register(grantFor(reader, [ACME], 1000)).unwrap();
-    reader.grants.register(grantFor(reader, [ACME], 1000)).unwrap();
+    const narrower = createTestGrant(reader, [ACME], 1000);
+    author.grants.register(narrower).unwrap();
+    reader.grants.register(narrower).unwrap();
     (await write(author, "g2", "globex after", GLOBEX)).unwrap();
     (await write(author, "a1", "acme after", ACME)).unwrap();
-    await room.settle(() => bodyOf(reader, "a1") !== undefined);
+    await room.settle(() => gatedNoteBody(reader, "a1") !== undefined);
 
-    expect(bodyOf(reader, "a1")).toBe("acme after");
-    expect(bodyOf(reader, "g2")).toBeUndefined();
+    expect(gatedNoteBody(reader, "a1")).toBe("acme after");
+    expect(gatedNoteBody(reader, "g2")).toBeUndefined();
     // what it read before the cut it keeps: no scheme undoes a read
-    expect(bodyOf(reader, "g1")).toBe("globex before");
+    expect(gatedNoteBody(reader, "g1")).toBe("globex before");
     await room.stop();
   });
 });

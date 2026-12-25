@@ -1,4 +1,4 @@
-import type { CellValue, ColumnName, JsonValue, Row } from "@syncmesh/kernel";
+import type { CellValue, ColumnName, JsonValue, Row, RowKey, TableName } from "@syncmesh/kernel";
 
 import { Result, TaggedError } from "@syncmesh/result";
 
@@ -9,6 +9,11 @@ import { isBoolean, isNumber, isString } from "./cbor-guards.js";
 export class MalformedRow extends TaggedError("MalformedRow")<{ message: string }> {}
 
 const malformed = (message: string) => Result.err(new MalformedRow({ message }));
+
+/* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- each is applied right after the check that the value is text; naming rules for these are owned by the schema */
+export const asTable = (s: string) => s as TableName;
+export const asKey = (s: string) => s as RowKey;
+/* oxlint-enable anti-slop/require-safety-comment-for-type-assertion */
 
 /** A row as a CBOR map of column name to cell; the form event cores and persisted state share. */
 export const rowToCbor = (row: Row): CborValue =>

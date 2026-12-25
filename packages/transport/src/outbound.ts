@@ -1,17 +1,20 @@
-import type { Engine, Hub, Interest, StoredEvent } from "@syncmesh/engine";
+import type { Cursors, Engine, Hub, Interest, StoredEvent, Unsubscribe } from "@syncmesh/engine";
 import type { EventCrypto, Identity } from "@syncmesh/wire";
 
+import { belowFloor } from "@syncmesh/engine";
 import { TaggedError, omitUndefined } from "@syncmesh/result";
-import { relayEnvelope, signEvent } from "@syncmesh/wire";
+import { relayEnvelope, outgoingEvent } from "@syncmesh/wire";
 
 import type { BridgeOptions } from "./bridge.js";
 import type { FrameClass } from "./frame-parts.js";
 import type { FrameLink } from "./link.js";
 import type { Withheld } from "./withheld.js";
 
+import { READS_BUNDLES, READS_MOVES } from "./bundle.js";
 import { tableNames } from "./divergence.js";
 import { KIND } from "./frame-parts.js";
 import { cursorsFrame, digestFrame } from "./frame.js";
+import { movedFrame } from "./moved.js";
 import { createOutbox } from "./outbox.js";
 import { openDigests } from "./withheld.js";
 
@@ -39,6 +42,8 @@ export interface OutboundDeps {
   readonly interest: Interest | undefined;
   readonly scope: string;
   readonly errors: Hub<BridgeError>;
+  /** What the far side said it can read (`bundle.ts`). */
+  readonly reads?: () => number;
   /** What this device seals its own events with (book ch. 14); absent, they leave in the clear. */
   readonly crypto?: EventCrypto;
   /** The gated tables (D24), left out of the digest: devices admitted different rows agree. */
@@ -58,8 +63,17 @@ export const outboundDeps = (
   interest: options.interest,
   scope,
   errors,
-  ...omitUndefined({ crypto: options.crypto, withheld: options.withheld }),
+  ...omitUndefined({
+    crypto: options.crypto,
+    withheld: options.withheld,
+    reads: options.reads,
+  }),
 });
+
+const changedSince = (before: Cursors, now: Cursors): Cursors =>
+  new Map([...now].filter(([author, seq]) => before.get(author) !== seq));
+const sameCursors = (one: Cursors, other: Cursors): boolean =>
+  one.size === other.size && changedSince(one, other).size === 0;
 
 /**
  * Everything one link sends, offered to the outbox under the class each frame already is. A
@@ -67,7 +81,10 @@ export const outboundDeps = (
  * silent one is divergence (RFC-0005).
  */
 export function createOutbound(deps: OutboundDeps) {
-  const { link, engine, identity, interest, scope, errors } = deps;
+  const { link, engine, identity, interest, scope, errors, reads = () => 0 } = deps;
+  /** Where the far side was last told that this device stands, and whether that was in parts. */
+  let told: { readonly at: Cursors; readonly floor: Cursors } | undefined;
+  let inPart = false;
 
   /** The one place a failed send becomes a value — and presence, the one class allowed to vanish. */
   const deliver = (
@@ -84,15 +101,16 @@ export function createOutbound(deps: OutboundDeps) {
         errors.emit(new SendFailed({ message: `${what} did not leave`, cause }));
     }
   };
-  const { send, drain } = createOutbox(deliver);
+  const { send, drain } = createOutbox(deliver, { together: () => reads() >= READS_BUNDLES });
 
   /**
    * This device signs its own events, encoding them once as it signs; another peer's is relayed
    * as the bytes it arrived as, which `relayEnvelope` is the one place that decides.
    */
-  const envelopeOf = (entry: StoredEvent): Uint8Array | undefined => {
-    if (entry.event.peerId === identity.peerId)
-      return signEvent(entry.event, identity, deps.crypto).wire;
+  const encodeEnvelope = (entry: StoredEvent): Uint8Array | undefined => {
+    // a blank is the key holder's, whoever's write it stands for: relayed as it was signed
+    if (entry.event.peerId === identity.peerId && entry.event.blank === undefined)
+      return outgoingEvent(entry.event, identity, deps.crypto);
     const wire = relayEnvelope(entry);
     if (wire === undefined) {
       errors.emit(
@@ -107,7 +125,7 @@ export function createOutbound(deps: OutboundDeps) {
    * of where we stood when we counted — the cursors and what sits above them. Those are what let
    * the far side tell divergence from a peer that is merely a fold ahead or behind (D13).
    */
-  const sendDigest = (): void =>
+  const sendDigest = (answers: number): void =>
     send(
       KIND.digest,
       "digest",
@@ -116,6 +134,7 @@ export function createOutbound(deps: OutboundDeps) {
         engine.coverage().synced,
         openDigests(deps.withheld, tableNames(engine.digest(interest))),
         engine.ahead(),
+        answers,
       ),
     );
 
@@ -126,21 +145,61 @@ export function createOutbound(deps: OutboundDeps) {
    * leaves, sends no cursors at all, which asks for the whole run (D23). The floor this device's
    * log was compacted below rides along (D46), so a peer under it knows to ask for state.
    */
-  const cursorsAfter = (queue: Promise<unknown>, fromNothing?: () => boolean): Promise<void> =>
+  const cursorsAfter = (
+    queue: Promise<unknown>,
+    fromNothing?: () => boolean,
+    /** What goes with them, said the moment before, so that both leave as one. */
+    beside?: () => void,
+    /**
+     * This device moved on, and the far side knows from where: only what changed is said, and
+     * whether it asks for what comes after.
+     */
+    how?: "moved" | "asks",
+  ): Promise<void> =>
     queue.then(async () => {
       const cursors = await engine.cursors();
       if (cursors.isErr()) return;
-      const at = fromNothing?.() === true ? new Map() : cursors.value;
+      const whole = fromNothing?.() !== true;
+      const at = whole ? cursors.value : new Map();
       const floor = engine.floor();
-      const frame = cursorsFrame(
-        identity.peerId,
-        at,
-        engine.ahead(),
-        floor.size === 0 ? undefined : floor,
-        engine.schemaVersion,
-      );
-      send(KIND.cursors, "cursors", frame);
+      const before = whole && how !== undefined && reads() >= READS_MOVES ? told : undefined;
+      inPart = before !== undefined && sameCursors(before.floor, floor);
+      // a list of everybody who ever wrote, after each note, would grow with the group
+      const frame =
+        before !== undefined && inPart
+          ? movedFrame(changedSince(before.at, at), engine.ahead(), how === "asks")
+          : cursorsFrame(
+              identity.peerId,
+              at,
+              engine.ahead(),
+              floor.size === 0 ? undefined : floor,
+              engine.schemaVersion,
+            );
+      told = whole ? { at, floor } : undefined;
+      beside?.();
+      send(inPart ? KIND.moved : KIND.cursors, "cursors", frame);
     });
 
-  return { send, drain, envelopeOf, sendDigest, cursorsAfter };
+  return { send, drain, encodeEnvelope, sendDigest, cursorsAfter, saidInPart: () => inPart };
+}
+
+/** Tell existing links when another link brings events or installs state in their place. */
+export function announceProgress(engine: Engine, sendCursors: () => void): Unsubscribe {
+  const offFolds = engine.onFoldBatch((batch) => {
+    if (batch.source === "remote") sendCursors();
+  });
+
+  // A snapshot can advance the floor without a remote fold, even on an empty final page
+  // after documents. Already connected neighbours need that floor to request state (D46).
+  let announced = engine.floor();
+  const offAdopt = engine.onAdopt(({ floor }) => {
+    if (floor === undefined || belowFloor(announced, floor).size === 0) return;
+    announced = floor;
+    sendCursors();
+  });
+
+  return () => {
+    offFolds();
+    offAdopt();
+  };
 }

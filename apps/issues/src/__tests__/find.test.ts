@@ -1,78 +1,39 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 
-import { WORKSPACE, WORKSPACE_ID } from "../domain.js";
-import { seedWorkspace } from "../seed.js";
-import { T0, accountOf, openDevice } from "./fixtures.js";
+import { closeAll, here, openWorkspace, type Device } from "./fixtures.js";
 
 /**
- * Finding an issue by the thing a person has in front of them.
- *
- * `ENG-42` is what appears in a commit message, a standup and a Slack thread, so it is what gets
- * typed into a search box — and a search that only matched title and description answered "no
- * results" to the most common query a tracker receives. Worth a test rather than a click-through
- * because the failure is silent in the direction that matters: an identifier search that quietly
- * falls back to a text match returns *something*, and the something looks plausible.
+ * Finding an issue by what a person has in front of them: `ENG-42`, out of a commit message. A
+ * search that falls back to a text match returns something plausible, which is why this is tested.
  */
+afterEach(closeAll);
 
-const seeded = async () => {
-  const ada = await openDevice("ada");
-  const workspace = await seedWorkspace(ada.$mesh.on(WORKSPACE).unwrap().db, { now: T0 });
-  return { ada, workspace };
-};
-
-const find = async (device: Awaited<ReturnType<typeof openDevice>>, text: string) =>
-  device.issues.search({ workspaceId: WORKSPACE_ID, text })["~mesh"].run();
+const found = async (device: Device, text: string) =>
+  (await device.api.issues.search({ ...here, text })).unwrap().data;
 
 describe("searching for an issue", () => {
   test("finds one by its number, however the identifier was typed", async () => {
-    const { ada } = await seeded();
-    const listed = await ada.issues.list({ workspaceId: WORKSPACE_ID })["~mesh"].run();
-    const numbered = listed.find((row) => row.number !== null);
-    expect(numbered).toBeDefined();
-    const number = numbered?.number ?? 0;
-
-    // the four shapes the same question is asked in, and the same issue on top of all four
-    for (const typed of [
-      String(number),
-      `#${String(number)}`,
-      `ENG-${String(number)}`,
-      `eng ${String(number)}`,
-    ]) {
-      const hits = await find(ada, typed);
-      expect(hits[0]?.number).toBe(number);
-    }
-
-    await ada.$mesh.stop();
+    const { device } = await openWorkspace();
+    const ada = await device("ada");
+    for (const typed of ["12", "#12", "ENG-12", "eng 12"])
+      expect((await found(ada, typed))[0]?.number).toBe(12);
   });
 
   test("an exact number beats a title that merely contains the digits", async () => {
-    const { ada, workspace } = await seeded();
-    const teamId = workspace.teamIds.ENG ?? "";
-    // a title carrying the digits of another issue's number is the case a `LIKE` gets wrong
-    await ada.issues.create({
-      workspaceId: WORKSPACE_ID,
-      actorId: accountOf("ada"),
-      teamId,
-      title: "Bump the timeout to 7 seconds",
-    }).committed;
-
-    const hits = await find(ada, "7");
-    // the seed numbers three of every four issues from 1, so number 7 exists to be found
-    expect(hits.some((row) => row.number === 7)).toBe(true);
-    // and it is first: an exact identifier match outranks a title that merely contains the digit
-    expect(hits[0]?.number).toBe(7);
-
-    await ada.$mesh.stop();
+    const { seeded, device } = await openWorkspace();
+    const ada = await device("ada");
+    const teamId = seeded.teamIds["ENG"] ?? "";
+    (await ada.api.issues.create({ ...here, teamId, title: "Set the wait to 7 seconds" })).unwrap();
+    expect((await found(ada, "7"))[0]?.number).toBe(7);
   });
 
   test("still searches text when there is no number in what was typed", async () => {
-    const { ada } = await seeded();
-    const hits = await find(ada, "relay");
+    const { device } = await openWorkspace();
+    const hits = await found(await device("ada"), "relay");
     expect(hits.length).toBeGreaterThan(0);
-    for (const row of hits) {
-      const haystack = `${row.title} ${row.description}`.toLowerCase();
-      expect(haystack).toContain("relay");
-    }
-    await ada.$mesh.stop();
+    for (const row of hits)
+      expect(`${row.title} ${row.description}`.toLowerCase()).toContain("relay");
+    // a term with a LIKE wildcard in it is a term, not a pattern
+    expect(await found(await device("bo"), "%")).toEqual([]);
   });
 });

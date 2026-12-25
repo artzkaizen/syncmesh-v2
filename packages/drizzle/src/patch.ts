@@ -45,14 +45,14 @@ export interface LiveDiff<T> {
  * the row's place in the list is the only identity it has. A diff over position over-reports a
  * shift as a change and never under-reports one, which is the safe side to err on.
  */
-export const stateOf = <T>(
+export const indexRows = <T>(
   rows: readonly T[],
-  keyOf: ((row: T) => string) | undefined,
+  rowKey: ((row: T) => string) | undefined,
 ): ReadonlyMap<string, T> =>
-  new Map(rows.map((row, at) => [keyOf === undefined ? String(at) : keyOf(row), row]));
+  new Map(rows.map((row, at) => [rowKey === undefined ? String(at) : rowKey(row), row]));
 
 /** The keyed diff between two deliveries, decided by identity. */
-export const diffOf = <T>(
+export const rowDiff = <T>(
   before: ReadonlyMap<string, T>,
   after: ReadonlyMap<string, T>,
 ): LiveDiff<T> => {
@@ -108,17 +108,17 @@ const changesOf = <T>(
   arrived: readonly T[],
   { dropped }: Woven<T>,
 ): readonly LiveChange<T>[] => {
-  const { keyOf } = plan;
-  const staying = new Set(arrived.map(keyOf));
-  const past = new Set(dropped.map(keyOf));
+  const { rowKey } = plan;
+  const staying = new Set(arrived.map(rowKey));
+  const past = new Set(dropped.map(rowKey));
   const gone = new Map(held);
   // a dropped row that the probe brought back was never on screen to begin with; one that came
   // out of the cached window was
-  for (const row of dropped) if (!staying.has(keyOf(row))) gone.set(keyOf(row), row);
+  for (const row of dropped) if (!staying.has(rowKey(row))) gone.set(rowKey(row), row);
 
   const changes: LiveChange<T>[] = [];
   for (const row of arrived) {
-    const key = keyOf(row);
+    const key = rowKey(row);
     if (past.has(key)) continue; // it matches the query, but not inside this window
     const before = gone.get(key);
     gone.delete(key);
@@ -182,11 +182,11 @@ export const patchWindow = <T>(
   keys: ReadonlySet<string>,
   probed: readonly T[],
 ): Patched<T> | undefined => {
-  const { keyOf, order } = plan;
+  const { rowKey, order } = plan;
   const held = new Map<string, T>();
   const kept: T[] = [];
   for (const row of cached) {
-    const key = keyOf(row);
+    const key = rowKey(row);
     if (keys.has(key)) held.set(key, row);
     else kept.push(row);
   }
@@ -194,7 +194,7 @@ export const patchWindow = <T>(
   // a write that did not change what this query selects keeps the row it had, so the change list
   // comes back empty and nothing downstream is told anything happened
   const arrived = probed.map((row) => {
-    const before = held.get(keyOf(row));
+    const before = held.get(rowKey(row));
     return before === undefined ? row : replaceEqualDeep(before, row);
   });
 

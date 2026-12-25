@@ -10,36 +10,38 @@ import type {
   TableName,
 } from "@syncmesh/kernel";
 import type { TableState } from "@syncmesh/kernel";
+import type { Temporal } from "@syncmesh/temporal";
 import type { Grant } from "@syncmesh/wire";
 
-import {
-  evaluate,
-  resolveAllow,
-  type AllowBlock,
-  type Operation,
-  type PolicyContext,
-  type PolicyGrant,
-  type RoleSet,
-} from "@syncmesh/policy";
-import { Result } from "@syncmesh/result";
-import { type Table } from "@syncmesh/schema";
-import { Temporal } from "@syncmesh/temporal";
+import { type AllowBlock, type Operation, type PolicyNode, type RoleSet } from "@syncmesh/policy";
+import { Result, omitUndefined } from "@syncmesh/result";
+import { RESERVED, type SchemaEntry, type Table } from "@syncmesh/schema";
+
+import type { Author } from "./principal.js";
 
 import { checkAuthor } from "./author.js";
-import { RESERVED_TABLE_NAMES } from "./authority.js";
+import { RESERVED_TABLE_NAMES, correctedRow, correctedRows } from "./authority.js";
+import { checkClock } from "./clock-check.js";
 import { checkCells, policyPatch } from "./doc-rules.js";
+import { RulesUnreadable, type ValidationError } from "./errors.js";
+import { goesWithParent } from "./follows.js";
+import { checkMove } from "./moves.js";
+import { checkPartition } from "./partition-check.js";
+import { checkPlace, withoutCounts } from "./placed.js";
 import {
-  ClockAhead,
-  LocalOnly,
-  PartitionNotGranted,
-  ReadOnlyPartition,
-  WrongPartition,
-  type ValidationError,
-} from "./errors.js";
-import { createPolicyDenied, explainRule, sourced, type SourcedRules } from "./policy-why.js";
+  type PolicyQuestion,
+  createRuleDenied,
+  policyContext,
+  refusedOperation,
+  sourced,
+} from "./policy-why.js";
+import { type ReliedCell, reliedColumns } from "./reliance.js";
 import { checkReserved } from "./reserved.js";
 import { resolveEntry, retiredColumn } from "./retired.js";
-import { syncedRules } from "./rules.js";
+import { resolveAuthority, type RetiredAuthority } from "./rotation.js";
+import { checkedColumns, checkRow } from "./row-check.js";
+import { UNREADABLE, publishedRules } from "./rules.js";
+import { checkWithheld } from "./withheld.js";
 
 /** What validation needs from a schema, structurally, so any concrete `Schema<P, R, C>` fits. */
 export interface ValidatorSchema {
@@ -48,6 +50,10 @@ export interface ValidatorSchema {
     readonly partition: string;
     readonly visibility: "partition" | "authority";
     readonly allow?: AllowBlock;
+    /** What is true of every row, whoever writes it. */
+    readonly check?: PolicyNode;
+    /** The row these rows belong with, whose delete takes them. */
+    readonly follows?: SchemaEntry["follows"];
     /** A retired table (D31): its events fold, this device's own writes to it are refused. */
     readonly retired?: true;
   }[];
@@ -57,7 +63,9 @@ export interface ValidatorSchema {
    */
   readonly dropped?: ReadonlySet<string>;
   /** The roles a kind's rules may name, and whether their order is seniority. */
-  rolesFor(kind: string): RoleSet;
+  kindRoles(kind: string): RoleSet;
+  /** A kind and the kinds around it, outermost first; absent, no kind is within another. */
+  kindPath?(kind: string): readonly string[];
   /** The manifest's own tables (`_policy`, `_corrections`); absent, they cannot be written at all. */
   readonly reserved?: readonly Table[];
 }
@@ -67,8 +75,10 @@ export interface ValidatorSchema {
  * `hlc` because it has not been stamped yet — which reads as "now", the only honest answer for
  * a write that has not happened.
  */
-export type ProbeEvent = Pick<SyncEvent, "peerId" | "partition" | "changes" | "local"> & {
+export type ProbeEvent = Pick<SyncEvent, "peerId" | "partition" | "changes" | "local" | "user"> & {
   readonly hlc?: Hlc;
+  /** On a probe: the write records what the database already holds, which no `check` is asked of. */
+  readonly recorded?: true;
   /** Absent on a probe, which is not numbered yet; what a genesis's lineage is derived from. */
   readonly seqNum?: SyncEvent["seqNum"];
 };
@@ -98,10 +108,21 @@ export interface ValidatorOptions {
   /**
    * `null` is ungranted mode: grant and policy steps are skipped; schema never is. So a `deny`
    * rule is not enforced here — there is nobody to deny, because no write names a grant.
+   *
+   * Otherwise the newest grant held for the peer, **ended or not** (`GrantRegistry.latest`):
+   * whether it was still good is read against the stamp each event carries, never against the
+   * moment this validator happens to run.
    */
-  readonly grantFor: ((peer: PeerId) => Grant | undefined) | null;
+  readonly getGrant: ((peer: PeerId) => Grant | undefined) | null;
   /** The one peer whose events may write `global` tables; named like the issuer is, checked against the event's author. Absent, global tables are read-only everywhere. */
   readonly authority?: PeerId;
+  /**
+   * Authorities trusted before a key rotation. An event a retired authority wrote up to `through`
+   * is judged as the authority's, so the history it wrote stays valid on a device that replays it;
+   * a later one is refused. By sequence number, never by stamp: a stamp is the author's word, and
+   * a retired key that leaked could back-date whatever it liked.
+   */
+  readonly retired?: readonly RetiredAuthority[];
   /** Reads the wall clock for the grace rung. Absent, a partition's grace window is not applied at all — a validator with no clock never starts refusing what it used to admit. */
   readonly now?: () => Temporal.Instant;
   /**
@@ -124,11 +145,18 @@ export interface ValidatorOptions {
    * existed keeps getting.
    */
   readonly maxDrift?: Temporal.Duration;
+  /** This engine is the key holder's own, which refuses every write to a row it put out of use. */
+  readonly holder?: boolean;
 }
 
 export interface Validator {
-  /** Ladder: clock → grant → device → revocation → grace → partition → schema → policy. The first failure is the verdict. */
+  /** Ladder: clock → user → grant → device → revocation → grace → partition → schema → policy. The first failure is the verdict. */
   readonly validate: (event: ProbeEvent, before: StateLookup) => Result<void, ValidationError>;
+  /**
+   * The stored cells the permission of an allowed event was read from: what its author names the
+   * writers of ({@link SyncEvent.basis}). Read over the state the verdict was reached over.
+   */
+  readonly relied?: (event: ProbeEvent, before: StateLookup) => readonly ReliedCell[];
   /** The peer whose events may write `global` tables, as {@link ValidatorOptions.authority} named it. */
   readonly authority?: PeerId;
   /**
@@ -143,52 +171,120 @@ export interface Validator {
   readonly localTable?: (table: TableName) => boolean;
 }
 
-const RESERVED = new Set(["global", "user", "local"]);
-
 export function createValidator(options: ValidatorOptions): Validator {
-  const { schema, authority, now, maxDrift } = options;
+  const { schema, now, maxDrift } = options;
+  /** When an event was made; a probe is not stamped yet, and is being made now. */
+  const writtenAt = (event: ProbeEvent) =>
+    event.hlc?.[0].epochMilliseconds ?? now?.().epochMilliseconds;
   const entries = new Map(schema.entries.map((e) => [String(e.table.name), e]));
   const reserved = new Map((schema.reserved ?? []).map((t) => [String(t.name), t]));
 
-  const validate: Validator["validate"] = (event, before) => {
-    const clock = checkClock(event, now, maxDrift);
-    if (clock !== undefined) return Result.err(clock);
-    const verdict = checkAuthor(event, before, options);
-    if (verdict.isErr()) return verdict;
-    const author = verdict.value;
+  /** One change under one reading of who made it, once its table is known to be the app's own. */
+  const checkChange = (
+    change: Change,
+    index: number,
+    entry: Entry,
+    judged: { readonly event: ProbeEvent; readonly before: StateLookup } & Judged,
+  ): Result<void, ValidationError> => {
+    const { event, before, author, authority, ruled, checked } = judged;
+    const table = String(change.table);
+    const madeAt = event.hlc?.[0].epochMilliseconds;
+    const gone = checkWithheld(change, event.partition, madeAt, before, options.holder === true);
+    if (gone !== undefined) return Result.err(gone);
+    const partition = checkPartition(
+      table,
+      entry,
+      event,
+      author,
+      authority,
+      schema.kindPath?.(entry.partition),
+    );
+    if (partition.isErr()) return partition;
+    const elsewhere = checkPlace(change, event, authority, before);
+    if (elsewhere !== undefined) return Result.err(elsewhere);
+    const said = event.peerId === authority ? withoutCounts(change, event) : change;
+    const cells = checkCells(entry.table, options.docs, said, event, index, before.row);
+    if (cells.isErr()) return cells;
+    if (cells.value === "settled") return Result.ok(undefined);
+    const at = writtenAt(event);
+    if (ruled(change) && !goesWithParent(entry, change, event.changes, before.row)) {
+      const question = policyQuestion(entry, { ...event, at }, change, author, before.row, schema);
+      if (question === UNREADABLE) return Result.err(rulesUnreadable(table, event.partition));
+      const allowed = question === undefined ? Result.ok(undefined) : checkPolicy(question, change);
+      if (allowed.isErr()) return allowed;
+    }
+    return checked(change) ? checkRow(entry, change, before.row, at) : Result.ok(undefined);
+  };
+
+  /** Every change of an event, under one reading of who made it. */
+  const judge = (event: ProbeEvent, before: StateLookup, judged: Judged) => {
     for (const [index, change] of event.changes.entries()) {
       const table = String(change.table);
       if (RESERVED_TABLE_NAMES.has(table)) {
-        const reservedVerdict = checkReserved(table, change, event, reserved, authority);
-        if (reservedVerdict.isErr()) return reservedVerdict;
+        const verdict = checkReserved(table, change, event, reserved, judged.authority).andThen(
+          () =>
+            table === RESERVED.moves
+              ? checkMove(change, { ...judged, event, before, at: writtenAt(event) }, options)
+              : Result.ok(undefined),
+        );
+        if (verdict.isErr()) return verdict;
         continue;
       }
-      const declared = resolveEntry(table, entries.get(table), event, schema.dropped);
-      if (declared.isErr()) return declared;
-      const entry = declared.value;
-      const partition = checkPartition(table, entry, event, author, authority);
-      if (partition.isErr()) return partition;
-      const held = before.partition(change.table, change.key);
-      if (held !== undefined && held !== event.partition) {
-        return Result.err(
-          new WrongPartition({ table, expected: held, message: `the row belongs to ${held}` }),
-        );
-      }
-      const cells = checkCells(entry.table, options.docs, change, event, index, before.row);
-      if (cells.isErr()) return cells;
-      if (cells.value === "settled") continue;
-      const synced = syncedRules(entry.table.name, event.partition, before.row);
-      const rules =
-        synced === undefined ? sourced(entry.allow, "manifest") : sourced(synced, "policy-doc");
-      const policy = checkPolicy(entry, rules, change, author, before.row, schema);
-      if (policy.isErr()) return policy;
+      const verdict = resolveEntry(table, entries.get(table), event, schema.dropped).andThen(
+        (entry) => checkChange(change, index, entry, { ...judged, event, before }),
+      );
+      if (verdict.isErr()) return verdict;
     }
     return Result.ok(undefined);
   };
 
+  const validate: Validator["validate"] = (event, before) => {
+    const clock = checkClock(event, now, maxDrift);
+    if (clock !== undefined) return Result.err(clock);
+    const writer = resolveWriter(event, before, options);
+    if (writer.isErr()) return writer;
+    const { authority, standings, server } = writer.value;
+    // what the server writes for itself, and its overwrite of a row it corrects, is no member's
+    const corrected = correctedRows(event, authority);
+    // a row put back as it stood may have been written before the table said what is true of it
+    const put = ({ table, key }: Change): boolean =>
+      corrected.has(correctedRow(table, String(key)));
+    // what the server writes for itself is held to a check where it is made, and by nobody after:
+    // a row it recorded may have been there before the check was
+    const own = server && (event.seqNum !== undefined || event.recorded === true);
+    const checked = (change: Change): boolean => !own && !put(change);
+    const ruled = (change: Change): boolean => !server && !put(change);
+    const [first, ...since] = standings;
+    const verdict = judge(event, before, { author: first, authority, ruled, checked });
+    if (verdict.isOk() || since.length === 0) return verdict;
+    const allowed = since.some((author) =>
+      judge(event, before, { author, authority, ruled, checked }).isOk(),
+    );
+    return allowed ? Result.ok(undefined) : verdict;
+  };
+
+  const relied: Validator["relied"] = (event, before) => {
+    const writer = resolveWriter(event, before, options).unwrapOr(undefined);
+    if (writer === undefined) return [];
+    const [author] = writer.standings;
+    const at = writtenAt(event);
+    return event.changes.flatMap((change) => {
+      const { table, key } = change;
+      const entry = entries.get(String(table));
+      if (entry === undefined || change.kind === "unknown") return [];
+      const question = writer.server
+        ? undefined
+        : policyQuestion(entry, { ...event, at }, change, author, before.row, schema);
+      const read = question === undefined || question === UNREADABLE ? [] : reliedColumns(question);
+      const columns = new Set([...read, ...checkedColumns(entry.check, change, before.row)]);
+      return [...columns].map((column) => ({ table, key, column }));
+    });
+  };
+
   return {
     validate,
-    ...(authority !== undefined && { authority }),
+    relied,
+    ...(options.authority !== undefined && { authority: options.authority }),
     retiredColumn: (table, column) => {
       const entry = entries.get(table);
       return entry !== undefined && retiredColumn(entry.table, column);
@@ -197,151 +293,60 @@ export function createValidator(options: ValidatorOptions): Validator {
   };
 }
 
-/**
- * The first rung, and the only one that reads a clock: a stamp further ahead of `now()` than
- * `maxDrift` is `ClockAhead`. A probe carries no stamp and is not judged — it has not happened
- * yet — and a validator given no bound judges nothing, so the rung costs one comparison and
- * changes no verdict a caller did not ask for. Ahead only: a stamp from the past is history, and
- * history is exactly what a device that was offline for a month has to be able to fold.
- */
-function checkClock(
-  event: ProbeEvent,
-  now: (() => Temporal.Instant) | undefined,
-  maxDrift: Temporal.Duration | undefined,
-): ClockAhead | undefined {
-  if (event.hlc === undefined || now === undefined || maxDrift === undefined) return undefined;
-  const at = event.hlc[0];
-  const limit = now().add(maxDrift);
-  if (Temporal.Instant.compare(at, limit) <= 0) return undefined;
-  return new ClockAhead({
-    peer: event.peerId,
-    at: at.toString(),
-    limit: limit.toString(),
-    message: `stamped ${at.toString()}, past the ${limit.toString()} this device believes in`,
-  });
-}
+/** The authority an event is judged against, a retired one for its own history, and who wrote it. */
+const resolveWriter = (event: ProbeEvent, before: StateLookup, options: ValidatorOptions) =>
+  resolveAuthority(event, options.authority, options.retired).andThen((authority) =>
+    checkAuthor(event, before, { ...options, ...omitUndefined({ authority }) }).map((writer) => ({
+      ...writer,
+      authority,
+    })),
+  );
 
 type Entry = ValidatorSchema["entries"][number];
 
-function checkPartition(
-  table: string,
-  entry: Entry,
-  event: ProbeEvent,
-  author: Author | undefined,
-  authority: PeerId | undefined,
-): Result<void, ValidationError> {
-  const kind = entry.partition;
-  if (entry.visibility === "authority") {
-    // D24-A: the authority is the only author. Checked on authorship, never on a local flag —
-    // the same event must reach the same verdict on every peer, and a device that authored one
-    // would hold a row the authority quarantined with nothing able to correct it
-    return authority !== undefined && event.peerId === authority
-      ? Result.ok(undefined)
-      : Result.err(
-          new ReadOnlyPartition({
-            table,
-            message: "an authority-visibility table is written by the authority",
-          }),
-        );
-  }
-  if (kind === "local") {
-    return event.local === true
-      ? Result.ok(undefined)
-      : Result.err(new LocalOnly({ table, message: "a local table never travels" }));
-  }
-  if (kind === "global") {
-    // authorship, never a local flag: the same event must get the same verdict on every peer
-    const allowed = authority !== undefined && event.peerId === authority;
-    return allowed
-      ? Result.ok(undefined)
-      : Result.err(
-          new ReadOnlyPartition({ table, message: "global tables are written by the authority" }),
-        );
-  }
-  const prefix = `${kind}:`;
-  const actual = event.partition === undefined ? "" : String(event.partition);
-  const matches =
-    kind === "user" && author !== undefined
-      ? actual === `user:${author.account}`
-      : actual.startsWith(prefix) && actual.length > prefix.length;
-  if (!matches) {
-    return Result.err(
-      new WrongPartition({ table, expected: kind, message: `expected a ${kind} partition` }),
-    );
-  }
-  return checkConfined(table, kind, actual, author);
+/** One reading of who made an event, and which of its changes the tables' rules bind. */
+interface Judged {
+  readonly author: Author | undefined;
+  readonly authority: PeerId | undefined;
+  readonly ruled: (change: Change) => boolean;
+  /** Which of its changes the tables' checks bind: everybody's, bar a row a correction puts back. */
+  readonly checked: (change: Change) => boolean;
 }
 
-/**
- * Whether whatever vouched for the author confined it to instances, and named this one.
- *
- * `partitions === undefined` is "nothing here has anything to hold this to" and not "no
- * partitions": a link signs no partition list, so refusing on its absence would mean switching
- * accounts on in a device-key-only mesh refused every `org:` write.
- */
-function checkConfined(
-  table: string,
-  kind: string,
-  actual: string,
-  author: Author | undefined,
-): Result<void, ValidationError> {
-  const partitions = author?.partitions;
-  if (partitions === undefined || RESERVED.has(kind)) return Result.ok(undefined);
-  if (partitions.some((p) => String(p) === actual)) return Result.ok(undefined);
-  return Result.err(
-    new PartitionNotGranted({
-      table,
-      partition: actual,
-      message: "the author's grant does not list this partition",
-    }),
-  );
-}
+const rulesUnreadable = (table: string, partition: PartitionKey | undefined) =>
+  new RulesUnreadable({
+    table,
+    partition: String(partition),
+    message: `the rules published for ${String(partition)} use something this build cannot judge: update it`,
+  });
 
-function checkPolicy(
+/** What the rules in force are asked of one change; `undefined` when there is no rule or no author. */
+function policyQuestion(
   entry: Entry,
-  rules: SourcedRules | undefined,
+  event: Pick<ProbeEvent, "partition"> & { readonly at: number | undefined },
   change: Change,
   author: Author | undefined,
   before: RowLookup,
   schema: ValidatorSchema,
-): Result<void, ValidationError> {
-  if (author === undefined || rules === undefined) return Result.ok(undefined);
+): PolicyQuestion | typeof UNREADABLE | undefined {
+  const { table } = entry;
+  const published = publishedRules(event.partition, before);
+  if (published === UNREADABLE) return UNREADABLE;
+  const synced = published?.[table.name];
+  const rules =
+    synced === undefined ? sourced(entry.allow, "manifest") : sourced(synced, "policy-doc");
+  if (author === undefined || rules === undefined) return undefined;
   const op: Operation =
     change.kind === "doc" ? (change.genesis === true ? "replace" : "update") : change.kind;
   const row = before(change.table, change.key);
-  const patch = policyPatch(change);
-  const context = policyContext(author, schema.rolesFor(entry.partition), row, patch);
-  if (evaluate(resolveAllow(rules.block, op), context)) return Result.ok(undefined);
-  // asked only now that the answer is no, so an admitted write pays for no explanation
-  const { rule, verdict } = explainRule(op, rules, context);
-  const answer = { allowed: false, rung: "policy", rule, because: verdict.because } as const;
-  return Result.err(createPolicyDenied(entry.table.name, change.key, op, answer));
+  const roles = schema.kindRoles(entry.partition);
+  const context = policyContext(author, roles, row, policyPatch(change), event.at);
+  return { op, table, rules, context };
 }
 
-/** Builds the evaluator's context with absent (not undefined) optionals. */
-/** Who a rule is evaluated for: what a grant says about its holder, or an actor a server vouches for. */
-export type Principal = Pick<Grant, "account" | "role" | "claims">;
-
-/**
- * A principal as `checkAuthor` resolved it, with the partitions it is confined to when whatever
- * vouched for it named any. A {@link Grant} already satisfies this; a link does not name
- * partitions, and `undefined` is "this rung has nothing to say" rather than "no partitions".
- */
-export type Author = Principal & { readonly partitions?: readonly PartitionKey[] };
-
-export function policyContext(
-  principal: Principal,
-  roles: RoleSet,
-  row: Row | undefined,
-  patch: Row | undefined,
-): PolicyContext {
-  const policyGrant: PolicyGrant =
-    principal.role === undefined
-      ? { account: principal.account, claims: principal.claims }
-      : { account: principal.account, claims: principal.claims, role: principal.role };
-  const base = { grant: policyGrant, roles };
-  if (row !== undefined && patch !== undefined) return { ...base, row, patch };
-  if (row !== undefined) return { ...base, row };
-  if (patch !== undefined) return { ...base, patch };
-  return base;
+function checkPolicy(question: PolicyQuestion, change: Change): Result<void, ValidationError> {
+  const { op, table, rules, context } = question;
+  const refused = refusedOperation(op, context.row, table, rules.block, context);
+  if (refused === undefined) return Result.ok(undefined);
+  return Result.err(createRuleDenied(table.name, change.key, refused, rules, context));
 }

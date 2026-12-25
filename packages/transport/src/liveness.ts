@@ -69,6 +69,8 @@ export interface Liveness<K> {
   readonly watch: (link: K, stream: ByteStream) => ByteStream;
   /** A frame arrived on a link this unit does not own the stream of — a medium that framed for us. */
   readonly heard: (link: K) => void;
+  /** Somebody else asks this link from now on: nothing heard on it re-arms anything here. */
+  readonly release: (link: K) => void;
   /** This link has ended, by this unit's verdict or anybody else's. */
   readonly forget: (link: K) => void;
   /** No links, no timer: what `close` leaves behind. */
@@ -108,7 +110,9 @@ export function createLiveness<K>(options: LivenessOptions<K>): Liveness<K> {
     if (quiet) options.probe();
   };
 
+  const released = new Set<K>();
   const heard = (link: K): void => {
+    if (released.has(link)) return;
     lastHeard.set(link, now());
     if (beat !== undefined) return;
     beat = setInterval(check, everyMs);
@@ -129,12 +133,19 @@ export function createLiveness<K>(options: LivenessOptions<K>): Liveness<K> {
           }),
       };
     },
+    release: (link) => {
+      released.add(link);
+      lastHeard.delete(link);
+      if (lastHeard.size === 0) stop();
+    },
     forget: (link) => {
+      released.delete(link);
       lastHeard.delete(link);
       if (lastHeard.size === 0) stop();
     },
     stop: () => {
       lastHeard.clear();
+      released.clear();
       stop();
     },
   };

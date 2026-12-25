@@ -25,7 +25,8 @@ export { Storage, storageTab } from "./storage.js";
 export type { DeviceSwitchProps, MediumSwitchProps } from "./medium-controls.js";
 export { DeviceSwitch, MediumSwitch, NoControls } from "./medium-controls.js";
 export { Transports, transportsTab } from "./transports.js";
-export type { DevtoolsCorrection, DevtoolsReceipt, WritesSource } from "./writes.js";
+export type { WritesSource } from "./writes.js";
+export type { DevtoolsCorrection, DevtoolsReceipt } from "../contract.js";
 export { Writes, writesTab } from "./writes.js";
 
 /**

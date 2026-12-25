@@ -1,5 +1,5 @@
 {
-  "protocolVersions": [3],
+  "protocolVersions": [5],
   "vectors": [
     {
       "description": "join, v1: one version, one cursor, no interest, no proof",
@@ -204,6 +204,84 @@
       "kind": "seated",
       "tag": 23,
       "wireHex": "82175820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    },
+    {
+      "description": "join, v6 with sealed event content and authenticated link",
+      "kind": "join",
+      "tag": 8,
+      "wireHex": "850881065820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f81825820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f0760"
+    },
+    {
+      "description": "answer across a relay: the key holder's signed answer, the wire unchanged under tag 24",
+      "kind": "answer",
+      "tag": 24,
+      "wireHex": "82181858a6825861a700010158206dc69d472f7f40f4769eadb159b32edae69b0729a33277980d074365311f4d77025820da971dcae2b290b4025e2881d19f815591bf76c97693c595af3512c211fed9470301040105686163636570746564071b0000018bcfe5680058401b83407169e57e9f68207e964ff83efb069f2c94f982e0671658c1f78cdf4312f552cf8f448364288af8de3a8657e92428e7be3b8ee265a5ee97ac2b151e020d"
+    },
+    {
+      "description": "rows as they stand, one page and no statement: what comes with a blank",
+      "kind": "rows",
+      "tag": 25,
+      "wireHex": "83181944deadbeef00"
+    },
+    {
+      "description": "rows as they stand, a page with more to come",
+      "kind": "rows",
+      "tag": 25,
+      "wireHex": "83181944deadbeef01"
+    },
+    {
+      "description": "rows as they stand, the last page of a partition's: the key holder's statement, and the slice its positions are true for",
+      "kind": "rows",
+      "tag": 25,
+      "wireHex": "85181944deadbeef0043a1b2c3781b7b22706172746974696f6e73223a5b226f72673a61636d65225d7d"
+    },
+    {
+      "description": "rows as they stand, the last set of a reader's slice: its statement, the slice, and the closing mark",
+      "kind": "rows",
+      "tag": 25,
+      "wireHex": "86181944deadbeef0043a1b2c3781b7b22706172746974696f6e73223a5b226f72673a61636d65225d7d01"
+    },
+    {
+      "description": "rows as they stand, the closing set of a slice nothing was filtered from",
+      "kind": "rows",
+      "tag": 25,
+      "wireHex": "86181944deadbeef0043a1b2c3f601"
+    },
+    {
+      "description": "rows the server's gate admitted: no statement, and the gated mark",
+      "kind": "rows",
+      "tag": 25,
+      "wireHex": "86181944deadbeef00f6f602"
+    },
+    {
+      "description": "heard: the lineage and position of the room's log a device was last told",
+      "kind": "heard",
+      "tag": 26,
+      "wireHex": "83181a6765706f63682d31182a"
+    },
+    {
+      "description": "hello from a room whose log's holder answers every write, durable too",
+      "kind": "hello",
+      "tag": 9,
+      "wireHex": "880905193a986765706f63682d3181825820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f0781825820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f040101"
+    },
+    {
+      "description": "hello from a room that answers and whose log dies with the process",
+      "kind": "hello",
+      "tag": 9,
+      "wireHex": "880905193a986765706f63682d3181825820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f0781825820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f040001"
+    },
+    {
+      "description": "error, a version refusal naming the versions the room speaks",
+      "kind": "error",
+      "tag": 10,
+      "wireHex": "840a6776657273696f6e73746869732072656c617920737065616b7320358105"
+    },
+    {
+      "description": "release verified Acme events while a write in another organization waits",
+      "kind": "partition-ready",
+      "tag": 27,
+      "wireHex": "83181b686f72673a61636d6581825820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f07"
     }
   ]
 }

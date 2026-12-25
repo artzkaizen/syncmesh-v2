@@ -43,7 +43,7 @@ export interface PresenceStore {
 export interface PresenceStoreOptions {
   readonly now?: () => Temporal.Instant;
   /** Resolves a peer's account, so readers group a person's tabs. Absent, accounts are unknown. */
-  readonly accountOf?: (peer: PeerId) => string | undefined;
+  readonly peerAccount?: (peer: PeerId) => string | undefined;
   /** Sessions remembered for the loop-breaker; the oldest are forgotten past this. Default 1000. */
   readonly sessionLimit?: number;
 }
@@ -71,7 +71,7 @@ export const presenceSlot = (wire: Uint8Array): string | undefined => {
  * socket receive the current cursor rather than a backlog of dead ones.
  */
 export function createPresenceStore(options: PresenceStoreOptions = {}): PresenceStore {
-  const { accountOf, sessionLimit = 1000 } = options;
+  const { peerAccount, sessionLimit = 1000 } = options;
   const now = options.now ?? (() => Temporal.Now.instant());
   const held = new Map<string, PresenceEntry>();
   /** Highest count seen per session, insertion-ordered so the oldest can be forgotten. */
@@ -89,7 +89,7 @@ export function createPresenceStore(options: PresenceStoreOptions = {}): Presenc
    * changes, so a reader comparing by identity still sees no churn.
    */
   const resolved = (key: string, entry: PresenceEntry): PresenceEntry => {
-    const account = accountOf?.(entry.peerId);
+    const account = peerAccount?.(entry.peerId);
     if (account === entry.account) return entry;
     const fresh: PresenceEntry = { ...entry, account };
     held.set(key, fresh);
@@ -120,7 +120,7 @@ export function createPresenceStore(options: PresenceStoreOptions = {}): Presenc
       }
       held.set(key, {
         peerId: presence.peerId,
-        account: accountOf?.(presence.peerId),
+        account: peerAccount?.(presence.peerId),
         value: presence.value,
         at,
         expires: presence.expires,

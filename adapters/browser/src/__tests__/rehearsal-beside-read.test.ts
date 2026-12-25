@@ -1,9 +1,10 @@
-import { mutation, query } from "@syncmesh/orpc";
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
-import { ORG, book, meshOrigin, settled } from "./origin-mesh.js";
+import { ORG, book, inOrg, meshOrigin, settled, words } from "./origin-mesh.js";
+
+const { query, mutation } = words;
 
 /**
  * A read fired beside a rehearsal, in one tab, in one tick — the detail panel's own shape.
@@ -22,17 +23,20 @@ import { ORG, book, meshOrigin, settled } from "./origin-mesh.js";
  */
 const books = {
   get: query
-    .input(z.object({ orgId: z.string(), id: z.string() }))
+    .partition(inOrg)
+    .input(z.object({ id: z.string() }))
     .handler(({ input, db }) => db.select().from(book).where(eq(book.id, input.id))),
   create: mutation
-    .input(z.object({ orgId: z.string(), id: z.string(), title: z.string().min(1) }))
+    .partition(inOrg)
+    .input(z.object({ id: z.string(), title: z.string().min(1) }))
     .handler(async ({ input, db }) => {
       await db.insert(book).values({ id: input.id, title: input.title });
       return { id: input.id };
     }),
   /** Held by a tab that neither finishes nor disconnects — a reload caught mid-statement. */
   removeSilently: mutation
-    .input(z.object({ orgId: z.string(), id: z.string() }))
+    .partition(inOrg)
+    .input(z.object({ id: z.string() }))
     .handler(async ({ input, db }) => {
       await db.delete(book).where(eq(book.id, input.id));
       silent.open();
@@ -41,7 +45,8 @@ const books = {
     }),
   /** Rehearsed, then abandoned: the body never returns, so `leave` is never sent. */
   removeForever: mutation
-    .input(z.object({ orgId: z.string(), id: z.string() }))
+    .partition(inOrg)
+    .input(z.object({ id: z.string() }))
     .handler(async ({ input, db }) => {
       await db.delete(book).where(eq(book.id, input.id));
       orphaned.open();
@@ -49,7 +54,8 @@ const books = {
       return { id: input.id };
     }),
   remove: mutation
-    .input(z.object({ orgId: z.string(), id: z.string() }))
+    .partition(inOrg)
+    .input(z.object({ id: z.string() }))
     .handler(async ({ input, db }) => {
       await db.delete(book).where(eq(book.id, input.id));
       staged.open();
@@ -83,11 +89,8 @@ const staged = (() => {
   return { open, inside, held, release };
 })();
 
-const apiTab = async (origin: Awaited<ReturnType<typeof meshOrigin>>) => {
-  const { client } = origin.tab("follower", { books });
-  await client.$ready;
-  return client;
-};
+const apiTab = (origin: Awaited<ReturnType<typeof meshOrigin>>) =>
+  origin.tab("follower", { books }).api;
 
 describe("a statement is placed by the sink it came through", () => {
   test("a read fired with a delete rehearsal still sees the row", async () => {
@@ -129,8 +132,7 @@ describe("a statement is placed by the sink it came through", () => {
   test("a rehearsal orphaned by a closing window does not wedge the next tab", async () => {
     const origin = await meshOrigin();
     const window = origin.tab("follower", { books });
-    const first = window.client;
-    await first.$ready;
+    const first = await window.api;
     expect(
       (await first.books.create({ orgId: ORG, id: "b2", title: "Persuasion" }).committed).isOk(),
     ).toBe(true);

@@ -7,10 +7,19 @@ import { sqliteGapTables, sqliteGaps } from "./dialect-gaps.js";
 import { SQLITE_GUARD_ROW, SQLITE_ROW as GUARD, sqliteGuard } from "./dialect-guard.js";
 import { sqliteOperations } from "./dialect-operations.js";
 import { sqliteCell, sqlType } from "./dialect-sqlite-cells.js";
-import { tableColumns, literal, quote, type TableColumns } from "./identifiers.js";
+import {
+  columnSql,
+  literal,
+  quote,
+  sqlIdentifier,
+  tableColumns,
+  type TableColumns,
+} from "./identifiers.js";
 import { JOURNAL_DDL } from "./journal.js";
 import { ladder } from "./ladder.js";
 import { logTable, sqliteLogIndex } from "./namespace.js";
+import { partitionPlace, placedImage } from "./partition-place.js";
+import { rowKeySql } from "./row-key.js";
 
 const CHANGES = "syncmesh_changes";
 
@@ -18,27 +27,33 @@ const CHANGES = "syncmesh_changes";
  * The logged image of a row as one JSON object. Bytes travel as hex, since JSON cannot hold a
  * BLOB; a NULL stays NULL rather than becoming `hex(NULL)`, the empty string.
  */
-const image = (columns: TableColumns, alias: string): string =>
-  `json_object(${columns
-    .map(([, name, column]) => {
-      const cell = `${alias}.${quote(name)}`;
+const image = (columns: TableColumns, alias: string, also: readonly string[] = []): string =>
+  `json_object(${[
+    ...columns.map(([, name, column, sql]) => {
+      const cell = `${alias}.${sql}`;
       // lower(): SQLite's hex() is uppercase and the wire's hex codec is lowercase-only
       const logged =
         column.def.kind === "blob"
           ? `CASE WHEN ${cell} IS NULL THEN NULL ELSE lower(hex(${cell})) END`
           : cell;
       return `'${String(name)}', ${logged}`;
-    })
-    .join(", ")})`;
+    }),
+    ...also,
+  ].join(", ")})`;
 
 /** Triggers fire only while a guard row is armed, so the fold's own UPSERTs are never re-captured. */
 const capture: CaptureSql = {
   tableDdl: (table) => {
-    const columns = tableColumns(table).map(([key, name, column]) => {
-      const constraint = key === table.primaryKey ? " PRIMARY KEY" : "";
-      return `${quote(name)} ${sqlType(column.def.kind)}${constraint}`;
+    const columns = tableColumns(table).map(([key, , column, sql]) => {
+      const alone = table.keyColumns === undefined && key === table.primaryKey;
+      const constraint = alone ? " PRIMARY KEY" : "";
+      return `${sql} ${sqlType(column.def.kind)}${constraint}`;
     });
-    return `CREATE TABLE IF NOT EXISTS ${quote(table.name)} (${[...columns, '"_partition" TEXT'].join(", ")})`;
+    const place = partitionPlace(table, { dialect: "sqlite" });
+    if (place !== undefined) columns.push(...place.columns.map((column) => `${column} TEXT`));
+    if (table.keyColumns !== undefined)
+      columns.push(`PRIMARY KEY (${rowKeySql(table, "sqlite").columns.join(", ")})`);
+    return `CREATE TABLE IF NOT EXISTS ${quote(table.name)} (${columns.join(", ")})`;
   },
   captureDdl: (tables) => {
     const armed = `(SELECT armed FROM ${GUARD} WHERE id = 1) = 1`;
@@ -48,23 +63,21 @@ const capture: CaptureSql = {
     ];
     for (const table of tables) {
       const name = literal(table.name);
-      const pk = table.columnNames[table.primaryKey];
-      if (pk === undefined) continue;
-      const key = (alias: "NEW" | "OLD") => `CAST(${alias}.${quote(pk)} AS TEXT)`;
+      const { text: key } = rowKeySql(table, "sqlite");
       const trigger = (op: "insert" | "update" | "delete", body: string) =>
         `CREATE TRIGGER IF NOT EXISTS "_syncmesh_${String(table.name)}_${op}" AFTER ${op.toUpperCase()} ON ${quote(table.name)} WHEN ${armed} BEGIN INSERT INTO ${CHANGES} (tbl, key, op, old, new) VALUES (${body}); END`;
       statements.push(
         trigger(
           "insert",
-          `${name}, ${key("NEW")}, 'insert', NULL, ${image(tableColumns(table), "NEW")}`,
+          `${name}, ${key("NEW")}, 'insert', NULL, ${placedImage(image, table, "NEW", "sqlite")}`,
         ),
         trigger(
           "update",
-          `${name}, ${key("NEW")}, 'update', ${image(tableColumns(table), "OLD")}, ${image(tableColumns(table), "NEW")}`,
+          `${name}, ${key("NEW")}, 'update', ${placedImage(image, table, "OLD", "sqlite")}, ${placedImage(image, table, "NEW", "sqlite")}`,
         ),
         trigger(
           "delete",
-          `${name}, ${key("OLD")}, 'delete', ${image(tableColumns(table), "OLD")}, NULL`,
+          `${name}, ${key("OLD")}, 'delete', ${placedImage(image, table, "OLD", "sqlite")}, NULL`,
         ),
       );
     }
@@ -76,11 +89,12 @@ const capture: CaptureSql = {
   selectLog: `SELECT tbl, key, op, old, new FROM ${CHANGES} ORDER BY seq`,
   clearLog: `DELETE FROM ${CHANGES}`,
   stampPartition: (table, pk, partitionColumn) =>
-    `UPDATE ${quote(table)} SET "${partitionColumn.replaceAll('"', '""')}" = ? WHERE ${quote(pk)} = ?`,
+    `UPDATE ${quote(table.name)} SET ${sqlIdentifier(partitionColumn)} = ? WHERE ${columnSql(table, pk)} = ?`,
   selectDefaults: "SELECT name, dflt_value FROM pragma_table_info(?) WHERE dflt_value IS NOT NULL",
+  image,
   defaultImage: (columns, defaults) =>
     `SELECT ${image(columns, "d")} FROM (SELECT ${columns
-      .map(([, name]) => `${defaults.get(name) ?? "NULL"} AS ${quote(name)}`)
+      .map(([, name, , sql]) => `${defaults.get(name) ?? "NULL"} AS ${sql}`)
       .join(", ")}) AS d`,
 };
 
@@ -217,15 +231,23 @@ const sqliteDialect = (log: LogPlacement): Dialect => {
       selectRecent: `SELECT peer, seq, local, hlc_ms, hlc_logical, partition, length(core) FROM ${t("events")}
         WHERE hlc_ms < ?1 OR (hlc_ms = ?1 AND hlc_logical < ?2)
         ORDER BY hlc_ms DESC, hlc_logical DESC LIMIT ?3`,
-      selectSince: `SELECT core, local, sig FROM ${t("events")}
+      selectSince: `SELECT core, local, sig, peer, seq, partition FROM ${t("events")}
         WHERE local = ?
           AND seq > COALESCE((SELECT value FROM json_each(?) WHERE key = ${t("events")}.peer), 0)
         ORDER BY peer, seq`,
       selectStranded: `SELECT core, local, sig FROM ${t("events")}
         WHERE sig IS NULL AND local = 0 AND peer <> ? ORDER BY peer, seq`,
       selectHas: `SELECT 1 FROM ${t("events")} WHERE peer = ? AND seq = ? AND local = ? LIMIT 1`,
+      selectHeld: `SELECT e.peer, e.seq, e.local FROM json_each(?) AS h
+        JOIN ${t("events")} AS e ON e.peer = json_extract(h.value, '$.peer')
+          AND e.seq = json_extract(h.value, '$.seq') AND e.local = json_extract(h.value, '$.local')`,
+      selectStamped: `SELECT e.core, e.local, e.sig FROM json_each(?) AS h
+        JOIN ${t("events")} AS e ON e.hlc_ms = json_extract(h.value, '$.ms')
+          AND e.hlc_logical = json_extract(h.value, '$.logical')
+          AND e.peer = json_extract(h.value, '$.peer') AND e.local = 0`,
       selectLastSeq: `SELECT MAX(seq) FROM (
-        SELECT seq FROM ${t("events")} WHERE peer = ?1 AND local = ?2
+        SELECT (SELECT seq FROM ${t("events")} WHERE peer = ?1 AND local = ?2
+          ORDER BY seq DESC LIMIT 1) AS seq
         UNION ALL SELECT seq FROM ${t("compaction")} WHERE peer = ?1 AND local = ?2)`,
       selectCompactable: `SELECT peer, MAX(seq), COUNT(*) ${compactable} GROUP BY peer`,
       selectCompactableStamp: `SELECT hlc_ms, hlc_logical ${compactable} AND peer = ?
@@ -240,6 +262,7 @@ const sqliteDialect = (log: LogPlacement): Dialect => {
             WHEN excluded.hlc_ms = hlc_ms THEN MAX(hlc_logical, excluded.hlc_logical)
             ELSE hlc_logical END,
           hlc_ms = MAX(hlc_ms, excluded.hlc_ms)`,
+      selectFloorStamps: `SELECT peer, hlc_ms, hlc_logical FROM ${t("compaction")} WHERE local = 0`,
       selectFloors: `SELECT peer, local, seq FROM ${t("compaction")}`,
       deleteEvent: `DELETE FROM ${t("events")} WHERE peer = ? AND seq = ? AND local = ?`,
       selectMaxHlc: `SELECT hlc_ms, hlc_logical FROM (
@@ -249,7 +272,8 @@ const sqliteDialect = (log: LogPlacement): Dialect => {
     state: {
       upsertRow: `INSERT OR REPLACE INTO syncmesh_state_rows (tbl, key, record) VALUES (?, ?, ?)`,
       upsertCursor: `INSERT OR REPLACE INTO syncmesh_cursors (peer, local, seq) VALUES (?, ?, ?)`,
-      selectRows: `SELECT tbl, key, record FROM syncmesh_state_rows`,
+      selectRowsAfter: `SELECT tbl, key, record FROM syncmesh_state_rows
+        WHERE (tbl, key) > (?, ?) ORDER BY tbl, key LIMIT ?`,
       selectCursors: `SELECT peer, local, seq FROM syncmesh_cursors`,
       anyCursor: `SELECT 1 FROM syncmesh_cursors LIMIT 1`,
       clearRows: `DELETE FROM syncmesh_state_rows`,

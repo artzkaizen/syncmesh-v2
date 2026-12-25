@@ -36,12 +36,26 @@ describe("the LAN network on Node's sockets", () => {
     seedsForA = [netB.discoveryAddress()];
     seedsForB = [netA.discoveryAddress()];
 
-    const a = lan({ id: "loopback", network: netA, name: "lan:a", announceEveryMs: 20 });
-    const b = lan({ id: "loopback", network: netB, name: "lan:b", announceEveryMs: 20 });
+    const a = lan({
+      spreadMs: 0,
+      id: "loopback",
+      network: netA,
+      name: "lan:a",
+      announceEveryMs: 20,
+    });
+    const b = lan({
+      spreadMs: 0,
+      id: "loopback",
+      network: netB,
+      name: "lan:b",
+      announceEveryMs: 20,
+    });
     await a.start(peers[0]);
     await b.start(peers[1]);
 
-    for (let round = 0; round < 25 && (a.reaches?.().size ?? 0) === 0; round += 1) await settle(20);
+    // each end proves the other by itself, so one may be there a moment before the other is
+    const linked = () => [a, b].every((each) => (each.reaches?.().size ?? 0) > 0);
+    for (let round = 0; round < 250 && !linked(); round += 1) await settle(20);
     expect(a.reaches?.()).toEqual(new Set([peers[1].identity.peerId]));
     expect(b.reaches?.()).toEqual(new Set([peers[0].identity.peerId]));
 

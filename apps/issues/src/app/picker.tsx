@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
-import type { Actor, Role } from "../actor.js";
+import type { Role } from "../domain.js";
 
-import { ROLES, ROLE_EXPLAINS } from "../actor.js";
+import { ROLES, ROLE_EXPLAINS } from "../domain.js";
+import { memberRows } from "../seed-rows.js";
 import { Avatar } from "./atoms.js";
-import { useActing, useCatalog } from "./context.js";
-import { enterAs } from "./install.js";
+import { enterAs, useMe } from "./session.js";
 import {
   BUTTON,
   CAPTION,
@@ -59,51 +59,28 @@ const Tick = ({ picked }: { readonly picked: boolean }) => (
   </span>
 );
 
+/** Who works at Acme. The screen is drawn before anybody is signed in, so it reads no synced row. */
+const PEOPLE = memberRows();
+
 export function Picker({
   onEntered,
 }: {
-  /**
-   * The install is now who this screen asked it to be — for a caller that has somewhere to go.
-   *
-   * Called after the *origin* has confirmed it rather than when the button was pressed, which is
-   * the difference between navigating to a list drawn as Bo and navigating to one still drawn as
-   * Ada. On a first launch there is no caller: the picker is replaced by the app the moment
-   * `chosen` turns true, which is the same fact arriving through the same channel.
-   */
+  /** The server let them in; for a caller that has somewhere to go. */
   readonly onEntered?: () => void;
 }) {
-  const acting = useActing();
-  const catalog = useCatalog();
+  const me = useMe();
+  // held here and sent when the button is pressed: looking at who there is changes nobody
+  const [account, setAccount] = useState(me.account === "" ? "acct_ada" : me.account);
+  const [role, setRole] = useState<Role>("member");
+  const [failure, setFailure] = useState<string>();
 
-  /**
-   * The selection, held here and not written until the button is pressed.
-   *
-   * A picker that signed in on every click would make "reading who exists" indistinguishable from
-   * "becoming them", and on a list of twelve that is a lot of grants minted by a wandering mouse.
-   * It starts from whoever this install currently is, so the screen opens on the current answer
-   * rather than on a blank one.
-   */
-  const [account, setAccount] = useState(acting.actor.account);
-  const [role, setRole] = useState<Role>(acting.actor.role);
-  /** What this screen asked for, so it can tell the origin agreeing from the origin not answering. */
-  const [asked, setAsked] = useState<Actor>();
-
-  const arrived =
-    asked !== undefined &&
-    acting.actor.account === asked.account &&
-    acting.actor.role === asked.role;
-
-  useEffect(() => {
-    if (arrived) onEntered?.();
-  }, [arrived, onEntered]);
-
-  const enter = () => {
-    const wanted = { account, role } satisfies Actor;
-    setAsked(wanted);
-    enterAs(wanted);
+  const enter = async () => {
+    const refused = await enterAs({ account, role });
+    setFailure(refused);
+    if (refused === undefined) onEntered?.();
   };
 
-  const chosen = catalog.member.get(account);
+  const chosen = PEOPLE.find((who) => who.id === account);
 
   return (
     <div
@@ -139,50 +116,40 @@ export function Picker({
           </span>
         </header>
 
-        {catalog.members.length === 0 ? (
-          /* an empty roster is a workspace this device has not heard yet, not a workspace with
-             nobody in it — and on a first launch those are minutes apart, so the default stays
-             enterable while the list fills in behind it */
-          <p style={{ ...TEXT.sm, color: COLOR.textFaint, padding: SPACE.lg }}>
-            Nobody has arrived yet — this device is still catching up with the workspace. You can go
-            in as {account} and choose again once the roster lands.
-          </p>
-        ) : (
-          <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: SPACE.sm }}>
-            {catalog.members.map((who) => (
-              <button
-                aria-pressed={who.id === account}
-                key={who.id}
-                onClick={() => setAccount(who.id)}
-                style={{
-                  alignItems: "center",
-                  appearance: "none",
-                  background: who.id === account ? COLOR.raised : "transparent",
-                  border: "none",
-                  borderRadius: RADIUS.sm,
-                  color: COLOR.text,
-                  cursor: "pointer",
-                  display: "flex",
-                  font: "inherit",
-                  gap: SPACE.sm,
-                  padding: `${String(SPACE.sm)}px ${String(SPACE.md)}px`,
-                  textAlign: "left",
-                  width: "100%",
-                }}
-                type="button"
-              >
-                <Avatar size={26} who={who} />
-                <span style={{ display: "grid", flex: 1, gap: 1, minWidth: 0 }}>
-                  <span style={{ ...TEXT.sm, overflow: "hidden", textOverflow: "ellipsis" }}>
-                    {who.name}
-                  </span>
-                  <span style={{ ...TEXT.xs, color: COLOR.textFaint }}>@{who.handle}</span>
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: SPACE.sm }}>
+          {PEOPLE.map((who) => (
+            <button
+              aria-pressed={who.id === account}
+              key={who.id}
+              onClick={() => setAccount(who.id)}
+              style={{
+                alignItems: "center",
+                appearance: "none",
+                background: who.id === account ? COLOR.raised : "transparent",
+                border: "none",
+                borderRadius: RADIUS.sm,
+                color: COLOR.text,
+                cursor: "pointer",
+                display: "flex",
+                font: "inherit",
+                gap: SPACE.sm,
+                padding: `${String(SPACE.sm)}px ${String(SPACE.md)}px`,
+                textAlign: "left",
+                width: "100%",
+              }}
+              type="button"
+            >
+              <Avatar size={26} who={who} />
+              <span style={{ display: "grid", flex: 1, gap: 1, minWidth: 0 }}>
+                <span style={{ ...TEXT.sm, overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {who.name}
                 </span>
-                <Tick picked={who.id === account} />
-              </button>
-            ))}
-          </div>
-        )}
+                <span style={{ ...TEXT.xs, color: COLOR.textFaint }}>@{who.handle}</span>
+              </span>
+              <Tick picked={who.id === account} />
+            </button>
+          ))}
+        </div>
 
         <footer style={{ borderTop: HAIRLINE, display: "grid", gap: SPACE.sm, padding: SPACE.lg }}>
           <span style={CAPTION}>Role</span>
@@ -206,8 +173,8 @@ export function Picker({
             ))}
           </div>
           <span style={{ ...TEXT.xs, color: COLOR.textDim }}>{ROLE_EXPLAINS[role]}</span>
-          {acting.failure === undefined ? null : (
-            <span style={{ ...TEXT.xs, color: SEVERITY_COLOR.critical }}>{acting.failure}</span>
+          {failure === undefined ? null : (
+            <span style={{ ...TEXT.xs, color: SEVERITY_COLOR.critical }}>{failure}</span>
           )}
           <button
             onClick={enter}
@@ -222,11 +189,10 @@ export function Picker({
           >
             Enter as {chosen?.name ?? account} · {role}
           </button>
-          {/* said plainly, because the rest of this app is careful and a reader could reasonably
-              assume the grant is not self-minted — `../actor.ts` has the long version */}
+          {/* said plainly, because this is a question and not a proof */}
           <span style={{ ...TEXT.xs, color: COLOR.textFaint }}>
-            This build mints its own grant from a bundled issuer key, so it can act as anyone at any
-            role. A real deployment asks an authority instead.
+            There is no password here: the server takes you at your word. An app whose people sign
+            in hands `auth` its own sign-in instead.
           </span>
         </footer>
       </div>

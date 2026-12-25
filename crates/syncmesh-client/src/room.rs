@@ -20,17 +20,18 @@ use syncmesh_core::cbor::{Key, Value};
 use syncmesh_core::envelope::{decode_and_verify, split_envelope};
 use syncmesh_core::event::{PeerId, SeqNum, SyncEvent};
 use syncmesh_core::frames::{Frame, cursors_frame, presence_frame};
-use syncmesh_core::grant::read_grant_origin;
 use syncmesh_core::handshake::SEAL_OVERHEAD;
 use syncmesh_core::identity::{Identity, verify};
 use syncmesh_core::join_proof::verify_join_proof;
 use syncmesh_core::relay_frames::{
-    HANDSHAKE_VERSION, Join, PageScope, RELAY_PROTOCOL_VERSIONS, RelayFrame, ack_frame, blob_frame,
-    blob_missing_frame, blob_stored_frame, challenge_frame, decode_relay_frame, error_frame,
-    hello_frame, ka_frame, page_frame, relayed_frame, seated_frame, select_version,
+    HANDSHAKE_VERSION, Join, PageScope, RELAY_PROTOCOL_VERSIONS, RelayFrame, SEALED_EVENT_VERSION,
+    ack_frame, blob_frame, blob_missing_frame, blob_stored_frame, challenge_frame,
+    decode_relay_frame, error_frame, hello_frame, ka_frame, page_frame, relayed_frame,
+    seated_frame, select_version, speaks_handshake,
 };
 
 use crate::coverage::CoverageTracker;
+use crate::grants::GrantCache;
 use crate::interest::{Interest, interest_from, interest_text, matches_interest};
 use crate::relay::{SealedLink, cursors_to_map, cursors_to_pairs};
 use crate::store::{Coverage, Cursors, EventStore, StoreError, StoredEvent};
@@ -40,7 +41,7 @@ pub type SocketId = u64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoomOptions {
-    /// Protocol versions this room accepts (D14). A room lists 3 alone or leaves it out: it
+    /// Protocol versions this room accepts (D14). A room lists 5 or 6 alone: it
     /// speaks a hello first or a challenge first, and a socket cannot be told both.
     pub versions: Vec<u64>,
     /// Cadence of `ka` frames; the client's liveness deadline is 2.5× this. Default 15000.
@@ -100,7 +101,7 @@ pub struct Room {
     /// `relayed` for a human reading a trace, and nothing folds it.
     offset: u64,
     /// One grant per device, newest mint wins, so a revocation retires what it replaces.
-    grants: BTreeMap<PeerId, (i64, Vec<u8>)>,
+    grants: GrantCache,
     /// The ephemeral tier at the middle hop (D16): the latest wire per sender, so a joiner learns
     /// who is here without any history.
     presence: BTreeMap<PeerId, Vec<u8>>,
@@ -121,10 +122,6 @@ impl std::fmt::Debug for Room {
             .field("clients", &self.clients.len())
             .finish_non_exhaustive()
     }
-}
-
-fn speaks_handshake(versions: &[u64]) -> bool {
-    versions.contains(&HANDSHAKE_VERSION)
 }
 
 /// The sender a presence wire names, once its signature has been checked against that key. The
@@ -216,7 +213,7 @@ pub fn paged(
 impl Room {
     /// Opens the room over its log, walking it once for the cursors `hello` advertises.
     ///
-    /// Panics on a version list that mixes 3 with an older version: a definition mistake, since a
+    /// Panics on a version list that mixes handshake versions: a definition mistake, since a
     /// room speaks a hello first or a challenge first and one socket cannot be told both.
     pub fn new(
         identity: Identity,
@@ -225,8 +222,11 @@ impl Room {
     ) -> Result<Room, StoreError> {
         assert!(
             !(speaks_handshake(&options.versions)
-                && options.versions.iter().any(|&v| v != HANDSHAKE_VERSION)),
-            "a relay room lists {HANDSHAKE_VERSION} alone or leaves it out: the link handshake and the challenge cannot share one socket (got {:?})",
+                && options
+                    .versions
+                    .iter()
+                    .any(|v| Some(v) != options.versions.first())),
+            "a relay room lists {HANDSHAKE_VERSION} alone or {SEALED_EVENT_VERSION} alone for sealed event content (got {:?})",
             options.versions
         );
         let boot = store.all()?;
@@ -243,7 +243,7 @@ impl Room {
             options,
             coverage,
             offset: boot.len() as u64,
-            grants: BTreeMap::new(),
+            grants: GrantCache::new(),
             presence: BTreeMap::new(),
             blobs: BTreeMap::new(),
             sockets: BTreeMap::new(),
@@ -281,7 +281,7 @@ impl Room {
 
     /// Every grant wire held, newest mint per device, in the bytes it arrived as.
     pub fn grant_wires(&self) -> Vec<Vec<u8>> {
-        self.grants.values().map(|(_, w)| w.clone()).collect()
+        self.grants.all()
     }
 
     pub fn store(&self) -> &dyn EventStore {
@@ -660,7 +660,7 @@ impl Room {
         match frame {
             Frame::Event { wire } => self.ingest_event(socket, &wire, out),
             Frame::Grant { wire } => {
-                if !self.admit_grant(&wire) {
+                if !self.grants.admit(&wire) {
                     return;
                 }
                 // the received frame bytes, untouched: grants forward byte-identical
@@ -680,23 +680,6 @@ impl Room {
             }
             _ => {}
         }
-    }
-
-    /// Takes a grant and answers whether the room should pass it on: `false` for a mint the room
-    /// has already superseded. A grant whose core will not decode is passed on uncached — the
-    /// relay is not the place that judges grants, so it forwards what it cannot read.
-    fn admit_grant(&mut self, wire: &[u8]) -> bool {
-        let Ok(origin) = read_grant_origin(wire) else {
-            return true;
-        };
-        if let Some((issued_at, _)) = self.grants.get(&origin.device)
-            && origin.issued_at_ms <= *issued_at
-        {
-            return false;
-        }
-        self.grants
-            .insert(origin.device, (origin.issued_at_ms, wire.to_vec()));
-        true
     }
 
     /// One event: verify, dedup by id, append, fan out to whoever asked for it, ack. The ack is
@@ -769,6 +752,9 @@ mod tests {
                 action: None,
                 undo_of: None,
                 schema_version: None,
+                blank: None,
+                basis: Vec::new(),
+                user: None,
             },
             core: None,
             sig,
@@ -796,14 +782,14 @@ mod tests {
 
     #[test]
     fn a_v3_room_speaks_a_hello_first_and_refuses_a_join_in_the_clear() {
-        let mut room = room(vec![3]);
+        let mut room = room(vec![5]);
         let (socket, out) = room.connect(0);
         let [RoomAction::Send { bytes, .. }] = out.as_slice() else {
             panic!("expected one frame");
         };
         assert!(is_hello(bytes));
         let join =
-            syncmesh_core::relay_frames::join_frame(&[3], identity(1).peer_id(), &[], None, None);
+            syncmesh_core::relay_frames::join_frame(&[5], identity(1).peer_id(), &[], None, None);
         let out = room.receive(socket, &join, 0);
         assert!(matches!(&out[0], RoomAction::Send { .. })); // the typed error, in the clear
         assert_eq!(
@@ -868,9 +854,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "lists 3 alone")]
+    #[should_panic(expected = "lists 5 alone")]
     fn a_room_cannot_speak_a_hello_and_a_challenge_on_one_socket() {
-        let _ = room(vec![2, 3]);
+        let _ = room(vec![2, 5]);
     }
 
     #[test]

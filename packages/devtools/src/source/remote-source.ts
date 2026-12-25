@@ -8,10 +8,12 @@ import { StoreFailure } from "@syncmesh/engine";
 
 import type {
   DevtoolsChannel,
+  DevtoolsCorrection,
   DevtoolsGrants,
   DevtoolsIdentity,
   DevtoolsLinks,
   DevtoolsOverview,
+  DevtoolsReceipt,
   DevtoolsSchema,
   DevtoolsSource,
   DevtoolsStore,
@@ -24,8 +26,8 @@ import type {
 } from "../contract.js";
 import type { Opened, SnapshotName } from "./inspect-wire.js";
 
-import { QueryFailed } from "../contract.js";
-import { channelsFor, plain, revive, uncarry } from "./inspect-wire.js";
+import { DEVTOOLS_CHANNELS, QueryFailed } from "../contract.js";
+import { snapshotChannels, plain, revive, uncarry } from "./inspect-wire.js";
 
 /**
  * The inspector's readings in a window that holds no engine.
@@ -48,11 +50,6 @@ import { channelsFor, plain, revive, uncarry } from "./inspect-wire.js";
  * here whose subject is a thread rather than the device: live queries opened in *this* tab are
  * this tab's, and they are not in that tally. The leak check it exists for still works — it is
  * just a leak check for the tab holding the engine.
- *
- * What is deliberately **not** served is the Writes panel's two optional extras. `receiptsOf` and
- * `corrections` reach `mesh.internal`, which is the engine's own door and is not on this port; a
- * window renders the sentence it renders for any absent capability rather than an empty custody
- * list that would read as *nobody holds this write*.
  */
 
 /** What a window needs to build one: the inspector door onto the origin's own source. */
@@ -95,7 +92,7 @@ export async function createRemoteSource(mesh: RemoteSourceMesh): Promise<Devtoo
    * that read a stale value is told to read it again. Exactly once: the second read is current.
    */
   const flush = (names: readonly SnapshotName[]): void => {
-    const moved = pending.size > 0 ? new Set(pending) : channelsFor(names);
+    const moved = pending.size > 0 ? new Set(pending) : snapshotChannels(names);
     pending.clear();
     if (moved.size === 0) return;
     for (const listener of listeners) listener(moved);
@@ -151,8 +148,10 @@ export async function createRemoteSource(mesh: RemoteSourceMesh): Promise<Devtoo
   // that arrived in front of that subscription would be refused for want of one
   const off = inspect.watch((moved) => {
     stamp += 1;
-    // SAFETY: the host broadcasts the channel set its own source emitted, as an array
-    for (const channel of moved as DevtoolsChannel[]) pending.add(channel);
+    // SAFETY: the host broadcasts the channel set its own source emitted, as an array; `null` is
+    // another host, whose every reading is new
+    const channels = (moved as readonly DevtoolsChannel[] | null) ?? DEVTOOLS_CHANNELS;
+    for (const channel of channels) pending.add(channel);
     refresh();
   });
   const opened = (await inspect.read("open")) as Opened;
@@ -205,6 +204,16 @@ export async function createRemoteSource(mesh: RemoteSourceMesh): Promise<Devtoo
     writes: served.writes
       ? (limit: number) => asked<DevtoolsWrites, StoreFailure>("writes", [limit], lost(HOST_GONE))
       : undefined,
+    // a mesh that keeps a write ledger keeps who holds each write beside it
+    receipts: served.writes
+      ? (write) =>
+          asked<readonly DevtoolsReceipt[], StoreFailure>(
+            "receipts",
+            [plain(write)],
+            lost(HOST_GONE),
+          )
+      : undefined,
+    corrections: () => read<readonly DevtoolsCorrection[] | null>("corrections") ?? [],
     stranded: () =>
       asked<readonly DevtoolsStranded[], StoreFailure>("stranded", [], lost(HOST_GONE)),
     sql: served.sql ? sql : undefined,

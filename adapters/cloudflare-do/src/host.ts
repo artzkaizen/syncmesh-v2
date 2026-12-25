@@ -1,4 +1,4 @@
-import type { TelemetryListener } from "@syncmesh/engine";
+import type { Log, TelemetryListener } from "@syncmesh/engine";
 import type {
   HeldRoom,
   LinkSession,
@@ -6,6 +6,7 @@ import type {
   RelayHost,
   RelayLimits,
   RelayPosture,
+  RoomAuthorization,
   RoomStore,
 } from "@syncmesh/relay";
 import type { SeedVault } from "@syncmesh/wire";
@@ -79,6 +80,8 @@ export interface RelayDurableHostOptions {
    * `announce` defaults to off — an object on the internet states who reads it.
    */
   readonly posture?: RelayPosture;
+  /** Revalidate every secured socket, including connections restored from hibernation. */
+  readonly authorize?: RoomAuthorization;
   /**
    * What seals the secrets the object keeps at rest (N26): the room's signing seed in its SQLite,
    * and the key its sockets' link secrets are sealed under in their attachments. Required, as
@@ -88,8 +91,12 @@ export interface RelayDurableHostOptions {
    * replaced.
    */
   readonly vault: SeedVault;
-  /** Where the plaintext vault's notice and a migration's report go. Default `console.warn`. */
+  /** Where the plaintext vault's notice and a migration's report go. Default: a warning on `log`. */
   readonly onNotice?: (message: string) => void;
+  /** Where everything this host reports goes; see `RelayHostOptions.log`. Absent, `consoleLog`. */
+  readonly log?: Log;
+  /** Name rooms, peers and events in the log; see `RelayHostOptions.identify`. Off by default. */
+  readonly identify?: boolean;
 }
 
 /** The three callbacks of a hibernating WebSocket object, already wired to a room, and the gate before them. */
@@ -172,7 +179,15 @@ export function relayDurableHost(
     panic(
       "a Durable Object relay keeps its room key and its sockets' link keys at rest: pass `vault` — createKeyVault over a Worker secret, or createPlaintextVault() for tests and development (N26)",
     );
-  const secrets = omitUndefined({ vault, onNotice: options.onNotice });
+  const log = options.log;
+  const secrets = omitUndefined({
+    vault,
+    onNotice:
+      options.onNotice ??
+      (log === undefined
+        ? undefined
+        : (message: string) => log({ level: "warn", event: "relay.notice", message, fields: {} })),
+  });
   const live = new Map<DurableWebSocket, RelayConnection>();
   // the attachment key is read before any socket is bound, so every write after it can seal
   let sealing: Promise<LinkSealer> | undefined;
@@ -214,14 +229,17 @@ export function relayDurableHost(
   const host: RelayHost = createRelayHost(
     omitUndefined({
       openRoomStore,
+      authorize: options.authorize,
       keepaliveMs: options.keepaliveMs,
       pageSize: options.pageSize,
       maxBacklog: options.maxBacklog,
       limits: options.limits,
       versions: options.versions,
       onTelemetry: options.onTelemetry,
+      log: options.log,
+      identify: options.identify,
       // an object that faces the internet states who reads it (D40): trust, or open on purpose
-      posture: hostedPosture(options.posture, [name]),
+      posture: hostedPosture(options.posture, [name], options.log),
       // the room closes on its last release, keepalive and all, so the object can hibernate
       idleAfter: Temporal.Duration.from({ seconds: 0 }),
     }),

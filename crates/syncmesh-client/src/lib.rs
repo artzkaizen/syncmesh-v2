@@ -15,29 +15,42 @@
 //! Every failure is a value. Nothing here panics on foreign bytes or a peer's behaviour; a
 //! definition mistake in the caller's own configuration is the one thing that may.
 
+pub mod answers;
+pub mod basis;
+pub mod blank_rows;
 pub mod blobs;
 pub mod coverage;
 pub mod digest;
 pub mod doc_log;
 pub mod doc_rules;
+pub mod doc_set;
 pub mod docs;
 pub mod engine;
 pub mod grants;
 pub mod holdback;
+pub mod host;
 pub mod interest;
 pub mod join;
+pub mod journal;
 pub mod manifest;
+mod moves;
 pub mod peer;
+pub mod placed;
+pub mod platform;
 pub mod presence;
 pub mod quarantine;
 pub mod random;
 pub mod rejoin;
 pub mod relay;
 pub mod room;
+mod row_check;
+pub mod schema;
 pub mod snapshot;
 pub mod store;
+pub mod trust;
 pub mod undo;
 pub mod validate;
+pub mod withheld;
 
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
@@ -46,9 +59,11 @@ pub mod sqlite;
 pub mod driver;
 #[cfg(feature = "tokio")]
 pub mod mesh;
+mod offered;
 
 pub use syncmesh_core as core;
 
+pub use answers::{AnswerDropped, Answers, CarriedAnswerStore, WriteStatus};
 pub use blobs::{
     BLOB_ANSWER_WAIT, BlobAnswer, BlobChannel, BlobError, BlobStore, MemoryBlobStore, PutRefusal,
     hash_of, put_answer, verify_blob,
@@ -56,9 +71,10 @@ pub use blobs::{
 pub use coverage::CoverageTracker;
 pub use digest::{row_digest, table_digests};
 pub use doc_log::{
-    DocAddress, DocAppend, DocEntryState, DocHead, DocHeadMode, DocLogEntry, DocStore,
+    DocAddress, DocAppend, DocEntryState, DocHead, DocHeadMode, DocLogEntry, DocSnapshot, DocStore,
     MemoryDocStore, doc_digests,
 };
+pub use doc_set::{ActionId, DocColumn, DocError, DocMut, DocSet, DocStatus, Pacing, Target};
 pub use engine::{
     Engine, EngineOptions, FoldBatch, FoldSource, MutateError, Mutated, OwnPosition, ReceiveReport,
     Received, RevertError, Reverted,

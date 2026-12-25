@@ -14,7 +14,13 @@ export {
 } from "./json.js";
 export { isBoolean, isNumber, isSafeNonNegative, isString } from "./cbor-guards.js";
 export { MalformedRow, cellFromCbor, cellToCbor, rowFromCbor, rowToCbor } from "./row-codec.js";
-export { MalformedRecord, decodeRecord, encodeRecord } from "./record-codec.js";
+export {
+  MalformedRecord,
+  decodeRecord,
+  encodeRecord,
+  packRecord,
+  unpackRecord,
+} from "./record-codec.js";
 export type { PageCheckpoint, PageDocs, SnapshotPage } from "./snapshot-codec.js";
 export {
   MalformedSnapshot,
@@ -25,7 +31,8 @@ export {
 } from "./snapshot-codec.js";
 export type { Identity } from "./identity.js";
 export { InvalidSeed, SEED_LENGTH, createIdentity, verify } from "./identity.js";
-export { MalformedEvent, decodeEventCore, encodeEventCore } from "./event-codec.js";
+export { decodeEventCore, encodeEventCore } from "./event-codec.js";
+export { MalformedEvent } from "./malformed-event.js";
 export {
   DOC,
   ID16_LENGTH,
@@ -54,6 +61,7 @@ export {
   decodeAndVerify,
   isRelayable,
   relayEnvelope,
+  outgoingEvent,
   signEvent,
   splitEnvelope,
 } from "./envelope.js";
@@ -74,17 +82,46 @@ export {
   certifyFeed,
   chunkFrom,
   feedCertificateCore,
-  feedHeadOf,
+  parseFeedHead,
   verifyChunk,
 } from "./feed.js";
-export type { Grant, WrappedKey, GrantError, GrantOrigin, GrantRequest } from "./grant.js";
+export type { Claims } from "./claims-codec.js";
+export { equalClaims } from "./claims-codec.js";
+export type { GrantOrigin, GrantReader, SignedRecord } from "./grant-bundle.js";
+export {
+  deviceRecord,
+  joinGrant,
+  keyRecords,
+  mergeGrantWires,
+  readGrantOrigin,
+  sliceGrant,
+  splitGrant,
+} from "./grant-bundle.js";
+export type { BelievedKeys, RetiredKey, ServerKeyRecord, SigningKeyRecord } from "./key-chain.js";
+export { followKeys, signServerKey, signSigningKey, signingKeyCore } from "./key-chain.js";
+export type { EndedOwner, GroupKeys, GroupName, GroupOwner, SharedBefore } from "./group-keys.js";
+export { groupRecords, readGroups, signEndedOwner, signGroupOwner } from "./group-keys.js";
+export { isKeyRecord } from "./key-fields.js";
+export type { GrantRequest } from "./grant-issue.js";
+export { issueGrant } from "./grant-issue.js";
+export type { GrantRecord, GrantScope, PastStanding, Standing } from "./grant-record.js";
+export {
+  GRANT_VERSION,
+  MalformedGrant,
+  decodeGrantRecord,
+  encodeGrantRecord,
+} from "./grant-record.js";
+export type { Grant, GrantEntry, GrantError, WrappedKey } from "./grant.js";
 export {
   BadGrantSignature,
   GrantExpired,
-  MalformedGrant,
-  encodeGrant,
-  issueGrant,
-  readGrantOrigin,
+  grantAt,
+  openGrant,
+  parseGrant,
+  grantIn,
+  partitionPrincipal,
+  standingsAt,
+  unreadRecord,
   verifyGrant,
 } from "./grant.js";
 export type { AccountCore, LinkError } from "./account.js";
@@ -96,7 +133,7 @@ export {
   verifyLink,
 } from "./account.js";
 export type { GrantRegistry, GrantRegistryOptions } from "./grant-registry.js";
-export { createGrantRegistry } from "./grant-registry.js";
+export { createGrantRegistry, heldGrantWire } from "./grant-registry.js";
 export type {
   CheckpointCertificate,
   CheckpointError,
@@ -110,6 +147,7 @@ export {
   MalformedCheckpoint,
   UnknownCheckpointVersion,
   checkpointHash,
+  snapshotHash,
   encodeCheckpoint,
   issueCheckpoint,
   verifyCheckpoint,
@@ -133,18 +171,23 @@ export {
   verifyReceipt,
   verifyRefusal,
 } from "./receipt.js";
+export type { Answer, AnswerRequest, AnswerVerdict } from "./answer.js";
+export { issueAnswer, verifyAnswer } from "./answer.js";
+export { blankRulesOut, contentHash, issueBlank, sameContent, touchedRows } from "./blank.js";
 export type { ContentKey, EventCrypto, KeyEpoch } from "./sealing.js";
 export {
   CONTENT_KEY_BYTES,
   FIRST_EPOCH,
   SealFailed,
-  epochOf,
+  payloadEpoch,
   newContentKey,
   openPayload,
   sealPayload,
   unwrapKey,
   wrapKey,
 } from "./sealing.js";
+export type { FileSeal } from "./sealed-file.js";
+export { FILE_SEAL_BYTES, sealFile } from "./sealed-file.js";
 export type { KeyRing } from "./keyring.js";
 export { createKeyRing } from "./keyring.js";
 export type { HeldKey, PartitionKeys, PartitionKeysOptions } from "./partition-keys.js";
@@ -173,3 +216,12 @@ export {
   sealChecked,
   sealedText,
 } from "./vault.js";
+export {
+  LocalProtectionError,
+  durablePartitionKeys,
+  provisionLocalKey,
+  openLocalProtection,
+  type EpochStore,
+  type LocalProtection,
+} from "./local-protection.js";
+export { sha256 } from "@noble/hashes/sha2.js";

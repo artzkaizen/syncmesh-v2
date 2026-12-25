@@ -1,7 +1,7 @@
 import type { LinkEvent, Transport } from "@syncmesh/transport";
 
 import { createHub, createMemoryEventStore } from "@syncmesh/engine";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
@@ -20,7 +20,7 @@ import { sqlite } from "../options.js";
  * rather than handing over something that fails later.
  */
 
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 const team = partition("team", { sealed: true, roles: org.roles });
 const schema = () =>
   syncSchema({

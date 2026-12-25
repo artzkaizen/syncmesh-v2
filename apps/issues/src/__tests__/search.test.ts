@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { Filters } from "../app/view.js";
 
-import { IMPLIED, View, filtersOf, viewOf } from "../app/search.js";
+import { IMPLIED, View, viewFilters, filteredView } from "../app/search.js";
 import { NO_FILTERS, SORTS } from "../app/view.js";
 
 /**
@@ -32,7 +32,7 @@ describe("the view a URL carries", () => {
       q: "",
       sort: "manual",
     });
-    expect(filtersOf(view)).toEqual(NO_FILTERS);
+    expect(viewFilters(view)).toEqual(NO_FILTERS);
   });
 
   test("reads every filter, the sort and the search text", () => {
@@ -46,7 +46,7 @@ describe("the view a URL carries", () => {
       sort: "priority",
     });
     expect(view.sort).toBe("priority");
-    expect(filtersOf(view)).toEqual({
+    expect(viewFilters(view)).toEqual({
       teamId: "team-eng",
       assigneeId: "acct_ada",
       creatorId: "acct_bo",
@@ -68,7 +68,7 @@ describe("the view a URL carries", () => {
     expect(view.q).toBe("");
     // an empty `?team=` is no team, not a team whose id is the empty string
     expect(view.team).toBeUndefined();
-    expect(filtersOf(view)).toEqual(NO_FILTERS);
+    expect(viewFilters(view)).toEqual(NO_FILTERS);
   });
 
   /**
@@ -89,10 +89,10 @@ describe("the view a URL carries", () => {
    * either into the other would quietly answer a query nobody made.
    */
   test("who filed it and who is doing it are two filters, not one", () => {
-    const both = filtersOf(View.parse({ assignee: "acct_ada", author: "acct_ada" }));
+    const both = viewFilters(View.parse({ assignee: "acct_ada", author: "acct_ada" }));
     expect(both.assigneeId).toBe("acct_ada");
     expect(both.creatorId).toBe("acct_ada");
-    const filed = filtersOf(View.parse({ author: "acct_bo" }));
+    const filed = viewFilters(View.parse({ author: "acct_bo" }));
     expect(filed.creatorId).toBe("acct_bo");
     expect(filed.assigneeId).toBeNull();
   });
@@ -120,11 +120,13 @@ describe("the round trip through the address bar", () => {
   } satisfies Filters;
 
   test("a filtered screen survives being written to a URL and read back", () => {
-    expect(filtersOf(View.parse({ ...viewOf(filtered), sort: "updated" }))).toEqual(filtered);
+    expect(viewFilters(View.parse({ ...filteredView(filtered), sort: "updated" }))).toEqual(
+      filtered,
+    );
   });
 
   test("the unfiltered screen does too, which is the case that would hide a dropped field", () => {
-    expect(filtersOf(View.parse(viewOf(NO_FILTERS)))).toEqual(NO_FILTERS);
+    expect(viewFilters(View.parse(filteredView(NO_FILTERS)))).toEqual(NO_FILTERS);
   });
 
   /**
@@ -132,19 +134,19 @@ describe("the round trip through the address bar", () => {
    * held, so a cleared field that was merely absent would leave the old value standing.
    */
   test("a cleared filter names itself, so the navigation forgets it", () => {
-    const patch = viewOf({ ...filtered, teamId: null });
+    const patch = filteredView({ ...filtered, teamId: null });
     expect(Object.hasOwn(patch, "team")).toBe(true);
     expect(patch.team).toBeUndefined();
-    expect(filtersOf(View.parse({ ...viewOf(filtered), ...patch })).teamId).toBeNull();
+    expect(viewFilters(View.parse({ ...filteredView(filtered), ...patch })).teamId).toBeNull();
   });
 
   /** The newest filter, through the same gate every other one goes through. */
   test("the author survives the address bar and can be taken off again", () => {
-    expect(filtersOf(View.parse(viewOf(filtered))).creatorId).toBe("acct_ada");
-    const patch = viewOf({ ...filtered, creatorId: null });
+    expect(viewFilters(View.parse(filteredView(filtered))).creatorId).toBe("acct_ada");
+    const patch = filteredView({ ...filtered, creatorId: null });
     expect(Object.hasOwn(patch, "author")).toBe(true);
     expect(patch.author).toBeUndefined();
-    expect(filtersOf(View.parse({ ...viewOf(filtered), ...patch })).creatorId).toBeNull();
+    expect(viewFilters(View.parse({ ...filteredView(filtered), ...patch })).creatorId).toBeNull();
   });
 
   /** The sort is not a filter, and a filter change must not quietly reset it. */
@@ -152,7 +154,7 @@ describe("the round trip through the address bar", () => {
     const before = View.parse({ sort: "title", team: "team-eng" });
     const after = View.parse({
       ...before,
-      ...viewOf({ ...filtersOf(before), teamId: "team-ops" }),
+      ...filteredView({ ...viewFilters(before), teamId: "team-ops" }),
     });
     expect(after.sort).toBe("title");
     expect(after.team).toBe("team-ops");

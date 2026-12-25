@@ -3,7 +3,6 @@ import type { PeerId } from "@syncmesh/kernel";
 import type { TransportContext } from "@syncmesh/transport";
 
 import { createHub, interestText } from "@syncmesh/engine";
-import { omitUndefined } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 import { grantFrame, grantRequestFrame } from "@syncmesh/transport";
 
@@ -24,10 +23,12 @@ import { createLinkSeal, openedDial, type LinkSeal } from "./link-seal.js";
 import { createLiveness } from "./liveness.js";
 import { createPresenceHold } from "./presence-hold.js";
 import { proveJoin } from "./proof.js";
-import { createRedial } from "./redial.js";
+import { ACCESS_ENDED, recoverDenied } from "./recovery.js";
+import { relayRedial, sendRaw } from "./redial.js";
 import { refusalsOver } from "./refused.js";
 import { createRetained } from "./retained.js";
 import { entitledScope, joinPosition } from "./scoped.js";
+import { linkVersions } from "./sealed-version.js";
 import { wireSession } from "./session.js";
 import { createVisibility } from "./visibility.js";
 
@@ -49,7 +50,7 @@ export class RelayLink {
   readonly report: LinkReport;
 
   private readonly options: RelayTransportOptions;
-  private readonly versions: readonly number[];
+  private versions: readonly number[];
   private readonly redial: Redial;
   private ctx: TransportContext | undefined;
   private live: RelayDial | undefined;
@@ -79,6 +80,8 @@ export class RelayLink {
   private unsubscribe: Unsubscribe[] = [];
   /** Whether the relay has said hello, and whether a catch-up has reached its last page. */
   private readonly readiness = createLinkReady();
+  /** Whether the last page really arrived on the session that stands: what no deadline answers. */
+  readonly lastPage = this.readiness.page;
   /** Peers whose traffic has come through this relay: what `Transport.delivers` answers from. */
   private readonly heard = createHeard();
   /** What the last re-page from nothing refused, across sessions (D45); held from `start`. */
@@ -91,18 +94,14 @@ export class RelayLink {
     this.name = options.name ?? "relay";
     this.versions = options.versions ?? RELAY_PROTOCOL_VERSIONS;
     this.report = createLinkReport(this.name, () => this.ctx?.now?.() ?? Temporal.Now.instant());
-    this.retained = createRetained(this.name, this.report, options.interest, () => this.wake());
-    this.redial = createRedial(
-      omitUndefined({
-        dial: options.dial,
-        done: () => this.stopped || this.fatal,
-        onDialed: (dialed: RelayDial) => this.session(dialed),
-        // a dial that never opened is not a link that closed: nothing was ever there to end, and this
-        // is the one ending a relay that is simply not running ever produces
-        onFailed: (cause: unknown) => this.report.undialled(said.causeText(cause, said.UNDIALLED)),
-        reconnectMs: options.reconnectMs,
-        maxReconnectMs: options.maxReconnectMs,
-      }),
+    this.retained = createRetained(this.name, this.report, options.interest, (when) =>
+      when === "now" ? this.wake() : when === "later" ? this.redial.again() : this.redial.refused(),
+    );
+    this.redial = relayRedial(
+      options,
+      () => this.stopped || this.fatal,
+      (dialed) => this.session(dialed),
+      this.report,
     );
     this.sealing = createLinkSeal({
       versions: this.versions,
@@ -130,15 +129,7 @@ export class RelayLink {
 
   /** Bytes onto the socket as they are; `false` when they did not leave, or there is no socket. */
   private sendRaw(out: Uint8Array): boolean {
-    if (this.live === undefined) return false;
-    try {
-      this.live.send(out);
-      return true;
-    } catch (cause) {
-      // the frame did not leave; the reconnect's fresh join re-requests everything it covered
-      this.report.dropped(said.causeText(cause, said.UNSENT));
-      return false;
-    }
+    return sendRaw(this.live, out, this.report);
   }
 
   /** Ends the session for a reason of ours, so the close that follows can say what it was. */
@@ -156,20 +147,18 @@ export class RelayLink {
    * over its new cursors.
    */
   join(): void {
-    if (this.ctx === undefined) return;
-    const joinable = this.sealing.joinable();
-    if (joinable === undefined) return;
+    const joinable = this.ctx === undefined ? undefined : this.sealing.joinable();
+    if (this.ctx === undefined || joinable === undefined) return;
     const { nonce } = joinable;
     const { identity, grants } = this.ctx;
     const wanted = this.options.interest;
     const { cursors, repaging } = joinPosition(this.ctx, wanted, this.reentitled);
     this.repaging = repaging;
     this.joined = { sent: wanted, entitled: entitledScope(this.ctx, this.options.interest) };
-    const proof =
-      nonce === undefined
-        ? undefined
-        : proveJoin(identity, nonce, joinCore(this.versions, identity.peerId, cursors, wanted));
+    const core = joinCore(this.versions, identity.peerId, cursors, wanted);
+    const proof = nonce === undefined ? undefined : proveJoin(identity, nonce, core);
     this.sendSafe(joinFrame(this.versions, identity.peerId, cursors, wanted, proof));
+    this.visibility.sayHeard(repaging, (frame) => this.sendSafe(frame));
     for (const wire of grants.allWires()) this.sendSafe(grantFrame(wire));
     // behind the join and its grants, so a blob request is answered under the seat they make
     this.blobChannel.seated();
@@ -220,26 +209,21 @@ export class RelayLink {
       rearm: this.liveness.rearm,
       rejoin: () => this.join(),
       joined: () => this.joined,
+      holds: this.options.holds,
       refusals: this.refusals.session(),
       regranted: () =>
         this.ctx !== undefined &&
         interestText(entitledScope(this.ctx, this.options.interest)) !==
           interestText(this.joined.entitled),
       onChallenge: (nonce) => {
-        // a challenge is a v2 room; a build offering only the sealed link has nothing to sign it with
-        if (!this.versions.includes(2)) {
-          this.refused();
-          return;
-        }
+        if (!this.versions.includes(2)) return this.refused();
         this.sealing.challenged(nonce);
         this.join();
       },
-      onHello: ({ keepaliveMs: announcedMs, epoch, durable, cursors }) => {
+      answering: this.durability.answering,
+      onHello: ({ keepaliveMs: announcedMs, epoch, durable, cursors, answers }) => {
         this.visibility.lineage(epoch);
-        this.durability.hello(epoch, durable, cursors);
-        // the room's key, the lineage of its log and what that log holds, all proven: what it
-        // signed out of any other lineage, or above what it holds now, stops counting ahead of any
-        // receipt it signs on this link (D28 §2)
+        this.durability.hello(epoch, durable, cursors, answers);
         const relay = this.sealing.relay();
         if (relay !== undefined) this.ctx?.onLineage?.(relay, epoch, cursors);
         this.report.proven();
@@ -249,9 +233,11 @@ export class RelayLink {
         this.status.emit(true);
         this.readiness.hello();
       },
-      onRefused: (code) => {
+      onRefused: (code, _floor, spoken) => {
         if (code !== "version") return;
-        this.report.refused(said.REFUSED);
+        // every version the room speaks is past this build's: only an update helps (15.0 part 1)
+        if (said.outdated(this.versions, spoken)) this.report.outdated(said.OUTDATED);
+        else this.report.refused(said.REFUSED);
         this.fatal = true;
       },
       onDropped: this.report.dropped,
@@ -277,7 +263,14 @@ export class RelayLink {
       openedDial(dialed, this.sealing, () => this.ctx?.identity),
       this.retained.hooks(hooks, this.ctx, () => this.reentitled),
     );
-    const offClose = dialed.onClose(() => {
+    const offClose = dialed.onClose((reason) => {
+      this.readiness.ended(); // before the close is said: whoever hears it reads no last page here
+      const denied = reason === ACCESS_ENDED;
+      if (denied) {
+        this.fatal = true;
+        this.redial.cancel();
+        this.report.refused(ACCESS_ENDED);
+      }
       this.report.closed();
       this.liveness.clear();
       this.blobChannel.unseated();
@@ -288,6 +281,8 @@ export class RelayLink {
         this.online = false;
         this.status.emit(false);
       }
+      if (denied && this.options.recovery && this.ctx)
+        void recoverDenied(this.ctx, this.options.recovery);
       if (this.stopped || this.fatal) return;
       this.readiness.rearmLastPage();
       if (!this.retained.holding()) this.redial.again();
@@ -319,19 +314,19 @@ export class RelayLink {
   }
 
   start(context: TransportContext): Promise<void> {
+    const selected = linkVersions(this.options, context);
+    if (selected.isErr()) return Promise.reject(selected.error);
+    this.versions = selected.value;
     this.ctx = context;
     this.stopped = false;
     this.refusals ??= refusalsOver(context, this.report.dropped);
-    this.readiness.arm(
-      Temporal.Duration.from({ milliseconds: this.options.forceReadyAfter ?? 1000 }),
-    );
+    const force = Temporal.Duration.from({ milliseconds: this.options.forceReadyAfter ?? 1000 });
+    this.readiness.arm(force);
     this.redial.attempt();
     return Promise.resolve();
   }
 
-  whenReady(): Promise<void> {
-    return this.readiness.whenReady();
-  }
+  readonly whenReady = (): Promise<void> => this.readiness.whenReady();
 
   /**
    * The last page, or the deadline — **not** the hello.
@@ -353,11 +348,11 @@ export class RelayLink {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.readiness.ended();
     this.retained.stop();
     this.redial.cancel();
     this.liveness.clear();
-    for (const off of this.unsubscribe) off();
-    this.unsubscribe = [];
+    for (const off of this.unsubscribe.splice(0)) off();
     this.live?.close();
     this.live = undefined;
     this.blobChannel.unseated();

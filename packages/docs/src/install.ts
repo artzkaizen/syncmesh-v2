@@ -1,6 +1,7 @@
 import type { DocAddress, DocEntryRef, DocTail, TailUpdate } from "@syncmesh/engine";
-import type { PeerId } from "@syncmesh/kernel";
+import type { PeerId, SeqNum } from "@syncmesh/kernel";
 import type { Temporal } from "@syncmesh/temporal";
+import type { DocCheckpoint } from "@syncmesh/wire";
 
 import { getRecord } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
@@ -94,12 +95,42 @@ function aboveFloor<D>(
 }
 
 /**
+ * What an install commits: the checkpoint's own snapshot, or, where this device's snapshot
+ * holds updates the checkpoint lacks and the checkpoint holds updates it lacks (a device that
+ * was away with edits of its own), the two joined, under the higher floor of both. A checkpoint
+ * behind everything this device holds is refused: nothing in it is missing here.
+ */
+function joinedWithHeld<D>(
+  adapter: DocumentAdapter<D>,
+  doc: D,
+  tail: DocTail,
+  checkpoint: DocCheckpoint,
+  plain: Uint8Array,
+) {
+  if (!behindHeld(tail, checkpoint))
+    return Result.ok({ covers: checkpoint.covers, version: checkpoint.version, snapshot: plain });
+  const held = tail.head?.covers ?? new Map<PeerId, SeqNum>();
+  const ahead = [...checkpoint.covers].some(([author, seq]) => (held.get(author) ?? 0) < seq);
+  if (!ahead || tail.snapshot === undefined)
+    return refuseCheckpoint("the checkpoint is behind the snapshot this device holds");
+  const joined = adapter.apply(doc, [tail.snapshot.bytes]);
+  if (joined.isErr())
+    return refuseCheckpoint("the adapter cannot join the checkpoint with the snapshot held");
+  const covers = new Map(held);
+  for (const [author, seq] of checkpoint.covers)
+    if (seq > (covers.get(author) ?? 0)) covers.set(author, seq);
+  return Result.ok({ covers, version: adapter.version(doc), snapshot: adapter.snapshot(doc) });
+}
+
+/**
  * Installs a checkpoint in place of history this device never held (RFC-0023 §8.4): verified
  * against the producer's key, the snapshot's hash, the column's adapter and winning lineage, and
  * by re-deriving the version from the bytes — a snapshot that does not reproduce the version it
  * claims is refused, whoever signed it. A checkpoint of another document than `address`, one
- * behind the snapshot this device already holds, or one whose floor claims tail updates the
- * snapshot does not hold, is refused too. Trust in the producer is the caller's question (§7.3).
+ * behind everything the snapshot this device already holds covers, or one whose floor claims
+ * tail updates the snapshot does not hold, is refused too. One behind this device's snapshot for
+ * some authors and ahead of it for others is joined with it ({@link joinedWithHeld}). Trust in
+ * the producer is the caller's question (§7.3).
  *
  * With `sealed` the row's partition is a sealed one (§11, gaps U24): the snapshot must be sealed
  * to it and is opened with `keys` before anything reads it, and kept in the clear on this device,
@@ -130,10 +161,9 @@ export async function installCheckpoint<D>(
       sealed ? { keys } : undefined,
     );
     const tail = yield* Result.await(engine.docTail(address));
-    if (behindHeld(tail, checkpoint))
-      return refuseCheckpoint("the checkpoint is behind the snapshot this device holds");
+    const taken = yield* joinedWithHeld(adapter, doc, tail, checkpoint, plain);
     const below = tail.updates.filter(
-      ({ entry }) => entry.seq <= (checkpoint.covers.get(entry.author) ?? 0),
+      ({ entry }) => entry.seq <= (taken.covers.get(entry.author) ?? 0),
     );
     const holds = heldBy(adapter, doc, below, replica);
     if (holds === undefined)
@@ -146,9 +176,7 @@ export async function installCheckpoint<D>(
       engine.coverDoc(address, {
         ...(derived !== undefined && { derived, derivedIncludes: above }),
         adapter: adapter.id,
-        covers: checkpoint.covers,
-        version: checkpoint.version,
-        snapshot: plain,
+        ...taken,
         mode: "checkpoint",
         ...(tail.head?.version !== undefined && { base: tail.head.version }),
         at,

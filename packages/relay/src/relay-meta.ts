@@ -1,6 +1,7 @@
 import type { SqlDriver } from "@syncmesh/storage";
 import type { Identity, SeedVault } from "@syncmesh/wire";
 
+import { consoleWarning } from "@syncmesh/engine";
 import { Result, panic } from "@syncmesh/result";
 import { overwritePlaintext } from "@syncmesh/storage";
 import {
@@ -44,7 +45,7 @@ export interface RelaySecretOptions {
    * tests and development, which every open says.
    */
   readonly vault: SeedVault;
-  /** Where the plaintext vault's notice and a migration's report go. Default `console.warn`. */
+  /** Where the plaintext vault's notice and a migration's report go. Default: a warning on `consoleLog`. */
   readonly onNotice?: (message: string) => void;
 }
 
@@ -75,8 +76,8 @@ export async function relaySecret(
 ): Promise<Uint8Array> {
   const notice =
     onNotice ??
-    // oxlint-disable-next-line no-console -- the default for a host that routes no onNotice: a plaintext key must be said somewhere
-    ((message: string) => console.warn(`[syncmesh relay] ${message}`));
+    // a plaintext key must be said somewhere: the log's own default, when nothing routes it
+    ((message: string) => consoleWarning("relay.notice", message));
   if (!VAULT_KIND.test(vault.kind))
     panic(`a vault's kind is letters, digits and - only, and "${vault.kind}" is not`);
   if (vault.kind === PLAINTEXT_VAULT)

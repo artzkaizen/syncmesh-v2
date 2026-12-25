@@ -1,10 +1,7 @@
-import type { Handle } from "@syncmesh/client";
-import type { Temporal } from "@syncmesh/temporal";
-
 import type { ActivityKind } from "./domain.js";
+import type { mutation } from "./schema.js";
 
 import { activity } from "./tables.js";
-import { at } from "./time.js";
 
 /**
  * One line of an issue's history.
@@ -25,10 +22,13 @@ export interface Change {
   readonly kind: ActivityKind;
   readonly from?: string | null;
   readonly to?: string | null;
-  readonly when: Temporal.Instant;
+  readonly when: Date;
 }
 
-export const record = async (db: Handle["db"], change: Change): Promise<void> => {
+/** A handler's `db`, as far as writing a line of history needs it. */
+type Writes = Parameters<Parameters<typeof mutation.handler>[0]>[0]["db"];
+
+export const record = async (db: Writes, change: Change): Promise<void> => {
   await db.insert(activity).values({
     id: crypto.randomUUID(),
     issueId: change.issueId,
@@ -36,6 +36,6 @@ export const record = async (db: Handle["db"], change: Change): Promise<void> =>
     kind: change.kind,
     fromValue: change.from ?? null,
     toValue: change.to ?? null,
-    at: at(change.when),
+    at: change.when,
   });
 };

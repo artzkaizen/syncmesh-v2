@@ -13,7 +13,7 @@ import {
   startRelay,
   webSocketDial,
 } from "@syncmesh/relay";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
@@ -27,7 +27,7 @@ import { join } from "node:path";
 import { durableRelay } from "./hosts.js";
 
 const notes = sqliteTable("notes", { id: text().primaryKey(), body: text().notNull() });
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 const schema = () =>
   syncSchema({
     tables: {
@@ -108,7 +108,7 @@ const probe = async (dial: Dial, n: number) => {
       if (!isHello(bytes)) return;
       link.receive(bytes).unwrap();
       if (link.hello !== undefined) dialed.send(link.hello);
-      const join = link.seal(joinFrame([3], identity.peerId, new Map()));
+      const join = link.seal(joinFrame([5], identity.peerId, new Map()));
       if (join !== undefined) dialed.send(join);
       return;
     }
@@ -282,4 +282,46 @@ describe("an object nobody is on can hibernate", () => {
       globalThis.clearInterval = realClear;
     }
   });
+});
+
+test("a Durable Object reauthorizes the saved peer before replay on wake", async () => {
+  const reasons: (string | undefined)[] = [];
+  let withdrawn = "";
+  const object = durableRelay(new Database(":memory:"), {
+    authorize(_room, peer) {
+      return peer === withdrawn ? "denied" : { current: () => true, subscribe: () => () => {} };
+    },
+  });
+  const a = await device(() => {
+    const dial = object.dial();
+    dial.onClose((reason) => reasons.push(reason));
+    return dial;
+  }, 7);
+  const b = await device(() => object.dial(), 160);
+  const rows = (mesh: typeof a) =>
+    mesh.on("org:acme").unwrap().db.select().from(notes).orderBy(notes.id);
+  try {
+    await Promise.all([a.ready(), b.ready()]);
+    const writer = a.on("org:acme").unwrap().db;
+    await writer.insert(notes).values({ id: "n1", body: "before" });
+    expect(await until(async () => (await rows(b)).length === 1)).toBe(true);
+    object.evict();
+    withdrawn = a.engine.peerId;
+    await writer.insert(notes).values({ id: "n2", body: "denied on wake" });
+    expect(await until(async () => reasons.length > 0)).toBe(true);
+    expect(reasons).toEqual(["Workspace access ended"]);
+    await b.on("org:acme").unwrap().db.insert(notes).values({ id: "n3", body: "allowed" });
+    const c = await device(() => object.dial(), 42);
+    try {
+      await c.ready();
+      expect(await until(async () => (await rows(c)).some((row) => row.id === "n3"))).toBe(true);
+      for (const mesh of [b, c])
+        expect((await rows(mesh)).map((row) => row.id)).toEqual(["n1", "n3"]);
+    } finally {
+      await c.stop();
+    }
+  } finally {
+    await a.stop();
+    await b.stop();
+  }
 });

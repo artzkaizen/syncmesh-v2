@@ -1,0 +1,220 @@
+{
+  "checkedAt": "2026-09-05T22:32:50.552275+00:00",
+  "packages": {
+    "@tanstack/db": {
+      "registry": "https://registry.npmjs.org/@tanstack/db",
+      "distTags": {
+        "latest": "0.8.7"
+      },
+      "releases": {
+        "latest": {
+          "version": "0.8.7",
+          "published": "2026-08-31T19:57:59.146Z",
+          "integrity": "sha512-NIocfK737qPvkE1Ot2iM5PXN6CSBZY5cw1ovAwo0RvQDc/iinyr3x7v+kavoiWxClbkul98J/wRzr0KLanMxOA==",
+          "tarball": "https://registry.npmjs.org/@tanstack/db/-/db-0.8.7.tgz"
+        }
+      }
+    },
+    "@tanstack/react-db": {
+      "registry": "https://registry.npmjs.org/@tanstack/react-db",
+      "distTags": {
+        "latest": "0.3.7"
+      },
+      "releases": {
+        "latest": {
+          "version": "0.3.7",
+          "published": "2026-08-31T19:58:05.736Z",
+          "integrity": "sha512-u0AmiKNyyZoYcTVWEFJ5NG+6mQ6mFKzxwQNeljW8mLPzM7vIBZMVfD5QxUDg7j/54ggsVNkp+MIFisaWEXxVug==",
+          "tarball": "https://registry.npmjs.org/@tanstack/react-db/-/react-db-0.3.7.tgz"
+        }
+      }
+    },
+    "@tanstack/offline-transactions": {
+      "registry": "https://registry.npmjs.org/@tanstack/offline-transactions",
+      "distTags": {
+        "latest": "1.0.53"
+      },
+      "releases": {
+        "latest": {
+          "version": "1.0.53",
+          "published": "2026-08-31T19:58:04.854Z",
+          "integrity": "sha512-8ayPO7HFcO3jTng5Nbm7/HNH9cqoY7yL+DiFrhG4l93ha7Dt/6Acj/6XXrkbuais4u1MOE8E4C6mOYw3Tr6oyg==",
+          "tarball": "https://registry.npmjs.org/@tanstack/offline-transactions/-/offline-transactions-1.0.53.tgz"
+        }
+      }
+    },
+    "@tanstack/query-db-collection": {
+      "registry": "https://registry.npmjs.org/@tanstack/query-db-collection",
+      "distTags": {
+        "latest": "1.2.12"
+      },
+      "releases": {
+        "latest": {
+          "version": "1.2.12",
+          "published": "2026-08-31T19:58:05.685Z",
+          "integrity": "sha512-cvts5dWl/Q35RBg1qv5JP82+DJczn0LlmQtO7JslGkPPJq8BT6H1CitcCb+kjhh0TLtB97VLRRV63MEYZkzzZw==",
+          "tarball": "https://registry.npmjs.org/@tanstack/query-db-collection/-/query-db-collection-1.2.12.tgz"
+        }
+      }
+    },
+    "@tanstack/db-sqlite-persistence-core": {
+      "registry": "https://registry.npmjs.org/@tanstack/db-sqlite-persistence-core",
+      "distTags": {
+        "latest": "0.2.20"
+      },
+      "releases": {
+        "latest": {
+          "version": "0.2.20",
+          "published": "2026-08-31T19:57:57.969Z",
+          "integrity": "sha512-IHWG267FJ0kym+li8yYm6zkxWLJn/RH+i5/F+I5gTqzAlzLUNfj2vacbK4zEVaSVLtwDjk6BzLfYE6+s7lCM9g==",
+          "tarball": "https://registry.npmjs.org/@tanstack/db-sqlite-persistence-core/-/db-sqlite-persistence-core-0.2.20.tgz"
+        }
+      }
+    },
+    "@orpc/server": {
+      "registry": "https://registry.npmjs.org/@orpc/server",
+      "distTags": {
+        "unsafe-pr": "0.0.0-unsafe-pr-2-20241118033608",
+        "alpha": "0.8.0-alpha.2",
+        "next": "0.0.0-next.47dbd93",
+        "latest": "1.15.0",
+        "beta": "2.0.0-beta.33"
+      },
+      "releases": {
+        "latest": {
+          "version": "1.15.0",
+          "published": "2026-08-08T13:52:49.295Z",
+          "integrity": "sha512-l9FnL1MjQ8g77mB10/8D61okuKHLJBWhuwmd6OF65POHzBF177kMCcbHvRFEqUuxSbzP2eNiZGf3kXPMHmIKiQ==",
+          "tarball": "https://registry.npmjs.org/@orpc/server/-/server-1.15.0.tgz"
+        },
+        "beta": {
+          "version": "2.0.0-beta.33",
+          "published": "2026-09-05T12:24:14.403Z",
+          "integrity": "sha512-79Zp4XofVrn6HnK/ykU+v9UMPONV4l2Olas2gSc/89sVCBF3rHEY9tMlxXqAgTR+jlOvh3wBDULUA24VdI23iA==",
+          "tarball": "https://registry.npmjs.org/@orpc/server/-/server-2.0.0-beta.33.tgz"
+        }
+      }
+    },
+    "@orpc/contract": {
+      "registry": "https://registry.npmjs.org/@orpc/contract",
+      "distTags": {
+        "alpha": "0.8.0-alpha.2",
+        "next": "0.0.0-next.47dbd93",
+        "latest": "1.15.0",
+        "beta": "2.0.0-beta.33"
+      },
+      "releases": {
+        "latest": {
+          "version": "1.15.0",
+          "published": "2026-08-08T13:52:15.717Z",
+          "integrity": "sha512-zo8+x+5iqnIMrFdcj+ibVgn6dJneWzLNcD3kZQxrJFGFNAFoxvZbwryR5wOdcHkaSCeS3N7Ib2NydU6pihSYmg==",
+          "tarball": "https://registry.npmjs.org/@orpc/contract/-/contract-1.15.0.tgz"
+        },
+        "beta": {
+          "version": "2.0.0-beta.33",
+          "published": "2026-09-05T12:25:27.456Z",
+          "integrity": "sha512-f2YjAy6FiG+9ur0yiThozTxqC1+Fp75NftjX/XJLW+sVqFT4lOia1vCwfY0nX21vPoUnLGZqfegYW4OYTWGF4g==",
+          "tarball": "https://registry.npmjs.org/@orpc/contract/-/contract-2.0.0-beta.33.tgz"
+        }
+      }
+    },
+    "@orpc/client": {
+      "registry": "https://registry.npmjs.org/@orpc/client",
+      "distTags": {
+        "alpha": "0.8.0-alpha.2",
+        "next": "0.0.0-next.47dbd93",
+        "latest": "1.15.0",
+        "beta": "2.0.0-beta.33"
+      },
+      "releases": {
+        "latest": {
+          "version": "1.15.0",
+          "published": "2026-08-08T13:52:09.241Z",
+          "integrity": "sha512-Qt0FdPSGySdQwy83iUWOq+Iqhw2gM9qHtyxfBbcw1mwOz1s4O2BwUFA3ymVTLIRRNYRgPrQLaBZhp8CacqeePg==",
+          "tarball": "https://registry.npmjs.org/@orpc/client/-/client-1.15.0.tgz"
+        },
+        "beta": {
+          "version": "2.0.0-beta.33",
+          "published": "2026-09-05T12:22:54.930Z",
+          "integrity": "sha512-sh8pE8DIN3h3lfUxGb8B4PHsMoB+h/2QilSZOjKsbUOYmsfxoN1ZhCSDOCXJoHF4dPtsAhrUBXadPRoWOWuYtw==",
+          "tarball": "https://registry.npmjs.org/@orpc/client/-/client-2.0.0-beta.33.tgz"
+        }
+      }
+    },
+    "@orpc/openapi": {
+      "registry": "https://registry.npmjs.org/@orpc/openapi",
+      "distTags": {
+        "alpha": "0.8.0-alpha.2",
+        "next": "0.0.0-next.47dbd93",
+        "latest": "1.15.0",
+        "beta": "2.0.0-beta.33"
+      },
+      "releases": {
+        "latest": {
+          "version": "1.15.0",
+          "published": "2026-08-08T13:53:22.157Z",
+          "integrity": "sha512-nwdsVkIRTVhW+2kjtEwHQqfkYnmbJN6HTHvBfnt0KYrPftJ7qvwDo4WnoxfS7Q1jdUlVu8griT5cKZ1gAIYcpQ==",
+          "tarball": "https://registry.npmjs.org/@orpc/openapi/-/openapi-1.15.0.tgz"
+        },
+        "beta": {
+          "version": "2.0.0-beta.33",
+          "published": "2026-09-05T12:25:15.231Z",
+          "integrity": "sha512-o1jzpKKx3mTI5KnqIvymhWaeHbBdhL9ild/ir2+uCoumKmVR10lcvBWV2oir1VICzVhfyAHDgF8EJRdCnQsrbg==",
+          "tarball": "https://registry.npmjs.org/@orpc/openapi/-/openapi-2.0.0-beta.33.tgz"
+        }
+      }
+    },
+    "@orpc/tanstack-query": {
+      "registry": "https://registry.npmjs.org/@orpc/tanstack-query",
+      "distTags": {
+        "next": "0.0.0-next.47dbd93",
+        "latest": "1.15.0",
+        "beta": "2.0.0-beta.33"
+      },
+      "releases": {
+        "latest": {
+          "version": "1.15.0",
+          "published": "2026-08-08T13:52:36.099Z",
+          "integrity": "sha512-Dp2JXqdmmRjBQu21Cq6oGBhxJF0Gel5ao5qMdOSYpVb5RjdqAEaXsDO9VMj1nEj6SseKGfm9pk10ZIskuI1jjg==",
+          "tarball": "https://registry.npmjs.org/@orpc/tanstack-query/-/tanstack-query-1.15.0.tgz"
+        },
+        "beta": {
+          "version": "2.0.0-beta.33",
+          "published": "2026-09-05T12:27:21.876Z",
+          "integrity": "sha512-9wwfFqn/G5Nkek4LeHMr1w9JTqqdelTbt7QP+HN0xJJMOAzqYjM+dKZpj4cdVt7dpnSKl2wd/YFCtVQIUjAlvA==",
+          "tarball": "https://registry.npmjs.org/@orpc/tanstack-query/-/tanstack-query-2.0.0-beta.33.tgz"
+        }
+      }
+    }
+  },
+  "sources": {
+    "tanstack-db": {
+      "path": "/Users/jeffersonchukwuka/Developer/playground/syncmesh/.research-sources/2026-09-06/tanstack-db",
+      "commit": "613807d753dac30607fd21197d952bb10b6dd597",
+      "status": ""
+    },
+    "orpc-stable": {
+      "path": "/Users/jeffersonchukwuka/Developer/playground/syncmesh/.research-sources/2026-09-06/orpc-stable",
+      "commit": "815467f9e68ad15c25158cc532e69953944cfd7b",
+      "status": ""
+    },
+    "orpc": {
+      "path": "/Users/jeffersonchukwuka/Developer/playground/syncmesh/.research-sources/2026-09-06/orpc",
+      "commit": "9e4d6eeafc9dc4eba80bb93691d1d96cc5f3dd7b",
+      "status": ""
+    }
+  },
+  "orpcRecheckedAt": "2026-09-05T22:46:50.233348+00:00",
+  "researchTargets": {
+    "orpc": {
+      "version": "2.0.0-beta.33",
+      "channel": "beta",
+      "source": "orpc",
+      "reason": "User explicitly selected v2; v1 retained for historical comparison only."
+    },
+    "tanstack-db": {
+      "version": "0.8.7",
+      "source": "tanstack-db"
+    }
+  }
+}

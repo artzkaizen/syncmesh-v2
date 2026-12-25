@@ -1,5 +1,8 @@
 import type { FrameClass } from "./frame-parts.js";
 
+import { MOST_BUNDLED_BYTES, bundleFrame, bundles } from "./bundle.js";
+import { KIND } from "./frame-parts.js";
+
 /**
  * The sending order of one session. Frames offered within the same turn leave in **tag order**
  * rather than in the order they were written: grants before cursors, cursors before events,
@@ -44,40 +47,73 @@ export interface Outbox {
   readonly drain: () => void;
 }
 
-/** Deliver at the end of the turn: near enough to now that nothing waits on a timer. */
-const soon = (drain: () => void): void => queueMicrotask(drain);
-
 /**
  * One outbox per link. `deliver` is the only thing that touches the medium, and it is handed
  * the class so a caller can decide what a failed send of *that* class means — a lost event is
  * an error worth reporting, a lost presence value is the correct outcome on a full radio.
  */
+export interface OutboxOptions {
+  /** Runs the drain a moment later; a microtask, but in a test. */
+  readonly schedule?: (drain: () => void) => void;
+  /** Whether the far side reads frames that were put together (`bundle.ts`). */
+  readonly together?: () => boolean;
+}
+
+/** This many events one after the other are many, and the next ones wait a moment for more. */
+const MANY = 8;
+const GATHER_MS = 15;
+
 export function createOutbox(
   deliver: (cls: FrameClass, what: string, frame: Uint8Array, slot: string | undefined) => void,
-  schedule: (drain: () => void) => void = soon,
+  { together = () => false, schedule = queueMicrotask }: OutboxOptions = {},
 ): Outbox {
   const waiting = new Map<FrameClass, Pending[]>();
   let scheduled = false;
   let draining = false;
+  /** When events left lately, the last few of them. */
+  let left: number[] = [];
+  let later: ReturnType<typeof setTimeout> | undefined;
 
-  /** The lowest tag with anything waiting — re-read every step, so a grant queued mid-drain wins. */
   const lowest = (): FrameClass | undefined => {
     let best: FrameClass | undefined;
     for (const [cls, queue] of waiting)
       if (queue.length > 0 && (best === undefined || cls < best)) best = cls;
     return best;
   };
+  /** The next frames that may leave as one, in the order they would leave alone. */
+  const gather = (cls: FrameClass): readonly [FrameClass, Pending][] => {
+    const taken: [FrameClass, Pending][] = [];
+    let bytes = 0;
+    for (let at: FrameClass | undefined = cls; at !== undefined; at = lowest()) {
+      const [next] = waiting.get(at) ?? [];
+      if (next === undefined) break;
+      const fits = bundles(at) && bytes + next.frame.length <= MOST_BUNDLED_BYTES;
+      if (taken.length > 0 && !fits) break;
+      waiting.get(at)?.shift();
+      taken.push([at, next]);
+      bytes += next.frame.length;
+      // one at a time where they go alone: what is offered meanwhile may be due before the next
+      if (!fits || !together()) break;
+    }
+    return taken;
+  };
 
   const drain = (): void => {
     scheduled = false;
+    clearTimeout(later);
     // a send from inside `deliver` joins the queue this loop is already walking, rather than
     // starting a second one that would interleave with it
     if (draining) return;
     draining = true;
     try {
       for (let cls = lowest(); cls !== undefined; cls = lowest()) {
-        const next = waiting.get(cls)?.shift();
-        if (next !== undefined) deliver(cls, next.what, next.frame, next.slot);
+        const taken = gather(cls);
+        if (cls === KIND.event) left = [...left, performance.now()].slice(-MANY);
+        const [first] = taken;
+        if (first === undefined) continue;
+        const [as, { what, frame, slot }] = first;
+        if (taken.length === 1) deliver(as, what, frame, slot);
+        else deliver(as, what, bundleFrame(taken.map(([, each]) => each.frame)), undefined);
       }
     } finally {
       draining = false;
@@ -91,7 +127,10 @@ export function createOutbox(
       waiting.set(cls, queue);
       if (draining || scheduled) return;
       scheduled = true;
-      schedule(drain);
+      // one goes at once, and so does what is no event; in the middle of many, the next go together
+      const many = left.length === MANY && performance.now() - (left[0] ?? 0) < GATHER_MS * MANY;
+      if (cls === KIND.event && many && together()) later = setTimeout(drain, GATHER_MS);
+      else schedule(drain);
     },
     drain,
   };

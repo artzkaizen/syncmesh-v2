@@ -152,6 +152,103 @@ What the numbers say, besides the fold:
 - **About 1.6 KB per row on SQLite.** The log keeps each event's core, the sidecar keeps every
   record and stamp, and the app's table keeps the row, so a row is stored about three times.
 
+## one-copy (`src/one-copy/`): a server whose database is its only store
+
+`SYNCMESH_PG_URL=postgres://… bun run --cwd bench one-copy` runs the two trials of
+plan/api-redesign.md 15.1 that are measurements, on that Postgres server, each phase in its own
+process and each database made for the run and dropped after it. It writes `.bench/one-copy.json`.
+`-- --rows 10000,100000,1000000 --events 20000` are the defaults.
+
+- **T4, memory after start.** `seed.ts` fills a database through the path a server takes rows by
+  (signed events of ten rows, judged, stored and folded in batches, 100 organizations). `start.ts`
+  then opens a server on it in a fresh process and reads resident memory before, after the start
+  and after one more batch.
+- **T5, throughput.** `throughput.ts` times what a room does with an arriving event, from the
+  signed bytes to the commit its acknowledgement follows: the signature is checked, the event is
+  handed to the room's log, and the server's engine judges it against the rows it reads for it,
+  stores it and folds it in one transaction. No socket, and no reader to send it on to. Four
+  devices an organization, each with 64 events in flight; inserts first, then an update of each
+  row, whose rule reads the row.
+
+### First run: Apple M4 Pro (14 cores, 24 GB), bun 1.5.0, PostgreSQL 17.11 on the same machine, `fsync` and `synchronous_commit` on, 2026-12-20
+
+| rows      | events  | start  | resident before | after start | after one more batch | rows in memory |
+| --------- | ------- | ------ | --------------- | ----------- | -------------------- | -------------- |
+| 10,000    | 1,000   | 113 ms | 45.6 MB         | 50.5 MB     | 51.3 MB              | 0              |
+| 100,000   | 10,000  | 140 ms | 45.5 MB         | 50.6 MB     | 51.0 MB              | 0              |
+| 1,000,000 | 100,000 | 247 ms | 45.8 MB         | 50.9 MB     | 51.3 MB              | 0              |
+
+| organizations | devices | inserts, events a second | updates, events a second |
+| ------------- | ------- | ------------------------ | ------------------------ |
+| 1             | 4       | 1,757                    | 1,616                    |
+| 100           | 400     | 1,569                    | 1,498                    |
+
+20,000 events a phase, none refused. One run on one machine with the database beside the
+process: read it as that, and not as what a server on another machine does. Where the time goes
+inside a transaction has not been profiled.
+
+### Document trial on 2026-12-21
+
+The same machine and database settings ran the startup trial twice per size. The second
+table has one document per row. Each fresh process opened the server, stored one more
+batch and, for the document table, read a checkpoint by key. Both tables held zero
+application rows in memory at startup.
+
+| Rows      | Plain startup | Plain RSS | Document startup | Document RSS | One checkpoint |
+| --------- | ------------- | --------- | ---------------- | ------------ | -------------- |
+| 10,000    | 105 ms        | 53.2 MiB  | 114 ms           | 53.0 MiB     | 21 ms          |
+| 100,000   | 139 ms        | 52.8 MiB  | 126 ms           | 51.9 MiB     | 15 ms          |
+| 1,000,000 | 228 ms        | 53.2 MiB  | 204 ms           | 53.8 MiB     | 14 ms          |
+
+The original post-start edit reused the first operation number. The measured 39-byte
+snapshot therefore held only one word. The startup readings precede that edit and remain
+valid. The benchmark now generates consecutive operations and checks that both words are
+in the snapshot. The table records the original run. A separate 10,000-document check
+with Bun 1.4.5 on PostgreSQL 17.11 produced an 82-byte snapshot and read both words.
+
+The throughput phase accepted all 20,000 inserts and 20,000 updates in each configuration.
+The window was 64 per device. With 400 devices the queue kept throughput high while median
+latency exceeded six seconds.
+
+| Organizations | Inserts/s | Updates/s | Insert p50 | Update p50 |
+| ------------- | --------- | --------- | ---------- | ---------- |
+| 1             | 1,682     | 1,578     | 136 ms     | 146.2 ms   |
+| 100           | 1,520     | 1,442     | 6,504.4 ms | 6,766.1 ms |
+
+### Throughput with per-room counters
+
+On 2026-12-21 the same machine ran the throughput phase with the database trigger that
+counts committed events for each room. Bun 1.4.5 and PostgreSQL 17.11 ran locally with
+`fsync` and `synchronous_commit` on. Each device kept up to 64 events in flight.
+Both configurations accepted all 20,000 inserts and all 20,000 updates.
+
+| Organizations | Devices | Inserts/s | Updates/s | Insert p50 | Update p50 |
+| ------------- | ------- | --------- | --------- | ---------- | ---------- |
+| 1             | 4       | 1,713     | 1,615     | 133.7 ms   | 142.9 ms   |
+| 100           | 400     | 1,563     | 1,463     | 6,279.9 ms | 6,684.6 ms |
+
+With 400 devices the 99th percentile reached 10.37 seconds for inserts and 9.83 seconds
+for updates. This trial measures the time from submitting signed bytes to a committed
+write. It excludes socket delivery and fan-out. The earlier run used a different Bun
+version, so the two runs cannot isolate the cost of the trigger.
+
+### Throughput with every write checked against its run
+
+On 2026-12-22 the throughput phase ran six times on the same machine with Bun 1.5.0 and PostgreSQL
+17.11, three with the check of D55 in every write's transaction and three without it
+(`BENCH_UNCHECKED=1`), in turns. The check is one more statement a transaction. Means of the three:
+
+| Organizations | Check   | Inserts/s | Updates/s | Insert p50 | Update p50 |
+| ------------- | ------- | --------- | --------- | ---------- | ---------- |
+| 1             | without | 1,690     | 1,594     | 135.4 ms   | 144.9 ms   |
+| 1             | with    | 1,635     | 1,521     | 140.0 ms   | 152.2 ms   |
+| 100           | without | 1,491     | 1,408     | 6,622.9 ms | 6,947.0 ms |
+| 100           | with    | 1,429     | 1,385     | 6,945.6 ms | 7,058.2 ms |
+
+That is 2 to 5% fewer events a second. Runs of one kind differ by up to 10% from each other, so read
+it as small and not as a figure. Nothing was refused. The database was beside the process: with a
+network between them one more round trip costs what that network's does.
+
 ## storage (`src/storage.ts`)
 
 Apple M4 Pro, bun 1.4.0, `bun:sqlite` on disk with WAL and `synchronous = NORMAL` — 2026-08-25.

@@ -21,7 +21,7 @@ export function relabelMoved(
   return Result.gen(async function* () {
     const held: LineageMove[] = [];
     for (const move of moves)
-      if ((yield* Result.await(store.entriesOf(move))).length > 0) held.push(move);
+      if ((yield* Result.await(store.readEntries(move))).length > 0) held.push(move);
     return Result.ok(yield* Result.await(relabelDocs(store, held, docWinner, hasAdapter)));
   });
 }

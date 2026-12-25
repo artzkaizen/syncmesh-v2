@@ -10,11 +10,20 @@ import { bridgeFramedLink } from "../bridge.js";
 import { loopbackPair } from "../link.js";
 import { createReadGate } from "../read-gate.js";
 import { takeWithheld } from "../withhold.js";
-import { ACME, GLOBEX, ISSUER, T0, bodyOf, mintFor, peer, write } from "./fixtures.js";
+import {
+  ACME,
+  GLOBEX,
+  ISSUER,
+  T0,
+  peerNoteBody,
+  createPeerGrant,
+  peer,
+  write,
+} from "./fixtures.js";
 
 /** A grant for `device` minted `at` ms past T0, so it supersedes the fixture's own. */
 const regrant = (device: Peer, partitions: readonly PartitionKey[], at: number) =>
-  mintFor(device.identity, `acct_${device.identity.peerId.slice(0, 6)}`, {
+  createPeerGrant(device.identity, `acct_${device.identity.peerId.slice(0, 6)}`, {
     partitions,
     now: T0.add({ milliseconds: at }),
   });
@@ -100,13 +109,13 @@ describe("withheld frames on peer links (D40)", () => {
     const link = gatedLink(author, reader);
     await link.settle();
 
-    expect(bodyOf(reader, "a2")).toBe("acme again");
-    expect(bodyOf(reader, "g1")).toBeUndefined();
+    expect(peerNoteBody(reader, "a2")).toBe("acme again");
+    expect(peerNoteBody(reader, "g1")).toBeUndefined();
     expect(Number(reader.engine.coverage().synced.get(author.identity.peerId))).toBe(3);
     // a later event folds the ordinary way, the moment a holder vouches for its run
     (await write(author, "a3", "acme live", ACME)).unwrap();
     await link.settle();
-    expect(bodyOf(reader, "a3")).toBe("acme live");
+    expect(peerNoteBody(reader, "a3")).toBe("acme live");
     // a receipt through 2 or more would tell the author someone else holds g1, which nobody does
     expect(link.kept.filter((r) => Number(r.throughSeq) >= 2)).toEqual([]);
     link.close();
@@ -120,16 +129,16 @@ describe("withheld frames on peer links (D40)", () => {
     (await write(author, "g1", "globex before", GLOBEX)).unwrap();
     (await write(author, "a1", "acme", ACME)).unwrap();
     await link.settle();
-    expect(bodyOf(reader, "g1")).toBeUndefined();
+    expect(peerNoteBody(reader, "g1")).toBeUndefined();
     expect(Number(reader.engine.coverage().synced.get(author.identity.peerId))).toBe(2);
 
     everywhere([author, reader], regrant(reader, [ACME, GLOBEX], 2));
     (await write(author, "g2", "globex after", GLOBEX)).unwrap();
     await link.settle();
 
-    expect(bodyOf(reader, "g2")).toBe("globex after");
+    expect(peerNoteBody(reader, "g2")).toBe("globex after");
     // stepped over while it was withheld, and still delivered once the grant names it
-    expect(bodyOf(reader, "g1")).toBe("globex before");
+    expect(peerNoteBody(reader, "g1")).toBe("globex before");
     link.close();
   });
 
@@ -148,7 +157,7 @@ describe("withheld frames on peer links (D40)", () => {
     everywhere([issuer, reader], regrant(reader, [ACME, GLOBEX], 2));
     await link.settle();
 
-    expect(bodyOf(reader, "g1")).toBe("globex before");
+    expect(peerNoteBody(reader, "g1")).toBe("globex before");
     const wide = reader.engine.coverage().scope;
     expect(wide).toBe(gateOf(reader).own());
     expect(wide).not.toBe(narrow);

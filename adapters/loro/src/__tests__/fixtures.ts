@@ -48,7 +48,7 @@ export const schema = syncSchema({
     },
   },
 });
-export const validate = createValidator({ schema, grantFor: null, docs: DOCS });
+export const validate = createValidator({ schema, getGrant: null, docs: DOCS });
 
 /** Pacing a test can wait out: a burst is sent 5 ms after it goes quiet. */
 export const FAST = {

@@ -367,6 +367,7 @@ fn a_floor_bounds_what_unvouched_state_adopts_per_author() {
     let policy = JoinPolicy {
         adopt_unvouched: true,
         floor: Some(Cursors::from([(a.clone(), seq(2))])),
+        exact_offer: false,
     };
     let (_, ask) = joiner.join.request_under(None, policy);
     run(&mut joiner, &mut holder, vec![ask], &mut vec![]);
@@ -525,6 +526,124 @@ fn trust_and_no_certificate_merges_the_rows_and_raises_unvouched_once() {
     assert_eq!(issues[0].reason, BelowFloorReason::Unvouched);
     assert!(x_engine.state().read_row("notes", "b").is_some());
     assert_eq!(at(&peer)(&x_engine), 0);
+}
+
+#[test]
+fn a_provisional_offer_that_advances_needs_fresh_consent() {
+    let mut holder = side(engine(1), JoinOptions::new("holder"));
+    for k in ["a", "b"] {
+        write(&mut holder.engine, k, None);
+    }
+    let mut other = engine(5);
+    write(&mut other, "outside-floor", None);
+    holder
+        .engine
+        .receive_batch(other.events_since(&Cursors::new(), None).unwrap())
+        .unwrap();
+    let mut rejoins = Rejoins::new();
+    let mut reader = engine(2);
+    let (peer, theirs, floor) = claim(&holder.engine, 1);
+    let mut options = JoinOptions::new("x");
+    options.trust = Some(identity(9).peer_id().clone());
+    let mut x = PeerJoin::open(&mut rejoins, JoinExchange::new(options), None);
+    let mut asks = x.on_cursors(&mut rejoins, &reader, &peer, &theirs, Some(&floor));
+    for round in 0..3 {
+        assert_eq!(asks.len(), 1);
+        for bytes in asks.drain(..) {
+            let back = holder
+                .join
+                .dispatch(&mut holder.engine, snapshot_frame(&bytes))
+                .unwrap();
+            for frame in back.send {
+                x.on_snapshot(&mut rejoins, &mut reader, snapshot_frame(&frame))
+                    .unwrap();
+            }
+        }
+        if round == 0 {
+            let ours = reader.coverage().synced;
+            assert_eq!(rejoins.issues(&ours)[0].offered.as_ref(), Some(&theirs));
+            let mut changed = theirs.clone();
+            changed.insert(peer.clone(), seq(3));
+            assert_eq!(
+                rejoins.accept_offer(&peer, &ours, &changed),
+                Accepted::NothingToAccept
+            );
+            assert_eq!(
+                rejoins.accept_offer(&peer, &ours, &theirs),
+                Accepted::Requested
+            );
+            write(&mut holder.engine, "c", None);
+            asks = x.flush(&mut rejoins);
+        } else if round == 1 {
+            let ours = reader.coverage().synced;
+            assert!(ours.is_empty());
+            let next = holder.engine.cursors();
+            assert_eq!(rejoins.issues(&ours)[0].offered.as_ref(), Some(&next));
+            assert_eq!(
+                rejoins.accept_offer(&peer, &ours, &theirs),
+                Accepted::NothingToAccept
+            );
+            assert_eq!(
+                rejoins.accept_offer(&peer, &ours, &next),
+                Accepted::Requested
+            );
+            asks = x.flush(&mut rejoins);
+        }
+    }
+    assert_eq!(at(&peer)(&reader), 3);
+    assert_eq!(at(other.peer_id())(&reader), 1);
+    assert!(rejoins.issues(&reader.coverage().synced).is_empty());
+    x.close(&mut rejoins);
+}
+
+#[test]
+fn a_stopped_session_reports_a_new_floor_and_waits_for_fresh_consent() {
+    let mut holder = side(engine(1), JoinOptions::new("holder"));
+    for k in ["a", "b", "c"] {
+        write(&mut holder.engine, k, None);
+    }
+    let mut rejoins = Rejoins::new();
+    let mut engine = engine(2);
+    let (peer, theirs, floor) = claim(&holder.engine, 1);
+    let mut options = JoinOptions::new("x");
+    options.trust = Some(identity(9).peer_id().clone());
+    let mut x = PeerJoin::open(&mut rejoins, JoinExchange::new(options), None);
+    let mut answer =
+        |asks: Vec<Vec<u8>>, x: &mut PeerJoin, rejoins: &mut Rejoins, engine: &mut Engine| {
+            assert_eq!(asks.len(), 1);
+            for bytes in asks {
+                let back = holder
+                    .join
+                    .dispatch(&mut holder.engine, snapshot_frame(&bytes))
+                    .unwrap();
+                for frame in back.send {
+                    x.on_snapshot(rejoins, engine, snapshot_frame(&frame))
+                        .unwrap();
+                }
+            }
+        };
+    let ask = x.on_cursors(&mut rejoins, &engine, &peer, &theirs, Some(&floor));
+    answer(ask, &mut x, &mut rejoins, &mut engine);
+    let ours = engine.coverage().synced;
+    assert_eq!(rejoins.accept(&peer, &ours), Accepted::Requested);
+    let old = x.flush(&mut rejoins);
+    let next = Cursors::from([(peer.clone(), seq(3))]);
+    for claim in [&next, &Cursors::from([(peer.clone(), seq(2))])] {
+        assert!(
+            x.on_cursors(&mut rejoins, &engine, &peer, &theirs, Some(claim))
+                .is_empty()
+        );
+    }
+    assert_eq!(rejoins.issues(&ours)[0].floor, next);
+    answer(old, &mut x, &mut rejoins, &mut engine);
+    assert_eq!(at(&peer)(&engine), 1);
+    let ours = engine.coverage().synced;
+    assert_eq!(rejoins.issues(&ours)[0].floor, next);
+    assert_eq!(rejoins.accept(&peer, &ours), Accepted::Requested);
+    answer(x.flush(&mut rejoins), &mut x, &mut rejoins, &mut engine);
+    assert_eq!(at(&peer)(&engine), 3);
+    assert!(rejoins.issues(&engine.coverage().synced).is_empty());
+    x.close(&mut rejoins);
 }
 
 fn options_like(o: &JoinOptions) -> JoinOptions {
@@ -828,6 +947,7 @@ fn a_relays_refusal_is_listed_beside_the_peers_and_cleared_by_the_link() {
     let issue = BelowFloor {
         source: FloorSource::Relay("relay".to_owned()),
         floor: floor.clone(),
+        offered: None,
         reason: BelowFloorReason::Retention,
     };
     assert_eq!(rejoins.issues(&Cursors::new()), vec![issue.clone()]);
@@ -844,4 +964,50 @@ fn a_relays_refusal_is_listed_beside_the_peers_and_cleared_by_the_link() {
     let after = rejoins.changes();
     rejoins.relay_cleared("relay");
     assert_eq!(rejoins.changes(), after, "a second clear changes nothing");
+}
+
+/// Gaps U52: a peer's floor a relay passed on is an issue of its own, raised once per floor, gone
+/// once the device catches up — and never over the issue a link of this device's own raised.
+#[test]
+fn a_floor_heard_through_a_relay_raises_a_relayed_issue() {
+    let mut rejoins = Rejoins::new();
+    let peer = identity(2).peer_id().clone();
+    let author = identity(3).peer_id().clone();
+    let floor: Cursors = [(author.clone(), seq(4))].into_iter().collect();
+    assert!(rejoins.relayed_floor(&peer, floor.clone()));
+    assert!(
+        !rejoins.relayed_floor(&peer, floor.clone()),
+        "the same floor twice"
+    );
+    assert_eq!(
+        rejoins.issues(&Cursors::new()),
+        vec![BelowFloor {
+            source: FloorSource::Peer(peer.clone()),
+            floor: floor.clone(),
+            offered: None,
+            reason: BelowFloorReason::Relayed,
+        }]
+    );
+    assert_eq!(BelowFloorReason::Relayed.as_str(), "relayed");
+    assert!(rejoins.issues(&floor).is_empty(), "caught up, however");
+    assert!(!rejoins.relayed_floor(&peer, Cursors::new()));
+
+    // a link of this device's own to the peer asks for the state itself
+    let x_engine = engine(1);
+    let theirs: Cursors = [(author.clone(), seq(9))].into_iter().collect();
+    let untrusting = JoinExchange::new(JoinOptions::new("y"));
+    let mut link = PeerJoin::open(&mut rejoins, untrusting, None);
+    link.on_cursors(&mut rejoins, &x_engine, &peer, &theirs, Some(&floor));
+    assert!(!rejoins.relayed_floor(&peer, floor.clone()));
+    link.close(&mut rejoins);
+    let raised = rejoins.issues(&Cursors::new());
+    assert_eq!(raised.len(), 1);
+    assert_eq!(raised[0].reason, BelowFloorReason::Untrusted);
+    // and its issue stands once it is gone
+    let moved: Cursors = [(author, seq(6))].into_iter().collect();
+    assert!(!rejoins.relayed_floor(&peer, moved));
+    assert_eq!(
+        rejoins.issues(&Cursors::new())[0].reason,
+        BelowFloorReason::Untrusted
+    );
 }

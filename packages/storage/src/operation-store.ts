@@ -4,12 +4,14 @@ import type { Result as ResultType } from "@syncmesh/result";
 import { StoreFailure } from "@syncmesh/engine";
 import { Result } from "@syncmesh/result";
 
+import type { AnswerRow } from "./answer-store.js";
 import type { SqlDriver, SqlRow } from "./driver.js";
 import type { OperationRefusal, RefusalRow } from "./operation-refusals.js";
 
 import { driverDialect, namespaceDdl } from "./dialect.js";
+import { keptInputs } from "./kept-inputs.js";
 import { createRefusalReads } from "./operation-refusals.js";
-import { attempt, inTransaction } from "./sql.js";
+import { attempt, inTransaction, turnTakingDriver } from "./sql.js";
 
 /* oxlint-disable anti-slop/no-runtime-typeof -- decoding SQL rows *is* this file's I/O boundary: the driver hands back positional SqlValues, and the checks here are the parse that restores the row's contract */
 
@@ -17,7 +19,7 @@ import { attempt, inTransaction } from "./sql.js";
  * The write's durable record (book ch. 10): allocated before commit, written in the same
  * transaction as the event, read back after any crash — a caller looks an ambiguous outcome up
  * here instead of retrying into a duplicate. Receipts are the replication half: one row per
- * peer whose acknowledged cursors cover the event. A receipt is delivery, never approval.
+ * peer that holds writes of an author, saying how far. A receipt is delivery, never approval.
  */
 
 /** Where the write stands on this device. `blocked` arrives with recovery (Phase 2). */
@@ -42,12 +44,26 @@ export interface OperationRow {
    * Information only — nothing may gate on it, and a peer can sign one for any event it has seen.
    */
   readonly refusals?: readonly OperationRefusal[];
+  /**
+   * The key holder's answer to this write, where the device keeps one
+   * (plan/api-redesign.md, 15.1 part 4). Read from the answers kept beside the ledger, never
+   * written by this store.
+   */
+  readonly answer?: AnswerRow;
+  /** With a refused answer: the write as its author signed it, kept when its blank displaced it. */
+  readonly refused?: Uint8Array;
+  /**
+   * The input the write was made with, as its procedure's caller packed it. On a row read back it
+   * is there for a refused write alone: one the key holder accepted needs it no more.
+   */
+  readonly input?: string;
 }
 
 export type { OperationRefusal, RefusalRow } from "./operation-refusals.js";
 
 export interface ReceiptRow {
   readonly holder: PeerId;
+  /** When the holder last said it holds more of this author. */
   readonly atMs: number;
 }
 
@@ -90,7 +106,7 @@ export interface OperationStore {
     throughSeq: SeqNum,
     atMs: number,
   ) => Promise<ResultType<void, StoreFailure>>;
-  readonly receiptsOf: (
+  readonly receipts: (
     peer: PeerId,
     seq: SeqNum,
   ) => Promise<ResultType<readonly ReceiptRow[], StoreFailure>>;
@@ -122,7 +138,7 @@ export interface OperationStore {
     incarnation: string,
     atMs: number,
   ) => Promise<ResultType<void, StoreFailure>>;
-  readonly vouchesOf: (
+  readonly vouches: (
     peer: PeerId,
     seq: SeqNum,
   ) => Promise<ResultType<readonly VouchRow[], StoreFailure>>;
@@ -220,16 +236,23 @@ export function operationStore(
   options: OperationStoreOptions = {},
 ): Promise<ResultType<OperationStore, StoreFailure>> {
   const sql = driverDialect(driver).operations;
+  const inputs = keptInputs(driver);
   return Result.gen(async function* () {
     yield* Result.await(
       attempt("operation tables failed to open", async () => {
         for (const statement of namespaceDdl(driver.dialect ?? "sqlite"))
           await driver.run(statement);
-        for (const statement of sql.ddl) await driver.run(statement);
+        for (const statement of [...sql.ddl, inputs.ddl]) await driver.run(statement);
+        if ((await driver.all(sql.hasRowPerWrite)).length > 0)
+          await inTransaction(driver, async () => {
+            for (const statement of sql.joinRows) await driver.run(statement);
+          });
       }),
     );
+    // every statement but `record`'s, which is made inside the write's own transaction
+    const own = turnTakingDriver(driver);
     const rows = (query: string, params: readonly (string | number)[]) =>
-      attempt("operation store read failed", () => driver.all(query, params));
+      attempt("operation store read failed", () => own.all(query, params));
     const { beforeWrite } = options;
     /** One write, after `beforeWrite` has settled. */
     const write = (message: string, statements: () => Promise<void>) =>
@@ -245,8 +268,8 @@ export function operationStore(
     });
     const store: OperationStore = {
       record: (op) =>
-        write("operation record failed", () =>
-          driver.run(sql.insertOp, [
+        write("operation record failed", async () => {
+          await driver.run(sql.insertOp, [
             op.id,
             op.peer,
             op.seq,
@@ -255,8 +278,9 @@ export function operationStore(
             op.hlcMs ?? 0,
             op.hlcLogical ?? 0,
             "applied",
-          ]),
-        ),
+          ]);
+          if (op.input !== undefined) await inputs.keep(driver, op.peer, op.seq, op.input);
+        }),
       get: (id) =>
         Result.gen(async function* () {
           const [row] = yield* Result.await(rows(sql.selectOp, [id]));
@@ -274,7 +298,7 @@ export function operationStore(
         }),
       acknowledge: (holder, author, throughSeq, atMs) =>
         write("receipt insert failed", () =>
-          driver.run(sql.insertReceiptsThrough, [holder, atMs, author, throughSeq]),
+          own.run(sql.upsertAcknowledged, [holder, atMs, author, throughSeq]),
         ),
       vouch: (holder, author, throughSeq, incarnation, atMs) =>
         // one transaction: a newer receipt landing between the check and the insert, or a failed
@@ -292,26 +316,20 @@ export function operationStore(
             // a newer vouch from another lineage: two stores' clocks give no order, so each one's
             // claim is withdrawn and neither is written until the holder signs again
             if (newer.length > 0) return;
-            await driver.run(sql.deleteWithdrawnVouches, [holder, author, throughSeq, atMs]);
+            await driver.run(sql.deleteVouch, [holder, author]);
             await driver.run(sql.deleteCoveredRefusals, [holder, author, throughSeq]);
-            await driver.run(sql.insertVouchesThrough, [
-              holder,
-              incarnation,
-              atMs,
-              author,
-              throughSeq,
-            ]);
+            await driver.run(sql.insertVouch, [holder, incarnation, atMs, author, throughSeq]);
           }),
         ),
       retireLineages: (holder, incarnation, author, held) =>
         write("vouch withdrawal failed", () =>
           inTransaction(driver, async () => {
             await driver.run(sql.deleteStaleVouches, [holder, incarnation]);
-            // a run that holds nothing is a run through 0: every vouch above it goes
-            await driver.run(sql.deleteUnheldVouches, [holder, author, held ?? 0]);
+            if (held === undefined) await driver.run(sql.deleteVouch, [holder, author]);
+            else await driver.run(sql.shortenVouch, [held, holder, author, held]);
           }),
         ),
-      vouchesOf: (peer, seq) =>
+      vouches: (peer, seq) =>
         Result.gen(async function* () {
           const held = yield* Result.await(rows(sql.selectVouches, [peer, seq]));
           return Result.all(
@@ -330,10 +348,10 @@ export function operationStore(
         }),
       refuse: (refuser, author, seq, { reason, verdict }, atMs) =>
         write("refusal insert failed", () =>
-          driver.run(sql.insertRefusal, [refuser, reason, verdict, atMs, author, seq, refuser]),
+          own.run(sql.insertRefusal, [refuser, reason, verdict, atMs, author, seq, refuser]),
         ),
       refusals: (peer, seq) => refusalsAt(peer, seq),
-      receiptsOf: (peer, seq) =>
+      receipts: (peer, seq) =>
         Result.gen(async function* () {
           const held = yield* Result.await(rows(sql.selectReceipts, [peer, seq]));
           return Result.all(
@@ -346,9 +364,7 @@ export function operationStore(
           );
         }),
       correct: (peer, seq, by, reason) =>
-        write("correction mark failed", () =>
-          driver.run(sql.markCorrected, [by, reason, peer, seq]),
-        ),
+        write("correction mark failed", () => own.run(sql.markCorrected, [by, reason, peer, seq])),
     };
     return Result.ok(store);
   });

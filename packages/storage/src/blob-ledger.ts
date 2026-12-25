@@ -1,7 +1,7 @@
 import type { RowKey, Stamp, TableName } from "@syncmesh/kernel";
 
 import { StoreFailure } from "@syncmesh/engine";
-import { compareStamp, hlcOf, parsePeerId } from "@syncmesh/kernel";
+import { compareStamp, createHlc, parsePeerId } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
@@ -153,7 +153,7 @@ function parseStamp(
       new StoreFailure({ message: "a blob row's stamp is not a pair of integers" }),
     );
   return parsePeerId(String(peer))
-    .map((parsed): Stamp | undefined => ({ hlc: hlcOf(at, count), peer: parsed }))
+    .map((parsed): Stamp | undefined => ({ hlc: createHlc(at, count), peer: parsed }))
     .mapError((cause) => new StoreFailure({ message: "a blob row's stamp names no peer", cause }));
 }
 

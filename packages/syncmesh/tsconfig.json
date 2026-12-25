@@ -1,0 +1,14 @@
+{
+  "extends": "@syncmesh/config/tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["bun"],
+    "noEmit": true,
+    "customConditions": ["@syncmesh/source"],
+    "jsx": "react-jsx",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"]
+  },
+  // first, because React Native's types redeclare the timers as numbers and the last to load wins:
+  // Node's have to come after them, as they do in `adapters/expo`
+  "files": ["src/expo.ts"],
+  "include": ["src", "vite.config.ts"]
+}

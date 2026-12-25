@@ -1,9 +1,9 @@
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { describe, expect, test } from "bun:test";
 
 import { servedReadDdl, servedReadSettings, servedView } from "../served-rls.js";
 
-const mailbox = partition("mailbox", { roles: ladder("owner") });
+const mailbox = partition("mailbox", { roles: ranked("owner") });
 const columns = { id: t.text().primaryKey(), owner: t.text() };
 const schema = syncSchema({
   tables: {

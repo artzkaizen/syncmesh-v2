@@ -1,64 +1,101 @@
 /**
  * Regenerates conformance/grant-vectors.json from fixed seeds. Run only when the grant wire
  * deliberately changes (README rule 3): `bun conformance/src/generate-grant-vectors.ts`.
+ *
+ * A grant is a list of records, one per partition and one that names none, each signed by itself
+ * (plan/decisions/D54.md). The file pins what each wire says, which records of a wire are left
+ * out, which wires are refused, what a reader is sent of one, and what a registry holds after
+ * several.
  */
-import { parsePartitionKey } from "@syncmesh/kernel";
-import { Temporal } from "@syncmesh/temporal";
-import { bytesToHex, createIdentity, issueGrant } from "@syncmesh/wire";
+import {
+  bytesToHex,
+  createGrantRegistry,
+  parseGrant,
+  sliceGrant,
+  type Grant,
+} from "@syncmesh/wire";
 
-const ISSUER_SEED = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
-const DEVICE_SEED = Uint8Array.from({ length: 32 }, (_, i) => 101 + i);
-const NOW = Temporal.Instant.fromEpochMilliseconds(1_700_000_000_000);
+import {
+  DEVICE,
+  ISSUER,
+  NOW,
+  both,
+  issued,
+  mixed,
+  partial,
+  refused,
+  sequences,
+  slices,
+} from "./grant-cases.js";
+
+/** What a grant says, as data either runtime can compare. */
+export const said = (grant: Grant) => ({
+  account: grant.account,
+  role: grant.role ?? null,
+  partitions: grant.partitions,
+  roles: grant.roles,
+  claims: grant.claims,
+  entries: Object.fromEntries(
+    [...grant.entries].map(([partition, entry]) => [
+      partition,
+      {
+        role: entry.role ?? null,
+        issuedAtMs: entry.issuedAt.epochMilliseconds,
+        endedAtMs: entry.endedAt?.epochMilliseconds ?? null,
+        past: entry.past.map((was) => ({
+          untilMs: was.until.epochMilliseconds,
+          role: was.role ?? null,
+          claims: was.claims,
+        })),
+      },
+    ]),
+  ),
+});
+
+const read = ({
+  description,
+  wire,
+}: {
+  readonly description: string;
+  readonly wire: Uint8Array;
+}) => ({
+  description,
+  wireHex: bytesToHex(wire),
+  says: said(parseGrant(wire, ISSUER.peerId).unwrap()),
+});
 
 export function grantVectors() {
-  const issuer = createIdentity(ISSUER_SEED).unwrap();
-  const device = createIdentity(DEVICE_SEED).unwrap();
-  const base = { device: device.peerId, now: NOW };
-  const cases = [
-    {
-      description: "member of one org, one hour",
-      request: {
-        ...base,
-        account: "acct_a",
-        role: "member",
-        partitions: [parsePartitionKey("org:acme").unwrap()],
-        validFor: Temporal.Duration.from({ hours: 1 }),
-      },
-    },
-    {
-      description: "no role, claims with a permission matrix and entity ids",
-      request: {
-        ...base,
-        account: "u_42",
-        partitions: [
-          parsePartitionKey("org:acme").unwrap(),
-          parsePartitionKey("shelf:s1").unwrap(),
-        ],
-        claims: {
-          member: "m_9001",
-          permissions: { controls: ["read", "update"] },
-          entities: ["e_root", "e_berlin"],
-        },
-        validFor: Temporal.Duration.from({ hours: 4 }),
-      },
-    },
-    {
-      description: "personal: no partitions, thirty days",
-      request: {
-        ...base,
-        account: "acct_a",
-        partitions: [],
-        validFor: Temporal.Duration.from({ days: 30 }),
-      },
-    },
-  ];
   return {
-    issuerId: issuer.peerId,
-    deviceId: device.peerId,
-    vectors: cases.map(({ description, request }) => ({
+    issuerId: ISSUER.peerId,
+    deviceId: DEVICE.peerId,
+    vectors: issued.map(read),
+    partial: partial.map(read),
+    mixed: mixed.map(read),
+    refused: refused.map(({ description, wire }) => ({
       description,
-      wireHex: bytesToHex(issueGrant(issuer, request)),
+      wireHex: bytesToHex(wire),
+      error: parseGrant(wire, ISSUER.peerId).match({
+        ok: () => "",
+        err: (error) => error._tag,
+      }),
     })),
+    slices: {
+      wireHex: bytesToHex(both),
+      readers: slices.map(({ description, partitions }) => {
+        const cut = sliceGrant(both, { partitions });
+        return { description, partitions, wireHex: cut === undefined ? null : bytesToHex(cut) };
+      }),
+    },
+    sequences: sequences.map(({ description, wires }) => {
+      const registry = createGrantRegistry({ issuer: ISSUER.peerId, now: () => NOW });
+      for (const wire of wires) registry.register(wire).unwrap();
+      const held = registry.latest(DEVICE.peerId);
+      return {
+        description,
+        wiresHex: wires.map(bytesToHex),
+        says: held === undefined ? null : said(held),
+      };
+    }),
   };
 }
 

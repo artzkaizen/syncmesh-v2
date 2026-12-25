@@ -3,10 +3,11 @@ import { describe, expect, test } from "bun:test";
 import { decodeCbor } from "../cbor-decode.js";
 import { encodeCbor } from "../cbor.js";
 import { decodeAndVerify, relayEnvelope, signEvent } from "../envelope.js";
+import { encodeEventCore } from "../event-codec.js";
 import { bytesEqual, bytesToHex, hexToBytes } from "../hex.js";
 import { createIdentity, SEED_LENGTH, verify } from "../identity.js";
 import { fromALaterBuild } from "../wire-tests/index.js";
-import { event, IDENTITY_A, IDENTITY_B, key, row, SEED_A, table } from "./fixtures.js";
+import { event, IDENTITY_A, IDENTITY_B, key, partition, row, SEED_A, table } from "./fixtures.js";
 
 describe("identity", () => {
   test("a seed yields a stable peer id (the hex public key) and signatures that verify", () => {
@@ -49,6 +50,21 @@ describe("envelope", () => {
     expect(r.isErr() && r.error._tag).toBe("BadSignature");
     const forged = signEvent(e, IDENTITY_B);
     expect(decodeAndVerify(forged.wire).isErr()).toBe(true);
+  });
+
+  test("a server's write for a user, replayed under another partition or for somebody else, is BadSignature", () => {
+    const user = { id: "ada", role: "admin", claims: { name: "Ada" } };
+    const written = { ...e, partition: partition("org:acme"), user };
+    const { sig, wire } = signEvent(written, IDENTITY_A);
+    expect(decodeAndVerify(wire).unwrap().event).toMatchObject({ partition: "org:acme", user });
+    for (const replayed of [
+      { ...written, partition: partition("org:globex") },
+      { ...written, user: { ...user, id: "bob" } },
+      e,
+    ]) {
+      const forged = decodeAndVerify(encodeCbor([encodeEventCore(replayed), sig]));
+      expect(forged.isErr() && forged.error._tag).toBe("BadSignature");
+    }
   });
 
   test("garbage frames are typed errors, never throws", () => {

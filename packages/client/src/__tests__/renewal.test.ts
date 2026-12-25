@@ -1,7 +1,7 @@
 import { revokeDevice, setPolicy } from "@syncmesh/engine";
 import { parsePartitionKey } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
@@ -10,7 +10,7 @@ import { describe, expect, test } from "bun:test";
 import { createMesh } from "../mesh.js";
 import { sqlite } from "../options.js";
 
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 const schema = () =>
   syncSchema({
     tables: {
@@ -96,7 +96,7 @@ describe("renewal on the authority", () => {
     clock.now = T0.add({ minutes: 20 });
     mesh.grants.renew(PHONE.peerId, Temporal.Duration.from({ days: 1 })).unwrap();
 
-    const renewed = mesh.grants.grantFor(PHONE.peerId);
+    const renewed = mesh.grants.get(PHONE.peerId);
     expect(renewed?.account).toBe("acct_a");
     expect(renewed?.role).toBe("member");
     expect(renewed?.partitions).toEqual([ACME]);
@@ -113,8 +113,8 @@ describe("renewal on the authority", () => {
     mesh.grants.renew(PHONE.peerId, Temporal.Duration.from({ days: 1 })).unwrap();
 
     expect(mesh.grants.allWires()).toHaveLength(1);
-    expect(mesh.grants.grantFor(PHONE.peerId)?.issuedAt).toEqual(T0.add({ minutes: 20 }));
-    expect(mesh.grants.grantFor(PHONE.peerId)?.expiresAt).toEqual(
+    expect(mesh.grants.get(PHONE.peerId)?.issuedAt).toEqual(T0.add({ minutes: 20 }));
+    expect(mesh.grants.get(PHONE.peerId)?.expiresAt).toEqual(
       T0.add({ minutes: 20 }).add({ hours: 24 }),
     );
     await mesh.stop();
@@ -133,8 +133,8 @@ describe("renewal on the authority", () => {
 
     // past the original expiry: the renewed device is still an author, the untouched one is not
     clock.now = T0.add({ minutes: 45 });
-    expect(mesh.grants.grantFor(PHONE.peerId)?.account).toBe("acct_a");
-    expect(mesh.grants.grantFor(TABLET.peerId)).toBeUndefined();
+    expect(mesh.grants.get(PHONE.peerId)?.account).toBe("acct_a");
+    expect(mesh.grants.get(TABLET.peerId)).toBeUndefined();
     await mesh.stop();
   });
 
@@ -195,10 +195,10 @@ describe("renewal and revocation", () => {
     mesh.grants.issue(grant(PHONE, MINUTES(10))).unwrap();
     clock.now = T0.add({ minutes: 30 }); // long past expiry: the device went dark
 
-    expect(mesh.grants.grantFor(PHONE.peerId)).toBeUndefined(); // expiry reads as absent
+    expect(mesh.grants.get(PHONE.peerId)).toBeUndefined(); // expiry reads as absent
     expect(mesh.grants.expiring(MINUTES(1)).map((g) => g.device)).toEqual([PHONE.peerId]);
     expect(mesh.grants.renew(PHONE.peerId, MINUTES(10)).isOk()).toBe(true);
-    expect(mesh.grants.grantFor(PHONE.peerId)?.claims).toEqual(CLAIMS);
+    expect(mesh.grants.get(PHONE.peerId)?.claims).toEqual(CLAIMS);
     await mesh.stop();
   });
 

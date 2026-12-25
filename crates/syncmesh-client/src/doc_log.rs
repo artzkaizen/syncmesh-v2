@@ -153,6 +153,23 @@ pub struct DocHead {
     pub materialised_at: Option<i64>,
 }
 
+/// A document's snapshot as this device keeps it under a checkpoint: the bytes, the lineage they
+/// are of, the floor they hold, and the adapter's version of them. What rows as they stand bring
+/// for a document column, so the updates that come after it as events land on the document the
+/// key holder held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocSnapshot {
+    pub adapter: String,
+    /// `None` is the root lineage.
+    pub lineage: Option<Id16>,
+    /// Every doc change of this document at or below these is in `bytes`.
+    pub covers: Cursors,
+    pub version: Vec<u8>,
+    pub bytes: Vec<u8>,
+    /// When it was kept, in epoch milliseconds.
+    pub at: i64,
+}
+
 /// The state a live entry takes here: `adapter-missing` without the adapter, otherwise `tail` —
 /// or `bytes-missing` for a blob-carried update until its blob lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,6 +237,21 @@ pub trait DocStore {
     /// Per author, the sequence just below the lowest entry no snapshot covers — the floor
     /// compaction may not pass (§8.3). An author with none is absent.
     fn uncovered_floor(&self) -> Result<BTreeMap<PeerId, u64>, StoreError>;
+    /// Keeps `snapshot` as the document's, and its head under that floor in `checkpoint` mode.
+    /// A store that keeps no snapshots refuses: a document would be lost if it answered `Ok`.
+    fn keep_snapshot(
+        &mut self,
+        doc: &DocAddress,
+        snapshot: &DocSnapshot,
+    ) -> Result<(), StoreError> {
+        let _ = (doc, snapshot);
+        Err(StoreError::new("this doc store keeps no snapshots"))
+    }
+    /// The snapshot kept of a document, if one is.
+    fn snapshot(&self, doc: &DocAddress) -> Result<Option<DocSnapshot>, StoreError> {
+        let _ = doc;
+        Ok(None)
+    }
 }
 
 /// The doc log in memory: what an engine with no database keeps.
@@ -227,6 +259,7 @@ pub trait DocStore {
 pub struct MemoryDocStore {
     log: BTreeMap<(PeerId, SeqNum, u32), DocLogEntry>,
     heads: BTreeMap<DocAddress, DocHead>,
+    snapshots: BTreeMap<DocAddress, DocSnapshot>,
 }
 
 impl MemoryDocStore {
@@ -313,6 +346,36 @@ impl DocStore for MemoryDocStore {
             *held = (*held).min(below);
         }
         Ok(floor)
+    }
+
+    fn keep_snapshot(
+        &mut self,
+        doc: &DocAddress,
+        snapshot: &DocSnapshot,
+    ) -> Result<(), StoreError> {
+        let head = self.heads.entry(doc.clone()).or_insert_with(|| DocHead {
+            doc: doc.clone(),
+            adapter: snapshot.adapter.clone(),
+            lineage: snapshot.lineage,
+            covers: Cursors::new(),
+            version: None,
+            tail_count: 0,
+            tail_bytes: 0,
+            mode: DocHeadMode::None,
+            materialised_at: None,
+        });
+        head.adapter = snapshot.adapter.clone();
+        head.lineage = snapshot.lineage;
+        head.covers = snapshot.covers.clone();
+        head.version = Some(snapshot.version.clone());
+        head.mode = DocHeadMode::Checkpoint;
+        head.materialised_at = Some(snapshot.at);
+        self.snapshots.insert(doc.clone(), snapshot.clone());
+        Ok(())
+    }
+
+    fn snapshot(&self, doc: &DocAddress) -> Result<Option<DocSnapshot>, StoreError> {
+        Ok(self.snapshots.get(doc).cloned())
     }
 }
 

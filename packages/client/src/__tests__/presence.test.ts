@@ -1,7 +1,7 @@
 import type { SyncEvent } from "@syncmesh/kernel";
 
 import { seed } from "@syncmesh/kernel/test-fixtures";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import {
@@ -16,7 +16,7 @@ import { describe, expect, test } from "bun:test";
 import { createMesh } from "../mesh.js";
 import { sqlite } from "../options.js";
 
-const board = partition("board", { roles: ladder("member") });
+const board = partition("board", { roles: ranked("member") });
 const schema = () =>
   syncSchema({
     tables: {

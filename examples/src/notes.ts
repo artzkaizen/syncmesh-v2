@@ -1,4 +1,4 @@
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 /** The room a relay serves these examples under; it is the path a device dials, `ws://host/acme`. */
@@ -25,7 +25,7 @@ export const notes = sqliteTable("notes", {
  * The manifest: the columns that sync, the instance they hang under, and who may write them.
  * A fresh one per mesh, because a schema is bound to the engine that folds through it.
  */
-const org = partition("org", { roles: ladder("owner", "member") });
+const org = partition("org", { roles: ranked("owner", "member") });
 
 export const notesSchema = () =>
   syncSchema({

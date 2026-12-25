@@ -1,18 +1,31 @@
-import type { Cursors, EventStore, StoredEvent } from "@syncmesh/engine";
+import type {
+  Cursors,
+  RoomEventLog,
+  StateCorrupt,
+  StoreFailure,
+  StoredEvent,
+} from "@syncmesh/engine";
 import type { PeerId, SyncEvent } from "@syncmesh/kernel";
+import type { Result } from "@syncmesh/result";
 import type { BlobStore } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
 import type { PresenceStore } from "@syncmesh/transport";
 import type { Grant, Identity } from "@syncmesh/wire";
 
+import type { AccessView } from "./access-view.js";
 import type { Gate } from "./admission.js";
 import type { BlobKeeper } from "./blob-keeper.js";
 import type { GrantCache } from "./grant-cache.js";
 import type { Budget, RelayLimits } from "./limits.js";
+import type { PositionReports } from "./position-reports.js";
+import type { Concerning, RoomLog } from "./room-log.js";
 import type { RoomReceipts } from "./room-receipts.js";
 import type { RelaySocket, Sender } from "./sender.js";
 import type { RelayTelemetry } from "./telemetry.js";
 import type { RoomTrust } from "./trust.js";
+
+/** A live blank's repair and the position the reader reaches only after taking it. */
+export type Repair = Result<{ rows: Uint8Array; position: number }, StoreFailure | StateCorrupt>;
 
 export interface Client {
   readonly peer: PeerId;
@@ -23,11 +36,23 @@ export interface Client {
    * — and a withheld one remembered, so the client is told the relay passed over it and the
    * author's later events are not held behind a hole nothing will fill (D23, D24, D40).
    */
-  readonly offer: (frame: Uint8Array, event: SyncEvent) => Offered;
+  readonly offer: (frame: Uint8Array, event: SyncEvent, repair?: Repair) => Offered;
   /** The grant this socket was seated under, in a grant-gated room (D40); absent in an open one. */
   readonly granted?: Grant;
+  /** Which access records this seat is handed, in a gated room; absent, every one. */
+  readonly access?: AccessView | undefined;
   /** Hangs up on this socket with a typed reason — how a revocation reaches it from elsewhere. */
   readonly refuse: (code: string, message: string) => void;
+  /**
+   * An author's run may have moved with no event for this socket, in a room over a shared log:
+   * the socket is told how far it goes now. Absent where the room keeps its own log.
+   */
+  readonly nudge?: (author: PeerId) => number;
+  /**
+   * Charges this socket for the sends one of its events caused, where the room sends an event on
+   * after the socket's own frame has been answered: over a shared log.
+   */
+  readonly charge?: (frames: number) => void;
 }
 
 /** What one live event cost one socket. */
@@ -47,7 +72,25 @@ export interface Fanned {
 
 /** The room as one connection sees it: shared state, and the three ways to reach the others. */
 export interface RoomState {
-  readonly store: EventStore;
+  readonly store: RoomEventLog;
+  /**
+   * The top-level partitions, beside the room's own, that a socket seated here may read: what an
+   * event stored elsewhere in a shared log (`RoomEventLog.shared`) is checked against before it is
+   * offered here.
+   */
+  readonly entitled: Set<string>;
+  /**
+   * Per author, the sequences a shared log has stored that this room has yet to hand its
+   * sockets: no socket is told a run reaches one of these before the event itself has gone out.
+   */
+  readonly unsent: Map<PeerId, Set<number>>;
+  /**
+   * Over a shared log, the sockets that carried in a write its author did not send itself, by
+   * event id: where the key holder's answer goes when the author is not seated here, so the
+   * carrier can take it back to an author with no path to the server
+   * (plan/api-redesign.md, 15.0 part 3). Bounded; the oldest goes first.
+   */
+  readonly carried: Map<string, Sender>;
   readonly epoch: string;
   /** Whether the log outlives this process; every `hello` says so (D42). */
   readonly durable: boolean;
@@ -104,7 +147,12 @@ export interface RoomState {
    */
   readonly toClientsLatest: (slot: string | undefined, frame: Uint8Array, except?: PeerId) => void;
   /** The same, minus every client whose interest or entitlement excludes this event. */
-  readonly toInterested: (frame: Uint8Array, event: SyncEvent, except?: PeerId) => Fanned;
+  readonly toInterested: (
+    frame: Uint8Array,
+    event: SyncEvent,
+    except?: PeerId,
+    repair?: Repair,
+  ) => Fanned;
   /** The same frame to the other instances serving this room; best-effort by design (D09-B). */
   readonly publish: (frame: Uint8Array) => void;
   readonly offset: () => number;
@@ -112,12 +160,19 @@ export interface RoomState {
   readonly appended: (entry: StoredEvent) => void;
   /** Room-serialized async work, so offsets and acks stay ordered. */
   readonly enqueue: (work: () => Promise<void>) => void;
+  /** What each device says it holds, handed on to the others. */
+  readonly reports: PositionReports;
   /** The room's clock, injectable so a rate limit can be tested without waiting for one. */
   readonly now: () => Temporal.Instant;
   /** The authority-visibility gate (D24); absent, the room withholds nothing it was not asked to. */
   readonly gate: Gate | undefined;
-  /** Emitted after the work it describes; a listener can never change what the room did (D17). */
-  readonly report: (event: RelayTelemetry) => void;
+  /**
+   * Emitted after the work it describes; a listener can never change what the room did (D17).
+   * `who` reaches the log only, and only where the host asked for names (D51).
+   */
+  readonly report: (event: RelayTelemetry, who?: Concerning) => void;
+  /** Where the room reports what is not a measurement: a socket's life, a fault (D51). */
+  readonly said: RoomLog;
 }
 
 /**
@@ -126,6 +181,7 @@ export interface RoomState {
  * ingest, blobs — needs all three and none of them needs anything else about the socket.
  */
 export interface Conversation {
+  readonly authorized?: () => boolean;
   readonly room: RoomState;
   readonly sender: Sender;
   readonly budget: Budget;
@@ -133,5 +189,12 @@ export interface Conversation {
    * A typed refusal on the wire; `fatal` also hangs up, for a client there is no point talking to.
    * `floor` rides a `retention` refusal: what the client's cursors were below (gaps U30).
    */
-  readonly refuse: (code: string, message: string, fatal?: boolean, floor?: Cursors) => void;
+  readonly refuse: (
+    code: string,
+    message: string,
+    fatal?: boolean,
+    floor?: Cursors | readonly number[],
+  ) => void;
+  /** This socket's label in the log; absent on a conversation nothing is logged for. */
+  readonly socket?: string;
 }

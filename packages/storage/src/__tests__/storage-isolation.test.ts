@@ -22,8 +22,8 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const driver = (logPath: string): Promise<SqliteDriver> => openPair(logPath);
 
 const pathFor = (scope: StoreScope) => join(dir, `${storeName(scope)}.db`);
-const set = scopedStores({ driverFor: (scope) => driver(pathFor(scope)) });
-const storesFor = async (scope: StoreScope) => (await set.storeFor(scope)).unwrap();
+const set = scopedStores({ openDriver: (scope) => driver(pathFor(scope)) });
+const storesFor = async (scope: StoreScope) => (await set.open(scope)).unwrap();
 
 describe("a scope names one database", () => {
   test("kind and id, never a colon — and no two scopes can name the same file", () => {

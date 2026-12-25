@@ -3,7 +3,7 @@ import type { Neighbour, Transport } from "@syncmesh/transport";
 
 import type { AdmissionFacts } from "./admission.js";
 
-import { neighboursOf } from "./admission.js";
+import { neighbours } from "./admission.js";
 
 /**
  * Periodic random re-peering, so a saturated room cannot settle into islands (book ch. 17).
@@ -25,9 +25,11 @@ import { neighboursOf } from "./admission.js";
  * partitions it shares — are what rank here. Churn exists at all only because there is no DHT
  * random-walk underneath to refresh the topology for us.
  *
- * **It only acts on a saturated medium.** A radio with a free slot can already admit a new peer,
- * so giving up a working link there would buy a reconnect and nothing else. In a small room this
- * costs exactly nothing, which is why it can be on by default.
+ * **It only acts where somebody is left out.** A medium that says whom it hears and holds no link to
+ * ({@link Transport.unlinked}) is churned while there is such a device: four phones that are linked
+ * to each other have enough, look for nobody, and would keep to themselves for good. One that does
+ * not say so is churned where it is full. In a small room this costs exactly nothing, which is why
+ * it can be on by default.
  */
 
 export interface ChurnOptions {
@@ -46,8 +48,8 @@ export interface Churn {
 }
 
 /**
- * Whether this medium is worth churning: it must be at its budget, hold more than one link, and
- * be able to close one.
+ * Whether this medium is worth churning: somebody is left out, or it is at its budget where it does
+ * not say; it holds more than one link, and is able to close one.
  *
  * More than one, because dropping a device's only link is the island this exists to prevent.
  */
@@ -59,7 +61,8 @@ const saturated = (transport: Transport): boolean => {
     budget !== undefined &&
     transport.drop !== undefined &&
     reached.size > 1 &&
-    reached.size >= budget
+    (reached.size >= budget || (reached.size >= budget - 1 && (transport.unlinked?.() ?? 0) > 0)) &&
+    transport.unlinked?.() !== 0
   );
 };
 
@@ -84,7 +87,7 @@ export function createChurn(
     const dropped: PeerId[] = [];
     for (const transport of transports()) {
       if (!saturated(transport)) continue;
-      const chosen = cheapest(neighboursOf(facts(), transport.reaches?.() ?? new Set()));
+      const chosen = cheapest(neighbours(facts(), transport.reaches?.() ?? new Set()));
       if (chosen === undefined) continue;
       transport.drop?.(chosen);
       options.onChurned?.(chosen, transport.name);

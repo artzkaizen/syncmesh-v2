@@ -1,19 +1,21 @@
 import type { Ahead, Engine, Interest, StoredEvent, Unsubscribe } from "@syncmesh/engine";
-import type { PeerId, SeqNum, SyncEvent } from "@syncmesh/kernel";
+import type { PeerId, SyncEvent } from "@syncmesh/kernel";
 import type { CustodyReceipt, EventCrypto, GrantRegistry, Identity } from "@syncmesh/wire";
 
-import { createHub, heldAhead, interestKey } from "@syncmesh/engine";
+import { createHub, interestKey } from "@syncmesh/engine";
 import { omitUndefined } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
-import { decodeAndVerify } from "@syncmesh/wire";
 
+import type { AnswerCarrier } from "./answers.js";
 import type { CustodyDeps } from "./custody.js";
+import type { FrameHandlers } from "./dispatch.js";
 import type { Divergence } from "./divergence.js";
 import type { FrameClass } from "./frame-parts.js";
 import type { CursorsFrame } from "./frame.js";
 import type { SnapshotDocs } from "./join-docs.js";
 import type { SnapshotInstalled } from "./join.js";
 import type { FrameLink } from "./link.js";
+import type { MovedFrame } from "./moved.js";
 import type { BridgeError } from "./outbound.js";
 import type { ReadGate } from "./read-gate.js";
 import type { Rejoins } from "./rejoin.js";
@@ -21,18 +23,23 @@ import type { RouteTable } from "./routes.js";
 import type { SnapshotFrame } from "./snap-frame.js";
 
 import { controlFrames, createBridgeCustody } from "./custody.js";
-import { createDispatch } from "./dispatch.js";
+import { createDispatch, createReader } from "./dispatch.js";
 import { answerDigest } from "./divergence.js";
 import { KIND } from "./frame-parts.js";
-import { decodeFrame, grantFrame, grantRequestFrame, presenceFrame } from "./frame.js";
+import { grantFrame, grantRequestFrame, presenceFrame } from "./frame.js";
+import { createGrantExchange } from "./grant-exchange.js";
 import { createHoldback } from "./holdback.js";
-import { createOutbound, outboundDeps } from "./outbound.js";
+import { createIntake } from "./intake.js";
+import { createMissing } from "./missing-runs.js";
+import { createConfirming, createOffered } from "./offered.js";
+import { announceProgress, createOutbound, outboundDeps } from "./outbound.js";
+import { createOwing } from "./owing.js";
 import { presenceSlot } from "./presence.js";
 import { createRepage } from "./repage.js";
 import { createRouteExchange } from "./route-exchange.js";
 import { createSessionJoin } from "./session-join.js";
 import { type Withheld } from "./withheld.js";
-import { offerEvent, sendOwed, takeWithheld } from "./withhold.js";
+import { offerEvent, takeWithheld } from "./withhold.js";
 
 export type { BridgeError } from "./outbound.js";
 export { SendFailed, Unsendable } from "./outbound.js";
@@ -55,6 +62,10 @@ export interface BridgeOptions {
    * Only events are asked. Grants, cursors and the rest of the exchange are what makes a link a
    * link, and a link that stopped exchanging them to save a send would stop being one.
    */
+  /** The access records the two ends showed each other before the session began. */
+  readonly shown?: readonly Uint8Array[];
+  /** Whether the far side reads frames that were put together (`bundle.ts`); absent, it does not. */
+  readonly reads?: () => number;
   readonly carries?: (message: { readonly cls: FrameClass; readonly bytes: number }) => boolean;
   /** Out-of-order events held per author before a resync is forced. Default 512. */
   readonly gapLimit?: number;
@@ -117,6 +128,11 @@ export interface BridgeOptions {
   /** Whose checkpoint this device will believe; absent, every snapshot install stays provisional. */
   readonly trust?: PeerId;
   /**
+   * The key holder's answers this device takes and carries (plan/api-redesign.md, 15.1 part 4).
+   * Absent, an answer that arrives is dropped and none is handed on.
+   */
+  readonly answers?: AnswerCarrier;
+  /**
    * The mesh's record of peers this device is below the compaction floor of (D46), shared so the
    * count of requests outlives each session. Absent, this bridge keeps its own.
    */
@@ -145,7 +161,7 @@ export interface Bridge {
   /** Sends one ephemeral value, byte-identical; a failure is dropped, never queued (D16). */
   readonly sendPresence: (wire: Uint8Array) => void;
   readonly onError: (cb: (error: BridgeError) => void) => Unsubscribe;
-  /** Everything received so far is folded. */
+  /** Everything received so far is folded, and what it gives this device to say has left. */
   readonly flush: () => Promise<void>;
   readonly close: () => void;
 }
@@ -159,28 +175,15 @@ const foldInto =
     return folded.isOk();
   };
 
-/**
- * They hold an author ahead of us: answering with our cursors is the request for the diff.
- *
- * Our own events are skipped, because a peer ahead of us on *us* is holding something we
- * authored and have since lost — a real case, and not one more cursors would fix.
- */
-const isBehind = (engine: Engine, self: PeerId, theirs: ReadonlyMap<PeerId, SeqNum>): boolean => {
-  const ours = engine.coverage().synced;
-  for (const [author, seq] of theirs)
-    if (author !== self && (ours.get(author) ?? 0) < seq) return true;
-  return false;
-};
-
 export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridge {
-  const { engine, identity, grants, onPresence, gapLimit = 512, routes } = options;
-  const { interest, onDivergence, withheld } = options;
+  const { engine, identity, grants, onPresence, routes, interest, withheld } = options;
   const scope = interestKey(interest ?? {});
   const now = options.now ?? (() => Temporal.Now.instant());
   const errors = createHub<BridgeError>();
   const sendControl: CustodyDeps["send"] = (cls, what, frame) => send(cls, what, frame);
   const custody = createBridgeCustody(options, { now, send: sendControl, errors: errors.emit });
-  const control = controlFrames(options, { custody, errors: errors.emit });
+  const showed = (wire: Uint8Array): void => access.knows(wire);
+  const control = controlFrames(options, { custody, errors: errors.emit, showed });
   let queue: Promise<unknown> = Promise.resolve();
   let closed = false;
   /** Whose link this is, learned from the cursors they send; `undefined` until they speak. */
@@ -190,93 +193,101 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
    * which anyone on the link can write. A link with no handshake has none, and is carried whole.
    */
   const reader = (): PeerId | undefined => options.peer;
-  let sentCursors = false;
+  const missing = createMissing(engine, identity.peerId, (how) => say(how));
   const repage = createRepage({ engine, gate: options.readGate, interest, peer: reader });
 
-  const routing = createRouteExchange({ farSide: () => farSide, routes });
   const out = createOutbound(outboundDeps(link, options, scope, errors));
-  const { send, drain, envelopeOf, sendDigest, cursorsAfter } = out;
-  const sendCursors = (): void => void (queue = cursorsAfter(queue, repage.asks));
+  const { send, drain, encodeEnvelope, sendDigest, cursorsAfter } = out;
+  /** A newly learned grant propagates live — including the answer to a grant-request. */
+  const access = createGrantExchange(options, reader, send);
+  const routing = createRouteExchange({
+    farSide: () => farSide,
+    routes,
+    send: (frame) => send(KIND.routes, "routes", frame),
+  });
+  const say = (how?: "moved" | "asks", beside?: () => void): void =>
+    void (queue = cursorsAfter(queue, repage.asks, beside, how));
+  const offered = createOffered((frame) => closed || onCursors(frame));
+  const confirming = createConfirming({
+    sendCursors: (beside) => say("moved", beside),
+    // a receipt is for whoever wrote it: anybody else would check the signature and throw it away
+    vouch: (author) => void (author === (reader() ?? author) && custody.vouch(author)),
+  });
 
   // every frame of the exchange travels under the one snapshot tag, so they stay in the order
   // the exchange needs — a page ahead of the manifest that names it is a page thrown away
   const sendSnapshot = (what: string, bytes: Uint8Array) => send(KIND.snapshot, what, bytes);
   const { join, rejoin } = createSessionJoin(options, sendSnapshot, reader, errors.emit);
 
-  const holdback = createHoldback(engine, gapLimit);
-  const fold = foldInto(engine, errors.emit);
-  const receiveEvent = (wire: Uint8Array): void => {
-    const verified = decodeAndVerify(wire, options.crypto);
-    if (verified.isErr()) {
-      errors.emit(verified.error);
-      return;
-    }
-    // a re-page's answer below the cursor: the holdback would drop it as already held (D40)
-    const direct = repage.direct(verified.value.event);
-    if (!direct && holdback.put(verified.value)) {
-      resync();
-      return;
-    }
-    queue = queue.then(async () => {
-      const author = verified.value.event.peerId;
-      const ready = direct ? [verified.value] : holdback.drain(author);
-      if (ready.length === 0 || !(await fold(ready))) return;
-      // durable now, so the claim can be signed: a cursor says this and proves none of it — and
-      // a re-page's answer below the cursor vouches for no run
-      if (!direct) custody.vouch(author);
-      // and what this batch parked, said back to whoever offered it (D32)
-      custody.refuse(ready);
-    });
-  };
+  const holdback = createHoldback(engine, options.gapLimit ?? 512);
+  const receiveEvent = createIntake({
+    crypto: options.crypto,
+    errors: errors.emit,
+    repage,
+    holdback,
+    custody,
+    confirming,
+    fold: foldInto(engine, errors.emit),
+    ask: () => resync(),
+    queued: (take) => void (queue = queue.then(take)),
+  });
 
-  const onCursors = (frame: CursorsFrame): void => {
-    const { from, cursors: theirs, ahead: theirAhead, floor, schemaVersion } = frame;
+  const owe = createOwing({
+    engine,
+    gates: () => ({
+      beside: access.beside,
+      encodeEnvelope,
+      gate: options.readGate,
+      peer: reader(),
+      send,
+      withheld,
+    }),
+    offered,
+    report: errors.emit,
+  });
+  /** `moved`: it says how far it came, and lacks nothing it did not ask for. */
+  const onCursors = (frame: CursorsFrame, moved = false, asks = true): void => {
+    const { from, cursors: theirs, floor, schemaVersion } = frame;
     // the far side names itself in its cursors; that is how this link learns whose it is
     farSide = from;
+    const answers = offered.heard(frame, moved);
+    // it asks, and may have begun again since it was last told everything
+    if (answers !== undefined && out.saidInPart()) say();
     engine.acknowledge(from, theirs, now(), schemaVersion);
     queue = queue.then(async () => {
-      const entries = await engine.eventsSince(theirs);
-      if (entries.isErr()) {
-        errors.emit(entries.error);
-        return;
-      }
-      // an event they said they already hold above their cursor is not sent again: without that,
-      // a peer parking one event it cannot read (D13) is sent the whole tail above the hole on
-      // every exchange, and answers with the same cursor every time
-      const owed = entries.value.filter((e) => !heldAhead(theirAhead, e));
-      sendOwed(owed, { gate: options.readGate, peer: reader(), withheld, envelopeOf, send });
-      sendDigest();
+      if (!asks) offered.arrived(frame);
+      else if (!(await owe(frame))) return;
+      if (answers !== undefined) sendDigest(answers);
       // still parked, said again: a peer told we hold it above our cursor never re-offers it,
       // so the cursor exchange is the only moment left to repeat the refusal to its author
       custody.repeat(from);
-      if (!sentCursors || isBehind(engine, identity.peerId, theirs)) {
-        sentCursors = true;
-        sendCursors();
-      }
+      missing.heard(theirs, moved);
       // below their floor, nothing above can reach us: state is the only answer (D46). The
       // proved peer where there is one, the named one otherwise — as the read gate judges
       rejoin.onCursors(reader() ?? from, theirs, floor);
     });
   };
 
-  const digestDeps = {
+  const onDigest = answerDigest({
     engine,
     identity,
     interest,
     scope,
-    ...omitUndefined({ withheld }),
+    ...omitUndefined({ withheld, onDivergence: options.onDivergence }),
     queued: (run: () => void) => void (queue = queue.then(run)),
-  };
-  if (onDivergence !== undefined) Object.assign(digestDeps, { onDivergence });
-  const onDigest = answerDigest(digestDeps);
+  });
 
   const dispatchHandlers = {
     queued: (run: () => Promise<void> | void) => void (queue = queue.then(run)),
     onCursors,
+    onMoved: (frame: MovedFrame) => {
+      const now = offered.moved(frame);
+      return now === undefined ? resync() : onCursors(now, true, frame.asks);
+    },
     onEvent: receiveEvent,
-    onDigest: (...digest: Parameters<typeof onDigest>) => {
-      onDigest(...digest);
-      queue = queue.then(repage.answered);
+    onDigest: (...[there, at, digests, ahead, answers]: Parameters<FrameHandlers["onDigest"]>) => {
+      onDigest(there, at, digests, ahead);
+      queue = queue.then(() => repage.answered(answers));
     },
     onSnapshot: (frame: SnapshotFrame) => join.dispatch(frame),
     onWithheld: (scope: string, named: Ahead) => {
@@ -287,43 +298,24 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
     control,
   };
   if (onPresence !== undefined) Object.assign(dispatchHandlers, { onPresence });
-  const dispatch = createDispatch(dispatchHandlers);
+  const read = createReader(createDispatch(dispatchHandlers), access.heard, errors.emit);
 
-  const offFrame = link.onFrame((bytes) => {
-    if (closed) return;
-    const frame = decodeFrame(bytes);
-    if (frame.isErr()) errors.emit(frame.error);
-    else dispatch(frame.value);
-  });
-
-  /** A newly learned grant propagates live — including the answer to a grant-request. */
-  const offRegistered = grants.onRegistered((grant, wire) => {
-    send(KIND.grant, "grant", grantFrame(wire));
+  const offRegistered = grants.onRegistered((grant) => {
     // our own grant widened past what our cursors describe: ask this link again, from nothing
     if (grant.device === identity.peerId && repage.stale()) resync();
   });
-  const offOutbound = engine.onOutbound((event: SyncEvent) =>
-    offerEvent(event, options, reader(), send),
-  );
-  /** A remote fold means this engine now holds more than its other neighbors may: announce, so they request. */
-  const offFolds = engine.onFoldBatch((batch) => {
-    if (batch.source === "remote") sendCursors();
+  const offOutbound = engine.onOutbound((event: SyncEvent) => {
+    if (offerEvent(event, options, reader(), send, access.beside)) offered.sent(event);
   });
+  const offProgress = announceProgress(engine, confirming.progressed);
 
   /**
    * Queued, so the events that arrived with the digest are folded before it is answered — which
    * is what makes it the last frame of the exchange rather than merely the last one sent.
    */
   const resync = (): void => {
-    sentCursors = true;
-    sendCursors();
-  };
-
-  /** What this device can reach, as the far side should record it: split horizon applied. */
-  const sendRoutes = (): void => {
-    if (closed) return;
-    const frame = routing.advertisement();
-    if (frame !== undefined) send(KIND.routes, "routes", frame);
+    offered.forget();
+    say();
   };
 
   /**
@@ -331,12 +323,21 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
    * queue — they read the log first — so a synchronous advertisement would overtake them and
    * arrive at a peer that has not yet learned whose link this is, which drops it.
    */
-  const scheduleRoutes = (): void => void (queue = queue.then(sendRoutes));
+  const scheduleRoutes = (): void =>
+    void (queue = queue.then(() => (closed ? undefined : routing.advertise())));
+
+  // a link may hand over what came before it was asked for, there and then: everything a frame
+  // can reach is made by now
+  const offFrame = link.onFrame((bytes) => {
+    if (closed) return;
+    read(bytes);
+  });
 
   // session open: grants first, always; then our cursors, which is how the far side learns
   // whose link this is; then our routes, which are meaningless until it does — an ad that
   // arrives before the cursors names a next hop the receiver cannot identify, and is dropped.
-  for (const wire of grants.allWires()) send(KIND.grant, "grant", grantFrame(wire));
+  options.shown?.forEach(access.knows);
+  access.open();
   resync();
   scheduleRoutes();
   // a route learned on another link is one this peer may want: that is how a chain converges
@@ -357,6 +358,9 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
     flush: async () => {
       drain();
       await queue;
+      // what was put off to say it once is said now
+      for (const each of [confirming, missing]) each.flush();
+      await queue;
       drain();
     },
     close: () => {
@@ -364,12 +368,8 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
       // for, and the link is the only thing entitled to refuse it
       drain();
       closed = true;
-      offFrame();
-      offRegistered();
-      offOutbound();
-      offFolds();
-      offRoutes();
-      rejoin.close();
+      for (const off of [offFrame, offRegistered, offOutbound, offProgress, offRoutes]) off();
+      for (const each of [offered, access, rejoin, missing, confirming]) each.close();
       // this link is gone, so every route that went through it is: the next attempt re-routes
       routing.lost();
       link.close?.();

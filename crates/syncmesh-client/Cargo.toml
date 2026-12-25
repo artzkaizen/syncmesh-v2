@@ -15,7 +15,6 @@ tokio = ["dep:tokio", "dep:tokio-tungstenite", "dep:futures-util"]
 syncmesh-core = { path = "../syncmesh-core" }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-getrandom = "0.3"
 rusqlite = { version = "0.37", features = ["bundled"], optional = true }
 tokio = { version = "1", features = [
   "rt-multi-thread",
@@ -28,6 +27,21 @@ tokio = { version = "1", features = [
 tokio-tungstenite = { version = "0.26", optional = true }
 futures-util = { version = "0.3", optional = true }
 jsonschema = { version = "0.61", default-features = false }
+
+# Bare wasm (`wasm32-unknown-unknown`) has no OS entropy; the host supplies it through
+# `platform::install`, so no JS binding is chosen for it here.
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+getrandom = "0.3"
+
+# jsonschema (through ahash) asks getrandom 0.3 for its `wasm_js` backend on every wasm32, which
+# imports wasm-bindgen. Built with `--cfg getrandom_backend="custom"`, getrandom calls
+# `platform`'s `__getrandom_v03_custom` instead, routed to the host's install, and the module
+# imports nothing for it (tooling/wasm-smoke/.cargo/config.toml).
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = "0.3"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(getrandom_backend, values("custom"))'] }
 
 [dev-dependencies]
 proptest = { workspace = true }

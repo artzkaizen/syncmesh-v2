@@ -9,10 +9,10 @@ import type { AnyColumn } from "../column.js";
 import { combinators } from "../bind.js";
 import { t } from "../column.js";
 import { syncSchema } from "../manifest.js";
-import { ladder, partition } from "../partition.js";
+import { ranked, partition } from "../partition.js";
 import { assertType, type Equal } from "./fixtures.js";
 
-const org = partition("org", { roles: ladder("owner", "admin", "member") });
+const org = partition("org", { roles: ranked("owner", "admin", "member") });
 const shelf = partition("shelf", { roles: org.roles });
 const schema = syncSchema({
   tables: {
@@ -61,11 +61,11 @@ describe("bound combinators", () => {
     if (update === undefined) throw new Error("fixture");
     const grant = { account: "acct_a", role: "member", claims: {} };
     const row = new Map([[schema.tables.books.columnNames.createdBy, "acct_a"]]);
-    expect(evaluate(update, { grant, roles: schema.rolesFor("shelf"), row })).toBe(true);
+    expect(evaluate(update, { grant, roles: schema.kindRoles("shelf"), row })).toBe(true);
     expect(
       evaluate(update, {
         grant: { ...grant, account: "acct_b" },
-        roles: schema.rolesFor("shelf"),
+        roles: schema.kindRoles("shelf"),
         row,
       }),
     ).toBe(false);

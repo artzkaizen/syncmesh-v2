@@ -1,10 +1,16 @@
 //! The event core: a CBOR map with the keys the vectors froze (RFC-0002).
 //! `v`0 `peerId`1 `seq`2 `hlc`3 `procedure`5 `partition`6 `changes`7 `sealed`8, and RFC-0023's
-//! `schemaVersion`9 (D31), `action`10 `undoOf`11.
+//! `schemaVersion`9 (D31), `action`10 `undoOf`11, then `blank`12, `basis`13 (D53) and `user`14 (D54).
+
+use sha2::{Digest, Sha256};
 
 use crate::cbor::{Key, MalformedCbor, Value, decode, encode};
+use crate::claims::{claims_from_cbor, claims_to_cbor};
 use crate::doc::{doc_data_to_cbor, doc_from_cbor, id16};
-use crate::event::{Change, PartitionKey, PeerId, SchemaVersion, SeqNum, SyncEvent};
+use crate::event::{
+    Blank, BlankReason, Change, EventRef, EventUser, MAX_BASIS, PartitionKey, PeerId,
+    SchemaVersion, SeqNum, SyncEvent,
+};
 use crate::hex::to_hex;
 use crate::hlc::Hlc;
 use crate::row_codec::{row_from_cbor, row_to_cbor};
@@ -22,6 +28,15 @@ const KEY_SEALED: i64 = 8;
 const KEY_SCHEMA_VERSION: i64 = 9;
 const KEY_ACTION: i64 = 10;
 const KEY_UNDO_OF: i64 = 11;
+/// `[signer, reason, tag, touched, hash]`: this entry is a blank, signed by `signer` and not by the
+/// author it names. Not a reading: a build with no name for the key checks the signature against
+/// the author and drops the entry.
+const KEY_BLANK: i64 = 12;
+/// The events the author's permission rested on, each its own sequence number, or
+/// `[peerId, seq, hash]` for one another device wrote. A reading: a list that is not one of these
+/// forms decodes as empty.
+const KEY_BASIS: i64 = 13;
+const KEY_USER: i64 = 14;
 
 /// One change's map keys.
 const CHANGE_KIND: i64 = 0;
@@ -119,6 +134,16 @@ pub fn encode_event_core_with(event: &SyncEvent, sealed: Option<Vec<u8>>) -> Vec
     if let Some(undo_of) = event.undo_of {
         core.push((Key::Int(KEY_UNDO_OF), Value::Bytes(undo_of.to_vec())));
     }
+    if let Some(blank) = &event.blank {
+        core.push((Key::Int(KEY_BLANK), blank_to_cbor(blank)));
+    }
+    if !event.basis.is_empty() {
+        let refs = event.basis.iter().map(ref_to_cbor).collect();
+        core.push((Key::Int(KEY_BASIS), Value::Array(refs)));
+    }
+    if let Some(user) = &event.user {
+        core.push((Key::Int(KEY_USER), user_to_cbor(user)));
+    }
     // exactly one of the two: a sealed event has no plaintext to be inconsistent with
     match sealed {
         Some(bytes) => core.push((Key::Int(KEY_SEALED), Value::Bytes(bytes))),
@@ -129,6 +154,188 @@ pub fn encode_event_core_with(event: &SyncEvent, sealed: Option<Vec<u8>>) -> Vec
 
 fn malformed<T>(m: &'static str) -> Result<T, EventDecodeError> {
     Err(EventDecodeError::Malformed(m))
+}
+
+fn user_to_cbor(user: &EventUser) -> Value {
+    Value::Array(vec![
+        Value::Text(user.id.clone()),
+        user.role.clone().map_or(Value::Null, Value::Text),
+        claims_to_cbor(&user.claims),
+    ])
+}
+
+/// Key 14, whole or not at all. Unlike the readings beside it, a value in any other form refuses
+/// the event: read as absent, a write made for a user would be judged as one the server made for
+/// itself, which the members' rules do not bind.
+fn user_from_cbor(value: Option<&Value>) -> Result<Option<EventUser>, EventDecodeError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let Some([id, role, claims]) = value.as_array() else {
+        return malformed("the user is not [id, role, claims]");
+    };
+    let id = match id {
+        Value::Text(id) if !id.is_empty() => id.clone(),
+        _ => return malformed("the user's id is not text"),
+    };
+    let role = match role {
+        Value::Null => None,
+        Value::Text(role) => Some(role.clone()),
+        _ => return malformed("the user's role is not text"),
+    };
+    let claims = claims_from_cbor(Some(claims)).map_err(EventDecodeError::Malformed)?;
+    Ok(Some(EventUser { id, role, claims }))
+}
+
+fn blank_to_cbor(blank: &Blank) -> Value {
+    Value::Array(vec![
+        Value::Bytes(blank.signer.key_bytes().to_vec()),
+        Value::Text(blank.reason.as_str().to_owned()),
+        Value::Text(blank.tag.clone()),
+        Value::Array(
+            blank
+                .touched
+                .iter()
+                .map(|(table, key)| {
+                    Value::Array(vec![Value::Text(table.clone()), Value::Text(key.clone())])
+                })
+                .collect(),
+        ),
+        Value::Bytes(blank.hash.to_vec()),
+    ])
+}
+
+/// Key 12 as a [`Blank`], or `None` when the core has none. A reason with no name here is kept
+/// as written and the entry is a blank all the same; elements past the hash are a later build's
+/// and are set aside. Anything else is malformed.
+fn blank_from_cbor(value: Option<&Value>) -> Result<Option<Blank>, EventDecodeError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let Value::Array(parts) = value else {
+        return malformed("blank is not five things");
+    };
+    let Some(
+        [
+            Value::Bytes(signer),
+            Value::Text(reason),
+            Value::Text(tag),
+            Value::Array(rows),
+            Value::Bytes(hash),
+        ],
+    ) = parts.get(..5)
+    else {
+        return malformed("blank is not [signer, reason, tag, rows, hash]");
+    };
+    let Ok(hash) = <[u8; 32]>::try_from(hash.as_slice()) else {
+        return malformed("blank content hash is not a hash");
+    };
+    let mut touched = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Value::Array(pair) = row else {
+            return malformed("a blank row is not a pair");
+        };
+        let [Value::Text(table), Value::Text(key)] = pair.as_slice() else {
+            return malformed("a blank row is not text");
+        };
+        touched.push((table.clone(), key.clone()));
+    }
+    let signer = PeerId::parse(&to_hex(signer))
+        .map_err(|_| EventDecodeError::Malformed(crate::event::HEX_ID_EXPECTED))?;
+    Ok(Some(Blank {
+        signer,
+        reason: BlankReason::parse(reason),
+        tag: tag.clone(),
+        touched,
+        hash,
+    }))
+}
+
+fn ref_to_cbor(to: &EventRef) -> Value {
+    let seq = Value::Int(to.seq_num.get() as i64);
+    match &to.hash {
+        None => seq,
+        Some(hash) => Value::Array(vec![
+            Value::Bytes(to.peer_id.key_bytes().to_vec()),
+            seq,
+            Value::Bytes(hash.to_vec()),
+        ]),
+    }
+}
+
+/// One reference of an event by `author` at `at`; `None` for anything that is not one.
+fn ref_from_cbor(value: &Value, author: &PeerId, at: SeqNum) -> Option<EventRef> {
+    let Value::Array(parts) = value else {
+        // an author's own reference is to a write it had already made
+        let seq_num = safe_non_negative(Some(value)).and_then(SeqNum::parse)?;
+        return (seq_num < at).then(|| EventRef {
+            peer_id: author.clone(),
+            seq_num,
+            hash: None,
+        });
+    };
+    let [Value::Bytes(peer), seq, Value::Bytes(hash)] = parts.as_slice() else {
+        return None;
+    };
+    let peer_id = PeerId::parse(&to_hex(peer)).ok()?;
+    let seq_num = safe_non_negative(Some(seq)).and_then(SeqNum::parse)?;
+    let hash = <[u8; 32]>::try_from(hash.as_slice()).ok()?;
+    (&peer_id != author).then_some(EventRef {
+        peer_id,
+        seq_num,
+        hash: Some(hash),
+    })
+}
+
+/// Key 13 as this build reads it: one to [`MAX_BASIS`] references, or none. Lenient for the
+/// reason `schema_version` is: a build without the key folds the event whatever it holds.
+fn basis_from_cbor(value: Option<&Value>, author: &PeerId, at: SeqNum) -> Vec<EventRef> {
+    match value {
+        Some(Value::Array(refs)) if refs.len() <= MAX_BASIS => refs
+            .iter()
+            .map(|value| ref_from_cbor(value, author, at))
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// The two hashes a holder of an event checks a blank against (`contentBytes`): over `core` as
+/// it is, and over the core without its content, which is what a core whose content is sealed
+/// hashes to. A sealed payload is sealed again under a fresh nonce each time its author sends
+/// it, so no two holders share its bytes; everything around it, they do. `None` when `core` is
+/// not an event's core.
+pub fn content_hashes(core: &[u8]) -> Option<([u8; 32], [u8; 32])> {
+    let Ok(Value::Map(mut header)) = decode(core) else {
+        return None;
+    };
+    let was_sealed = header.remove(&Key::Int(KEY_SEALED)).is_some();
+    header.remove(&Key::Int(KEY_CHANGES));
+    let sealed: [u8; 32] = Sha256::digest(encode(&Value::Map(header))).into();
+    let whole = if was_sealed {
+        sealed
+    } else {
+        Sha256::digest(core).into()
+    };
+    Some((whole, sealed))
+}
+
+/// The content hash a blank carries for the event with this signed core. `None` when `core` is
+/// not an event's core.
+pub fn content_hash(core: &[u8]) -> Option<[u8; 32]> {
+    content_hashes(core).map(|(whole, _)| whole)
+}
+
+/// Whether `hash` is the content hash of the write whose signed core is `core`: the same
+/// content, and not merely the same number (`sameContent`).
+pub fn same_content(hash: &[u8; 32], core: &[u8]) -> bool {
+    content_hashes(core).is_some_and(|(whole, sealed)| *hash == whole || *hash == sealed)
+}
+
+/// Whether `blank` stands for the write whose signed core is `core`, by its content
+/// (`blankRulesOut`).
+pub fn blank_rules_out(blank: &Blank, core: &[u8]) -> bool {
+    same_content(&blank.hash, core)
 }
 
 fn safe_non_negative(v: Option<&Value>) -> Option<u64> {
@@ -182,6 +389,11 @@ pub fn decode_change_list(v: &Value) -> Result<Vec<Change>, EventDecodeError> {
         return malformed("changes is not an array");
     };
     items.iter().map(decode_change).collect()
+}
+
+/// Whether a core carries its content sealed, whoever can open it.
+pub fn seals_content(core: &[u8]) -> bool {
+    matches!(decode(core), Ok(Value::Map(m)) if m.contains_key(&Key::Int(KEY_SEALED)))
 }
 
 /// Decodes a core; refuses `v ≠ 1`; ignores unknown keys. A sealed payload this device holds no key
@@ -251,7 +463,14 @@ pub fn decode_event_core_with(
             None => return malformed("changes is not an array"),
         },
     };
+    let blank = blank_from_cbor(m.get(&Key::Int(KEY_BLANK)))?;
+    if blank.is_some() && (!changes.is_empty() || sealed) {
+        return malformed("a blank carries no changes");
+    }
     Ok(SyncEvent {
+        blank,
+        basis: basis_from_cbor(m.get(&Key::Int(KEY_BASIS)), &peer_id, seq_num),
+        user: user_from_cbor(m.get(&Key::Int(KEY_USER)))?,
         peer_id,
         seq_num,
         hlc: Hlc::new(

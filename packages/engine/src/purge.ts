@@ -10,10 +10,11 @@ import type {
   TableName,
 } from "@syncmesh/kernel";
 
-import { applyChange, docLineage, getRecord, eventStamp } from "@syncmesh/kernel";
+import { applyChange, docLineage, getRecord, eventStamp, withoutEntries } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
 import type { CoverageTracker } from "./coverage.js";
+import type { HoldsNoTable } from "./errors.js";
 import type { FoldBatch } from "./fold.js";
 import type { Hub } from "./listeners.js";
 import type { AtomicStores } from "./options.js";
@@ -38,7 +39,7 @@ export interface PurgeScope {
    */
   readonly events: (event: SyncEvent) => boolean;
   /** Whether this device may no longer read a held row; absent, only the events decide. */
-  readonly rows?: (record: RowRecord) => boolean;
+  readonly rows?: (record: RowRecord, table: TableName, key: RowKey) => boolean;
 }
 
 /**
@@ -85,7 +86,7 @@ export interface PurgeApi {
    * });
    * ```
    */
-  readonly purge: (scope: PurgeScope) => Promise<Result<Purged, StoreFailure>>;
+  readonly purge: (scope: PurgeScope) => Promise<Result<Purged, StoreFailure | HoldsNoTable>>;
 }
 
 export interface PurgeDeps {
@@ -124,7 +125,7 @@ const rowsTouched = (
     for (const change of event.changes) if (foldable(change)) add(keys, change.table, change.key);
   if (rows === undefined) return keys;
   for (const [table, records] of state)
-    for (const [key, record] of records) if (rows(record)) add(keys, table, key);
+    for (const [key, record] of records) if (rows(record, table, key)) add(keys, table, key);
   return keys;
 };
 
@@ -146,9 +147,9 @@ const rebuilt = (
   let next = without(state, keys);
   for (const { event } of kept) {
     const stamp = eventStamp(event);
-    for (const change of event.changes)
+    for (const [index, change] of event.changes.entries())
       if (foldable(change) && keys.get(change.table)?.has(change.key) === true)
-        next = applyChange(next, change, stamp, merge, event.partition);
+        next = applyChange(next, change, stamp, merge, event.partition, { id: event.id, index });
   }
   return next;
 };
@@ -159,7 +160,7 @@ const without = (state: State, keys: WriteKeys): State => {
   for (const [table, set] of keys) {
     const records = state.get(table);
     if (records === undefined) continue;
-    next.set(table, new Map([...records].filter(([key]) => !set.has(key))));
+    next.set(table, withoutEntries(records, set));
   }
   return next;
 };

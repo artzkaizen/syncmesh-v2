@@ -62,10 +62,14 @@ export function routeCustody(
  * room when it verified. A socket not seated yet has no key to hold the frame to, and is ignored.
  */
 export function forwardCustody(
-  room: Pick<RoomState, "clients" | "publish">,
+  room: Pick<RoomState, "clients" | "publish" | "store">,
   bytes: Uint8Array,
   frame: CustodyFrame,
   from: PeerId | undefined,
 ): void {
+  // a holder that answers every write says with its answer what it made of one. Its receipt
+  // signs for a run that counts a blank as held, and would read a refused write as kept
+  const { shared } = room.store;
+  if (shared?.onAnswer !== undefined && from === shared.holder) return;
   if (from !== undefined && routeCustody(room, bytes, frame, from)) room.publish(bytes);
 }

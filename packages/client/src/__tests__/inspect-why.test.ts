@@ -1,6 +1,6 @@
 import { createLink } from "@syncmesh/engine";
 import { role } from "@syncmesh/policy";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, type Identity } from "@syncmesh/wire";
@@ -12,7 +12,7 @@ import { createMesh } from "../mesh.js";
 import { sqlite } from "../options.js";
 
 const notes = sqliteTable("notes", { id: text().primaryKey(), body: text().notNull() });
-const org = partition("org", { roles: ladder("admin", "member") });
+const org = partition("org", { roles: ranked("admin", "member") });
 /** `deleteBy` is who this build lets delete: two builds that disagree are how a peer parks a write. */
 const schema = (deleteBy: "admin" | "member") =>
   syncSchema({

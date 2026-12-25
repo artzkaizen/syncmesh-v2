@@ -92,7 +92,7 @@ No listeners anywhere — kernel/temporal/result are pure. Injection seams: `now
 - `event-codec.ts`: `encodeEventCore`/`decodeEventCore`. Core = CBOR map, int keys: 0 v, 1 peerId(bytes), 2 seq, 3 hlc `[ms, logical]`, 5 procedure, 6 partition (omitted if absent), 7 changes (change map: 0 kind 0/1/2, 1 table, 2 key, 3 row-or-null). Unknown keys ignored; v≠1 refused.
 - `envelope.ts`: `[core, sig]` CBOR array. `signEvent(event, identity)` → `VerifiedEvent {event, wire, core, sig}`; `decodeAndVerify(wire)` verifies against the *received* core bytes and keeps them, so relays forward exact bytes. `WireError = MalformedCbor|MalformedEnvelope|MalformedEvent|BadSignature`.
 - `grant.ts`: `Grant {v, account, device: PeerId, role?, partitions, issuedAt, expiresAt, claims}`. `issueGrant(issuer, request)` → wire bytes; `verifyGrant(wire, issuer, now)`. Same envelope shape.
-- `grant-registry.ts`: `createGrantRegistry({issuer, now})` → `{register, grantFor, wireFor, allWires, onRegistered(listener)→unsub, revoke}`. Newest `issuedAt` wins; expiry filtered at read; revoke local-only (E21 pending). **`onRegistered` is a devtools-relevant seam.**
+- `grant-registry.ts`: `createGrantRegistry({issuer, now})` → `{register, get, wire, allWires, onRegistered(listener)→unsub, revoke}`. Newest `issuedAt` wins; expiry filtered at read; revoke local-only (E21 pending). **`onRegistered` is a devtools-relevant seam.**
 
 ---
 
@@ -184,7 +184,7 @@ No listeners anywhere — kernel/temporal/result are pure. Injection seams: `now
 
 ## 9 · client — the mesh
 
-> **D47 (2026-11-08):** an app constructs with `createClient` (`@syncmesh/orpc`); `createMesh` is at
+> **D47 (2026-11-08):** an app constructs with `createClient` (`@syncmesh/procedures`); `createMesh` is at
 > `@syncmesh/client/internal` for adapters and harnesses, and takes the grouped options
 > (`storage: sqlite({ dir, driver, stores, sweep, store, stateStore, blobs })` or
 > `postgres({ driver, rls, blobs })`, `trust: { issuer, authority, issuerKey, partitionKeys, accountKey, accounts }`,
@@ -205,6 +205,8 @@ No listeners anywhere — kernel/temporal/result are pure. Injection seams: `now
 Errors: `NoActivePartition, UnknownPartitionKind, NoSuchRow, NoDefaultStore, CrossPartitionTx` + unions `WriteError/TxError/HistoryError/MeshRevertError`.
 
 ## 10 · orpc + drizzle (server side)
+
+> Superseded 2026-12-19: the package is `@syncmesh/procedures` and depends on no `@orpc/*` (D50).
 
 - **orpc** (72 lines): `withMesh(mesh)` — oRPC middleware: `{caller: {account, role?, claims?, pins}}` in → `{mesh: Scoped}` out (`mesh.scoped(pins, {as: caller})`); BAD_REQUEST on unresolvable pin; FORBIDDEN for handlers. The schema is the only permission model.
 - **drizzle** (untracked WIP, 202 lines, test is a todo): `meshDrizzle({engine, validate, driver, schema, partition?, as?})` → `{db (drizzle sqlite-proxy over the mesh driver; single-statement writes auto-captured with `table.op` labels), read(table) (subquery with compiled read rule + partition pin), write(label, fn) (multi-statement capture), live(query) (re-runs on FoldBatch touching its tables, diffed by JSON)}`.

@@ -25,6 +25,7 @@ import { Result } from "@syncmesh/result";
 
 import type { FoldBatch } from "./engine.js";
 import type { Interest, InterestWindow } from "./interest.js";
+import type { StoreFailure } from "./store.js";
 import type { Coverage } from "./sync.js";
 import type { Validator } from "./validate.js";
 
@@ -88,9 +89,9 @@ export function stateSnapshot(
   const { interest, localTable } = options;
   // tombstones travel: without them a joiner would resurrect every row anyone deleted; a local
   // table's rows never do, whatever the interest, because nothing but this device may hold them
-  const sliced = [...keyedRecords(state)].filter(
-    ({ table, record }) => localTable?.(table) !== true && rowsIn(record, interest),
-  );
+  const sliced: KeyedRecord[] = [];
+  for (const row of keyedRecords(state))
+    if (localTable?.(row.table) !== true && rowsIn(row.record, interest)) sliced.push(row);
   const window = wholeWindow(interest?.window);
   const rows = window === undefined ? sliced : windowRows(sliced, window);
   // the floor and the held run are this device's own account of its log, never part of what it
@@ -247,7 +248,9 @@ export function* rowStamps(row: KeyedRecord, docs: DocColumns | undefined): Iter
 /** What an engine offers for joining by state rather than by history (RFC-0019). */
 export interface SnapshotApi {
   readonly snapshot: (options?: SnapshotOptions) => Snapshot;
-  readonly installSnapshot: (snapshot: Snapshot) => Promise<Result<Installed, LineageCellRefused>>;
+  readonly installSnapshot: (
+    snapshot: Snapshot,
+  ) => Promise<Result<Installed, LineageCellRefused | StoreFailure>>;
 }
 
 /** Both halves against one engine's state, so `createEngine` states the wiring once. */

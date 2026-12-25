@@ -5,7 +5,7 @@ import type { WirePort } from "@syncmesh/sqlite-wasm";
  *
  * The seam between finding the host and talking to it. A leader tab's link is a port to its own
  * dedicated worker; a follower's is a port the origin's rendezvous forwarded to the elected tab's
- * worker. Nothing on this side of it can tell, which is the point: {@link connectMesh} is the
+ * worker. Nothing on this side of it can tell, which is the point: {@link followerMesh} is the
  * same code either way, and every test of it runs over a plain `MessageChannel`.
  *
  * `role` is for the screen, not for the protocol — a header says which mode this tab is in, the
@@ -61,5 +61,35 @@ export const linkOver = (port: WirePort, role: MeshLink["role"]): DirectLink => 
       listeners.clear();
     },
     close: () => listeners.clear(),
+  };
+};
+
+/**
+ * A link that exists now for a port that opens later: what lets a tab's client be made before its
+ * worker has answered. Messages sent meanwhile wait in the channel and cross in order once the
+ * port is there; a port that never opens reads as a lost link.
+ */
+export const laterLink = (
+  opening: Promise<{ readonly isOk: () => boolean; readonly value?: MeshLink }>,
+): MeshLink => {
+  const channel = new MessageChannel();
+  const near = linkOver(channel.port1, "follower");
+  const far = channel.port2;
+  void opening.then(
+    (opened) => {
+      const link = opened.isOk() ? opened.value : undefined;
+      if (link === undefined) return near.lost();
+      far.onmessage = (event) => link.port.postMessage(event.data);
+      link.port.onmessage = (event) => far.postMessage(event.data);
+      link.onLost(near.lost);
+    },
+    () => near.lost(),
+  );
+  return {
+    ...near,
+    close: () => {
+      near.close();
+      far.close();
+    },
   };
 };

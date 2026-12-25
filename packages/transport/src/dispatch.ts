@@ -1,8 +1,14 @@
 import type { Ahead, Cursors } from "@syncmesh/engine";
 
+import type { MalformedFrame } from "./frame-parts.js";
 import type { CursorsFrame, Frame } from "./frame.js";
+import type { MovedFrame } from "./moved.js";
 import type { RouteExchange } from "./route-exchange.js";
 import type { SnapshotFrame } from "./snap-frame.js";
+
+import { unbundled } from "./bundle.js";
+import { decodeFrame } from "./frame.js";
+import { readRecordsFrame, type RecordsSaid } from "./records.js";
 
 /**
  * One arriving frame to the handler that owns it (the bridge's switchboard).
@@ -14,6 +20,7 @@ import type { SnapshotFrame } from "./snap-frame.js";
 export interface FrameHandlers {
   readonly queued: (run: () => Promise<void> | void) => void;
   readonly onCursors: (frame: CursorsFrame) => void;
+  readonly onMoved: (frame: MovedFrame) => void;
   readonly onEvent: (wire: Uint8Array) => void;
   readonly onPresence?: (wire: Uint8Array) => void;
   readonly onDigest: (
@@ -21,6 +28,7 @@ export interface FrameHandlers {
     at: Cursors,
     digests: ReadonlyMap<string, bigint>,
     ahead: Ahead | undefined,
+    answers: number | undefined,
   ) => void;
   readonly onSnapshot: (frame: SnapshotFrame) => Promise<void>;
   /** Sequences the far side may not send us, which our holdback must stop waiting for (D40). */
@@ -41,12 +49,14 @@ export function createDispatch(handlers: FrameHandlers): (frame: Frame) => void 
     switch (frame.kind) {
       case "cursors":
         return handlers.onCursors(frame);
+      case "moved":
+        return handlers.onMoved(frame);
       case "event":
         return handlers.onEvent(frame.wire);
       case "presence":
         return handlers.onPresence?.(frame.wire);
       case "digest":
-        return handlers.onDigest(frame.scope, frame.at, frame.digests, frame.ahead);
+        return handlers.onDigest(frame.scope, frame.at, frame.digests, frame.ahead, frame.answers);
       case "routes":
         return handlers.routing.learn(frame.ads);
       case "withheld":
@@ -56,3 +66,23 @@ export function createDispatch(handlers: FrameHandlers): (frame: Frame) => void 
     }
   };
 }
+
+/** Reads what arrived, each frame of a bundle in its order, and hands it to whoever it is for. */
+export const createReader =
+  (
+    dispatch: (frame: Frame) => void,
+    records: (said: RecordsSaid) => void,
+    unreadable: (error: MalformedFrame) => void,
+  ) =>
+  (bytes: Uint8Array): void => {
+    for (const each of unbundled(bytes)) {
+      const said = readRecordsFrame(each);
+      if (said !== undefined) {
+        records(said);
+        continue;
+      }
+      const frame = decodeFrame(each);
+      if (frame.isErr()) unreadable(frame.error);
+      else dispatch(frame.value);
+    }
+  };

@@ -2,12 +2,12 @@ import type { Brand, PartitionKey } from "@syncmesh/kernel";
 
 import { sha256 } from "@noble/hashes/sha2.js";
 import { Result, TaggedError } from "@syncmesh/result";
-import { bytesToHex } from "@syncmesh/wire";
+import { bytesToHex, type LocalProtection } from "@syncmesh/wire";
 
 import type { SqlDriver } from "./driver.js";
 
 import { driverDialect, logTable, namespaceDdl, logPlacement } from "./dialect.js";
-import { attempt } from "./sql.js";
+import { attempt, turnTakingDriver } from "./sql.js";
 
 /**
  * Bytes that do not belong in a log (D18): a photo in the event log blocks convergence for
@@ -94,7 +94,7 @@ export function* blobNamesIn(value: unknown): Generator<BlobHash> {
 /* oxlint-enable anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof */
 
 /** The sha-256 of the bytes, in the wire's lowercase hex — the blob's whole identity. */
-export const hashOf = (bytes: Uint8Array): BlobHash =>
+export const blobHash = (bytes: Uint8Array): BlobHash =>
   // SAFETY: bytesToHex emits lowercase hex, which is exactly the BlobHash invariant
   bytesToHex(sha256(bytes)) as BlobHash;
 
@@ -104,7 +104,7 @@ export const hashOf = (bytes: Uint8Array): BlobHash =>
  * a relay that skipped it would let anyone poison any hash.
  */
 export const verifyBlob = (hash: BlobHash, bytes: Uint8Array): Result<Uint8Array, BlobCorrupt> =>
-  hashOf(bytes) === hash
+  blobHash(bytes) === hash
     ? Result.ok(bytes)
     : Result.err(
         new BlobCorrupt({
@@ -171,7 +171,7 @@ export function memoryBlobStore(): BlobStore {
   const mine = new Set<string>();
   return {
     put: (bytes) => {
-      const hash = hashOf(bytes);
+      const hash = blobHash(bytes);
       held.set(hash, Uint8Array.from(bytes));
       mine.add(hash);
       return Promise.resolve(Result.ok(hash));
@@ -202,7 +202,10 @@ export function memoryBlobStore(): BlobStore {
  * Bytes in the database the rest of the mesh already uses — a relay's durable home, or a device
  * that wants its photos back after a restart. The table is the mesh's own, not the app's.
  */
-export function sqlBlobStore(driver: SqlDriver): Promise<Result<BlobStore, BlobError>> {
+export function sqlBlobStore(
+  driver: SqlDriver,
+  protection?: LocalProtection,
+): Promise<Result<BlobStore, BlobError>> {
   const { placeholder: p, name: dialect } = driverDialect(driver);
   const TABLE = logTable("blobs", logPlacement(driver));
   const bytes = driver.dialect === "postgres" ? "BYTEA" : "BLOB";
@@ -211,6 +214,7 @@ export function sqlBlobStore(driver: SqlDriver): Promise<Result<BlobStore, BlobE
     driver.dialect === "postgres"
       ? `INSERT INTO ${TABLE} (hash, bytes, origin) VALUES ($1, $2, $3) ON CONFLICT (hash) DO NOTHING`
       : `INSERT OR IGNORE INTO ${TABLE} (hash, bytes, origin) VALUES (?, ?, ?)`;
+  const own = turnTakingDriver(driver);
   /**
    * A blob this device made, arriving again from a peer, stays `mine`.
    *
@@ -226,8 +230,16 @@ export function sqlBlobStore(driver: SqlDriver): Promise<Result<BlobStore, BlobE
     const verified = verifyBlob(hash, raw);
     if (verified.isErr()) return Result.err<void, BlobError>(verified.error);
     const done = await attempt("blob put failed", () =>
-      driver.run(insert, [String(hash), raw, origin]),
+      own.run(insert, [
+        String(hash),
+        protection ? protection.seal("blob/" + hash, raw) : raw,
+        origin,
+      ]),
     );
+    if (done.isOk() && protection) {
+      const held = await store.get(hash);
+      if (held.isErr()) return Result.err(held.error);
+    }
     return done.mapError<BlobError>(
       (failure) => new BlobNotFound({ hash: String(hash), message: failure.message }),
     );
@@ -235,32 +247,35 @@ export function sqlBlobStore(driver: SqlDriver): Promise<Result<BlobStore, BlobE
 
   const store: BlobStore = {
     put: async (raw) => {
-      const hash = hashOf(raw);
+      const hash = blobHash(raw);
       return (await written(hash, raw, "mine")).map(() => hash);
     },
     putAt: (hash, raw) => written(hash, raw, "cached"),
     get: async (hash) => {
-      const rows = await driver.all(`SELECT bytes FROM ${TABLE} WHERE hash = ${p(1)}`, [
-        String(hash),
-      ]);
+      const rows = await own.all(`SELECT bytes FROM ${TABLE} WHERE hash = ${p(1)}`, [String(hash)]);
       const cell = rows[0]?.[0];
       if (!(cell instanceof Uint8Array)) return missing(hash);
-      return verifyBlob(hash, cell);
+      return Result.try({
+        try: () => (protection ? protection.open("blob/" + hash, cell) : cell),
+        catch: () => new BlobCorrupt({ hash, message: "Cannot open protected blob" }),
+      }).andThen((raw) => verifyBlob(hash, raw));
     },
     has: async (hash) =>
-      (await driver.all(`SELECT 1 FROM ${TABLE} WHERE hash = ${p(1)}`, [String(hash)])).length > 0,
+      protection
+        ? (await store.get(hash)).isOk()
+        : (await own.all(`SELECT 1 FROM ${TABLE} WHERE hash = ${p(1)}`, [String(hash)])).length > 0,
     delete: async (hash) => {
-      await driver.run(`DELETE FROM ${TABLE} WHERE hash = ${p(1)}`, [String(hash)]);
+      await own.run(`DELETE FROM ${TABLE} WHERE hash = ${p(1)}`, [String(hash)]);
     },
     origin: async (hash) => {
-      const rows = await driver.all(`SELECT origin FROM ${TABLE} WHERE hash = ${p(1)}`, [
+      const rows = await own.all(`SELECT origin FROM ${TABLE} WHERE hash = ${p(1)}`, [
         String(hash),
       ]);
       // SAFETY: the column is written only by `written` above, from `BlobOrigin`
       return rows[0]?.[0] === undefined ? undefined : (String(rows[0][0]) as BlobOrigin);
     },
     irreplaceable: async () => {
-      const rows = await driver.all(`SELECT hash FROM ${TABLE} WHERE origin = ${p(1)}`, ["mine"]);
+      const rows = await own.all(`SELECT hash FROM ${TABLE} WHERE origin = ${p(1)}`, ["mine"]);
       // SAFETY: the column is this store's own hash column, written from `BlobHash`
       return rows.map((row) => String(row[0]) as BlobHash);
     },

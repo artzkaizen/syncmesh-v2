@@ -18,7 +18,8 @@ const recorder = () => {
     refuse: false,
     send: (frame: Uint8Array) => {
       if (link.refuse) throw new Error("this link is not carrying");
-      sent.push(frame);
+      // the session's own question whether the link still answers is no frame of the bridge's
+      if (frame[1] !== 14) sent.push(frame);
     },
     onFrame: (cb: (frame: Uint8Array) => void) => {
       listeners.add(cb);

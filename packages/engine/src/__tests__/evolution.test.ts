@@ -1,8 +1,8 @@
 import type { Change, SyncEvent } from "@syncmesh/kernel";
 
-import { parsePartitionKey, parseSchemaVersion, readRow } from "@syncmesh/kernel";
+import { parsePartitionKey, parseSchemaVersion } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
-import { syncSchema, t, user } from "@syncmesh/schema";
+import { syncSchema, t, personal } from "@syncmesh/schema";
 import { decodeCbor, decodeEventCore, encodeEventCore } from "@syncmesh/wire";
 import { grownCore } from "@syncmesh/wire/wire-tests";
 import { describe, expect, test } from "bun:test";
@@ -31,7 +31,7 @@ const USER = parsePartitionKey("user:acct_a").unwrap();
 /** The build that shipped first: one table, two columns. */
 const oldSchema = syncSchema({
   tables: {
-    notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: user },
+    notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: personal },
   },
 });
 
@@ -40,9 +40,9 @@ const newSchema = syncSchema({
   tables: {
     notes: {
       columns: { id: t.text().primaryKey(), body: t.text(), pinned: t.boolean().nullable() },
-      partition: user,
+      partition: personal,
     },
-    memos: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: user },
+    memos: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: personal },
   },
 });
 
@@ -50,7 +50,7 @@ const NOTES = oldSchema.tables.notes.name;
 const MEMOS = newSchema.tables.memos.name;
 
 const validatorFor = (schema: typeof oldSchema | typeof newSchema): Validator =>
-  createValidator({ schema, grantFor: null });
+  createValidator({ schema, getGrant: null });
 
 /** A validator whose schema can be swapped, which is what "the app updated" looks like here. */
 const upgradable = (start: Validator) => {
@@ -64,7 +64,7 @@ const upgradable = (start: Validator) => {
 const peer = (peerId = PEER_A, extra: Partial<EngineOptions> = {}) =>
   setup(peerId, 100, extra).engine;
 
-const entriesOf = (events: readonly SyncEvent[]) => events.map((event) => ({ event }));
+const readEntries = (events: readonly SyncEvent[]) => events.map((event) => ({ event }));
 
 const digestOf = (engine: Engine) => [...engine.digest()].map(([t2, d]) => [String(t2), d]);
 
@@ -97,11 +97,11 @@ describe("contiguous cursors (D13)", () => {
     const [e1, e2, e3] = await threeNotes(author);
     const device = peer(PEER_A);
 
-    (await device.receiveBatch(entriesOf([e1!, e3!]))).unwrap();
+    (await device.receiveBatch(readEntries([e1!, e3!]))).unwrap();
     expect(cursorOf(device)).toBe(1);
     expect(aheadOf(device)).toEqual([3]);
 
-    (await device.receiveBatch(entriesOf([e2!]))).unwrap();
+    (await device.receiveBatch(readEntries([e2!]))).unwrap();
     expect(cursorOf(device)).toBe(3);
     expect(aheadOf(device)).toEqual([]);
   });
@@ -124,7 +124,7 @@ describe("contiguous cursors (D13)", () => {
     ).unwrap();
 
     const device = peer(PEER_A, { validate: validatorFor(oldSchema) });
-    (await device.receiveBatch(entriesOf([e1, memo]))).unwrap();
+    (await device.receiveBatch(readEntries([e1, memo]))).unwrap();
     expect(device.quarantine()).toHaveLength(1);
     expect(aheadOf(device)).toEqual([]); // nothing folded above the cursor
     expect(holdingOf(device)).toEqual([2]); // the parked event, which the device does hold
@@ -142,7 +142,7 @@ describe("contiguous cursors (D13)", () => {
     const events = await threeNotes(author);
     const device = peer(PEER_A);
 
-    (await device.receiveBatch(entriesOf([events[2]!]))).unwrap();
+    (await device.receiveBatch(readEntries([events[2]!]))).unwrap();
     expect(cursorOf(device)).toBe(0);
     expect(aheadOf(device)).toEqual([3]);
 
@@ -158,9 +158,9 @@ describe("contiguous cursors (D13)", () => {
     const backwards = peer(PEER_A);
     const gapped = peer(PEER_A);
 
-    (await forwards.receiveBatch(entriesOf([e1!, e2!, e3!]))).unwrap();
-    (await backwards.receiveBatch(entriesOf([e3!, e2!, e1!]))).unwrap();
-    (await gapped.receiveBatch(entriesOf([e1!, e3!]))).unwrap();
+    (await forwards.receiveBatch(readEntries([e1!, e2!, e3!]))).unwrap();
+    (await backwards.receiveBatch(readEntries([e3!, e2!, e1!]))).unwrap();
+    (await gapped.receiveBatch(readEntries([e1!, e3!]))).unwrap();
 
     // order never mattered to the fold; it must not start mattering to the cursor either
     expect(digestOf(backwards)).toEqual(digestOf(forwards));
@@ -169,7 +169,7 @@ describe("contiguous cursors (D13)", () => {
     // the hole is visible in the digest, which is the point of not jumping it
     expect(digestOf(gapped)).not.toEqual(digestOf(forwards));
 
-    (await gapped.receiveBatch(entriesOf([e2!]))).unwrap();
+    (await gapped.receiveBatch(readEntries([e2!]))).unwrap();
     expect(digestOf(gapped)).toEqual(digestOf(forwards));
     expect(cursorOf(gapped)).toBe(cursorOf(forwards));
   });
@@ -206,7 +206,7 @@ describe("an event this build cannot read is parked, never dropped", () => {
     const parked: string[] = [];
     device.onQuarantine(({ reason }) => void parked.push(reason._tag));
 
-    const report = (await device.receiveBatch(entriesOf([e1, memo, e3]))).unwrap();
+    const report = (await device.receiveBatch(readEntries([e1, memo, e3]))).unwrap();
     expect(report).toEqual({ folded: 2, skipped: 0, quarantined: 1 });
     expect(parked).toEqual(["UnknownTable"]);
     // the parked event is the hole: the cursor stops below it, and says what it holds past it
@@ -252,7 +252,7 @@ describe("an event this build cannot read is parked, never dropped", () => {
     expect(encodeEventCore(read)).toEqual(core);
 
     const device = peer(PEER_A);
-    const report = (await device.receiveBatch(entriesOf([e1!, read, e3!]))).unwrap();
+    const report = (await device.receiveBatch(readEntries([e1!, read, e3!]))).unwrap();
     expect(report.quarantined).toBe(1);
     expect(device.quarantine().map((p) => p.reason)).toEqual(["unknown-kind"]);
     // it gates the cursor and not delivery: the run stops at the hole, e3 still lands
@@ -275,8 +275,8 @@ describe("an event this build cannot read is parked, never dropped", () => {
     // one folds the run in order, the other back to front: nothing here may depend on which
     const first = peer(PEER_A);
     const second = peer(PEER_A);
-    (await first.receiveBatch(entriesOf([e1!, read, e3!]))).unwrap();
-    (await second.receiveBatch(entriesOf([e3!, read, e1!]))).unwrap();
+    (await first.receiveBatch(readEntries([e1!, read, e3!]))).unwrap();
+    (await second.receiveBatch(readEntries([e3!, read, e1!]))).unwrap();
 
     expect(digestOf(second)).toEqual(digestOf(first));
     expect(second.quarantine().map((p) => p.reason)).toEqual(
@@ -310,13 +310,13 @@ describe("an event this build cannot read is parked, never dropped", () => {
     const forged: SyncEvent = { ...e2!, changes: [conjure] };
 
     const device = peer(PEER_A);
-    const report = (await device.receiveBatch(entriesOf([e1!, forged, e3!]))).unwrap();
+    const report = (await device.receiveBatch(readEntries([e1!, forged, e3!]))).unwrap();
     expect(report.quarantined).toBe(1);
     expect(device.quarantine().map((p) => p.reason)).toEqual(["unknown-kind"]);
     expect(cursorOf(device)).toBe(1);
 
     // the honest event under that sequence number still closes the gap
-    (await device.receiveBatch(entriesOf([e2!]))).unwrap();
+    (await device.receiveBatch(readEntries([e2!]))).unwrap();
     expect(cursorOf(device)).toBe(3);
   });
 });
@@ -409,7 +409,7 @@ describe("the quarantine is bounded, and says so when it drops something", () =>
     const raised: EngineError[] = [];
     device.onError((e) => void raised.push(e));
 
-    (await device.receiveBatch(entriesOf(memos))).unwrap();
+    (await device.receiveBatch(readEntries(memos))).unwrap();
     expect(device.quarantine().map((p) => Number(p.entry.event.seqNum))).toEqual([2, 3]);
     expect(raised.map((e) => e._tag)).toEqual(["QuarantineEvicted"]);
     // the dropped one is offered again, because the cursor never claimed it
@@ -472,7 +472,7 @@ describe("what the quarantine holds is the author's own bytes (D13)", () => {
     // upgraded, the retry folds what the core says rather than what this build could read then
     build.upgrade(validatorFor(newSchema));
     expect((await device.retryQuarantined()).unwrap().folded).toBe(1);
-    const body = readRow(device.state(), MEMOS, key("m1"))?.get(column("body"));
+    const body = device.row(MEMOS, key("m1"))?.get(column("body"));
     expect(body).toBe("what the author wrote");
   });
 });
@@ -519,9 +519,9 @@ const shipped = {
     tables: {
       notes: {
         columns: { id: t.text().primaryKey(), body: t.text(), owner: t.text().nullable() },
-        partition: user,
+        partition: personal,
       },
-      memos: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: user },
+      memos: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: personal },
     },
   }),
   v2: syncSchema({
@@ -533,11 +533,11 @@ const shipped = {
           body: t.text(),
           owner: t.text().nullable().retired(),
         },
-        partition: user,
+        partition: personal,
       },
       memos: {
         columns: { id: t.text().primaryKey(), body: t.text() },
-        partition: user,
+        partition: personal,
         retired: true,
       },
     },
@@ -546,21 +546,21 @@ const shipped = {
     schemaVersion: 3,
     dropped: ["memos"],
     tables: {
-      notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: user },
+      notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: personal },
     },
   }),
   v4: syncSchema({
     schemaVersion: 4,
     dropped: ["memos"],
     tables: {
-      notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: user },
-      tasks: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: user },
+      notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: personal },
+      tasks: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: personal },
     },
   }),
 };
 
 const builtOn = (schema: (typeof shipped)[keyof typeof shipped]) =>
-  createValidator({ schema, grantFor: null });
+  createValidator({ schema, getGrant: null });
 
 const memoBy = (author: Engine, n: number) =>
   author.mutate(
@@ -616,15 +616,15 @@ describe("retired: declared, read and folded, never written here (D31)", () => {
     ).unwrap();
 
     const device = peer(PEER_A, { validate: builtOn(shipped.v2) });
-    const report = (await device.receiveBatch(entriesOf([memo, note]))).unwrap();
+    const report = (await device.receiveBatch(readEntries([memo, note]))).unwrap();
     expect(report).toEqual({ folded: 2, skipped: 0, quarantined: 0 });
     expect(device.quarantine()).toEqual([]);
     expect(cursorOf(device)).toBe(2);
-    expect(readRow(device.state(), NOTES, key("n1"))?.get(column("owner"))).toBe("ada");
+    expect(device.row(NOTES, key("n1"))?.get(column("owner"))).toBe("ada");
     expect(digestOf(device)).toEqual(digestOf(older));
   });
 
-  test("undoing a delete brings the row back, its retired cell included, without writing it", async () => {
+  test("undoing a delete brings back what it can write: the retired cell went with the delete", async () => {
     const older = peer(PEER_B, { validate: builtOn(shipped.v1) });
     const note = (
       await older.mutate(
@@ -643,8 +643,9 @@ describe("retired: declared, read and folded, never written here (D31)", () => {
     expect(reverted.skipped).toEqual([]);
     const [change] = reverted.event?.changes ?? [];
     expect(change?.kind === "insert" && [...change.row.keys()].map(String)).toEqual(["id", "body"]);
-    const back = readRow(device.state(), NOTES, key("n1"));
-    expect(back?.get(column("owner"))).toBe("ada");
+    const back = device.row(NOTES, key("n1"));
+    // a delete takes the cells it passed, as on a device that collected the tombstone
+    expect(back?.get(column("owner"))).toBeUndefined();
     expect(back?.get(column("body"))).toBe("one");
   });
 });
@@ -666,8 +667,8 @@ describe("a dropped table parks in a bucket of its own (D31)", () => {
     const middle = peer(PEER_A, { validate: builtOn(shipped.v3), quarantineLimit: 2 });
     const raised: EngineError[] = [];
     middle.onError((e) => void raised.push(e));
-    (await middle.receiveBatch(entriesOf([task]))).unwrap();
-    (await middle.receiveBatch(entriesOf(memos))).unwrap();
+    (await middle.receiveBatch(readEntries([task]))).unwrap();
+    (await middle.receiveBatch(readEntries(memos))).unwrap();
 
     // the newer build's event is still held for the upgrade; only the old fleet's oldest went
     const held = middle.quarantine().map((p) => [p.reason, p.verdict._tag]);

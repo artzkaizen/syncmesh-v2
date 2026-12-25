@@ -35,6 +35,7 @@ use syncmesh_core::event::PeerId;
 use syncmesh_core::frames::SnapshotFrame;
 use syncmesh_core::rejoin::below_peer_floor;
 
+use crate::coverage::higher_floor;
 use crate::engine::Engine;
 use crate::interest::Interest;
 use crate::join::{JoinExchange, JoinOutcome, JoinPolicy, JoinStep, Settled, Ticket};
@@ -66,6 +67,9 @@ pub enum BelowFloorReason {
     /// A relay refused the join below the floor it trimmed to (gaps U30): it folds nothing and
     /// serves no state, so the way out is state from a peer.
     Retention,
+    /// The floor came through a relay, from a peer this device has no link of its own to ask: a
+    /// relay carries cursors and events, never state (gaps U52).
+    Relayed,
 }
 
 impl BelowFloorReason {
@@ -77,6 +81,7 @@ impl BelowFloorReason {
             BelowFloorReason::Incomplete => "incomplete",
             BelowFloorReason::Unanswered => "unanswered",
             BelowFloorReason::Retention => "retention",
+            BelowFloorReason::Relayed => "relayed",
         }
     }
 
@@ -98,6 +103,9 @@ impl BelowFloorReason {
             BelowFloorReason::Retention => {
                 "the relay has trimmed its history below these cursors and refused the join: take state from a peer that folds (a peer link, or $recovery.rebuild); the link dials that room again once this device holds the floor, or when it is woken"
             }
+            BelowFloorReason::Relayed => {
+                "this peer's floor reached this device through a relay, which carries no state, and no link of this device's own reaches the peer: take state from a peer link to it (accept it to adopt up to its floor once one opens) or $recovery.rebuild"
+            }
         }
     }
 }
@@ -118,6 +126,8 @@ pub struct BelowFloor {
     pub source: FloorSource,
     /// Per author this device is below, the floor the peer claimed or the room trimmed to.
     pub floor: Cursors,
+    /// Missing positions, including any other authors in the snapshot. Only an explicit approval may retire this history.
+    pub offered: Option<Cursors>,
     pub reason: BelowFloorReason,
 }
 
@@ -147,13 +157,37 @@ fn floor_key(peer: &PeerId, floor: &Cursors) -> String {
     format!("{peer}|{}", entries.join(","))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Approval {
+    floor: Cursors,
+    through: Cursors,
+    exact: bool,
+}
+
+/// Require the offer to cover the issue. Exclude our own run even if a peer claims more.
+fn offered_positions(
+    own: &PeerId,
+    ours: &Cursors,
+    floor: &Cursors,
+    at: &Cursors,
+) -> Option<Cursors> {
+    let through = below_floor(own, ours, at, at);
+    if floor
+        .iter()
+        .any(|(author, seq)| through.get(author).is_none_or(|held| held < seq))
+    {
+        return None;
+    }
+    Some(through)
+}
+
 /// One request a session put on the wire and has not heard back on.
 #[derive(Debug, Clone)]
 struct Asked {
     key: String,
     peer: PeerId,
     below: Cursors,
-    adopt_unvouched: bool,
+    approval: Option<Approval>,
 }
 
 /// An ask the record decided on, waiting for its session's exchange to send it.
@@ -161,7 +195,7 @@ struct Asked {
 struct Ask {
     peer: PeerId,
     below: Cursors,
-    adopt_unvouched: bool,
+    approval: Option<Approval>,
 }
 
 #[derive(Debug, Default)]
@@ -187,7 +221,7 @@ pub struct Rejoins {
     /// (peer, floor) pairs an install left below: no later session asks again on its own.
     halted: BTreeSet<String>,
     /// Floors the app accepted unvouched, per peer, matched per author.
-    accepted: BTreeMap<PeerId, Cursors>,
+    accepted: BTreeMap<PeerId, Approval>,
     /// Open sessions per peer, oldest first.
     live: BTreeMap<PeerId, Vec<SessionId>>,
     sessions: BTreeMap<SessionId, Session>,
@@ -217,6 +251,7 @@ impl Rejoins {
         let issue = BelowFloor {
             source: FloorSource::Peer(peer.clone()),
             floor,
+            offered: None,
             reason,
         };
         self.raised.insert(peer.clone(), issue);
@@ -224,6 +259,7 @@ impl Rejoins {
     }
 
     fn clear(&mut self, peer: &PeerId) {
+        self.accepted.remove(peer);
         if self.raised.remove(peer).is_some() {
             self.changes += 1;
         }
@@ -238,6 +274,8 @@ impl Rejoins {
         self.raised.retain(|_, issue| still_below(issue, ours));
         let dropped = self.raised.len() != before;
         if dropped {
+            self.accepted
+                .retain(|peer, _| self.raised.contains_key(peer));
             self.changes += 1;
         }
         dropped
@@ -261,6 +299,7 @@ impl Rejoins {
         let issue = BelowFloor {
             source: FloorSource::Relay(relay.to_owned()),
             floor,
+            offered: None,
             reason: BelowFloorReason::Retention,
         };
         self.relays.insert(relay.to_owned(), issue);
@@ -275,34 +314,74 @@ impl Rejoins {
         }
     }
 
+    /// A peer's cursors frame came through a relay naming a floor this device is below
+    /// (`relay::Action::BelowPeerFloor`, gaps U52). The relay cannot carry the state that would
+    /// answer it, so the issue is raised as [`BelowFloorReason::Relayed`] — unless a link of this
+    /// device's own reaches the peer, whose session asks for that state itself, or that link
+    /// already raised the peer's issue. Answers whether the issues changed.
+    pub fn relayed_floor(&mut self, peer: &PeerId, below: Cursors) -> bool {
+        if below.is_empty() || self.live.contains_key(peer) {
+            return false;
+        }
+        if let Some(held) = self.raised.get(peer) {
+            // a link of this device's own judged that peer already: its reason is the better one
+            if held.reason != BelowFloorReason::Relayed || held.floor == below {
+                return false;
+            }
+        }
+        self.raise(peer, below, BelowFloorReason::Relayed);
+        true
+    }
+
     /// Whether the app accepted every author of `below` at the floor it names.
     fn consented(&self, peer: &PeerId, below: &Cursors) -> bool {
-        self.accepted
-            .get(peer)
-            .is_some_and(|floor| below.iter().all(|(a, seq)| floor.get(a) == Some(seq)))
+        self.accepted.get(peer).is_some_and(|approval| {
+            below
+                .iter()
+                .all(|(a, seq)| approval.floor.get(a) == Some(seq))
+        })
     }
 
     /// Takes state from this peer although nothing vouched for it, adopting per author at most
     /// the floor it claimed. The app's or the operator's call, never this library's. Applies to the
     /// floor in the issue only; the issue stays raised until an install answers it.
     pub fn accept(&mut self, peer: &PeerId, ours: &Cursors) -> Accepted {
+        self.approve(peer, ours, None)
+    }
+
+    /// Retire the intervening history too, only through the exact offer the operator saw.
+    pub fn accept_offer(&mut self, peer: &PeerId, ours: &Cursors, through: &Cursors) -> Accepted {
+        self.approve(peer, ours, Some(through))
+    }
+
+    fn approve(&mut self, peer: &PeerId, ours: &Cursors, through: Option<&Cursors>) -> Accepted {
         let Some(issue) = self.raised.get(peer).filter(|i| still_below(i, ours)) else {
             self.clear(peer);
             return Accepted::NothingToAccept;
         };
+        if through.is_some() && issue.offered.as_ref() != through {
+            return Accepted::NothingToAccept;
+        }
         let floor = issue.floor.clone();
-        self.accepted.insert(peer.clone(), floor.clone());
+        let key = floor_key(peer, &floor);
+        if self.inflight.get(&key) == Some(&true) {
+            return Accepted::Requested;
+        }
+        self.accepted.insert(
+            peer.clone(),
+            Approval {
+                floor: floor.clone(),
+                through: through.unwrap_or(&floor).clone(),
+                exact: through.is_some(),
+            },
+        );
         let Some(&first) = self.live.get(peer).and_then(|s| s.first()) else {
             return Accepted::Deferred;
         };
-        let key = floor_key(peer, &floor);
         if let Some(session) = self.sessions.get_mut(&first) {
             session.acted.insert(key.clone());
         }
-        // an accepted request for this floor is already on the wire: its answer is this one's
-        if self.inflight.get(&key) != Some(&true) {
-            self.ask(first, peer, floor, true);
-        }
+        self.ask(first, peer, floor, true);
         Accepted::Requested
     }
 
@@ -326,9 +405,22 @@ impl Rejoins {
             s.pending.push(Ask {
                 peer: peer.clone(),
                 below,
-                adopt_unvouched,
+                approval: if adopt_unvouched {
+                    self.accepted.get(peer).cloned()
+                } else {
+                    None
+                },
             });
         }
+    }
+
+    /// A delayed answer cannot lower the floor the operator is being asked to accept.
+    fn outstanding(&self, peer: &PeerId, own: &PeerId, ours: &Cursors, floor: &Cursors) -> Cursors {
+        let next = match self.raised.get(peer) {
+            Some(issue) => higher_floor(&issue.floor, floor),
+            None => floor.clone(),
+        };
+        below_floor(own, ours, &next, &next)
     }
 
     fn on_cursors(
@@ -367,7 +459,16 @@ impl Rejoins {
             self.acted(session, key);
             return self.ask(session, peer, below, true);
         }
-        if state.stopped.contains(peer) || self.halted.contains(&key) {
+        if state.stopped.contains(peer) {
+            let next = self.outstanding(peer, context.own, context.ours, &below);
+            let held = self.raised.get(peer);
+            if held.is_none_or(|issue| issue.floor != next) {
+                let reason = held.map_or(BelowFloorReason::Incomplete, |issue| issue.reason);
+                self.raise(peer, next, reason);
+            }
+            return;
+        }
+        if self.halted.contains(&key) {
             return;
         }
         self.acted(session, key.clone());
@@ -397,16 +498,16 @@ impl Rejoins {
             return;
         };
         self.inflight.remove(&asked.key);
-        let vouched = match &settled.outcome {
+        let (vouched, offered) = match &settled.outcome {
             // a refused install merged nothing and completed nothing: it stays an unanswered ask
             JoinOutcome::Refused(_) => return,
-            JoinOutcome::Installed { vouched, .. } => *vouched,
+            JoinOutcome::Installed { vouched, installed } => (*vouched, installed.offered.as_ref()),
         };
         self.attempts.remove(&asked.key);
-        if asked.adopt_unvouched {
+        if asked.approval.is_some() && self.accepted.get(&asked.peer) == asked.approval.as_ref() {
             self.accepted.remove(&asked.peer);
         }
-        let left = below_floor(own, ours, &asked.below, &asked.below);
+        let left = self.outstanding(&asked.peer, own, ours, &asked.below);
         if left.is_empty() {
             return self.clear(&asked.peer);
         }
@@ -414,12 +515,15 @@ impl Rejoins {
             s.stopped.insert(asked.peer.clone());
         }
         self.halted.insert(asked.key);
-        let reason = if vouched || asked.adopt_unvouched {
+        let reason = if vouched || asked.approval.is_some() {
             BelowFloorReason::Incomplete
         } else {
             BelowFloorReason::Unvouched
         };
         self.raise(&asked.peer, left, reason);
+        if let Some(issue) = self.raised.get_mut(&asked.peer) {
+            issue.offered = offered.and_then(|at| offered_positions(own, ours, &issue.floor, at));
+        }
     }
 
     fn close(&mut self, session: SessionId) {
@@ -510,9 +614,20 @@ impl PeerJoin {
         };
         let mut out = Vec::new();
         for ask in std::mem::take(&mut state.pending) {
+            let cap = match &ask.approval {
+                None => ask.below.clone(),
+                Some(approval) => {
+                    let mut through = approval.through.clone();
+                    through.retain(|author, _| {
+                        !approval.floor.contains_key(author) || ask.below.contains_key(author)
+                    });
+                    through
+                }
+            };
             let policy = JoinPolicy {
-                adopt_unvouched: ask.adopt_unvouched,
-                floor: Some(ask.below.clone()),
+                adopt_unvouched: ask.approval.is_some(),
+                floor: Some(cap),
+                exact_offer: ask.approval.as_ref().is_some_and(|approval| approval.exact),
             };
             let (ticket, frame) = self.exchange.request_under(self.interest.as_ref(), policy);
             state.asked.insert(
@@ -521,7 +636,7 @@ impl PeerJoin {
                     key: floor_key(&ask.peer, &ask.below),
                     peer: ask.peer,
                     below: ask.below,
-                    adopt_unvouched: ask.adopt_unvouched,
+                    approval: ask.approval,
                 },
             );
             out.push(frame);

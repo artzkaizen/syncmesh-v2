@@ -239,7 +239,7 @@ export interface RunningTransports {
 const factsFrom = (context: TransportContext) => (): AdmissionFacts => ({
   acks: () => context.engine.acks(),
   held: () => context.engine.coverage().synced,
-  partitionsOf: (device: PeerId) => context.grants.grantFor(device)?.partitions.map(String),
+  grantedPartitions: (device: PeerId) => context.grants.get(device)?.partitions.map(String),
   self: context.identity.peerId,
 });
 
@@ -262,6 +262,8 @@ const wakeEvery = (transports: readonly Transport[]): void => {
 /** How a transport set starts, and who hears the app's phase when a knock names one. */
 export interface RunLifecycle {
   readonly start?: boolean;
+  /** Told of each medium before it is opened, the moment it is in the set. */
+  readonly prepare?: (transport: Transport) => void;
   /** A knock named the app's phase (D39). */
   readonly onPhase?: (phase: AppPhase) => void;
 }
@@ -386,6 +388,7 @@ export function runTransports(
    * one of them ends up leaving a half-attached transport behind.
    */
   const open = async (transport: Transport): Promise<ResultType<void, TransportAddFailed>> => {
+    lifecycle.prepare?.(transport);
     const opening = transport.start(routed);
     starts.set(transport, opening);
     const outcome = await Result.tryPromise({
@@ -429,6 +432,7 @@ export function runTransports(
 
   /** Every medium opened, then everything that only makes sense over open links. */
   const life = createLifecycle(() => {
+    for (const t of active) lifecycle.prepare?.(t);
     for (const t of active) starts.set(t, t.start(routed));
     started = Promise.all(starts.values());
     return [

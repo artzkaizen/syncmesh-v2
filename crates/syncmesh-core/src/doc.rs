@@ -695,6 +695,34 @@ pub fn lineage_rule(incoming: Cell, current: Option<Cell>) -> Cell {
     }
 }
 
+/// A lineage cell without the genesis stamped `stamp`: what a blank over the write that made it
+/// leaves (the TypeScript's `recordWithout`, for a lineage cell). `None` when nothing is left.
+pub fn without_genesis(cell: &Cell, stamp: &Stamp) -> Option<Cell> {
+    let held = read_lineage_cell(Some(&cell.value));
+    let count = held.geneses.len();
+    let left: Vec<Genesis> = held
+        .geneses
+        .into_iter()
+        .filter(|genesis| &genesis.stamp != stamp)
+        .collect();
+    if left.len() == count {
+        return Some(cell.clone());
+    }
+    if left.is_empty() && held.settled.is_none() {
+        return None;
+    }
+    let latest = left
+        .iter()
+        .map(|genesis| genesis.stamp.clone())
+        .chain(held.settled.as_ref().map(|anchor| anchor.stamp.clone()))
+        .max()
+        .unwrap_or_else(|| cell.stamp.clone());
+    Some(Cell {
+        value: write_cell(left, held.settled),
+        stamp: latest,
+    })
+}
+
 /// The lineage cell a genesis writes: the one genesis, stamped with it, and the anchor it settles
 /// the walk at when it carries one.
 pub fn lineage_cell(genesis: &Genesis, settles: Option<&Settled>) -> Cell {

@@ -4,7 +4,9 @@ import type { SqlDriver } from "@syncmesh/storage";
 
 import { StoreFailure } from "@syncmesh/engine";
 import { Result } from "@syncmesh/result";
+import { turnTakingDriver } from "@syncmesh/storage";
 import { Temporal, durationMs } from "@syncmesh/temporal";
+import { bytesToHex, hexToBytes, type LocalProtection } from "@syncmesh/wire";
 
 /**
  * Local-only data with no replication promise (book ch. 8): the half-typed note a screen keeps
@@ -39,6 +41,7 @@ const TABLE = "syncmesh_drafts";
 export const draftsDdl = `CREATE TABLE IF NOT EXISTS ${TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at INTEGER)`;
 
 export interface DraftStoreOptions {
+  readonly protection?: LocalProtection | undefined;
   /** The clock expiry is measured against. Default the wall clock. */
   readonly now?: () => Temporal.Instant;
 }
@@ -50,14 +53,15 @@ export function createDrafts(driver: SqlDriver, options: DraftStoreOptions = {})
   const emit = (key: string): void => {
     for (const listener of [...listeners]) listener(key);
   };
+  const own = turnTakingDriver(driver);
   const opened = (async (): Promise<void> => {
-    await driver.run(draftsDdl);
+    await own.run(draftsDdl);
     // tables created before expiry existed have no expires_at: add it, and swallow
     // the duplicate-column refusal on tables that already do. The column is only
     // ever appended to, never backfilled — an old row without one simply never expires.
     await Result.tryPromise({
       try: () =>
-        driver.run(
+        own.run(
           driver.dialect === "postgres"
             ? `ALTER TABLE ${TABLE} ADD COLUMN IF NOT EXISTS expires_at INTEGER`
             : `ALTER TABLE ${TABLE} ADD COLUMN expires_at INTEGER`,
@@ -84,31 +88,41 @@ export function createDrafts(driver: SqlDriver, options: DraftStoreOptions = {})
   return {
     save: (key, value, saveOptions) =>
       attempt("draft save failed", async () => {
-        await driver.run(
+        await own.run(
           `INSERT INTO ${TABLE} (key, value, expires_at) VALUES (${mark(1)}, ${mark(2)}, ${mark(3)})
            ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at`,
-          [key, value, expiresAt(saveOptions?.ttl)],
+          [
+            key,
+            options.protection
+              ? bytesToHex(options.protection.seal("draft/" + key, new TextEncoder().encode(value)))
+              : value,
+            expiresAt(saveOptions?.ttl),
+          ],
         );
         emit(key);
       }),
     get: (key) =>
       attempt("draft read failed", async () => {
-        const rows = await driver.all(
+        const rows = await own.all(
           `SELECT value, CASE WHEN expires_at <= ${mark(1)} THEN 1 ELSE 0 END FROM ${TABLE} WHERE key = ${mark(2)}`,
           [now().epochMilliseconds, key],
         );
         const held = rows[0];
         if (held === undefined) return undefined;
         if (held[1] === 1) {
-          await driver.run(`DELETE FROM ${TABLE} WHERE key = ${mark(1)}`, [key]);
+          await own.run(`DELETE FROM ${TABLE} WHERE key = ${mark(1)}`, [key]);
           return undefined;
         }
         const value = held[0];
-        return value === null || value === undefined ? undefined : String(value);
+        if (value === null || value === undefined) return undefined;
+        if (!options.protection) return String(value);
+        return new TextDecoder().decode(
+          options.protection.open("draft/" + key, hexToBytes(String(value)).unwrap()),
+        );
       }),
     forget: (key) =>
       attempt("draft forget failed", async () => {
-        await driver.run(`DELETE FROM ${TABLE} WHERE key = ${mark(1)}`, [key]);
+        await own.run(`DELETE FROM ${TABLE} WHERE key = ${mark(1)}`, [key]);
         emit(key);
       }),
     onChange: (listener) => {
@@ -117,7 +131,7 @@ export function createDrafts(driver: SqlDriver, options: DraftStoreOptions = {})
     },
     sweep: () =>
       attempt("draft sweep failed", async () => {
-        const removed = await driver
+        const removed = await own
           .all(
             `DELETE FROM ${TABLE} WHERE expires_at IS NOT NULL AND expires_at <= ${mark(1)} RETURNING key`,
             [now().epochMilliseconds],
@@ -126,11 +140,11 @@ export function createDrafts(driver: SqlDriver, options: DraftStoreOptions = {})
         // RETURNING is absent on older SQLite builds: fall back to select-then-delete.
         if (removed !== undefined) return removed.length;
         const cutoff = now().epochMilliseconds;
-        const due = await driver.all(
+        const due = await own.all(
           `SELECT key FROM ${TABLE} WHERE expires_at IS NOT NULL AND expires_at <= ${mark(1)}`,
           [cutoff],
         );
-        await driver.run(
+        await own.run(
           `DELETE FROM ${TABLE} WHERE expires_at IS NOT NULL AND expires_at <= ${mark(1)}`,
           [cutoff],
         );

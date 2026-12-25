@@ -33,6 +33,11 @@ export interface LinkReport {
   readonly proven: () => void;
   /** The relay said no, permanently. The close that follows carries the same reason. */
   readonly refused: (why: string) => void;
+  /**
+   * The relay said no because it speaks only versions past this build's: a refusal, whose
+   * condition reads `update-needed` and stays so until a build that speaks them dials.
+   */
+  readonly outdated: (why: string) => void;
   /** A dial that never opened — the one ending a relay that is not running ever produces. */
   readonly undialled: (why: string) => void;
   /** Bytes that never became anything: an undecodable frame, an event that will not verify. */
@@ -98,6 +103,11 @@ export function createLinkReport(name: string, now: () => Temporal.Instant): Lin
     proven: () => note({ kind: "proven" }),
     refused: (why) => {
       note({ kind: "refused", why });
+      pending = why;
+    },
+    outdated: (why) => {
+      note({ kind: "refused", why });
+      condition = "update-needed";
       pending = why;
     },
     undialled: (why) => note({ kind: "error", why }),

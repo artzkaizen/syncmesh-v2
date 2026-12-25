@@ -1,11 +1,18 @@
 import type { Coverage, Engine, FoldBatch, Narrowed, PurgeScope, Purged } from "@syncmesh/engine";
-import type { PartitionKey, PeerId } from "@syncmesh/kernel";
+import type { PartitionKey, PeerId, SyncEvent } from "@syncmesh/kernel";
 import type { BlobHash, BlobStore } from "@syncmesh/storage";
 import type { GrantRegistry } from "@syncmesh/wire";
 
-import { entitledInterest, scopeFrom, scopeText } from "@syncmesh/engine";
+import {
+  entitledInterest,
+  isWithdrawn,
+  revocationKey,
+  scopeFrom,
+  scopeText,
+} from "@syncmesh/engine";
 import { getRecord } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
+import { RESERVED } from "@syncmesh/schema";
 import { blobNamesIn, memoryBlobStore } from "@syncmesh/storage";
 
 export interface NarrowingDeps {
@@ -59,11 +66,30 @@ function rescope(engine: Engine, partitions: readonly PartitionKey[]): void {
   engine.adoptCoverage({ synced: coverage.synced, local: coverage.local, scope });
 }
 
-/** A purge of every held row and event of these partitions. */
-const partitionsOut = (lost: ReadonlySet<PartitionKey>): PurgeScope => {
+/**
+ * A purge of every held row and event of these partitions, bar the authority's own word to this
+ * device: that it ended this device's access there, which is what the device refuses its next
+ * write by, and each correction of a write this device made, without which that write would come
+ * back when its rows are rebuilt.
+ */
+const partitionsOut = (lost: ReadonlySet<PartitionKey>, self: PeerId): PurgeScope => {
   const out = (partition: PartitionKey | undefined): boolean =>
     partition !== undefined && lost.has(partition);
-  return { events: (event) => out(event.partition), rows: (record) => out(record.partition) };
+  const toThisDevice = (event: SyncEvent): boolean => {
+    const { partition } = event;
+    if (partition === undefined) return false;
+    const withdrawal = revocationKey(partition, self);
+    return event.changes.some((change) => {
+      if (!("key" in change)) return false;
+      if (change.table === RESERVED.revocations) return change.key === withdrawal;
+      // a correction is filed under the event it answers, which begins with that event's author
+      return change.table === RESERVED.corrections && change.key.startsWith(`${self}-`);
+    });
+  };
+  return {
+    events: (event) => out(event.partition) && !toThisDevice(event),
+    rows: (record) => out(record.partition),
+  };
 };
 
 /** Whether a coverage claims any of the lost partitions: unscoped, or a scope naming one. */
@@ -115,7 +141,9 @@ export function watchNarrowing(deps: NarrowingDeps) {
   const purgeQuietly = async (scope: PurgeScope): Promise<void> => {
     const purged = await engine.purge(scope);
     if (purged.isErr()) {
-      console.warn("a narrowed entitlement could not be purged:", purged.error);
+      engine.log.warn("mesh.narrowing.failed", "a narrowed entitlement could not be purged", {
+        cause: purged.error,
+      });
       return;
     }
     await dropBlobs(deps, purged.value);
@@ -130,7 +158,10 @@ export function watchNarrowing(deps: NarrowingDeps) {
       catch: (cause) => cause,
     });
     // the hook is the app's; one that throws has still been told, and the purge goes ahead
-    if (told.isErr()) console.warn("onNarrowed threw; purging anyway:", told.error);
+    if (told.isErr())
+      engine.log.warn("mesh.narrowing.failed", "onNarrowed threw; purging anyway", {
+        cause: told.error,
+      });
     await purgeQuietly(scope);
   };
 
@@ -151,16 +182,44 @@ export function watchNarrowing(deps: NarrowingDeps) {
     for (const partition of dropped) lost.add(partition);
     const kept = grant.partitions;
     queue = queue.then(async () => {
-      await run({ partitions: [...dropped], tables: [] }, partitionsOut(dropped));
+      await run({ partitions: [...dropped], tables: [] }, partitionsOut(dropped, self));
       rescope(engine, kept);
     });
+  });
+
+  /**
+   * The partitions the authority ended this device's access to since its grant was issued. The
+   * grant goes on naming them, because it is what this device's earlier writes are judged by;
+   * what this device holds of them goes the way a narrower grant's would.
+   */
+  const withdrawn = (): readonly PartitionKey[] => {
+    const own = grants.latest(self);
+    if (own === undefined) return [];
+    return own.partitions.filter((partition) => isWithdrawn(engine, own, partition, self));
+  };
+  const withdraw = (): void => {
+    const fresh = new Set(withdrawn().filter((partition) => !lost.has(partition)));
+    if (fresh.size === 0) return;
+    for (const partition of fresh) lost.add(partition);
+    const kept = (held ?? []).filter((partition) => !lost.has(partition));
+    queue = queue.then(async () => {
+      await run({ partitions: [...fresh], tables: [] }, partitionsOut(fresh, self));
+      rescope(engine, kept);
+    });
+  };
+  const offWithdrawals = engine.onFoldBatch((batch) => {
+    if (batch.writeTables.has(RESERVED.revocations)) withdraw();
+  });
+  // a restart finds the withdrawals this device already folded, once its own grant is back
+  const offRestored = grants.onRegistered((grant) => {
+    if (grant.device === self) withdraw();
   });
 
   const offFolds = engine.onFoldBatch((batch) => {
     if (!ARRIVALS.has(batch.source) || lost.size === 0 || held === undefined) return;
     if (!wroteInto(engine, batch, lost)) return;
     const late = new Set(lost);
-    queue = queue.then(() => purgeQuietly(partitionsOut(late)));
+    queue = queue.then(() => purgeQuietly(partitionsOut(late, self)));
   });
 
   // a snapshot adopts its own scope once its rows are written, and that can be after the
@@ -188,6 +247,8 @@ export function watchNarrowing(deps: NarrowingDeps) {
       offGrants();
       offFolds();
       offAdopt();
+      offWithdrawals();
+      offRestored();
       await queue;
       await then();
     },

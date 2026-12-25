@@ -4,19 +4,17 @@ import type { DocDeriver } from "@syncmesh/schema";
 import type { Temporal } from "@syncmesh/temporal";
 import type { DocCheckpoint } from "@syncmesh/wire";
 
-import { sha256 } from "@noble/hashes/sha2.js";
 import { docKey } from "@syncmesh/engine";
 import { docLineage, getRecord } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
-import { bytesToHex, decodeCheckpoint } from "@syncmesh/wire";
+import { decodeCheckpoint, snapshotHash } from "@syncmesh/wire";
 
 import type { DocsEngine } from "./materialise.js";
 
 import { CheckpointRefused } from "./errors.js";
 import { isSealedSnapshot } from "./sealed-snapshot.js";
 
-/** The hex sha-256 a checkpoint names its snapshot bytes by (RFC-0023 §5.5, D18). */
-export const snapshotHash = (bytes: Uint8Array) => bytesToHex(sha256(bytes));
+export { snapshotHash };
 
 export const refuseCheckpoint = (message: string, cause?: unknown) =>
   Result.err(new CheckpointRefused({ message, ...(cause !== undefined && { cause }) }));

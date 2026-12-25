@@ -1,6 +1,8 @@
-import type { Interest, Unsubscribe } from "@syncmesh/engine";
+import type { Cursors, Interest, Unsubscribe } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 import type { Transport } from "@syncmesh/transport";
+
+import type { NoticeRecovery } from "./recovery.js";
 
 import { RelayLink } from "./relay-link.js";
 
@@ -11,7 +13,7 @@ import { RelayLink } from "./relay-link.js";
 export interface RelayDial {
   readonly send: (frame: Uint8Array) => void;
   readonly onFrame: (cb: (frame: Uint8Array) => void) => Unsubscribe;
-  readonly onClose: (cb: () => void) => Unsubscribe;
+  readonly onClose: (cb: (reason?: string) => void) => Unsubscribe;
   readonly close: () => void;
   /**
    * Bytes `send` took that have not left yet — `WebSocket.bufferedAmount`. While it is above zero
@@ -22,6 +24,8 @@ export interface RelayDial {
 }
 
 export interface RelayTransportOptions {
+  /** Fetch a signed withdrawal outside the room on a policy close. Never retries data admission. */
+  readonly recovery?: NoticeRecovery;
   /**
    * The link's name, `"relay"` by default. `$recovery` raises a relay's `retention` issue under it
    * (gaps U30), so two relay transports on one mesh need different names: under the same one, the
@@ -30,6 +34,12 @@ export interface RelayTransportOptions {
   readonly name?: string;
   readonly dial: () => Promise<RelayDial> | RelayDial;
   readonly versions?: readonly number[];
+  /**
+   * The one partition this connection carries, where it carries one: whether it speaks the version
+   * for sealed events is then read off that partition's kind. Absent, a schema with any sealed
+   * kind speaks it on every connection.
+   */
+  readonly partition?: string;
   /** First reconnect delay; doubles per failure up to `maxReconnectMs`. Default 500. */
   readonly reconnectMs?: number;
   readonly maxReconnectMs?: number;
@@ -51,6 +61,14 @@ export interface RelayTransportOptions {
    * and a machine in the middle; `RunningRelay.peerId` is what a host hands out to be pinned.
    */
   readonly relayKey?: PeerId;
+  /**
+   * This device's engine keeps the log the room serves (`RoomEventLog.shared`): the room sends it
+   * no event and it sends the room none, since each is stored once, by that engine. What still
+   * crosses is everything else a seat carries: grants, presence, receipts, refusals, files and
+   * served pages. `cursors` is what this device says it holds to the room's other sockets: the
+   * runs of that room's authors, never every author it has heard of.
+   */
+  readonly holds?: { readonly cursors: () => Cursors };
 }
 
 /**
@@ -78,6 +96,7 @@ export function relayTransport(options: RelayTransportOptions): Transport {
     start: (context) => link.start(context),
     whenReady: () => link.whenReady(),
     caughtUp: () => link.caughtUp(),
+    lastPage: link.lastPage,
     resync: () => link.join(),
     requestGrant: (invite) => link.requestGrant(invite),
     onStatus: link.status.subscribe,

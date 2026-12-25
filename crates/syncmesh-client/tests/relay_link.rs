@@ -20,8 +20,8 @@ use syncmesh_core::grant::{GrantRequest, issue_grant};
 use syncmesh_core::identity::Identity;
 use syncmesh_core::record::CellValue;
 use syncmesh_core::relay_frames::{
-    PageScope, RelayFrame, blob_get_frame, blob_put_frame, decode_relay_frame, page_frame,
-    relayed_frame,
+    PageScope, RelayFrame, blob_get_frame, blob_put_frame, decode_relay_frame, hello_frame,
+    hello_frame_saying, page_frame, partition_ready_frame, relayed_frame, retention_error_frame,
 };
 
 fn identity(n: u8) -> Identity {
@@ -340,14 +340,14 @@ impl Net {
 
 fn v2_options() -> RelayOptions {
     RelayOptions {
-        versions: vec![2, 3],
+        versions: vec![2, 5],
         ..RelayOptions::default()
     }
 }
 
 #[test]
 fn a_write_before_joining_reaches_the_other_device_and_both_catch_up() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let a = net.add(1, RelayOptions::default());
     let b = net.add(2, RelayOptions::default());
     write(&mut net.devices[a].engine, "n1", "hello", None);
@@ -449,7 +449,7 @@ fn a_relayed_frame_and_an_ack_read_as_such_on_a_challenging_room() {
 
 #[test]
 fn pinning_the_rooms_key_admits_it_and_refuses_any_other_for_good() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let room_key = net.room.peer_id().clone();
     let pinned = net.add(
         1,
@@ -504,7 +504,7 @@ fn versions_meet_or_refuse_permanently() {
     let joins = net.joins_sent(both);
     assert_eq!(joins.len(), 1);
     assert!(joins[0].proof.is_some());
-    assert_eq!(joins[0].versions, vec![2, 3]);
+    assert_eq!(joins[0].versions, vec![2, 5]);
     // a room that lists only 1 answers a v2 offer with a typed version error
     let mut old = Net::new(room_with(vec![1], 15_000));
     let v2 = old.add(
@@ -524,7 +524,7 @@ fn versions_meet_or_refuse_permanently() {
     );
     assert!(old.devices[v2].redials.is_empty());
     // a sealed room against a link that was told not to offer 3
-    let mut sealed = Net::new(room_with(vec![3], 15_000));
+    let mut sealed = Net::new(room_with(vec![5], 15_000));
     let v2 = sealed.add(
         4,
         RelayOptions {
@@ -540,7 +540,7 @@ fn versions_meet_or_refuse_permanently() {
 
 #[test]
 fn a_mute_relay_is_hung_up_on_at_two_and_a_half_keepalives_and_redialed_with_backoff() {
-    let mut net = Net::new(room_with(vec![3], 1000));
+    let mut net = Net::new(room_with(vec![5], 1000));
     net.room_ticks = false;
     let a = net.add(1, RelayOptions::default());
     net.dial(a);
@@ -571,7 +571,7 @@ fn a_mute_relay_is_hung_up_on_at_two_and_a_half_keepalives_and_redialed_with_bac
 
 #[test]
 fn a_reconnect_rejoins_from_its_cursors_and_receives_only_what_it_lacks() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let a = net.add(1, RelayOptions::default());
     let b = net.add(2, RelayOptions::default());
     for n in 1..=3 {
@@ -604,6 +604,41 @@ fn a_reconnect_rejoins_from_its_cursors_and_receives_only_what_it_lacks() {
     net.apply_device(b, woken);
     net.pump();
     assert_eq!(net.devices[b].redials, vec![500, 500]);
+}
+
+#[test]
+fn a_partition_hint_releases_only_verified_events_from_that_partition_and_keeps_the_gap() {
+    let mut net = Net::new(room_with(vec![1, 2], 15_000));
+    let b = net.add(2, v2_options());
+    net.dial(b);
+    let mut author = engine(9);
+    let first = write(&mut author, "first", "one", Some(globex()));
+    let second = write(&mut author, "second", "two", Some(globex()));
+    let third = write(&mut author, "third", "three", Some(acme()));
+    let hint = partition_ready_frame(&acme(), &[(author.peer_id().clone(), third.event.seq_num)]);
+    for entry in [&second, &third] {
+        net.feed(
+            b,
+            &relayed_frame(&entry.envelope().unwrap(), entry.event.seq_num.get()),
+        );
+    }
+    net.feed(b, &hint);
+    assert_eq!(body_of(&net.devices[b].engine, "third"), None);
+    net.feed(
+        b,
+        &hello_frame_saying((2, 15_000, "epoch"), &[], &[], true, true),
+    );
+    net.feed(b, &hint);
+    let reader = &net.devices[b].engine;
+    assert_eq!(body_of(reader, "third").as_deref(), Some("three"));
+    assert_eq!(body_of(reader, "second"), None);
+    assert!(!reader.cursors().contains_key(author.peer_id()));
+    assert_eq!(reader.ahead()[author.peer_id()], vec![third.event.seq_num]);
+    net.feed(b, &relayed_frame(&first.envelope().unwrap(), 1));
+    let reader = &net.devices[b].engine;
+    assert_eq!(body_of(reader, "second").as_deref(), Some("two"));
+    assert_eq!(reader.cursors()[author.peer_id()].get(), 3);
+    assert!(reader.ahead().is_empty());
 }
 
 #[test]
@@ -685,7 +720,7 @@ fn grant_wire(device: &Identity) -> Vec<u8> {
 
 #[test]
 fn presence_grants_and_blobs_pass_through_the_room() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let a = net.add(1, RelayOptions::default());
     let b = net.add(2, RelayOptions::default());
     net.dial(a);
@@ -793,7 +828,7 @@ fn presence_grants_and_blobs_pass_through_the_room() {
 
 #[test]
 fn a_fold_from_elsewhere_is_pushed_to_the_relay_with_our_cursors() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let a = net.add(1, RelayOptions::default());
     let b = net.add(2, RelayOptions::default());
     net.dial(a);
@@ -980,6 +1015,40 @@ fn a_window_dropped_repages_the_rows_a_windowed_snapshot_left_out() {
 /// What a gated TypeScript relay sends (D24): a pass-over whose scope names the entitlement as
 /// well as the interest, exactly as `scopeText` writes it.
 #[test]
+fn a_pass_over_does_not_cover_a_quarantined_event_in_the_requested_partition() {
+    let mut net = Net::new(room_with(vec![1, 2], 15_000));
+    let b = net.add(
+        2,
+        RelayOptions {
+            interest: Some(Interest::partitions([acme()])),
+            ..v2_options()
+        },
+    );
+    net.dial(b);
+    let mut author = engine(9);
+    let mut pending = write(&mut author, "future", "x", Some(acme()));
+    pending.event.changes = vec![Change::Unknown {
+        tag: 91,
+        table: "notes".into(),
+        key: "future".into(),
+        data: None,
+    }];
+    let scope = PageScope {
+        synced: vec![(author.peer_id().clone(), pending.event.seq_num)],
+        scope: r#"{"partitions":["org:acme"]}"#.to_owned(),
+    };
+    net.devices[b].engine.receive_batch(vec![pending]).unwrap();
+    assert_eq!(net.devices[b].engine.quarantine().len(), 1);
+    net.feed(b, &page_frame(&[], &[], false, 1, Some(&scope)));
+    assert!(
+        !net.devices[b]
+            .engine
+            .cursors()
+            .contains_key(author.peer_id())
+    );
+}
+
+#[test]
 fn a_pass_over_naming_an_entitlement_is_adopted_and_a_changed_one_repages_from_nothing() {
     let mut net = Net::new(room_with(vec![1, 2], 15_000));
     let b = net.add(
@@ -1044,7 +1113,7 @@ fn a_pass_over_naming_an_entitlement_is_adopted_and_a_changed_one_repages_from_n
 
 #[test]
 fn a_second_join_by_the_same_peer_supersedes_the_first_socket() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let a = net.add(1, RelayOptions::default());
     net.dial(a);
     net.take_facts(a);
@@ -1107,7 +1176,7 @@ fn junk_from_the_room_is_dropped_and_said_and_a_bad_event_is_refused_by_the_room
 
 #[test]
 fn a_device_that_lost_its_log_resumes_numbering_after_what_the_room_holds() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let a = net.add(1, RelayOptions::default());
     let b = net.add(2, RelayOptions::default());
     net.dial(a);
@@ -1149,7 +1218,7 @@ fn a_device_that_lost_its_log_resumes_numbering_after_what_the_room_holds() {
 
 #[test]
 fn a_lost_log_that_wrote_before_rejoining_is_told_and_numbers_after_the_room() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let a = net.add(1, RelayOptions::default());
     let b = net.add(2, RelayOptions::default());
     net.dial(a);
@@ -1271,6 +1340,8 @@ fn granted_engine(n: u8, now: i64, registry: &Arc<Mutex<GrantRegistry>>) -> Engi
                 authority: None,
                 accounts: false,
                 checks: Default::default(),
+                retired: Vec::new(),
+                holder: false,
             }),
             ..EngineOptions::default()
         },
@@ -1280,7 +1351,7 @@ fn granted_engine(n: u8, now: i64, registry: &Arc<Mutex<GrantRegistry>>) -> Engi
 
 #[test]
 fn a_grant_is_registered_before_the_events_that_arrive_beside_it_fold() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let now = net.now;
     let writer = Engine::open(
         identity(1),
@@ -1401,7 +1472,7 @@ fn a_grant_is_registered_before_the_events_that_arrive_beside_it_fold() {
 
 #[test]
 fn an_event_that_arrives_before_its_authors_grant_folds_when_the_grant_does() {
-    let mut net = Net::new(room_with(vec![3], 15_000));
+    let mut net = Net::new(room_with(vec![5], 15_000));
     let now = net.now;
     let registry = Arc::new(Mutex::new(GrantRegistry::new(
         identity(100).peer_id().clone(),
@@ -1477,7 +1548,195 @@ fn a_blob_put_with_no_live_link_is_said_unsent_at_once() {
     let bytes = b"the bytes of a blob".to_vec();
     let hash = syncmesh_core::to_hex(&<sha2::Sha256 as sha2::Digest>::digest(&bytes));
     assert_eq!(
-        link.send_blob_put(hash.clone(), blob_put_frame(&hash, &bytes, None)),
+        link.send_blob_put(hash.clone(), blob_put_frame(&hash, &bytes, None), 0),
         vec![Action::BlobPutUnsent { hash }]
     );
+}
+
+/// A put made while the link was down was said unsent, answered, and forgotten: the bytes never
+/// left the device and every other device's fetch came back empty (chaos soak, `--blobs`, seeds 2
+/// and 6; `relay/src/blob-channel.ts`). Kept, it goes out on the next join and the room stores it.
+#[test]
+fn a_blob_put_with_no_live_link_goes_out_on_the_next_join() {
+    let mut net = Net::new(room_with(vec![1, 2], 15_000));
+    let a = net.add(1, v2_options());
+    let bytes = b"put while offline".to_vec();
+    let hash = syncmesh_core::to_hex(&<sha2::Sha256 as sha2::Digest>::digest(&bytes));
+    let actions = net.devices[a].link.send_blob_put(
+        hash.clone(),
+        blob_put_frame(&hash, &bytes, None),
+        net.now,
+    );
+    assert_eq!(actions, vec![Action::BlobPutUnsent { hash: hash.clone() }]);
+    net.apply_device(a, actions);
+    assert_eq!(net.room.blob(&hash), None);
+    net.dial(a);
+    assert_eq!(net.room.blob(&hash), Some(bytes.as_slice()));
+    let puts = |net: &Net| {
+        net.devices[a]
+            .sent
+            .iter()
+            .filter(|b| matches!(decode_relay_frame(b), Ok(RelayFrame::BlobPut { .. })))
+            .count()
+    };
+    assert_eq!(puts(&net), 1);
+    // answered: a later session does not send it again
+    net.queue.push_back(Msg::DeviceHungUp { device: a });
+    net.pump();
+    net.advance(1_000);
+    assert!(net.devices[a].socket.is_some(), "redialled");
+    assert_eq!(puts(&net), 1);
+}
+
+#[test]
+fn the_author_offers_an_unanswered_write_before_a_blank_can_replace_it() {
+    let mut net = Net::new(room_with(vec![1, 2], 15_000));
+    let a = net.add(2, v2_options());
+    net.dial(a);
+    let entry = write(&mut net.devices[a].engine, "n1", "offline", None);
+    let held = [(entry.event.peer_id, entry.event.seq_num)];
+    net.devices[a].sent.clear();
+    let events = |net: &Net| {
+        net.devices[a]
+            .sent
+            .iter()
+            .filter(|bytes| {
+                matches!(
+                    decode_relay_frame(bytes),
+                    Ok(RelayFrame::Session(Frame::Event { .. }))
+                )
+            })
+            .count()
+    };
+    net.feed(
+        a,
+        &hello_frame_saying((2, 15_000, "epoch"), &held, &[], true, true),
+    );
+    assert_eq!(events(&net), 1);
+    net.feed(a, &page_frame(&[], &[], false, 1, None));
+    assert_eq!(events(&net), 1);
+}
+
+/// A room below whose floor this device has fallen still takes what the device hands it before it
+/// hangs up (`relay/src/retention.ts` `refusedBelowFloor`): the refusal used to close at once, so
+/// a device that wrote while away kept those writes until it held the floor, which one that
+/// reaches the mesh only through the room never does (chaos soak, `--retention`).
+#[test]
+fn a_retention_refusal_hands_over_what_the_room_lacks_before_hanging_up() {
+    let mut net = Net::new(room_with(vec![1, 2], 15_000));
+    let b = net.add(2, v2_options());
+    net.dial(b);
+    write(&mut net.devices[b].engine, "n1", "written while away", None);
+    write(&mut net.devices[b].engine, "n2", "and again", None);
+    net.devices[b].sent.clear();
+    // the room's position, and then its refusal: below a floor naming some other author
+    let other = identity(9).peer_id().clone();
+    let floor = vec![(other, syncmesh_core::event::SeqNum::parse(3).unwrap())];
+    net.feed(b, &hello_frame(2, 15_000, "epoch", &[], &floor));
+    net.feed(
+        b,
+        &retention_error_frame("retention", "below the floor", &floor),
+    );
+    let events = net.devices[b]
+        .sent
+        .iter()
+        .filter(|bytes| {
+            matches!(
+                decode_relay_frame(bytes),
+                Ok(RelayFrame::Session(Frame::Event { .. }))
+            )
+        })
+        .count();
+    assert_eq!(events, 2);
+    assert!(
+        net.queue
+            .iter()
+            .any(|msg| matches!(msg, Msg::DeviceHungUp { device } if *device == b))
+    );
+    // and then its position, whose floor tells a device below it that only state will do: a
+    // refused session said none, so one that reaches it only through the room never heard (U52)
+    let last = net.devices[b]
+        .sent
+        .last()
+        .map(|bytes| decode_relay_frame(bytes));
+    assert!(
+        matches!(last, Some(Ok(RelayFrame::Session(Frame::Cursors { .. })))),
+        "{last:?}"
+    );
+}
+
+#[test]
+fn v4_room_keeps_events_opaque_during_catch_up_and_live_delivery() {
+    use syncmesh_core::sealing::EventKeys;
+    let mut keys = EventKeys::default();
+    keys.insert(acme(), 1, [7; 32]).unwrap();
+    let mut net = Net::new(room_with(vec![6], 15_000));
+    let a = net.add_device(
+        RelayLink::new(identity(1), RelayOptions::default()).with_event_keys(keys.clone()),
+        engine(1),
+    );
+    let b = net.add_device(
+        RelayLink::new(identity(2), RelayOptions::default()).with_event_keys(keys.clone()),
+        engine(2),
+    );
+    net.write(a, "first", "offline", Some(acme()));
+    net.dial(a);
+    net.dial(b);
+    assert_eq!(
+        body_of(&net.devices[b].engine, "first").as_deref(),
+        Some("offline")
+    );
+    net.write(a, "second", "live", Some(acme()));
+    assert_eq!(
+        body_of(&net.devices[b].engine, "second").as_deref(),
+        Some("live")
+    );
+    let stored = net.room.store().all().unwrap();
+    assert_eq!(stored.len(), 2);
+    assert!(
+        stored
+            .iter()
+            .all(|e| e.event.sealed && e.event.changes.is_empty())
+    );
+    let legacy = net.add(3, RelayOptions::default());
+    net.dial(legacy);
+    assert!(net.devices[legacy].link.is_refused());
+    let no_key = net.add(
+        4,
+        RelayOptions {
+            versions: vec![3, 4],
+            ..Default::default()
+        },
+    );
+    net.dial(no_key);
+    assert!(net.devices[no_key].link.is_refused());
+    assert!(!net.devices[no_key].link.caught_up());
+    assert!(net.devices[no_key].engine.coverage().synced.is_empty());
+    #[cfg(feature = "sqlite")]
+    {
+        use syncmesh_client::{EventStore, sqlite::SqliteEventStore};
+        let mut log = SqliteEventStore::open_in_memory()
+            .unwrap()
+            .with_event_keys(keys);
+        log.append_batch(&stored).unwrap();
+        let recovered = log.all().unwrap();
+        assert_eq!(recovered[0].event.changes, vec![insert("first", "offline")]);
+        assert_eq!(recovered[0].envelope(), stored[0].envelope());
+    }
+}
+
+#[test]
+fn a_temporary_authority_outage_and_a_permanent_denial_have_different_redial_behavior() {
+    let mut link = RelayLink::new(identity(4), RelayOptions::default());
+    assert!(matches!(
+        link.on_closed_with_reason(0, "Workspace authority unavailable")
+            .as_slice(),
+        [Action::Redial { .. }]
+    ));
+    assert!(matches!(
+        link.on_closed_with_reason(1, "Workspace access ended")
+            .as_slice(),
+        [Action::Refused { .. }]
+    ));
+    assert!(link.is_refused());
 }

@@ -1,14 +1,15 @@
 import type {
   Cursors,
-  EventStore,
+  Log,
+  RoomEventLog,
   StoreFailure,
   TelemetryEvent,
   TelemetryListener,
 } from "@syncmesh/engine";
-import type { PeerId, SyncEvent } from "@syncmesh/kernel";
+import type { PeerId } from "@syncmesh/kernel";
 import type { BlobHomes, BlobLedger, BlobStore } from "@syncmesh/storage";
 
-import { createHub, heldRuns, type Unsubscribe } from "@syncmesh/engine";
+import { createHub, type Unsubscribe } from "@syncmesh/engine";
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 import { createPresenceStore } from "@syncmesh/transport";
@@ -22,7 +23,7 @@ import type { RelayLimits } from "./limits.js";
 import type { RelayRetention } from "./retention.js";
 import type { RoomCustodyOptions } from "./room-receipts.js";
 import type { RelaySocket } from "./sender.js";
-import type { Client, Fanned, RoomState } from "./state.js";
+import type { Client, RoomState } from "./state.js";
 import type { RoomTrust } from "./trust.js";
 
 import { createGate } from "./admission.js";
@@ -31,16 +32,24 @@ import { hearFleet } from "./fan-in.js";
 import { HANDSHAKE_VERSION, RELAY_PROTOCOL_VERSIONS, kaFrame, speaksHandshake } from "./frames.js";
 import { createGrantCache } from "./grant-cache.js";
 import { DEFAULT_LIMITS, createBudget } from "./limits.js";
+import { paced } from "./pace.js";
+import { createPositionReports } from "./position-reports.js";
+import { protectedConnection, type RoomAuthorization } from "./protected.js";
 import { roomRetention } from "./retention.js";
-import { roomCoverage, servable } from "./room-coverage.js";
+import { createRoomLog, reportUnbounded, watchedConnection } from "./room-log.js";
+import { readRoomPosition } from "./room-position.js";
 import { assertTruthfulCustody, createRoomReceipts } from "./room-receipts.js";
+import { hearSharedLog } from "./shared-log.js";
 
 export type { ConnectionOptions, RelayConnection } from "./connection.js";
 
 export interface RelayRoomOptions {
   readonly name: string;
-  /** The durable room log — the same port the engine persists through (RFC-0004). */
-  readonly store: EventStore;
+  /**
+   * The room's log: an event store the room keeps for itself (RFC-0004), or a slice of a log a
+   * server's engine keeps (`RoomEventLog.shared`), where the room holds no log of its own.
+   */
+  readonly store: RoomEventLog;
   /** The log's lineage id: persisted with it, sent in every `hello`. A new log is a new epoch. */
   readonly epoch: string;
   /**
@@ -134,6 +143,8 @@ export interface RelayRoomOptions {
   readonly trust?: RoomTrust;
   /** The room's clock, for rate limiting and presence expiry. Default the wall clock. */
   readonly now?: () => Temporal.Instant;
+  /** Require a live authority lease for the authenticated peer, including on resume. */
+  readonly authorize?: RoomAuthorization;
   /**
    * The authority-visibility gate (D24-A): which tables are gated and what each device is
    * entitled to read of them. Applied to catch-up and to every live fan-out, the one from another
@@ -146,6 +157,10 @@ export interface RelayRoomOptions {
    * socket has already been served (D17).
    */
   readonly onTelemetry?: TelemetryListener;
+  /** Where this room reports (D51); see `RelayHostOptions.log`. Absent, `consoleLog`. */
+  readonly log?: Log;
+  /** Name this room, its peers and their events in the log; see `RelayHostOptions.identify`. */
+  readonly identify?: boolean;
 }
 
 /**
@@ -201,22 +216,16 @@ export async function openRelayRoom(
 ): Promise<Result<RelayRoom, StoreFailure>> {
   const { name, store, epoch, keepaliveMs = 15_000, pageSize = 2000 } = options;
   const maxBacklog = options.maxBacklog ?? 1000;
-  const now = options.now ?? (() => Temporal.Now.instant());
+  const { now = () => Temporal.Now.instant(), authorize } = options;
   const versions = roomVersions(options.versions);
+  if (authorize && !speaksHandshake(versions))
+    throw new RangeError("Protected rooms require the signed handshake");
   const identity = roomIdentity(options.identity);
   assertTruthfulCustody(options.custody, options, `relay room ${name}`);
-  const boot = await store.all();
-  if (boot.isErr()) return boot;
-  // read before the log is walked, because it is what the walk starts from: a log already trimmed
-  // holds no entry below the floor, and a coverage seeded at zero would find every author's run
-  // beginning past a gap and advertise nothing at all
-  const trimmed = await store.compactedBelow();
-  if (trimmed.isErr()) return Result.err(trimmed.error);
-
-  const coverage = roomCoverage(trimmed.value, boot.value);
-  const cursors = () => coverage.current().synced;
-  const held = () => heldRuns(coverage.current());
-  let offset = boot.value.length;
+  const read = await readRoomPosition(store, options.blobs !== undefined);
+  if (read.isErr()) return Result.err(read.error);
+  const position = read.value;
+  const { trimmed, cursors, offset } = position;
 
   /** One grant per device, newest mint wins, so a revocation retires what it replaces. */
   const grants = options.grants ?? createGrantCache();
@@ -229,16 +238,17 @@ export async function openRelayRoom(
   /** Room-serialized async work: offsets and acks stay ordered. */
   let queue: Promise<unknown> = Promise.resolve();
   const telemetry = roomTelemetry(options.onTelemetry);
+  const said = createRoomLog(name, { ...options, emit: telemetry.emit });
   const retained = await roomRetention({
     store,
     policy: options.retention,
     blobs: options.blobs,
     homes: options.blobHomes,
     ledger: options.blobLedger,
-    report: telemetry.emit,
-    ceiling: () => coverage.current().synced,
-    booted: trimmed.value.synced,
-    held: boot.value,
+    report: said.report,
+    ceiling: cursors,
+    booted: trimmed.synced,
+    held: position.log,
     now,
     // caught rather than left on the queue: a rejected `queue` is a room that silently stops
     // appending, and a retention pass must never be able to do that to the traffic beside it
@@ -261,12 +271,12 @@ export async function openRelayRoom(
       if (client.peer !== except) client.sender.sendLatest(slot, frame);
     }
   };
-  const toInterested = (frame: Uint8Array, event: SyncEvent, except?: PeerId): Fanned => {
+  const toInterested: RoomState["toInterested"] = (frame, event, except, repair) => {
     let receivers = 0;
     let frames = 0;
     for (const client of clients.values()) {
       if (client.peer === except) continue;
-      const offered = client.offer(frame, event);
+      const offered = client.offer(frame, event, repair);
       if (offered.sent) receivers += 1;
       frames += offered.frames;
     }
@@ -286,12 +296,19 @@ export async function openRelayRoom(
       : createRoomReceipts(
           // compaction removed the start of these authors' runs before this open: their cursors
           // are advertised, so nobody is sent the trimmed events again, but never signed (U38)
-          { clients, held, trimmed: trimmed.value.synced, identity, epoch, now },
+          { clients, held: position.held, trimmed: trimmed.synced, identity, epoch, now },
           options.custody,
         );
 
+  // caught: a task that throws would leave the queue rejected, and the room deaf until a restart
+  const enqueue: RoomState["enqueue"] = (work) =>
+    void (queue = queue.then(() => paced(work)).catch(said.taskFailed));
+
   const state: RoomState = {
     store,
+    entitled: new Set(),
+    unsent: new Map(),
+    carried: new Map(),
     epoch,
     durable: options.durable === true,
     keepaliveMs,
@@ -315,36 +332,36 @@ export async function openRelayRoom(
     toClientsLatest,
     toInterested,
     publish: (frame) => fan?.publish(frame),
-    offset: () => offset,
+    offset,
     appended: (entry) => {
-      offset += 1;
       retention.keeper?.note(entry.event);
-      if (!servable(entry)) return;
-      coverage.note(entry.event);
-      receipts?.appended(entry.event.peerId);
+      if (position.note(entry)) receipts?.appended(entry.event.peerId);
     },
-    enqueue: (work) => void (queue = queue.then(work)),
+    enqueue,
+    reports: createPositionReports({ ...options, clients, toClients, enqueue }),
     now,
-    report: telemetry.emit,
+    report: said.report,
+    said,
     gate: options.admission === undefined ? undefined : createGate(options.admission, name),
   };
   // subscribed after the state exists, because a fanned-in frame is ingested through it
   const offFan = await hearFleet(fan, state);
+  const offLog = hearSharedLog(state);
 
   // said once, at open, and never again: which rooms grow forever is a thing an operator should
   // learn from a dashboard rather than from a disk alert (gap audit №8)
-  if (retention.unbounded)
-    telemetry.emit({
-      type: "relay.retention.unbounded",
-      sizes: { blobBytes: retention.blobCeiling },
-      duration: Temporal.Duration.from({ seconds: 0 }),
-    });
+  if (retention.unbounded) reportUnbounded(said.report, retention.blobCeiling);
 
   return Result.ok({
     epoch,
     peerId: identity.peerId,
-    connect: (socket, options) => createConnection(socket, state, options),
-    offset: () => offset,
+    connect: (socket, settings = {}) =>
+      watchedConnection(said.watch(socket), settings, (raw, given) =>
+        authorize
+          ? protectedConnection(raw, state, given, authorize, name)
+          : createConnection(raw, state, given),
+      ),
+    offset,
     clients: () => clients.size,
     floor: retention.floor,
     sweep: retention.sweep,
@@ -356,7 +373,9 @@ export async function openRelayRoom(
       clearInterval(keepalive);
       receipts?.close();
       retention.stop();
+      state.reports.stop();
       offFan?.();
+      offLog();
       fan?.close();
       for (const client of clients.values()) client.socket.close("room closed");
       clients.clear();
@@ -366,14 +385,14 @@ export async function openRelayRoom(
 
 /**
  * The versions a room offers, `RELAY_PROTOCOL_VERSIONS` when it names none. Throws on a list that
- * mixes {@link HANDSHAKE_VERSION} with an older version: a definition mistake, since a room speaks
- * a hello first or a challenge first and one socket cannot be told both.
+ * mixes a handshake version with a different wire contract. Versions 3 and 4 also differ
+ * in whether a recipient can process sealed events.
  */
 function roomVersions(listed: readonly number[] | undefined): readonly number[] {
   const versions = listed ?? RELAY_PROTOCOL_VERSIONS;
-  if (speaksHandshake(versions) && versions.some((v) => v !== HANDSHAKE_VERSION))
-    throw new Error(
-      `a relay room lists ${HANDSHAKE_VERSION} alone or leaves it out: the link handshake and the challenge cannot share one socket (got ${versions.join(", ")})`,
+  if (speaksHandshake(versions) && new Set(versions).size !== 1)
+    throw new RangeError(
+      `a relay room lists ${HANDSHAKE_VERSION} alone for ordinary events or ${HANDSHAKE_VERSION + 1} alone for sealed events (got ${versions.join(", ")})`,
     );
   return versions;
 }

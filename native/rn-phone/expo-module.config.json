@@ -1,0 +1,10 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["RNWifiModule", "RNPhoneModule"],
+    "podspecPath": "RNPhone.podspec"
+  },
+  "android": {
+    "modules": ["io.syncmesh.phone.RNWifiModule", "io.syncmesh.phone.RNPhoneModule"]
+  }
+}

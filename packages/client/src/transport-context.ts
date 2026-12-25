@@ -1,27 +1,36 @@
-import type { PeerId } from "@syncmesh/kernel";
+import type { PeerId, PartitionKey } from "@syncmesh/kernel";
 import type { Temporal } from "@syncmesh/temporal";
-import type { AdmissionAsk, RouteTable, TransportContext } from "@syncmesh/transport";
-import type { KeyRing } from "@syncmesh/wire";
+import type {
+  AdmissionAsk,
+  CarriedAnswers,
+  RouteTable,
+  TransportContext,
+} from "@syncmesh/transport";
+import type { Answer, KeyRing } from "@syncmesh/wire";
 
-import { kindOf } from "@syncmesh/kernel";
+import { isWithdrawn } from "@syncmesh/engine";
+import { partitionKind } from "@syncmesh/kernel";
 import { omitUndefined } from "@syncmesh/result";
 import {
+  createAnswerCarrier,
   createAdmissionGate,
-  createPeerSessions,
   createReadGate,
   createRouteTable,
   oneSeatPerPeer,
 } from "@syncmesh/transport";
 import { createKeyRing } from "@syncmesh/wire";
 
+import type { Direct } from "./direct.js";
 import type { MeshShaping } from "./transports.js";
+
+import { openDirect } from "./direct.js";
 
 /**
  * The sealed partitions a device can read (book ch. 14). Keys arrive the one way they can —
  * inside a verified grant addressed to this device — so the registry is the only feed, and a
  * device that never receives one carries every sealed event whole and reads none of it.
  */
-export function keyRingFor(
+export function createGrantKeyRing(
   identity: TransportContext["identity"],
   grants: TransportContext["grants"],
 ): KeyRing {
@@ -32,13 +41,28 @@ export function keyRingFor(
 }
 
 /**
+ * The key holder's answers as this device's links take them (plan/api-redesign.md, 15.1 part 4):
+ * its own go to its ledger, and another device's are carried to it, kept across a restart where
+ * the device keeps a ledger. A mesh with no ledger still carries, in memory.
+ */
+const answerCarrier = (
+  base: Pick<Parameters<typeof createTransportContext>[0], "identity" | "authority" | "answered">,
+) =>
+  createAnswerCarrier({
+    self: base.identity.peerId,
+    keyHolder: base.authority,
+    onAnswer: (answer) => base.answered?.onAnswer(answer),
+    ...omitUndefined({ kept: base.answered?.carried }),
+  });
+
+/**
  * The context every transport on this device starts with, and the two tables it shares.
  *
  * Both are the device's rather than any one medium's: a route learned over BLE is one the access
  * point may advertise, and a peer reachable on two media is one conversation. Built here rather
  * than in the mesh so that what a transport is handed has one owner.
  */
-export function transportContextFor(base: {
+export function createTransportContext(base: {
   readonly engine: TransportContext["engine"];
   readonly identity: TransportContext["identity"];
   readonly grants: TransportContext["grants"];
@@ -47,6 +71,7 @@ export function transportContextFor(base: {
   /** A join completed somewhere (RFC-0019); what `$recovery.rebuild` waits on. */
   readonly onSnapshot: NonNullable<TransportContext["onSnapshot"]>;
   readonly onGrantRequest?: TransportContext["onGrantRequest"];
+  readonly asks?: TransportContext["asks"];
   /** This device's storage lineage, so what it holds can be signed for (D28). */
   readonly incarnation?: TransportContext["incarnation"];
   /** Where a peer's signed custody of this device's own writes lands (D28). */
@@ -55,6 +80,13 @@ export function transportContextFor(base: {
   readonly onRefusal?: TransportContext["onRefusal"];
   /** Where a holder's proven lineage lands, retiring what it signed out of another (D28 §2). */
   readonly onLineage?: TransportContext["onLineage"];
+  /** Where the key holder's answers to this device's writes land, and what is still unanswered. */
+  readonly answered?: {
+    readonly onAnswer: (answer: Answer) => void;
+    readonly unanswered: NonNullable<TransportContext["unanswered"]>;
+    /** Where the answers this device carries for others are kept across a restart. */
+    readonly carried?: CarriedAnswers;
+  };
   /** This device answers for the authority itself; every other learns the way to one. */
   readonly servesAuthority: boolean;
   /** What this device can read of the sealed partitions (book ch. 14). */
@@ -68,6 +100,7 @@ export function transportContextFor(base: {
    * peer only what its verified grant covers. Absent, the mesh is ungranted and links carry all.
    */
   readonly issuer?: PeerId;
+  readonly authority?: PeerId;
   /** The kinds whose content is sealed, which a link may carry to a peer that cannot read them. */
   readonly sealedKinds?: ReadonlySet<string>;
   /** The authority-visibility tables (D24), which no peer-to-peer link here carries. */
@@ -82,7 +115,7 @@ export function transportContextFor(base: {
   readonly certificate?: TransportContext["certificate"];
   /** The documents behind the rows of a snapshot, as checkpoints in its pages (E30 P5). */
   readonly snapshotDocs?: TransportContext["snapshotDocs"];
-}): TransportContext & { readonly routes: RouteTable } {
+}): TransportContext & { readonly routes: RouteTable; readonly direct: Direct } {
   const routes = createRouteTable({ self: base.identity.peerId, now: base.now });
   if (base.servesAuthority) routes.serve("authority");
   /**
@@ -93,16 +126,29 @@ export function transportContextFor(base: {
   const gate = createAdmissionGate({
     grants: base.grants,
     partitions: base.partitions,
+    asking: () => base.asks?.() !== undefined,
     ...omitUndefined({ group: base.shaping?.group, handler: base.shaping?.admit }),
   });
-  const sessions = createPeerSessions();
+  const { sessions, direct } = openDirect();
+  const revoked = (peer: PeerId, partition: PartitionKey) =>
+    isWithdrawn(base.engine, base.grants.get(peer), partition, peer);
   const context = {
     engine: base.engine,
     identity: base.identity,
     grants: base.grants,
     routes,
+    direct,
     sessions,
-    crypto: base.keys.crypto(),
+    requiresSealedEvents: !!base.sealedKinds?.size,
+    crypto: {
+      ...base.keys.crypto(),
+      requiresSeal: (partition: PartitionKey) => !!base.sealedKinds?.has(partitionKind(partition)),
+      canSend: (partition: PartitionKey) =>
+        !base.sealedKinds?.has(partitionKind(partition)) ||
+        (base.keys.currentKey(partition) !== undefined &&
+          base.grants.get(base.identity.peerId)?.partitions.includes(partition) === true &&
+          !revoked(base.identity.peerId, partition)),
+    },
     admits: oneSeatPerPeer(
       // the ask's own rung wins: spreading it *under* a fixed `proven` — which is what this did —
       // silently promoted every cheap dial-rung question to the strict one, so the ladder had two
@@ -114,11 +160,15 @@ export function transportContextFor(base: {
     onPresence: base.onPresence,
     onSnapshot: base.onSnapshot,
   };
-  if (base.onGrantRequest !== undefined)
-    Object.assign(context, { onGrantRequest: base.onGrantRequest });
+  const { onGrantRequest, asks } = base;
+  Object.assign(context, omitUndefined({ onGrantRequest, asks }));
   // the custody half (D28, D32): each given or left out whole, never passed as `undefined`
   const { incarnation, onReceipt, onRefusal, onLineage } = base;
   Object.assign(context, omitUndefined({ incarnation, onReceipt, onRefusal, onLineage }));
+  // the key holder's answers (plan/api-redesign.md, 15.1 part 4): this device's own go to its
+  // ledger, and another device's are carried to it. A mesh with no ledger still carries
+  const answers = answerCarrier(base);
+  Object.assign(context, omitUndefined({ answers, unanswered: base.answered?.unanswered }));
   if (base.withheld !== undefined) Object.assign(context, { withheld: base.withheld });
   if (base.purge !== undefined) Object.assign(context, { purge: base.purge });
   if (base.rejoins !== undefined) Object.assign(context, { rejoins: base.rejoins });
@@ -130,9 +180,11 @@ export function transportContextFor(base: {
     const sealedKinds = base.sealedKinds ?? new Set<string>();
     const readGate = createReadGate({
       grants: base.grants,
+      revoked,
+      ...omitUndefined({ authority: base.authority }),
       self: base.identity.peerId,
       issuer: base.issuer,
-      sealed: (partition) => sealedKinds.has(kindOf(partition)),
+      sealed: (partition) => sealedKinds.has(partitionKind(partition)),
     });
     Object.assign(context, { readGate });
   }

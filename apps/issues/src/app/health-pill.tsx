@@ -1,16 +1,16 @@
+import { useStatus } from "syncmesh/react";
+
 import { healthWord } from "../health-word.js";
-import { mesh } from "./mesh.js";
+import { client } from "./sync.js";
 import { COLOR, HAIRLINE, RADIUS, SPACE, TEXT } from "./ui.js";
 
 /**
- * The pill: one word about the mesh, drawn only when there is one to say.
- *
- * Over `mesh.useStatus()` and nothing else — the facts are the device's, pushed to this window —
- * and beside the storage and role badges because it answers the same kind of question: not "what
- * is in the workspace" but "is what I am looking at the whole of it yet".
+ * One word about this browser and its server, drawn only when there is one to say; the sentence
+ * behind it is the title.
  */
 export function HealthPill() {
-  const word = healthWord(mesh.useStatus());
+  const status = useStatus(client);
+  const word = healthWord(status);
   if (word === undefined) return null;
   return (
     <span
@@ -25,6 +25,7 @@ export function HealthPill() {
         padding: `2px ${String(SPACE.sm)}px`,
         ...TEXT.xs,
       }}
+      title={status.message}
     >
       {word}
     </span>

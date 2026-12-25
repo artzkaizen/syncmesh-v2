@@ -9,7 +9,7 @@ import { Result, omitUndefined } from "@syncmesh/result";
 import { asPeer, decodeCursorPairs, decodeFrame, malformedFrame } from "@syncmesh/transport";
 import { decodeCbor, encodeCbor, isSafeNonNegative, isString } from "@syncmesh/wire";
 
-import { CHALLENGE_BYTES, KIND, NO_CURSORS, type RelayFrame } from "./frames.js";
+import { CHALLENGE_BYTES, KIND, NO_CURSORS, type RelayFrame, rowsRole } from "./frames.js";
 
 const asWires = (value: CborValue | undefined): Result<readonly Uint8Array[], MalformedFrame> => {
   if (!Array.isArray(value)) return malformedFrame("wires are not an array");
@@ -28,6 +28,7 @@ type ControlDecoder = (
   d: CborValue | undefined,
   e: CborValue | undefined,
   f: CborValue | undefined,
+  g: CborValue | undefined,
 ) => Result<RelayFrame, MalformedFrame>;
 
 const decodeJoin: ControlDecoder = (a, b, c, d, e) =>
@@ -52,7 +53,7 @@ const decodeChallenge: ControlDecoder = (a) =>
     ? Result.ok({ kind: "challenge", nonce: a } as const)
     : malformedFrame(`challenge is not ${CHALLENGE_BYTES} bytes`);
 
-const decodeHello: ControlDecoder = (a, b, c, d, e, f) =>
+const decodeHello: ControlDecoder = (a, b, c, d, e, f, g) =>
   Result.gen(function* () {
     if (!isSafeNonNegative(a) || !isSafeNonNegative(b) || !isString(c))
       return malformedFrame("hello is not [version, keepalive, epoch, cursors]");
@@ -69,6 +70,7 @@ const decodeHello: ControlDecoder = (a, b, c, d, e, f) =>
       floor,
       // only a room that says so is durable: absent is a relay built before D42, and not a claim
       durable: f === 1,
+      answers: g === 1,
     } as const);
   });
 
@@ -79,6 +81,8 @@ const decodeError: ControlDecoder = (a, b, c) => {
   // element is read: another code's is a later additive element this build reads past, and a
   // floor that does not decode leaves the refusal standing without one (D14's additive vector)
   const floor = a === "retention" && c !== undefined ? decodeCursorPairs(c) : undefined;
+  if (a === "version" && Array.isArray(c) && c.every((v) => isSafeNonNegative(v)))
+    return Result.ok({ ...error, versions: c });
   return Result.ok(floor?.isOk() === true ? { ...error, floor: floor.value } : error);
 };
 
@@ -163,6 +167,49 @@ const decodeRefusal: ControlDecoder = (a) =>
     ? Result.ok({ kind: "refusal", wire: a } as const)
     : malformedFrame("refusal is not [wire]");
 
+const decodeAnswer: ControlDecoder = (a) =>
+  a instanceof Uint8Array
+    ? Result.ok({ kind: "answer", wire: a } as const)
+    : malformedFrame("answer is not [wire]");
+
+const decodeRows: ControlDecoder = (a, b, c, d, e) => {
+  const absent = (value: CborValue | undefined) => value === undefined || value === null;
+  if (
+    !(a instanceof Uint8Array) ||
+    !isSafeNonNegative(b) ||
+    !(absent(c) || c instanceof Uint8Array) ||
+    !(absent(d) || isString(d)) ||
+    !(e === undefined || isSafeNonNegative(e))
+  )
+    return malformedFrame("rows is not [page, more, statement?, scope?, role?]");
+  const role = isSafeNonNegative(e) ? rowsRole(e) : undefined;
+  // a role this build does not know is a kind of rows it cannot place: set aside, never joined
+  if (e !== undefined && role === undefined) return Result.ok({ kind: "unknown" } as const);
+  return Result.ok(
+    omitUndefined({
+      kind: "rows",
+      page: a,
+      more: b === 1,
+      statement: c instanceof Uint8Array ? c : undefined,
+      scope: isString(d) ? d : undefined,
+      role,
+    } as const),
+  );
+};
+
+const decodePartitionReady: ControlDecoder = (a, b) =>
+  Result.gen(function* () {
+    const partition = yield* optionalPartition(a, "partition-ready");
+    if (partition === undefined) return malformedFrame("partition-ready needs a partition");
+    const through = yield* decodeCursorPairs(b);
+    return Result.ok({ kind: "partition-ready", partition, through } as const);
+  });
+
+const decodeHeard: ControlDecoder = (a, b) =>
+  isString(a) && isSafeNonNegative(b)
+    ? Result.ok({ kind: "heard", epoch: a, offset: b } as const)
+    : malformedFrame("heard is not [epoch, offset]");
+
 const decodeSeated: ControlDecoder = (a) =>
   asPeer(a).map((peer) => ({ kind: "seated", peer }) as const);
 
@@ -184,6 +231,10 @@ const CONTROL = new Map<number, ControlDecoder>([
   [KIND.blobRefused, decodeBlobRefused],
   [KIND.refusal, decodeRefusal],
   [KIND.seated, decodeSeated],
+  [KIND.answer, decodeAnswer],
+  [KIND.rows, decodeRows],
+  [KIND.heard, decodeHeard],
+  [KIND.partitionReady, decodePartitionReady],
 ]);
 
 /**
@@ -197,9 +248,9 @@ const CONTROL = new Map<number, ControlDecoder>([
 export function decodeRelayFrame(bytes: Uint8Array): Result<RelayFrame, MalformedFrame> {
   const outer = decodeCbor(bytes);
   const parts: readonly CborValue[] = outer.isOk() && Array.isArray(outer.value) ? outer.value : [];
-  const [kind, a, b, c, d, e, f] = parts;
+  const [kind, a, b, c, d, e, f, g] = parts;
   const control = isSafeNonNegative(kind) ? CONTROL.get(kind) : undefined;
-  if (control !== undefined) return control(a, b, c, d, e, f);
+  if (control !== undefined) return control(a, b, c, d, e, f, g);
   // a bare tag is nobody's session frame — those all carry a payload — so an unrecognised one is
   // a tag some later version added and this build ignores (D14's additive vector), not junk
   if (parts.length === 1 && isSafeNonNegative(kind)) return Result.ok({ kind: "unknown" } as const);

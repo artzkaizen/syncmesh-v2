@@ -1,15 +1,20 @@
 import type { PeerId } from "@syncmesh/kernel";
-import type { Identity } from "@syncmesh/wire";
+import type { GrantRegistry, Identity } from "@syncmesh/wire";
 
-import { omitUndefined } from "@syncmesh/result";
+import { Result, omitUndefined } from "@syncmesh/result";
+import { Temporal, durationMs } from "@syncmesh/temporal";
+import { sliceGrant } from "@syncmesh/wire";
 
-import type { Bridge } from "./bridge.js";
+import type { Bridge, BridgeOptions } from "./bridge.js";
 import type { ByteStream } from "./framing.js";
 import type { AdmissionAsk } from "./gate.js";
 import type { FrameLink } from "./link.js";
+import type { SessionLink } from "./peer-session.js";
 
+import { decodeFrame, grantFrame, grantRequestFrame } from "./frame.js";
 import { framed } from "./framing.js";
 import { secureLink } from "./session.js";
+import { createVersionGate, type VersionGate, type VersionMismatch } from "./version-gate.js";
 
 /**
  * Everything that happens between "the medium handed me a channel" and "the bridge is talking
@@ -29,10 +34,17 @@ import { secureLink } from "./session.js";
  * hands over whole frames already, and framing them again would be paying twice.
  */
 
+/** What a medium says of one link, as it is now. */
+export type LinkSays = Pick<
+  SessionLink,
+  "route" | "onWeak" | "onGone" | "quietMs" | "reads" | "shown"
+>;
+
 export interface Upgraded {
   /** Who the handshake proved is there; `undefined` until it has, and after a refusal. */
   readonly peer: () => PeerId | undefined;
-  readonly close: () => void;
+  /** Ends the link; `why` is what a person reads of it in the log. */
+  readonly close: (why?: string) => void;
 }
 
 export interface UpgradeOptions {
@@ -64,6 +76,14 @@ export interface UpgradeOptions {
    * is the price of not knowing; a thousand is a bug.
    */
   readonly onRefused?: (peer: PeerId) => void;
+  /**
+   * The peer speaks a protocol version past this build's (plan/api-redesign.md, 15.0 part 1), and
+   * the door would have admitted it: this device needs an update before the two can sync.
+   * {@link onRefused} and {@link onClosed} follow.
+   */
+  readonly onOutdated?: (peer: PeerId, theirs: number) => void;
+  /** What the medium says of this one link, where it can tell them apart. */
+  readonly says?: LinkSays;
   /** A per-link frame cap, where the medium wants one tighter than the default. */
   readonly maxFrameBytes?: number;
 }
@@ -79,11 +99,45 @@ export interface UpgraderDeps {
   readonly identity: Identity;
   /** The transport's name, for the door's ask and for a log a person reads. */
   readonly transport: string;
-  readonly attach: (link: FrameLink, peer: PeerId) => Bridge;
+  readonly attach: (link: FrameLink, peer: PeerId, says?: LinkSays) => Bridge;
   /** The door, asked once the handshake has named the peer (book ch. 14). */
   readonly admits?: (ask: AdmissionAsk) => Promise<boolean>;
+  /**
+   * This device's grants: its own is presented to every peer the moment the handshake proves
+   * it, and a peer's presented grant is registered before the door is asked a second time. See
+   * {@link PRESENTATION_WAIT}.
+   */
+  readonly grants?: Pick<GrantRegistry, "register" | "wire" | "get">;
+  /**
+   * What this device asks to be let in with, while it wants to be. Said first on a proven link, so
+   * a door that will refuse it has heard who is outside.
+   */
+  readonly asks?: (() => string | undefined) | undefined;
+  /** Told of a peer this door refused that asked to be let in. Untrusted by definition. */
+  readonly onGrantRequest?: BridgeOptions["onGrantRequest"];
   readonly onDropped?: (why: string) => void;
+  /** The protocol version this build says it speaks. Default `PROTOCOL_VERSION`. */
+  readonly version?: number;
 }
+
+/**
+ * How long a door that refused a peer waits for it to present its own grant before the link
+ * closes.
+ *
+ * **A grant reaches a device only over a link its door admitted, so a door that has never heard
+ * of a peer could never hear of it from that peer.** Grants travel first in every session, but
+ * only once the bridge is attached, which is after the door said yes. A device granted mid-run
+ * whose only neighbours are radio-only devices that do not hold its grant was refused by each of
+ * them, every time, for good — nothing else in reach could introduce it (chaos soak, `--grants
+ * fault`, seed 9). So each end sends its own grant, sealed, as the first frame of a proven link,
+ * and a door that refused looks at what arrived before deciding: a grant for the proven peer that
+ * verifies under this device's issuer is registered, and the door is asked again. A grant is
+ * self-authenticating, so taking one from a peer the door has not admitted trusts nothing the
+ * door would not; a stranger's grant does not verify and is refused at once.
+ */
+export const PRESENTATION_WAIT = Temporal.Duration.from({ seconds: 1 });
+/** What a grant and the hellos before it come to, generously. */
+const GRANT_BYTES = 4096;
 
 /**
  * A link that holds what arrives until somebody is listening, then hands it over in order.
@@ -93,16 +147,21 @@ export interface UpgraderDeps {
  * and cursors. Dropping those is not fatal, because the bridge re-exchanges on attach, but it
  * costs a round trip on every link for no reason, and "not fatal" is a poor thing to build on.
  */
-const heldUntilRead = (link: FrameLink): FrameLink => {
+const heldUntilRead = (
+  link: FrameLink,
+  held: (frame: Uint8Array) => void,
+): FrameLink & { readonly held: () => readonly Uint8Array[] } => {
   const waiting: Uint8Array[] = [];
   let sink: ((frame: Uint8Array) => void) | undefined;
   const off = link.onFrame((frame) => {
-    if (sink === undefined) return void waiting.push(frame);
-    sink(frame);
+    if (sink !== undefined) return sink(frame);
+    waiting.push(frame);
+    held(frame);
   });
-  const held: FrameLink = {
-    send: (frame) => link.send(frame),
-    onFrame: (cb) => {
+  const buffered = {
+    held: (): readonly Uint8Array[] => [...waiting],
+    send: (frame: Uint8Array) => link.send(frame),
+    onFrame: (cb: (frame: Uint8Array) => void) => {
       sink = cb;
       const read = waiting.splice(0);
       for (const frame of read) cb(frame);
@@ -114,9 +173,16 @@ const heldUntilRead = (link: FrameLink): FrameLink => {
     },
   };
   const { sendLatest } = link;
-  if (sendLatest !== undefined) Object.assign(held, { sendLatest });
-  return held;
+  if (sendLatest !== undefined) Object.assign(buffered, { sendLatest });
+  return buffered;
 };
+
+/** The access records among frames that came in before anybody read them. */
+const grantsIn = (frames: readonly Uint8Array[]): readonly Uint8Array[] =>
+  frames.flatMap((frame) => {
+    const said = decodeFrame(frame).unwrapOr(undefined);
+    return said?.kind === "grant" ? [said.wire] : [];
+  });
 
 export function createUpgrader(deps: UpgraderDeps): Upgrader {
   const upgrade = (link: FrameLink, options: UpgradeOptions): Upgraded => {
@@ -139,12 +205,15 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
      * got far enough to have anything to close.
      */
     let session: ReturnType<typeof secureLink> | undefined;
+    /** The version exchange on that session; `undefined` for as long as the session is. */
+    let gate: VersionGate | undefined;
 
     const close = (why: string): void => {
       if (closed) return;
       closed = true;
       peer = undefined;
       bridge?.close();
+      gate?.close();
       session?.close?.();
       options.onClosed?.(why);
     };
@@ -159,7 +228,13 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
          * one here would put two sessions on one link, and asking the door again would be asking
          * it to answer twice about a device that never left.
          */
-        onSuperseded: options.onSuperseded,
+        onSuperseded: (again: PeerId) => {
+          // the far side started over, and its new session waits to hear our version as its first did
+          gate?.announce();
+          // and its door, which stands before a new session, hears once more who we are
+          present();
+          options.onSuperseded?.(again);
+        },
       }),
       /**
        * The peer signed for its id, so this link now reaches it — and only now is it attachable
@@ -169,27 +244,151 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
       onEstablished: (proven) => {
         peer = proven;
         options.onProven?.(proven);
-        void admitted(proven);
+        // proved inside our own first send: what answers it is not made yet, and begins below
+        if (gate !== undefined) begin(proven);
       },
       onFailed: (cause) => close(`the session with ${who} failed: ${String(cause)}`),
     });
 
+    /** The link is over for the version the far side speaks: remembered, like any refusal. */
+    const outversioned = async (found: VersionMismatch): Promise<void> => {
+      const proven = peer;
+      if (proven === undefined) return close(found.why);
+      // only a peer the door would take is believed about an update: a stranger claims any number
+      const known = found.newer !== undefined && ((await deps.admits?.(ask(proven))) ?? true);
+      if (closed) return;
+      if (known && found.newer !== undefined) options.onOutdated?.(proven, found.newer);
+      options.onRefused?.(proven);
+      close(found.why);
+    };
+    const ask = (proven: PeerId) => ({ peer: proven, transport: deps.transport });
+
+    /**
+     * The version exchange, over the sealed link: its frames never reach the session, and no
+     * other frame of the far side does until it has said the version this build speaks.
+     */
+    const versions = createVersionGate(session, {
+      version: deps.version,
+      peer: () => peer,
+      onMismatch: (found) => void outversioned(found),
+    });
+    gate = versions;
+
+    /**
+     * Our own grant, first, so a door that has not heard of us can read it (see
+     * `PRESENTATION_WAIT`): cut to what the far side is in where its access is held here, and
+     * whole where it is not, since only the grant itself says which partitions the two share.
+     */
+    let shown: Uint8Array | undefined;
+    const present = (): void => {
+      const theirs = peer === undefined ? undefined : deps.grants?.get(peer);
+      const wire = deps.grants?.wire(deps.identity.peerId);
+      const own = theirs === undefined || wire === undefined ? wire : sliceGrant(wire, theirs);
+      const secured = session;
+      if (secured === undefined) return;
+      shown = own;
+      const asked = deps.asks?.();
+      const said = [
+        ...(asked === undefined ? [] : [grantRequestFrame(deps.identity.peerId, asked)]),
+        ...(own === undefined ? [] : [grantFrame(own)]),
+      ];
+      const sent = Result.try({
+        try: () => {
+          for (const frame of said) secured.send(frame);
+        },
+        catch: (cause) => cause,
+      });
+      // not the link's end: the bridge's own grants follow on attach, and a dead link says so there
+      if (sent.isErr())
+        deps.onDropped?.(`the grant presented to ${who} did not leave: ${String(sent.error)}`);
+    };
+
+    /** Settled by the proven peer's presented grant, verified or not, once one arrives. */
+    let presented: ((registered: boolean) => void) | undefined;
+    /** What arrived before the door answered, read only for the proven peer's grant. */
+    const heard = (frame: Uint8Array): void => {
+      if (presented === undefined || peer === undefined) return;
+      const decoded = decodeFrame(frame);
+      if (decoded.isErr()) return;
+      const { value: said } = decoded;
+      // by the key the handshake proved, whatever the frame says of itself
+      if (said.kind === "grant-request")
+        deps.onGrantRequest?.({ ...omitUndefined({ invite: said.invite }), peerId: peer });
+      if (said.kind !== "grant") return;
+      // the first grant is the presentation, whatever it says: one verify per refused link. A
+      // grant for someone else that verifies is registered as a forwarded one would be, and
+      // presents nothing for this peer
+      const settle = presented;
+      presented = undefined;
+      const registered = deps.grants?.register(said.wire);
+      settle(registered?.isOk() === true && registered.value.device === peer);
+    };
+
     /** The held end, so nothing the far side says between the handshake and the door is lost. */
-    const buffered = heldUntilRead(session);
+    const buffered = heldUntilRead(versions.link, heard);
+
+    /** Whether the peer presented a grant that verifies, before {@link PRESENTATION_WAIT} ran out. */
+    const presentation = (): Promise<boolean> =>
+      new Promise((resolve) => {
+        const bits = options.says?.route?.().bandwidthBps;
+        // a radio that says it is slow is given the time a grant takes on it
+        const more = bits === undefined ? 0 : (GRANT_BYTES * 8000) / bits;
+        const timer = setTimeout(() => settle(false), durationMs(PRESENTATION_WAIT) + more);
+        const settle = (registered: boolean): void => {
+          clearTimeout(timer);
+          presented = undefined;
+          resolve(registered);
+        };
+        presented = settle;
+        // what arrived while the door deliberated first, then whatever arrives after
+        for (const frame of buffered.held()) heard(frame);
+      });
+
+    /**
+     * Reads what a far side presented before it hung up: that it asks to be let in, and its grant,
+     * which verifies by itself or is nothing.
+     */
+    const overheard = (): void => {
+      presented = () => undefined;
+      for (const frame of buffered.held()) heard(frame);
+      presented = undefined;
+    };
 
     const admitted = async (proven: PeerId): Promise<void> => {
-      const allowed = await deps.admits?.({ peer: proven, transport: deps.transport });
-      if (closed) return;
+      let allowed = await deps.admits?.(ask(proven));
+      // a peer whose grant this device holds was refused for what the grant says, not for
+      // lacking one: only a stranger to the registry is waited on
+      const grants = deps.grants;
+      if (allowed === false && !closed && grants !== undefined && grants.wire(proven) === undefined)
+        allowed = (await presentation()) && ((await deps.admits?.(ask(proven))) ?? true);
+      // a far side whose door refused us has hung up, and may have said why in what it presented:
+      // that the key which signed our access was replaced
+      if (closed) return overheard();
+      // a far side found to speak another version is being hung up on: nothing is attached to it
+      if (gate?.barred() === true) return;
       // deny is retry-after-backoff and never a verdict: the next sighting asks again, and a
       // grant or a policy that lands a moment later heals the mesh with no rendezvous
       if (allowed === false) {
         options.onRefused?.(proven);
         return close(`${proven.slice(0, 8)} was not admitted here`);
       }
-      bridge = deps.attach(buffered, proven);
+      bridge = deps.attach(buffered, proven, {
+        ...options.says,
+        shown: [...(shown === undefined ? [] : [shown]), ...grantsIn(buffered.held())],
+        reads: () => versions.reads(),
+      });
     };
 
-    return { peer: () => peer, close: () => close("the medium closed this link") };
+    const begin = (proven: PeerId): void => {
+      // the version first, so nothing else is read by a far side that speaks another
+      versions.announce();
+      present();
+      void admitted(proven);
+    };
+    // a medium that delivered the far side's hello inside our own send proved it before this line
+    if (peer !== undefined) begin(peer);
+
+    return { peer: () => peer, close: (why = "the medium closed this link") => close(why) };
   };
 
   return {

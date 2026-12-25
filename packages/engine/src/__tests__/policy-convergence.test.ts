@@ -1,8 +1,8 @@
 import type { PeerId } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
-import { parsePartitionKey, parsePeerId, readRow } from "@syncmesh/kernel";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { parsePartitionKey, parsePeerId } from "@syncmesh/kernel";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, verifyGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
@@ -32,7 +32,7 @@ const ISSUER = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 50 + i))
 const NOW = Temporal.Instant.fromEpochMilliseconds(1_700_000_000_000);
 const NOTE = table("note");
 
-const org = partition("org", { roles: ladder("admin", "member") });
+const org = partition("org", { roles: ranked("admin", "member") });
 
 /** A row belongs to the account that made it, and only that account may write it again. */
 const schema = syncSchema({
@@ -53,16 +53,16 @@ const schema = syncSchema({
   },
 });
 
-const accountOf = (index: number) => `acct_${String.fromCharCode(97 + index)}`;
+const peerAccount = (index: number) => `acct_${String.fromCharCode(97 + index)}`;
 const peerOf = (index: number): PeerId =>
   parsePeerId(String.fromCharCode(97 + index).repeat(64)).unwrap();
 
-const grantFor = (device: PeerId): Grant | undefined => {
+const getGrant = (device: PeerId): Grant | undefined => {
   const index = String(device).charCodeAt(0) - 97;
   if (index < 0 || index > 25) return undefined;
   return verifyGrant(
     issueGrant(ISSUER, {
-      account: accountOf(index),
+      account: peerAccount(index),
       device,
       role: "member",
       partitions: [ACME],
@@ -79,14 +79,14 @@ const peer = (index: number) => {
   return {
     index,
     peerId: peerOf(index),
-    account: accountOf(index),
+    account: peerAccount(index),
     clock,
     engine: createEngine({
       peerId: peerOf(index),
       clock,
       store: createMemoryEventStore(),
       merge: schema.merge,
-      validate: createValidator({ schema, grantFor }),
+      validate: createValidator({ schema, getGrant }),
     }),
   };
 };
@@ -120,6 +120,36 @@ interface Op {
 }
 
 describe("convergence with policies on, and the pages cut at random", () => {
+  test("a provisional tombstone cannot prove ownership for a replayed delete", async () => {
+    const writer = peer(0);
+    const reader = peer(1);
+    const id = key("gone");
+    (
+      await writer.engine.mutate(
+        CREATE,
+        (tx) =>
+          tx.insert(
+            NOTE,
+            id,
+            row({ id: "gone", title: "title", body: "body", ownerId: writer.account }),
+          ),
+        { partition: ACME },
+      )
+    ).unwrap();
+    (await writer.engine.mutate(CREATE, (tx) => tx.delete(NOTE, id), { partition: ACME })).unwrap();
+    const snapshot = writer.engine.snapshot();
+    (
+      await reader.engine.installSnapshot({
+        rows: snapshot.rows,
+        coverage: reader.engine.coverage(),
+      })
+    ).unwrap();
+    await deliver(writer, reader, 1);
+    expect(reader.engine.row(NOTE, id)).toBeUndefined();
+    expect(reader.engine.quarantine().map(({ entry }) => Number(entry.event.seqNum))).toEqual([2]);
+    expect(Number(reader.engine.coverage().synced.get(writer.peerId))).toBe(1);
+  });
+
   test(
     "the same legitimate writes converge whatever the page size, with nothing refused",
     async () => {
@@ -192,9 +222,9 @@ describe("convergence with policies on, and the pages cut at random", () => {
             const first = peers[0];
             if (first === undefined) return;
             for (const id of ["n0", "n1", "n2", "n3", "n4"]) {
-              const expected = readRow(first.engine.state(), NOTE, key(id));
+              const expected = first.engine.row(NOTE, key(id));
               for (const p of peers) {
-                const held = readRow(p.engine.state(), NOTE, key(id));
+                const held = p.engine.row(NOTE, key(id));
                 expect(held?.get(column("title"))).toEqual(expected?.get(column("title")));
                 expect(held?.get(column("ownerId"))).toEqual(expected?.get(column("ownerId")));
               }

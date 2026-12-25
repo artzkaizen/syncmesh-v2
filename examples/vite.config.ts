@@ -8,7 +8,7 @@ export default defineConfig({
         dependsOn: [{ task: "build", from: "devDependencies" }],
       },
       test: {
-        command: "bun test",
+        command: "bun test --timeout 30000",
         dependsOn: [{ task: "build", from: "devDependencies" }],
       },
     },

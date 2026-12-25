@@ -1,5 +1,5 @@
 {
-  "name": "syncmesh",
+  "name": "syncmesh-workspace",
   "private": true,
   "workspaces": {
     "packages": [
@@ -23,7 +23,7 @@
       "@types/node": "^24.0.0",
       "temporal-polyfill": "^1.0.4",
       "drizzle-orm": "1.0.0-rc.4",
-      "zod": "^4.4.3"
+      "zod": "4.4.3"
     }
   },
   "type": "module",
@@ -46,8 +46,11 @@
     "vite-plus": "catalog:"
   },
   "engines": {
-    "bun": ">=1.4.0",
+    "bun": ">=1.4.5",
     "node": ">=22"
   },
-  "packageManager": "bun@1.4.0"
+  "packageManager": "bun@1.4.5",
+  "patchedDependencies": {
+    "@syncmesh/rn-ble@0.2.0": "patches/@syncmesh%2Frn-ble@0.2.0.patch"
+  }
 }

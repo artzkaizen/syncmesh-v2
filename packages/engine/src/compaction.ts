@@ -5,14 +5,15 @@ import { Temporal, addToInstant } from "@syncmesh/temporal";
 
 import type { CoverageTracker } from "./coverage.js";
 import type { DocStore } from "./doc-log.js";
-import type { StateCorrupt, StateStore } from "./state-store.js";
+import type { EngineOptions } from "./options.js";
+import type { StateCorrupt } from "./state-store.js";
 import type { EventStore, StoreFailure } from "./store.js";
 import type { Coverage, Cursors } from "./sync.js";
 
 import { higherFloor } from "./coverage.js";
 import { createMemoryDocStore } from "./doc-log-memory.js";
 import { docAppends } from "./doc-log.js";
-import { CompactionRefused } from "./errors.js";
+import { CompactionRefused, type HoldsNoTable } from "./errors.js";
 import { EMPTY_COVERAGE } from "./sync.js";
 
 /** What a peer last told us it holds, and when. */
@@ -31,6 +32,11 @@ export interface CompactOptions {
   readonly forgetPeersAfter?: Temporal.Duration;
   /** Measured now: given, compaction runs only when `dueForCompaction` says the log has earned it, and otherwise removes nothing. Absent, the caller has already decided and it always runs. */
   readonly sizes?: LogSizes;
+  /**
+   * Keeps every tombstone. By default a run also drops the rows deleted at or below the stamp
+   * every author's compaction floor has passed (`tombstoneFrontier`, gaps O1).
+   */
+  readonly keepTombstones?: boolean;
 }
 
 /** What the log costs a boot, against what the state it can be opened from costs instead. */
@@ -59,15 +65,16 @@ export const dueForCompaction = ({ incrementalBytes, snapshotBytes }: LogSizes):
 
 export interface Compaction {
   readonly removed: number;
+  /** Tombstones the run collected: rows dropped from the state and the state store. */
+  readonly tombstones: number;
   /** The floor actually applied, after clamping to what the state store had persisted; empty when `sizes` said the log had not earned a compaction. */
   readonly floor: Coverage;
 }
 
-export type CompactError = CompactionRefused | StoreFailure | StateCorrupt;
+export type CompactError = CompactionRefused | StoreFailure | StateCorrupt | HoldsNoTable;
 
 interface CompactDeps {
-  readonly store: EventStore;
-  readonly stateStore: StateStore | undefined;
+  readonly options: Pick<EngineOptions, "peerId" | "firstUnanswered" | "store" | "stateStore">;
   readonly acks: ReadonlyMap<PeerId, Ack>;
   /** Holds back every event with a doc change no persisted snapshot covers (RFC-0023 §8.3). */
   readonly docs: DocStore;
@@ -179,7 +186,8 @@ export function compactLog(
   deps: CompactDeps,
   options: CompactOptions,
 ): Promise<Result<Compaction, CompactError>> {
-  const { store, stateStore, acks, docs, docsPersist, held } = deps;
+  const { acks, docs, docsPersist, held } = deps;
+  const { store, stateStore, peerId, firstUnanswered } = deps.options;
   const { now, keepAtLeast } = options;
   if (stateStore === undefined) {
     return Promise.resolve(
@@ -189,7 +197,7 @@ export function compactLog(
     );
   }
   if (options.sizes !== undefined && !dueForCompaction(options.sizes)) {
-    return Promise.resolve(Result.ok({ removed: 0, floor: EMPTY_COVERAGE }));
+    return Promise.resolve(Result.ok({ removed: 0, tombstones: 0, floor: EMPTY_COVERAGE }));
   }
   return Result.gen(async function* () {
     const persisted = yield* Result.await(stateStore.loadCursors());
@@ -197,18 +205,31 @@ export function compactLog(
     const logged = docsPersist
       ? new Map<PeerId, SeqNum>()
       : yield* Result.await(loggedDocFloor(store));
-    const synced = [uncovered, logged, held()].reduce(
-      (floor, hold) => clampToHeld(floor, hold),
-      clampToPersisted(
-        ackFloor(livePeers(acks, options), persisted.synced.keys()),
-        persisted.synced,
+    const synced = new Map(
+      [uncovered, logged, held()].reduce(
+        (floor, hold) => clampToHeld(floor, hold),
+        clampToPersisted(
+          ackFloor(livePeers(acks, options), persisted.synced.keys()),
+          persisted.synced,
+        ),
       ),
     );
+    // A neighbouring device can acknowledge a write while the whole group is offline.
+    // A snapshot of its effects cannot be submitted for the server's judgement.
+    const own = synced.get(peerId);
+    if (own !== undefined && firstUnanswered !== undefined) {
+      const first = yield* Result.await(firstUnanswered(own));
+      if (first === 1) synced.delete(peerId);
+      else if (first !== undefined) {
+        // SAFETY: the first unanswered sequence is greater than one here.
+        synced.set(peerId, (first - 1) as SeqNum);
+      }
+    }
     const local = persisted.local;
     const olderThan = keepAtLeast === undefined ? now : addToInstant(now, keepAtLeast.negated());
     const a = yield* Result.await(store.compactBelow(synced, "synced", olderThan));
     const b = yield* Result.await(store.compactBelow(local, "local", olderThan));
-    return Result.ok({ removed: a + b, floor: { synced, local } });
+    return Result.ok({ removed: a + b, tombstones: 0, floor: { synced, local } });
   });
 }
 
@@ -220,7 +241,10 @@ export function compactLog(
  * state store persists with the cursors.
  */
 export function createCompaction(
-  deps: CompactDeps,
+  deps: CompactDeps & {
+    /** Collects the tombstones the floors now settle; answers how many (`collectTombstones`). */
+    readonly collect: () => Promise<Result<number, StoreFailure>>;
+  },
   coverage: CoverageTracker,
   compacted: Cursors | undefined,
 ) {
@@ -230,8 +254,13 @@ export function createCompaction(
     compact: (options: CompactOptions): Promise<Result<Compaction, CompactError>> =>
       Result.gen(async function* () {
         const ran = yield* Result.await(compactLog(deps, options));
-        removed = higherFloor(removed, (yield* Result.await(deps.store.compactedBelow())).synced);
-        return Result.ok(ran);
+        removed = higherFloor(
+          removed,
+          (yield* Result.await(deps.options.store.compactedBelow())).synced,
+        );
+        const skipped = options.sizes !== undefined && !dueForCompaction(options.sizes);
+        if (skipped || options.keepTombstones === true) return Result.ok(ran);
+        return Result.ok({ ...ran, tombstones: yield* Result.await(deps.collect()) });
       }),
   };
 }

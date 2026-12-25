@@ -15,7 +15,7 @@
       "description": "grant, carrying a frozen grant wire",
       "kind": "grant",
       "tag": 0,
-      "wireHex": "8200589c825857a800010166616363745f61025820da29e95b02e00ffa15645775fb1d2ba222a1943395eea06b94e2c057b7be69d003666d656d6265720481686f72673a61636d65051b0000018bcfe56800061b0000018bd01c568007a058404735e5b860621e2c3bf760e7c1e2f7f89569a5603e244019f966aa8de1c32851f91b3b94016bbf41154b0669fde19712c9f5492a30653df9a4efc4d8e0ab0407"
+      "wireHex": "820059012f8282584ca700020166616363745f61025820da29e95b02e00ffa15645775fb1d2ba222a1943395eea06b94e2c057b7be69d003666d656d626572051b0000018bcfe56800061b0000018bd01c568007a05840c49a4fa806ea0fffc7bbf790fe00abe2fd732a1d114094d35949f144202f1dc4761ad94072af2bec1a96af9deb8d9373f2f54c53e87f6c2c0dab8eb3f0a8100a825858a800020166616363745f61025820da29e95b02e00ffa15645775fb1d2ba222a1943395eea06b94e2c057b7be69d003666d656d626572048200686f72673a61636d65051b0000018bcfe56800061b0000018bd01c568007a058406a206654c69cb1c5862dc69c6a1566a823da5a6a111908242233d676be4120b8c2d4a4720c1a4d88fe554ac5de0ae3cfc9f8c1a77af6ac42705a244ada70f90b"
     },
     {
       "description": "grant-request, no invite",
@@ -142,6 +142,106 @@
       "kind": "cursors",
       "tag": 2,
       "wireHex": "8502582032b53e882e3daac180d7a5f6224d61b6401b43f901db09f0e4d84ce4e4a2718b8282582032b53e882e3daac180d7a5f6224d61b6401b43f901db09f0e4d84ce4e4a2718b07825820da971dcae2b290b4025e2881d19f815591bf76c97693c595af3512c211fed9470381825820da971dcae2b290b4025e2881d19f815591bf76c97693c595af3512c211fed94782050681825820da971dcae2b290b4025e2881d19f815591bf76c97693c595af3512c211fed94702"
+    },
+    {
+      "description": "answer, carrying the key holder's frozen answer to the author it names (15.1 part 4)",
+      "kind": "answer",
+      "tag": 11,
+      "wireHex": "820b58a6825861a700010158206dc69d472f7f40f4769eadb159b32edae69b0729a33277980d074365311f4d77025820da971dcae2b290b4025e2881d19f815591bf76c97693c595af3512c211fed9470301040105686163636570746564071b0000018bcfe5680058401b83407169e57e9f68207e964ff83efb069f2c94f982e0671658c1f78cdf4312f552cf8f448364288af8de3a8657e92428e7be3b8ee265a5ee97ac2b151e020d"
+    },
+    {
+      "description": "version, the protocol this build speaks: the first sealed frame of a proven link (15.0 part 1)",
+      "kind": "version",
+      "tag": 12,
+      "wireHex": "820c05"
+    },
+    {
+      "description": "file, ignored",
+      "kind": "unknown",
+      "tag": 13,
+      "wireHex": "820d5845830278406162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616200"
+    },
+    {
+      "description": "alive, asking whether what went before it arrived",
+      "kind": "unknown",
+      "tag": 14,
+      "wireHex": "830e0007"
+    },
+    {
+      "description": "alive, answering that it did",
+      "kind": "unknown",
+      "tag": 14,
+      "wireHex": "830e0107"
+    },
+    {
+      "description": "alive, naming another link nothing is heard on",
+      "kind": "unknown",
+      "tag": 14,
+      "wireHex": "830e0263626c65"
+    },
+    {
+      "description": "bundle, two frames that would each have gone alone",
+      "kind": "unknown",
+      "tag": 15,
+      "wireHex": "820f8243820c0544830e0007"
+    },
+    {
+      "description": "moved, the one author whose position changed",
+      "kind": "moved",
+      "tag": 16,
+      "wireHex": "83108182582032b53e882e3daac180d7a5f6224d61b6401b43f901db09f0e4d84ce4e4a2718b0880"
+    },
+    {
+      "description": "records, two that the sender has",
+      "kind": "unknown",
+      "tag": 17,
+      "wireHex": "831100500000000000000000a1a1a1a1a1a1a1a1"
+    },
+    {
+      "description": "records, one that is wanted and one that was asked for elsewhere",
+      "kind": "unknown",
+      "tag": 17,
+      "wireHex": "84110148000000000000000048a1a1a1a1a1a1a1a1"
     }
-  ]
+  ],
+  "versionGate": {
+    "ours": 5,
+    "frameHex": "820c05",
+    "cases": [
+      {
+        "description": "the same version: the door is asked, and the session opens",
+        "theirsHex": "820c05",
+        "outcome": "agreed"
+      },
+      {
+        "description": "a newer version: the link ends, and this device reads update-needed",
+        "theirsHex": "820c06",
+        "outcome": "update-needed"
+      },
+      {
+        "description": "an older version: the link ends, and nothing is said of an update",
+        "theirsHex": "820c04",
+        "outcome": "older"
+      },
+      {
+        "description": "version zero is older than every build",
+        "theirsHex": "820c00",
+        "outcome": "older"
+      }
+    ],
+    "refused": [
+      {
+        "description": "a version that is not a whole number",
+        "wireHex": "820cfb4016000000000000"
+      },
+      {
+        "description": "a negative version",
+        "wireHex": "820c20"
+      },
+      {
+        "description": "a version written as text",
+        "wireHex": "820c6135"
+      }
+    ]
+  }
 }

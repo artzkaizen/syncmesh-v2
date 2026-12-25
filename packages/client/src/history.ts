@@ -19,7 +19,10 @@ import { fromWirePatch, fromWireRow } from "@syncmesh/schema";
 export interface Revision<T extends Table> {
   /** The write's HLC instant — the author's clock, not the reader's. */
   readonly at: Temporal.Instant;
-  /** The account the writing device belonged to, when a grant is known. */
+  /**
+   * Who the write was made by: the user the server made it for, or the account the writing device
+   * belonged to, when a grant is known.
+   */
   readonly by: string | undefined;
   readonly peerId: PeerId;
   readonly eventId: EventId;
@@ -35,12 +38,12 @@ export interface HistoryOptions {
   readonly merge: MergeSpec;
   /** Only events of this instance count; `undefined` reads the whole table (global, user, local). */
   readonly partition: PartitionKey | undefined;
-  readonly accountOf: (peer: PeerId) => string | undefined;
+  readonly peerAccount: (peer: PeerId) => string | undefined;
 }
 
 interface Touch {
   readonly event: SyncEvent;
-  readonly changes: readonly Change[];
+  readonly changes: readonly [number, Change][];
 }
 
 /**
@@ -57,7 +60,9 @@ export function rowHistory<T extends Table>(
   const touching: Touch[] = [];
   for (const { event } of entries) {
     if (options.partition !== undefined && event.partition !== options.partition) continue;
-    const changes = event.changes.filter((c) => c.table === table.name && c.key === key);
+    const changes = [...event.changes.entries()].filter(
+      ([, c]) => c.table === table.name && c.key === key,
+    );
     if (changes.length > 0) touching.push({ event, changes });
   }
   touching.sort((a, b) => compareStamp(eventStamp(a.event), eventStamp(b.event)));
@@ -65,15 +70,18 @@ export function rowHistory<T extends Table>(
   let state = emptyState();
   const revisions: Revision<T>[] = [];
   for (const { event, changes } of touching) {
-    for (const change of changes) {
+    for (const [index, change] of changes) {
       // a change this build cannot fold still belongs in the history — a write happened here, and
       // saying so is more use to a person than a gap where one was (D22-A)
       if (foldable(change))
-        state = applyChange(state, change, eventStamp(event), options.merge, event.partition);
+        state = applyChange(state, change, eventStamp(event), options.merge, event.partition, {
+          id: event.id,
+          index,
+        });
       const cells = readRow(state, table.name, key);
       revisions.push({
         at: event.hlc[0],
-        by: options.accountOf(event.peerId),
+        by: event.user?.id ?? options.peerAccount(event.peerId),
         peerId: event.peerId,
         eventId: event.id,
         procedure: String(event.procedure),

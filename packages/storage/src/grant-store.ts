@@ -2,11 +2,12 @@ import type { StoreFailure } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 
 import { Result } from "@syncmesh/result";
+import { bytesEqual } from "@syncmesh/wire";
 
 import type { SqlDriver } from "./driver.js";
 
 import { driverDialect, logTable, namespaceDdl, logPlacement } from "./dialect.js";
-import { attempt } from "./sql.js";
+import { attempt, turnTakingDriver } from "./sql.js";
 
 /**
  * Where a device keeps the grants it has been told about, so a restart does not lose them.
@@ -27,6 +28,8 @@ export interface GrantStore {
   /** Keyed by device, so a re-issued grant replaces the one it supersedes rather than joining it. */
   readonly put: (device: PeerId, wire: Uint8Array) => Promise<Result<void, StoreFailure>>;
   readonly delete: (device: PeerId) => Promise<Result<void, StoreFailure>>;
+  /** Drops one wire exactly as {@link GrantStore.all} gave it, whether or not it says whose it is. */
+  readonly drop: (wire: Uint8Array) => Promise<Result<void, StoreFailure>>;
 }
 
 /** A store that lives as long as the process — what tests run against, and a mesh with no database. */
@@ -37,6 +40,10 @@ export function memoryGrantStore(): GrantStore {
     all: () => ok([...held.values()]),
     put: (device, wire) => ok(void held.set(String(device), Uint8Array.from(wire))),
     delete: (device) => ok(void held.delete(String(device))),
+    drop: (wire) => {
+      for (const [device, kept] of held) if (bytesEqual(kept, wire)) held.delete(device);
+      return ok(undefined);
+    },
   };
 }
 
@@ -52,23 +59,30 @@ export function sqlGrantStore(driver: SqlDriver): Promise<Result<GrantStore, Sto
          ON CONFLICT (device) DO UPDATE SET wire = EXCLUDED.wire`
       : `INSERT INTO ${TABLE} (device, wire) VALUES (?, ?)
          ON CONFLICT (device) DO UPDATE SET wire = excluded.wire`;
+  const own = turnTakingDriver(driver);
   const store: GrantStore = {
     all: async () => {
       const rows = await attempt("reading stored grants failed", () =>
-        driver.all(`SELECT wire FROM ${TABLE}`),
+        own.all(`SELECT wire FROM ${TABLE}`),
       );
       return rows.map((found) =>
         found.map((row) => row[0]).filter((cell) => cell instanceof Uint8Array),
       );
     },
     put: async (device, wire) =>
-      (
-        await attempt("storing a grant failed", () => driver.run(upsert, [String(device), wire]))
-      ).map(() => undefined),
+      (await attempt("storing a grant failed", () => own.run(upsert, [String(device), wire]))).map(
+        () => undefined,
+      ),
     delete: async (device) =>
       (
         await attempt("forgetting a grant failed", () =>
-          driver.run(`DELETE FROM ${TABLE} WHERE device = ${p(1)}`, [String(device)]),
+          own.run(`DELETE FROM ${TABLE} WHERE device = ${p(1)}`, [String(device)]),
+        )
+      ).map(() => undefined),
+    drop: async (wire) =>
+      (
+        await attempt("dropping a grant failed", () =>
+          own.run(`DELETE FROM ${TABLE} WHERE wire = ${p(1)}`, [wire]),
         )
       ).map(() => undefined),
   };

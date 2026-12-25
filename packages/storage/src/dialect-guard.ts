@@ -6,7 +6,9 @@ import { bytesToHex } from "@syncmesh/wire";
 
 import type { CaptureSql, StagedSql } from "./dialect.js";
 
-import { literal, quote, tableColumns, type TableColumns } from "./identifiers.js";
+import { literal, pgRelation, quote, tableColumns, type TableColumns } from "./identifiers.js";
+import { partitionPlace } from "./partition-place.js";
+import { rowKeySql } from "./row-key.js";
 
 /*
  * The strict-capture guard in each dialect (gaps U5): triggers that refuse a write to a synced
@@ -72,16 +74,16 @@ const sqliteUnguard = (table: TableName) => [
  * new key.
  */
 const sqliteStaging = (table: Table, image: Image): readonly string[] => {
-  const pk = table.columnNames[table.primaryKey];
-  if (pk === undefined) return [];
   const columns = tableColumns(table);
-  const key = (alias: "NEW" | "OLD") => `CAST(${alias}.${quote(pk)} AS TEXT)`;
+  const { text: key, columns: named } = rowKeySql(table, "sqlite");
+  const part = (alias: "NEW" | "OLD") =>
+    partitionPlace(table, { dialect: "sqlite" })?.key(alias) ?? "NULL";
   const rows = {
-    insert: `'insert', ${key("NEW")}, NEW."_partition", NULL, ${image(columns, "NEW")}`,
-    update: `'update', ${key("NEW")}, NEW."_partition", ${image(columns, "OLD")}, ${image(columns, "NEW")}`,
-    delete: `'delete', ${key("OLD")}, OLD."_partition", ${image(columns, "OLD")}, NULL`,
+    insert: `'insert', ${key("NEW")}, ${part("NEW")}, NULL, ${image(columns, "NEW")}`,
+    update: `'update', ${key("NEW")}, ${part("NEW")}, ${image(columns, "OLD")}, ${image(columns, "NEW")}`,
+    delete: `'delete', ${key("OLD")}, ${part("OLD")}, ${image(columns, "OLD")}, NULL`,
   };
-  const same = `OLD.${quote(pk)} IS NEW.${quote(pk)}`;
+  const same = named.map((each) => `OLD.${each} IS NEW.${each}`).join(" AND ");
   const triggers = {
     INSERT: ["INSERT", AT_REST, [rows.insert]],
     UPDATE: ["UPDATE", `${AT_REST} AND ${same}`, [rows.update]],
@@ -191,15 +193,15 @@ export const pgStageFunctionName = (table: TableName) => {
 
 const pgStageFunction = (table: TableName) => `syncmesh."${pgStageFunctionName(table)}"`;
 
-const pgUnstage = (table: TableName) => [
-  `DROP TRIGGER IF EXISTS ${PG_STAGE} ON ${quote(table)}`,
+const pgUnstage = (table: TableName, on = quote(table)) => [
+  `DROP TRIGGER IF EXISTS ${PG_STAGE} ON ${on}`,
   `DROP FUNCTION IF EXISTS ${pgStageFunction(table)}()`,
 ];
 
-const pgUnguard = (table: TableName) => [
-  `DROP TRIGGER IF EXISTS ${PG_ROWS} ON ${quote(table)}`,
-  `DROP TRIGGER IF EXISTS ${PG_TRUNCATE} ON ${quote(table)}`,
-  ...pgUnstage(table),
+const pgUnguard = (table: TableName, on = quote(table)) => [
+  `DROP TRIGGER IF EXISTS ${PG_ROWS} ON ${on}`,
+  `DROP TRIGGER IF EXISTS ${PG_TRUNCATE} ON ${on}`,
+  ...pgUnstage(table, on),
 ];
 
 /** Refuses a `TRUNCATE` but the fold's, which no row trigger sees: staged or refused, a table keeps it. */
@@ -216,10 +218,18 @@ const pgTruncateGuard = (on: string) => [
  * `syncmesh` schema, its queue or the queue's sequence.
  */
 const pgStaging = (table: Table, image: Image): readonly string[] => {
-  const pk = table.columnNames[table.primaryKey];
-  if (pk === undefined) return [];
-  const on = quote(table.name);
+  const { text: key, columns: named } = rowKeySql(table, "postgres");
+  const rekeyed = named.map((each) => `NEW.${each} IS DISTINCT FROM OLD.${each}`).join(" OR ");
+  const part = (alias: "NEW" | "OLD") =>
+    partitionPlace(table, { dialect: "postgres" })?.key(alias) ?? "NULL";
+  const on = pgRelation(table);
   const columns = tableColumns(table);
+  // a row another table's rows place is looked up beside the table it is in, for this call alone
+  const placing =
+    table.partitionColumn && "through" in table.partitionColumn
+      ? `PERFORM set_config('search_path', format('pg_catalog, %I, pg_temp', TG_TABLE_SCHEMA), TRUE);
+        `
+      : "";
   const file = (values: string) =>
     `INSERT INTO ${PG_STAGED} (tbl, op, key, part, old, new) VALUES (${literal(table.name)}, ${values});`;
   return [
@@ -227,15 +237,15 @@ const pgStaging = (table: Table, image: Image): readonly string[] => {
     SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     BEGIN
       IF ${PG_ARMED} = '0' THEN
-        IF TG_OP = 'INSERT' THEN
-          ${file(`'insert', NEW.${quote(pk)}::text, NEW."_partition", NULL, ${image(columns, "NEW")}`)}
-        ELSIF TG_OP = 'UPDATE' AND NEW.${quote(pk)} IS DISTINCT FROM OLD.${quote(pk)} THEN
-          ${file(`'delete', OLD.${quote(pk)}::text, OLD."_partition", ${image(columns, "OLD")}, NULL`)}
-          ${file(`'insert', NEW.${quote(pk)}::text, NEW."_partition", NULL, ${image(columns, "NEW")}`)}
+        ${placing}IF TG_OP = 'INSERT' THEN
+          ${file(`'insert', ${key("NEW")}, ${part("NEW")}, NULL, ${image(columns, "NEW")}`)}
+        ELSIF TG_OP = 'UPDATE' AND (${rekeyed}) THEN
+          ${file(`'delete', ${key("OLD")}, ${part("OLD")}, ${image(columns, "OLD")}, NULL`)}
+          ${file(`'insert', ${key("NEW")}, ${part("NEW")}, NULL, ${image(columns, "NEW")}`)}
         ELSIF TG_OP = 'UPDATE' THEN
-          ${file(`'update', NEW.${quote(pk)}::text, NEW."_partition", ${image(columns, "OLD")}, ${image(columns, "NEW")}`)}
+          ${file(`'update', ${key("NEW")}, ${part("NEW")}, ${image(columns, "OLD")}, ${image(columns, "NEW")}`)}
         ELSE
-          ${file(`'delete', OLD.${quote(pk)}::text, OLD."_partition", ${image(columns, "OLD")}, NULL`)}
+          ${file(`'delete', ${key("OLD")}, ${part("OLD")}, ${image(columns, "OLD")}, NULL`)}
         END IF;
       END IF;
       RETURN NULL;
@@ -264,16 +274,17 @@ export const postgresGuard = (image: Image): GuardSql => ({
   // a transaction-local setting needs nothing created
   guardRow: [],
   // only tables an unqualified name reaches: the ones this database's synced tables resolve to
-  guardedTables: `SELECT DISTINCT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
-    WHERE t.tgname IN ('syncmesh.strict', 'syncmesh.strict_truncate', 'syncmesh.stage') AND pg_table_is_visible(c.oid)`,
+  guardedTables: `SELECT DISTINCT c.relname, n.nspname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_proc f ON f.oid = t.tgfoid
+    WHERE t.tgname IN ('syncmesh.strict', 'syncmesh.strict_truncate', 'syncmesh.stage') AND f.pronamespace = 'syncmesh'::regnamespace`,
   unguardDdl: pgUnguard,
   guardDdl: (tables, mode) => [
     GUARD_FUNCTION,
     ...(tables.some((table) => mode(table) === "stage") ? POSTGRES_STAGED_SQL.ddl : []),
     ...tables.flatMap((table) => {
-      const on = quote(table.name);
+      const on = pgRelation(table);
       const chosen = mode(table);
-      if (chosen === "off") return pgUnguard(table.name);
+      if (chosen === "off") return pgUnguard(table.name, on);
       if (chosen === "stage") {
         return [
           `DROP TRIGGER IF EXISTS ${PG_ROWS} ON ${on}`,
@@ -282,7 +293,7 @@ export const postgresGuard = (image: Image): GuardSql => ({
         ];
       }
       return [
-        ...pgUnstage(table.name),
+        ...pgUnstage(table.name, on),
         `CREATE OR REPLACE TRIGGER ${PG_ROWS} BEFORE INSERT OR UPDATE OR DELETE ON ${on} FOR EACH ROW EXECUTE FUNCTION ${GUARD}()`,
         ...pgTruncateGuard(on),
         `ALTER TABLE ${on} ENABLE ALWAYS TRIGGER ${PG_ROWS}`,

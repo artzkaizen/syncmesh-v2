@@ -6,9 +6,18 @@ import { POSTGRES_GAPS, POSTGRES_GAP_TABLES } from "./dialect-gaps.js";
 import { PG_ARMED, postgresGuard } from "./dialect-guard.js";
 import { POSTGRES_OPERATIONS } from "./dialect-operations.js";
 import { postgresCell, sqlType } from "./dialect-postgres-cells.js";
-import { tableColumns, literal, quote, type TableColumns } from "./identifiers.js";
+import {
+  columnSql,
+  literal,
+  pgRelation,
+  sqlIdentifier,
+  tableColumns,
+  type TableColumns,
+} from "./identifiers.js";
 import { ladder } from "./ladder.js";
 import { namespaceDdl } from "./namespace.js";
+import { partitionPlace, placedImage } from "./partition-place.js";
+import { rowKeySql } from "./row-key.js";
 
 const CHANGES = "syncmesh.changes";
 const META_DDL = `CREATE TABLE IF NOT EXISTS syncmesh.meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`;
@@ -33,10 +42,10 @@ const VERSION: Rung = {
 };
 
 /** The logged image in the shared shape: hex bytes, epoch-millisecond timestamps, JSON as text. */
-const image = (columns: TableColumns, alias: string): string =>
-  `json_build_object(${columns
-    .map(([, name, column]) => {
-      const cell = `${alias}.${quote(name)}`;
+const image = (columns: TableColumns, alias: string, also: readonly string[] = []): string =>
+  `json_build_object(${[
+    ...columns.map(([, name, column, sql]) => {
+      const cell = `${alias}.${sql}`;
       const logged =
         column.def.kind === "blob"
           ? `encode(${cell}, 'hex')`
@@ -46,19 +55,25 @@ const image = (columns: TableColumns, alias: string): string =>
               ? `${cell}::text`
               : cell;
       return `'${String(name)}', ${logged}`;
-    })
-    .join(", ")})::text`;
+    }),
+    ...also,
+  ].join(", ")})::text`;
 
 /** A transaction-local setting is the guard: `SET LOCAL` dies with the transaction and locks no row across the pool. */
 const ARMED = `${PG_ARMED} = '1'`;
 
 const capture: CaptureSql = {
   tableDdl: (table) => {
-    const columns = tableColumns(table).map(([key, name, column]) => {
-      const constraint = key === table.primaryKey ? " PRIMARY KEY" : "";
-      return `${quote(name)} ${sqlType(column.def.kind)}${constraint}`;
+    const columns = tableColumns(table).map(([key, , column, sql]) => {
+      const alone = table.keyColumns === undefined && key === table.primaryKey;
+      const constraint = alone ? " PRIMARY KEY" : "";
+      return `${sql} ${sqlType(column.def.kind)}${constraint}`;
     });
-    return `CREATE TABLE IF NOT EXISTS ${quote(table.name)} (${[...columns, '"_partition" TEXT'].join(", ")})`;
+    const place = partitionPlace(table, { dialect: "postgres" });
+    if (place !== undefined) columns.push(...place.columns.map((column) => `${column} TEXT`));
+    if (table.keyColumns !== undefined)
+      columns.push(`PRIMARY KEY (${rowKeySql(table, "postgres").columns.join(", ")})`);
+    return `CREATE TABLE IF NOT EXISTS ${pgRelation(table)} (${columns.join(", ")})`;
   },
   captureDdl: (tables) => {
     const statements = [
@@ -66,8 +81,7 @@ const capture: CaptureSql = {
     ];
     for (const table of tables) {
       const name = literal(table.name);
-      const pk = table.columnNames[table.primaryKey];
-      if (pk === undefined) continue;
+      const { text: key } = rowKeySql(table, "postgres");
       const fn = `syncmesh."capture_${String(table.name)}"`;
       const log = (values: string) =>
         `INSERT INTO ${CHANGES} (tbl, key, op, old, new) VALUES (${name}, ${values});`;
@@ -76,16 +90,16 @@ const capture: CaptureSql = {
         BEGIN
           IF ${ARMED} THEN
             IF TG_OP = 'INSERT' THEN
-              ${log(`NEW.${quote(pk)}::text, 'insert', NULL, ${image(tableColumns(table), "NEW")}`)}
+              ${log(`${key("NEW")}, 'insert', NULL, ${placedImage(image, table, "NEW", "postgres")}`)}
             ELSIF TG_OP = 'UPDATE' THEN
-              ${log(`NEW.${quote(pk)}::text, 'update', ${image(tableColumns(table), "OLD")}, ${image(tableColumns(table), "NEW")}`)}
+              ${log(`${key("NEW")}, 'update', ${placedImage(image, table, "OLD", "postgres")}, ${placedImage(image, table, "NEW", "postgres")}`)}
             ELSE
-              ${log(`OLD.${quote(pk)}::text, 'delete', ${image(tableColumns(table), "OLD")}, NULL`)}
+              ${log(`${key("OLD")}, 'delete', ${placedImage(image, table, "OLD", "postgres")}, NULL`)}
             END IF;
           END IF;
           RETURN NULL;
         END $$`,
-        `CREATE OR REPLACE TRIGGER "syncmesh_${String(table.name)}" AFTER INSERT OR UPDATE OR DELETE ON ${quote(table.name)} FOR EACH ROW EXECUTE FUNCTION ${fn}()`,
+        `CREATE OR REPLACE TRIGGER "syncmesh_${String(table.name)}" AFTER INSERT OR UPDATE OR DELETE ON ${pgRelation(table)} FOR EACH ROW EXECUTE FUNCTION ${fn}()`,
       );
     }
     return statements;
@@ -96,12 +110,13 @@ const capture: CaptureSql = {
   selectLog: `SELECT tbl, key, op, old, new FROM ${CHANGES} ORDER BY seq`,
   clearLog: `DELETE FROM ${CHANGES}`,
   stampPartition: (table, pk, partitionColumn) =>
-    `UPDATE ${quote(table)} SET "${partitionColumn.replaceAll('"', '""')}" = $1 WHERE ${quote(pk)} = $2`,
+    `UPDATE ${pgRelation(table)} SET ${sqlIdentifier(partitionColumn)} = $1 WHERE ${columnSql(table, pk)} = $2`,
   selectDefaults:
-    "SELECT a.attname, pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = to_regclass(quote_ident($1)) AND a.attgenerated = ''",
+    "SELECT a.attname, pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = to_regclass($1) AND a.attgenerated = ''",
+  image,
   defaultImage: (columns, defaults) =>
     `SELECT ${image(columns, "d")} FROM (SELECT ${columns
-      .map(([, name]) => `${defaults.get(name) ?? "NULL"} AS ${quote(name)}`)
+      .map(([, name, , sql]) => `${defaults.get(name) ?? "NULL"} AS ${sql}`)
       .join(", ")}) AS d`,
 };
 
@@ -171,15 +186,23 @@ export const POSTGRES: Dialect = {
       FROM syncmesh.events
       WHERE hlc_ms < $1 OR (hlc_ms = $1 AND hlc_logical < $2)
       ORDER BY hlc_ms DESC, hlc_logical DESC LIMIT $3`,
-    selectSince: `SELECT e.core, e.local, e.sig FROM syncmesh.events e
+    selectSince: `SELECT e.core, e.local, e.sig, e.peer, e.seq, e.partition FROM syncmesh.events e
       WHERE e.local = $1
         AND e.seq > COALESCE((SELECT f.value::bigint FROM jsonb_each_text($2::text::jsonb) AS f WHERE f.key = e.peer), 0)
       ORDER BY e.peer, e.seq`,
     selectStranded: `SELECT core, local, sig FROM syncmesh.events
       WHERE sig IS NULL AND local = 0 AND peer <> $1 ORDER BY peer, seq`,
     selectHas: `SELECT 1 FROM syncmesh.events WHERE peer = $1 AND seq = $2 AND local = $3 LIMIT 1`,
+    selectHeld: `SELECT e.peer, e.seq, e.local
+      FROM jsonb_to_recordset($1::text::jsonb) AS h(peer text, seq bigint, local integer)
+      JOIN syncmesh.events e ON e.peer = h.peer AND e.seq = h.seq AND e.local = h.local`,
+    selectStamped: `SELECT e.core, e.local, e.sig
+      FROM jsonb_to_recordset($1::text::jsonb) AS h(peer text, ms bigint, logical integer)
+      JOIN syncmesh.events e ON e.hlc_ms = h.ms AND e.hlc_logical = h.logical AND e.peer = h.peer
+        AND e.local = 0`,
     selectLastSeq: `SELECT MAX(seq) FROM (
-      SELECT seq FROM syncmesh.events WHERE peer = $1 AND local = $2
+      SELECT (SELECT seq FROM syncmesh.events WHERE peer = $1 AND local = $2
+        ORDER BY seq DESC LIMIT 1) AS seq
       UNION ALL SELECT seq FROM syncmesh.compaction WHERE peer = $1 AND local = $2) AS u`,
     selectCompactable: `SELECT e.peer, MAX(e.seq), COUNT(*) ${PG_COMPACTABLE} GROUP BY e.peer`,
     selectCompactableStamp: `SELECT e.hlc_ms, e.hlc_logical ${PG_COMPACTABLE} AND e.peer = $4
@@ -195,6 +218,7 @@ export const POSTGRES: Dialect = {
             THEN GREATEST(syncmesh.compaction.hlc_logical, excluded.hlc_logical)
           ELSE syncmesh.compaction.hlc_logical END,
         hlc_ms = GREATEST(syncmesh.compaction.hlc_ms, excluded.hlc_ms)`,
+    selectFloorStamps: `SELECT peer, hlc_ms, hlc_logical FROM syncmesh.compaction WHERE local = 0`,
     selectFloors: `SELECT peer, local, seq FROM syncmesh.compaction`,
     deleteEvent: `DELETE FROM syncmesh.events WHERE peer = $1 AND seq = $2 AND local = $3`,
     selectMaxHlc: `SELECT hlc_ms, hlc_logical FROM (
@@ -207,7 +231,8 @@ export const POSTGRES: Dialect = {
       ON CONFLICT (tbl, key) DO UPDATE SET record = excluded.record`,
     upsertCursor: `INSERT INTO syncmesh.cursors (peer, local, seq) VALUES ($1, $2, $3)
       ON CONFLICT (peer, local) DO UPDATE SET seq = excluded.seq`,
-    selectRows: `SELECT tbl, key, record FROM syncmesh.state_rows`,
+    selectRowsAfter: `SELECT tbl, key, record FROM syncmesh.state_rows
+      WHERE (tbl, key) > ($1, $2) ORDER BY tbl, key LIMIT $3`,
     selectCursors: `SELECT peer, local, seq FROM syncmesh.cursors`,
     anyCursor: `SELECT 1 FROM syncmesh.cursors LIMIT 1`,
     clearRows: `DELETE FROM syncmesh.state_rows`,

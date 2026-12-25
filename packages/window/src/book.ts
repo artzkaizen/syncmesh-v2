@@ -180,7 +180,7 @@ export function createWindowBook({ maxRows, retry, feedLost, due }: WindowBookOp
   };
 
   /** The request a window is read with next: the one that failed, if its newest did. */
-  const requestOf = (id: string, window: Open): ReadRequest =>
+  const createReadRequest = (id: string, window: Open): ReadRequest =>
     failing.get(id)?.request ?? window.request;
 
   return {
@@ -215,14 +215,14 @@ export function createWindowBook({ maxRows, retry, feedLost, due }: WindowBookOp
     },
     /** Fails every window, each keeping its rows: the feed that would tell it of a change is down. */
     failAll: (draft: Draft, reason: string): void => {
-      for (const [id, window] of open) fail(draft, id, requestOf(id, window), reason);
+      for (const [id, window] of open) fail(draft, id, createReadRequest(id, window), reason);
       for (const [id, { request }] of failing) if (!open.has(id)) fail(draft, id, request, reason);
     },
     /** The windows to read again: those a commit touched, those whose wait is over, or all. */
     targets: (tables: ReadonlySet<string>, retried: ReadonlySet<string>, all: boolean) => {
       const out = new Map<string, ReadRequest>();
       for (const [id, window] of open)
-        if (all || touches(window, tables)) out.set(id, requestOf(id, window));
+        if (all || touches(window, tables)) out.set(id, createReadRequest(id, window));
       for (const [id, { request }] of failing)
         if (all || retried.has(id) || touches(open.get(id), tables)) out.set(id, request);
       return out;

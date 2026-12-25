@@ -108,12 +108,70 @@ export const cdcTable = reservedTable("_cdc", {
   watermark: t.text(),
 });
 
+/**
+ * Rows the key holder put out of use, as one signed act per partition and batch
+ * (plan/api-redesign.md, 15.5 and 15.14). Every device that folds it takes the rows out of its
+ * app's tables; a write to one of them is refused from then on.
+ */
+export const withheldTable = reservedTable("_withheld", {
+  id: t.text().primaryKey(),
+  /** The act this row is a part of: an erasure's or a restriction's id. */
+  act: t.text(),
+  /** `erased` or `restricted`. */
+  kind: t.text(),
+  /** Epoch milliseconds. */
+  at: t.integer(),
+  /** The rows' keys, by table. */
+  rows: t.json(),
+  /** `1` where the whole partition is out of use and takes no write. */
+  whole: t.integer().nullable(),
+  /** `1` once it was taken back: the rows are in use again. */
+  ended: t.integer().nullable(),
+  /** `1` once the key holder holds the values no longer. */
+  destroyed: t.integer().nullable(),
+  /** What stands in the log for each write that touched them: a CBOR list of signed blanks. */
+  blanks: t.blob().nullable(),
+});
+
+/**
+ * Requests to move a row to another partition (plan/api-redesign.md, 15.7), each an ordinary
+ * signed write of whoever asks, in the partition the row is in. The key holder answers one by
+ * moving the row and filling in `ended`.
+ */
+export const movesTable = reservedTable("_moves", {
+  /** This request: the id of the write that asked. */
+  id: t.text().primaryKey(),
+  table: t.text(),
+  key: t.text(),
+  /** The partition's key it is to go to. */
+  to: t.text(),
+  /** The role the user has there, on a request the server made for them: believed from its key alone. */
+  role: t.text().nullable(),
+  /** `moved`, or why it was not; empty while it waits. Only the key holder writes it. */
+  ended: t.text().nullable(),
+});
+
+/**
+ * Where moved rows are, as one signed row beside the rows it names, in the partition they left and
+ * in the one they went to. The latest that names a row says where it is.
+ */
+export const placedTable = reservedTable("_placed", {
+  id: t.text().primaryKey(),
+  /** The partition's key the rows are in from now on. */
+  to: t.text(),
+  /** The rows' keys, by table. */
+  rows: t.json(),
+});
+
 export const reservedTables = [
   policyTable,
   correctionsTable,
   revocationsTable,
   linksTable,
   cdcTable,
+  withheldTable,
+  movesTable,
+  placedTable,
 ] as const;
 
 /**
@@ -129,4 +187,7 @@ export const RESERVED = {
   revocations: revocationsTable.name,
   links: linksTable.name,
   cdc: cdcTable.name,
+  withheld: withheldTable.name,
+  moves: movesTable.name,
+  placed: placedTable.name,
 } as const;

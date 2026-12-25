@@ -16,7 +16,7 @@ export interface Tx {
 }
 
 /** The write a doc change was recorded from — what a replay records again. */
-export const docWriteOf = ({
+export const documentWrite = ({
   kind: _kind,
   table: _table,
   key: _key,

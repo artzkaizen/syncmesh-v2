@@ -39,6 +39,13 @@ impl Identity {
         self.signing.verifying_key().to_bytes()
     }
 
+    /// X25519 agreement with the ephemeral public key in a recipient key wrap.
+    pub(crate) fn agree(&self, public: [u8; 32]) -> Option<[u8; 32]> {
+        let secret = x25519_dalek::StaticSecret::from(self.signing.to_scalar_bytes());
+        let shared = secret.diffie_hellman(&x25519_dalek::PublicKey::from(public));
+        shared.was_contributory().then(|| shared.to_bytes())
+    }
+
     pub fn sign(&self, bytes: &[u8]) -> [u8; 64] {
         self.signing.sign(bytes).to_bytes()
     }

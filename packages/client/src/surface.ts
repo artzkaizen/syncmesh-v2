@@ -8,8 +8,10 @@ import type { DurabilityLost, RouteTable } from "@syncmesh/transport";
 
 import type { MeshAccounts } from "./accounts.js";
 import type { Auth } from "./auth.js";
+import type { BatterySetting } from "./battery.js";
 import type { Blobs } from "./blobs.js";
 import type { DeliveredOptions, ReceivedOptions } from "./delivered.js";
+import type { Direct } from "./direct.js";
 import type { Drafts } from "./drafts.js";
 import type { MeshStopped, NoSuchCapability, PartitionSealed } from "./errors.js";
 import type { MeshGrants } from "./grants.js";
@@ -27,6 +29,8 @@ import type { SyncedOptions } from "./synced.js";
 import type { MeshTelemetrySeam } from "./telemetry.js";
 import type { RunningTransports } from "./transports.js";
 import type { MeshVisibility } from "./visibility.js";
+import type { WorkspaceUnavailable } from "./workspace-error.js";
+import type { Workspace, WorkspaceOptions } from "./workspace.js";
 
 /** One table as anything outside the app's own generics reads it: the entry the manifest built. */
 export type MeshSchemaEntry = SchemaEntry;
@@ -37,7 +41,7 @@ export type MeshSchemaEntry = SchemaEntry;
  *
  * A narrowing rather than a copy: `mesh.schema` **is** the manifest the validator and the fold
  * are reading, and this type is all of it anything outside can see — so there is nothing here to
- * keep in step. What it leaves out it leaves out on purpose. `merge`, `rolesFor` and the typed
+ * keep in step. What it leaves out it leaves out on purpose. `merge`, `kindRoles` and the typed
  * `tables` map are the fold's and the validator's business, and handing them out would be a
  * second way to reach the write path.
  */
@@ -46,6 +50,8 @@ export interface MeshSchema {
   readonly entries: readonly MeshSchemaEntry[];
   /** The declared kinds, in the order the manifest first references them; never a reserved one. */
   readonly kinds: readonly string[];
+  /** A kind and the kinds around it, outermost first; absent, no kind is within another. */
+  readonly kindPath?: (kind: string) => readonly string[];
   /**
    * The kinds whose content is end-to-end encrypted (book ch. 14) — what tells a reader that an
    * empty table is *sealed* rather than empty, which is the difference between a diagnosis and a
@@ -60,6 +66,7 @@ export interface Mesh<
   D extends SqlDialect = "sqlite",
   PC extends PresenceMap = Record<string, never>,
 > {
+  readonly workspace: (options: WorkspaceOptions) => Result<Workspace<D>, WorkspaceUnavailable>;
   readonly engine: Engine;
   readonly grants: MeshGrants;
   /**
@@ -106,6 +113,10 @@ export interface Mesh<
   readonly corrections: MeshInternal["corrections"];
   /** Bytes that never enter the log: content-addressed, verified at both ends (D18). */
   readonly blobs: Blobs;
+  /** The devices linked to this one with nobody between, for bytes that are no event. */
+  readonly direct: Direct;
+  /** Whether this device would rather be quick or save its battery; changed at any time. */
+  readonly battery: BatterySetting;
   /**
    * Reading back what was just written (RFC-0020 §3.2): `token()` names how far this device has
    * been told the log runs, and `visibleAt(token)` waits to fold that far — `NoSuchCapability` on

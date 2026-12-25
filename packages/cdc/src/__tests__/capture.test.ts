@@ -19,7 +19,7 @@ import {
   mappings,
   peerAt,
   phone,
-  rowsOf,
+  partitionRows,
   until,
 } from "./fixtures.js";
 
@@ -168,15 +168,15 @@ describe("a crash between event-commit and ack", () => {
     expect(inPartition(events, ACME)).toHaveLength(2);
     expect(inPartition(events, GLOBEX)).toHaveLength(1);
     expect(storedWatermark(engine, "app")).toBe(at);
-    expect(rowsOf(engine, ACME, TASKS)).toEqual([
+    expect(partitionRows(engine, ACME, TASKS)).toEqual([
       ["t1", { id: "t1", orgId: "acme", title: "wire the panel", ownerId: "acct_alice" }],
     ]);
 
     // and a peer folding every one of those events, replay included, reaches the same rows
     const peer = peerAt(phone);
     (await peer.receiveBatch((await engine.eventsSince(new Map())).unwrap())).unwrap();
-    expect(rowsOf(peer, ACME, TASKS)).toEqual(rowsOf(engine, ACME, TASKS));
-    expect(rowsOf(peer, GLOBEX, TASKS)).toEqual(rowsOf(engine, GLOBEX, TASKS));
+    expect(partitionRows(peer, ACME, TASKS)).toEqual(partitionRows(engine, ACME, TASKS));
+    expect(partitionRows(peer, GLOBEX, TASKS)).toEqual(partitionRows(engine, GLOBEX, TASKS));
 
     // digests, not just the app rows: comparing the tables alone is what let a `_cdc` row pinned
     // to a rotating partition ship green — the rows agreed and the records did not, because a

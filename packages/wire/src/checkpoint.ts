@@ -88,19 +88,38 @@ export interface CheckpointRow {
 
 /**
  * The state a certificate names, hashed so every receiver reaches the same answer: each row as
- * an unambiguous JSON triple, sorted, then folded in one pass.
+ * an unambiguous JSON triple, sorted, then folded in one pass. `documents` are the signed
+ * checkpoints of the rows' document columns, when the state is sent with them (rows as they
+ * stand, plan/api-redesign.md 15.1 part 7): each joins the lines by its envelope's hash, and
+ * with none the hash is the rows' alone.
  *
  * Sorted because two senders may page the same state in different orders and both are correct;
  * a hash that depended on that order would refuse honest snapshots while proving nothing about
  * dishonest ones. JSON rather than a delimiter, because a table name and a row key are
  * app-chosen strings and any separator picked here would be one an app could contain.
  */
-export function checkpointHash(rows: readonly CheckpointRow[]): Uint8Array {
-  const lines = rows
-    .map((row) => JSON.stringify([row.table, row.key, bytesToHex(row.record)]))
-    .sort();
+export function checkpointHash(
+  rows: readonly CheckpointRow[],
+  documents: readonly Uint8Array[] = [],
+): Uint8Array {
+  const lines = [
+    ...rows.map((row) => JSON.stringify([row.table, row.key, bytesToHex(row.record)])),
+    ...documents.map(documentLine),
+  ].sort();
   return sha256(new TextEncoder().encode(lines.join("\n")));
 }
+
+/**
+ * One document as a checkpoint counts it: the hash of its signed `DocCheckpoint` envelope, alone
+ * in an array. The envelope names its row, its column, its lineage and its snapshot's hash, so a
+ * document left out, added, or swapped for another the same producer signed changes the hash. A
+ * row's line has three members, so the two never read as each other.
+ */
+const documentLine = (envelope: Uint8Array): string =>
+  JSON.stringify([bytesToHex(sha256(envelope))]);
+
+/** The hex sha-256 a `DocCheckpoint` names its snapshot bytes by (RFC-0023 §5.5, D18). */
+export const snapshotHash = (bytes: Uint8Array): string => bytesToHex(sha256(bytes));
 
 export function encodeCheckpoint(certificate: CheckpointCertificate): Uint8Array {
   const core = new Map<CborKey, CborValue>([
@@ -145,13 +164,14 @@ export function issueCheckpoint(issuer: Identity, request: CheckpointRequest): U
 
 /**
  * Decodes and verifies against the received core bytes, then against the rows themselves when
- * they are offered. Never throws; a certificate that fails any check is refused, and the
+ * they are offered, and the `documents` that came with them ({@link checkpointHash}). Never throws; a certificate that fails any check is refused, and the
  * snapshot it was carrying stays what it is without one — provisional.
  */
 export function verifyCheckpoint(
   wire: Uint8Array,
   issuer: PeerId,
   rows?: readonly CheckpointRow[],
+  documents?: readonly Uint8Array[],
 ): Result<CheckpointCertificate, CheckpointError> {
   return Result.gen(function* () {
     const { core, sig } = yield* splitCheckpoint(wire);
@@ -164,7 +184,7 @@ export function verifyCheckpoint(
     }
     const certificate = yield* decodeCbor(core).andThen(decodeCheckpointValue);
     if (rows === undefined) return Result.ok(certificate);
-    const actual = bytesToHex(checkpointHash(rows));
+    const actual = bytesToHex(checkpointHash(rows, documents));
     const expected = bytesToHex(certificate.stateHash);
     if (actual !== expected) {
       return Result.err(

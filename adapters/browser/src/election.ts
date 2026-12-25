@@ -14,6 +14,12 @@ export interface Elector {
   ) => Promise<void>;
 }
 
+/**
+ * What comes before the directory in the name of the lock an origin elects its holder on. Not the
+ * pool's lock: see `tabs.ts` for why the two stay apart.
+ */
+export const MESH_LOCK = "syncmesh-mesh:";
+
 /** What a page asks its own dedicated worker over the worker's own `postMessage`. */
 export type Control =
   | { readonly kind: "contend"; readonly lock: string }

@@ -1,10 +1,10 @@
 /**
  * A synchronous answer to a question whose answer is on another thread.
  *
- * `mesh.can(…)` and `mesh.syncOf(…)` return a value, not a promise, because a component asks them
+ * `mesh.can(…)` and `mesh.rowSyncState(…)` return a value, not a promise, because a component asks them
  * while it renders. Over a port there is no such thing as a synchronous answer, so the first ask
  * says "not yet", the round trip fills the cache, and the subscription every caller of these two
- * already holds — `grants.onRegistered` for `can`, `onSyncChange` for `syncOf` — fires so the
+ * already holds — `grants.onRegistered` for `can`, `onSyncChange` for `rowSyncState` — fires so the
  * asker asks again. That is the same shape as a grant landing and changing the answer, which is
  * what those subscriptions exist for; the tab is not learning a new way to wait.
  *

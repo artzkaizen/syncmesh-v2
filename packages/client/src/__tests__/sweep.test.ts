@@ -45,7 +45,7 @@ const fixture = async (dir: string) => {
   const files = new Map<StoreScope, string>();
   const set = scopedStores({
     tables: schema().entries.map((e) => e.table),
-    driverFor: (scope, name) => {
+    openDriver: (scope, name) => {
       const path = join(dir, `${name}.db`);
       files.set(scope, path);
       return bunSqliteDriver(path);
@@ -58,7 +58,7 @@ const fixture = async (dir: string) => {
         schema: schema(),
         identity: device,
         now: () => clock,
-        storage: sqlite({ stores: (await set.storeFor(scope)).unwrap(), dir }),
+        storage: sqlite({ stores: (await set.open(scope)).unwrap(), dir }),
         trust: { authority: device.peerId },
       })
     ).unwrap();
@@ -98,7 +98,7 @@ describe("the store sweep — a store no live grant covers is one this device sh
   test("a scope under a live grant is not a candidate; one the grant does not name is", () =>
     inDir(async (dir) => {
       const { set, mesh, sweep } = await fixture(dir);
-      (await set.storeFor(GLOBEX)).unwrap();
+      (await set.open(GLOBEX)).unwrap();
       mesh.grants.register(grantOver([ACME])).unwrap();
       expect(sweep.candidates()).toEqual([{ scope: GLOBEX, reason: "not-granted" }]);
       await mesh.stop();
@@ -123,8 +123,8 @@ describe("the store sweep — a store no live grant covers is one this device sh
   test("a reserved-kind store is never a candidate, granted or not", () =>
     inDir(async (dir) => {
       const { set, mesh, sweep } = await fixture(dir);
-      (await set.storeFor("user")).unwrap();
-      (await set.storeFor(LOCAL)).unwrap();
+      (await set.open("user")).unwrap();
+      (await set.open(LOCAL)).unwrap();
       // no grant held at all: everything grantable is a candidate, and the reserved ones are not
       expect(sweep.candidates()).toEqual([{ scope: ACME, reason: "no-grant" }]);
       await mesh.stop();
@@ -209,7 +209,7 @@ describe("a mesh given its set sweeps through recovery.stores", () => {
           identity: device,
           now: () => T0,
           storage: sqlite({
-            stores: (await f.set.storeFor(GLOBEX)).unwrap(),
+            stores: (await f.set.open(GLOBEX)).unwrap(),
             dir,
             sweep: {
               set: f.set,

@@ -3,7 +3,7 @@ import type { PeerId, SeqNum } from "@syncmesh/kernel";
 import { Result, TaggedError } from "@syncmesh/result";
 import { decodeEventCore, type QuarantineReason } from "@syncmesh/wire";
 
-import type { ReceiveReport } from "./engine.js";
+import type { JudgedReport, ReceiveReport } from "./engine.js";
 import type { ValidationError } from "./errors.js";
 import type { StoreFailure, StoredEvent } from "./store.js";
 import type { Cursors } from "./sync.js";
@@ -139,7 +139,21 @@ export interface QuarantineOptions {
   readonly onEvict: (evicted: QuarantineEvicted) => void;
   /** This device's contiguous position per author; what `ahead` is reported relative to. */
   readonly cursors: () => Cursors;
+  /** `false` keeps nothing: an event parked here is its caller's to keep (`EngineOptions.parks`). */
+  readonly keeps?: boolean;
 }
+
+/** A quarantine's settings as an engine's options and its own parts give them. */
+export const parkSettings = (
+  options: { readonly quarantineLimit?: number; readonly parks?: "memory" | "caller" },
+  onEvict: QuarantineOptions["onEvict"],
+  coverage: { readonly current: () => { readonly synced: Cursors } },
+): QuarantineOptions => ({
+  limit: options.quarantineLimit,
+  onEvict,
+  cursors: () => coverage.current().synced,
+  keeps: options.parks !== "caller",
+});
 
 export interface QuarantineStore {
   /** Parks an event, replacing any earlier parking of the same one; evicts the oldest if full. */
@@ -172,6 +186,7 @@ export function createQuarantine(options: QuarantineOptions): QuarantineStore {
 
   return {
     park: (parked) => {
+      if (options.keeps === false) return;
       const bucket = ensureBucket(parked.reason);
       bucket.delete(parked.entry.event.id);
       bucket.set(parked.entry.event.id, parked);
@@ -236,44 +251,54 @@ export function createQuarantine(options: QuarantineOptions): QuarantineStore {
  */
 export function retryRefused(
   parked: QuarantineStore,
-  receive: (entries: readonly StoredEvent[]) => Promise<Result<ReceiveReport, StoreFailure>>,
-): Promise<Result<ReceiveReport, StoreFailure>> {
+  receive: (entries: readonly StoredEvent[]) => Promise<Result<JudgedReport, StoreFailure>>,
+): Promise<Result<JudgedReport, StoreFailure>> {
   return retryWhere(parked, ({ reason }) => clearedByState(reason), receive);
 }
 
 /**
- * One author's events parked on a {@link CAPABILITY_VERDICTS capability verdict}, re-offered; the
- * rest left where they are. What a grant registering for that author calls (gaps U42).
+ * One author's events parked on a {@link CAPABILITY_VERDICTS capability verdict} or refused by a
+ * rule, re-offered; the rest left where they are. What a grant registering for that author calls (gaps U42).
  *
  * An event that arrives before its author's grant is parked `NoGrant`, and the grant is new state
  * that no fold announces: over any path where grants and events travel separately — two relay
  * instances, a relay and a radio — the grant can land second, and in a quiet room no later batch
- * would ever run {@link withRetry} for it. Only the capability verdicts are re-offered, because
- * a grant decides nothing else; whatever the ladder still refuses is parked again.
+ * would ever run {@link withRetry} for it. A rule's refusals are re-offered with them, because a
+ * newer grant may give or remember another role; whatever is still refused is parked again.
  */
 export function retryAuthor(
   parked: QuarantineStore,
   author: PeerId,
-  receive: (entries: readonly StoredEvent[]) => Promise<Result<ReceiveReport, StoreFailure>>,
-): Promise<Result<ReceiveReport, StoreFailure>> {
+  receive: (entries: readonly StoredEvent[]) => Promise<Result<JudgedReport, StoreFailure>>,
+): Promise<Result<JudgedReport, StoreFailure>> {
   return retryWhere(
     parked,
-    ({ entry, verdict }) => entry.event.peerId === author && CAPABILITY_VERDICTS.has(verdict._tag),
+    ({ entry, verdict }) =>
+      entry.event.peerId === author &&
+      (CAPABILITY_VERDICTS.has(verdict._tag) || verdict._tag === "PolicyDenied"),
     receive,
   );
 }
+
+const NOTHING_RECEIVED: JudgedReport = {
+  folded: 0,
+  skipped: 0,
+  quarantined: 0,
+  stored: [],
+  refused: [],
+};
 
 /** The parked events `which` picks, re-offered; the store keeps the rest, and the picked ones if the batch fails. */
 async function retryWhere(
   parked: QuarantineStore,
   which: (held: Parked) => boolean,
-  receive: (entries: readonly StoredEvent[]) => Promise<Result<ReceiveReport, StoreFailure>>,
-): Promise<Result<ReceiveReport, StoreFailure>> {
+  receive: (entries: readonly StoredEvent[]) => Promise<Result<JudgedReport, StoreFailure>>,
+): Promise<Result<JudgedReport, StoreFailure>> {
   const held = parked.take();
   const retry = held.filter(which);
   // back first, so a store emptied by `take` is whole again before anything can fail
   for (const entry of held) if (!which(entry)) parked.park(entry);
-  if (retry.length === 0) return Result.ok({ folded: 0, skipped: 0, quarantined: 0 });
+  if (retry.length === 0) return Result.ok(NOTHING_RECEIVED);
   const report = await receive(retry.map(({ entry }) => reread(entry)));
   if (report.isErr()) for (const entry of retry) parked.park(entry);
   return report;
@@ -281,10 +306,10 @@ async function retryWhere(
 
 export async function retryQuarantined(
   parked: QuarantineStore,
-  receive: (entries: readonly StoredEvent[]) => Promise<Result<ReceiveReport, StoreFailure>>,
-): Promise<Result<ReceiveReport, StoreFailure>> {
+  receive: (entries: readonly StoredEvent[]) => Promise<Result<JudgedReport, StoreFailure>>,
+): Promise<Result<JudgedReport, StoreFailure>> {
   const held = parked.take();
-  if (held.length === 0) return Result.ok({ folded: 0, skipped: 0, quarantined: 0 });
+  if (held.length === 0) return Result.ok(NOTHING_RECEIVED);
   const report = await receive(held.map(({ entry }) => reread(entry)));
   if (report.isErr()) for (const entry of held) parked.park(entry);
   return report;
@@ -293,11 +318,14 @@ export async function retryQuarantined(
 /** The engine's two re-offers over one store: every parked event, and one author's capability verdicts. */
 export const createRetries = (
   parked: QuarantineStore,
-  receive: (entries: readonly StoredEvent[]) => Promise<Result<ReceiveReport, StoreFailure>>,
+  receive: (entries: readonly StoredEvent[]) => Promise<Result<JudgedReport, StoreFailure>>,
 ) => ({
-  retryQuarantined: () => retryQuarantined(parked, receive),
-  retryAuthor: (author: PeerId) => retryAuthor(parked, author, receive),
+  retryQuarantined: () => retryQuarantined(parked, receive).then(counts),
+  retryAuthor: (author: PeerId) => retryAuthor(parked, author, receive).then(counts),
 });
+
+const counts = (report: Result<JudgedReport, StoreFailure>): Result<ReceiveReport, StoreFailure> =>
+  report.map(({ folded, skipped, quarantined }) => ({ folded, skipped, quarantined }));
 
 /**
  * The entry as *this* build reads it, rather than as the build that parked it did.
@@ -334,13 +362,13 @@ const reread = (entry: StoredEvent): StoredEvent =>
  * latch keeps the retry's own batch from walking the store a second time.
  */
 export function withRetry(
-  receiveBatch: (entries: readonly StoredEvent[]) => Promise<Result<ReceiveReport, StoreFailure>>,
+  receiveBatch: (entries: readonly StoredEvent[]) => Promise<Result<JudgedReport, StoreFailure>>,
   parked: QuarantineStore,
 ) {
   let retrying = false;
   const receive = async (
     entries: readonly StoredEvent[],
-  ): Promise<Result<ReceiveReport, StoreFailure>> => {
+  ): Promise<Result<JudgedReport, StoreFailure>> => {
     const report = await receiveBatch(entries);
     if (retrying || report.isErr() || report.value.folded === 0) return report;
     if (parked.list().length === 0) return report;
@@ -350,10 +378,14 @@ export function withRetry(
       if (again.isErr()) return report;
       // `folded` grows because those events did land on this call; `quarantined` and `skipped`
       // stay the batch's own, since a retry re-offers what an earlier call already counted
+      // and an event the batch refused that the retry then stored is stored, not refused
+      const cleared = new Set(again.value.stored);
       return Result.ok({
         folded: report.value.folded + again.value.folded,
         skipped: report.value.skipped,
         quarantined: report.value.quarantined,
+        stored: [...report.value.stored, ...again.value.stored],
+        refused: report.value.refused.filter(({ event }) => !cleared.has(event.id)),
       });
     } finally {
       retrying = false;

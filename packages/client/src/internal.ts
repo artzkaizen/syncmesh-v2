@@ -1,10 +1,11 @@
 import type { CorrectionRow, Engine, LinkRow, RevocationRow } from "@syncmesh/engine";
-import type { EventId, PeerId, Row, RowKey, TableName } from "@syncmesh/kernel";
+import type { EventId, PartitionKey, PeerId, Row, RowKey, TableName } from "@syncmesh/kernel";
+import type { ContentKey, KeyRing } from "@syncmesh/wire";
 
 import {
   RESERVED_TABLE_NAMES,
   corrections as correctionsOf,
-  links as linksOf,
+  links as deviceLinks,
   revocations as revocationsOf,
 } from "@syncmesh/engine";
 import { readRows } from "@syncmesh/kernel";
@@ -57,12 +58,15 @@ export interface MeshInternal {
   readonly revocations: () => readonly RevocationRow[];
   /** Every account-to-device link this device holds, oldest first (D21). */
   readonly links: () => readonly LinkRow[];
+  /** Every content key this device holds for one sealed partition, the newest first; none where it reads nothing there. */
+  readonly contentKeys: (instance: string) => readonly ContentKey[];
 }
 
 export interface InternalDeps {
   readonly engine: Engine;
   /** This device, for the one cut of corrections that is about its own writes. */
   readonly self: PeerId;
+  readonly keys: Pick<KeyRing, "currentEpoch" | "keyAt">;
 }
 
 /**
@@ -72,7 +76,7 @@ export interface InternalDeps {
  * first time a column moved.
  */
 export function openInternal(deps: InternalDeps): MeshInternal {
-  const { engine, self } = deps;
+  const { engine, self, keys } = deps;
   const rows = (table: string): ReadonlyMap<RowKey, Row> => {
     if (!RESERVED_TABLE_NAMES.has(table))
       panic(`"${table}" is not a reserved table: read your own tables through mesh.on()`);
@@ -83,6 +87,14 @@ export function openInternal(deps: InternalDeps): MeshInternal {
   return {
     tables: RESERVED_TABLE_NAMES,
     rows,
+    contentKeys: (instance) => {
+      // SAFETY: a partition's own key, as a row or a grant named it
+      const partition = instance as PartitionKey;
+      const newest = keys.currentEpoch(partition) ?? 0;
+      return Array.from({ length: newest }, (_, at) => keys.keyAt(partition, newest - at)).filter(
+        (key) => key !== undefined,
+      );
+    },
     // SAFETY: the `_policy` row for an instance is keyed by that instance's own key
     policy: (instance) => rows(RESERVED.policy).get(instance as RowKey),
     corrections: {
@@ -92,6 +104,6 @@ export function openInternal(deps: InternalDeps): MeshInternal {
       forEvent: (event) => correctionsOf(engine).filter((c) => c.event === String(event)),
     },
     revocations: () => revocationsOf(engine),
-    links: () => linksOf(engine),
+    links: () => deviceLinks(engine),
   };
 }

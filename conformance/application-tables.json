@@ -1,0 +1,40 @@
+{
+  "support__messages": {
+    "relation": "support.messages",
+    "partition": "global",
+    "visibility": "partition",
+    "columns": {
+      "id": {
+        "kind": "text",
+        "nullable": false,
+        "primaryKey": true,
+        "unique": false
+      },
+      "body": {
+        "kind": "text",
+        "nullable": false,
+        "primaryKey": false,
+        "unique": false
+      }
+    }
+  },
+  "chat__messages": {
+    "relation": "chat.messages",
+    "partition": "global",
+    "visibility": "partition",
+    "columns": {
+      "id": {
+        "kind": "text",
+        "nullable": false,
+        "primaryKey": true,
+        "unique": false
+      },
+      "body": {
+        "kind": "text",
+        "nullable": false,
+        "primaryKey": false,
+        "unique": false
+      }
+    }
+  }
+}

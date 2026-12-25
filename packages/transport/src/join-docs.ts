@@ -27,11 +27,14 @@ export interface SnapshotDocs {
    * Installs the checkpoints a whole snapshot carried, after its `rows`; `true` once this device
    * holds every one of those documents at least as far as its checkpoint covers, and the pages
    * carried a checkpoint for every document of `rows` that names a lineage. The sender's
-   * `complete` is a claim this checks rather than takes.
+   * `complete` is a claim this checks rather than takes. With `vouched` the key holder's signed
+   * statement names exactly these checkpoints (rows as they stand): a document with none is one
+   * it holds no snapshot of, whose updates still come as events.
    */
   readonly install: (
     rows: readonly KeyedRecord[],
     checkpoints: readonly PageCheckpoint[],
+    vouched?: boolean,
   ) => Promise<boolean>;
 }
 

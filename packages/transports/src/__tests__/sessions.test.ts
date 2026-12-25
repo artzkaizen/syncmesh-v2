@@ -25,8 +25,12 @@ const bothMedia = (peers: readonly SuitePeer[]) => {
   const room = virtualLan();
   const sessions = peers.map(() => createPeerSessions());
   const built = peers.map((_peer, i) => ({
-    wifi: wifiAware({ id: ROOM, fabric: air.fabricFor(`d${i}`, "wifi-aware"), name: `wifi:${i}` }),
-    lan: lan({ id: ROOM, network: room.networkFor(`d${i}`), name: `lan:${i}` }),
+    wifi: wifiAware({
+      id: ROOM,
+      fabric: air.createFabric(`d${i}`, "wifi-aware"),
+      name: `wifi:${i}`,
+    }),
+    lan: lan({ spreadMs: 0, id: ROOM, network: room.createNetwork(`d${i}`), name: `lan:${i}` }),
   }));
 
   const settle = async () => {

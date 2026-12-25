@@ -3,7 +3,7 @@ import type { PeerId, SeqNum, SyncEvent } from "@syncmesh/kernel";
 import type { EventCrypto, Identity } from "@syncmesh/wire";
 
 import { interestFrom, narrows } from "@syncmesh/engine";
-import { signEvent } from "@syncmesh/wire";
+import { outgoingEvent } from "@syncmesh/wire";
 
 import type { FrameClass } from "./frame-parts.js";
 import type { ReadGate } from "./read-gate.js";
@@ -52,7 +52,7 @@ export function splitDiff(
 }
 
 /** The frame naming what was kept back, or `undefined` when nothing was. */
-export const withheldFor = (
+export const createWithheldNotice = (
   gate: ReadGate,
   peer: PeerId | undefined,
   withheld: Ahead,
@@ -69,12 +69,15 @@ export interface OfferDeps {
   readonly withheld?: Withheld;
 }
 
+/** Sends what goes with events about to leave: the records of authors the peer cannot judge without. */
+export type Beside = (events: readonly SyncEvent[], options: { readonly again: boolean }) => void;
+
 /**
  * Signs the event and offers it to this link, unless routing put it on another one (E28) or it
  * writes a table only the authority's gate may hand out (D24).
  *
  * The size weighed is the **frame's**, not the event's: what occupies a medium is what goes on it.
- * An absent `carries` emits — a link with no routing behind it carries everything, which is what
+ * Answers whether it left on this link. An absent `carries` emits — a link with no routing behind it carries everything, which is what
  * every link did before link admission and what one whose peer is unknown must keep doing.
  */
 export const offerEvent = (
@@ -82,19 +85,24 @@ export const offerEvent = (
   options: OfferDeps,
   peer: PeerId | undefined,
   emit: Emit,
-): void => {
+  beside: Beside,
+): boolean => {
   const { identity, carries, crypto, readGate } = options;
-  if (withholds(options.withheld, event)) return;
+  if (withholds(options.withheld, event)) return false;
   // what the far peer may not read is named instead of sent (D40), on every link alike: routing
   // decides which link carries a frame, never whether a peer may read it
   if (readGate?.withholds(peer, event) === true) {
-    const named = withheldFor(readGate, peer, new Map([[event.peerId, [event.seqNum]]]));
+    const named = createWithheldNotice(readGate, peer, new Map([[event.peerId, [event.seqNum]]]));
     if (named !== undefined) emit(KIND.withheld, "withheld", named);
-    return;
+    return false;
   }
-  const frame = eventFrame(signEvent(event, identity, crypto).wire);
-  if (carries?.({ cls: KIND.event, bytes: frame.length }) !== false)
-    emit(KIND.event, "event", frame);
+  const wire = outgoingEvent(event, identity, crypto);
+  if (!wire) return false;
+  const frame = eventFrame(wire);
+  if (carries?.({ cls: KIND.event, bytes: frame.length }) === false) return false;
+  beside([event], { again: false });
+  emit(KIND.event, "event", frame);
+  return true;
 };
 
 /**
@@ -108,20 +116,49 @@ export function sendOwed(
     readonly gate: ReadGate | undefined;
     readonly peer: PeerId | undefined;
     readonly withheld: Withheld | undefined;
-    readonly envelopeOf: (entry: StoredEvent) => Uint8Array | undefined;
+    readonly encodeEnvelope: (entry: StoredEvent) => Uint8Array | undefined;
     readonly send: Emit;
+    readonly beside: Beside;
   },
+  /** The blanks at or below the peer's positions it was not offered yet ({@link sendBlanks}). */
+  blanks: readonly StoredEvent[] = [],
 ): void {
-  const { gate, peer, envelopeOf, send } = deps;
+  const { gate, peer, encodeEnvelope, send } = deps;
   const owed = diff.filter((entry) => !withholds(deps.withheld, entry.event));
   const split =
     gate === undefined ? { send: owed, withheld: new Map() } : splitDiff(owed, gate, peer);
+  deps.beside(
+    split.send.map(({ event }) => event),
+    { again: true },
+  );
   for (const entry of split.send) {
-    const wire = envelopeOf(entry);
+    const wire = encodeEnvelope(entry);
     if (wire !== undefined) send(KIND.event, "event", eventFrame(wire));
   }
-  const named = gate === undefined ? undefined : withheldFor(gate, peer, split.withheld);
+  const named = gate === undefined ? undefined : createWithheldNotice(gate, peer, split.withheld);
   if (named !== undefined) send(KIND.withheld, "withheld", named);
+  sendBlanks(blanks, deps);
+}
+
+/**
+ * Sends blanks a peer was not offered, past the same gates an event passes and with no notice
+ * of the ones held back: a blank names a partition and rows, and goes only where its event would.
+ */
+export function sendBlanks(
+  blanks: readonly StoredEvent[],
+  deps: Parameters<typeof sendOwed>[1],
+): void {
+  const { gate, peer, encodeEnvelope, send } = deps;
+  const open = blanks.filter((entry) => !withholds(deps.withheld, entry.event));
+  const sent = gate === undefined ? open : splitDiff(open, gate, peer).send;
+  deps.beside(
+    sent.map(({ event }) => event),
+    { again: true },
+  );
+  for (const entry of sent) {
+    const wire = encodeEnvelope(entry);
+    if (wire !== undefined) send(KIND.event, "event", eventFrame(wire));
+  }
 }
 
 /** What the receiving half needs: the engine it folds into, and the holdback it drains. */

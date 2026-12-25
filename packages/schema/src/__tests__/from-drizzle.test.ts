@@ -18,6 +18,7 @@ import {
   timestamp,
   uuid,
   varchar,
+  primaryKey,
 } from "drizzle-orm/pg-core";
 import {
   blob,
@@ -33,7 +34,7 @@ import {
   type DrizzleWarning,
 } from "../from-drizzle.js";
 import { syncSchema } from "../manifest.js";
-import { global, ladder, partition } from "../partition.js";
+import { everyone, ranked, partition } from "../partition.js";
 import { checkRow, table, type Row } from "../table.js";
 
 type Equal<A, B> =
@@ -53,9 +54,9 @@ const books = pgTable("books", {
   addedAt: timestamp("added_at").defaultNow(),
 });
 
-const workspace = partition("workspace", { roles: ladder("owner", "admin", "member", "guest") });
+const workspace = partition("workspace", { roles: ranked("owner", "admin", "member", "guest") });
 const embargo = partition("embargo", { sealed: true, roles: workspace.roles });
-const ward = partition("ward", { roles: ladder("consultant", "nurse") });
+const ward = partition("ward", { roles: ranked("consultant", "nurse") });
 const archive = partition("archive");
 
 describe("fromDrizzle — the pinned mapping", () => {
@@ -162,8 +163,19 @@ describe("fromDrizzle — refusals at module load", () => {
       fromDrizzle(pgTable("g", { id: uuid("id").primaryKey(), tags: integer("tags").array() })),
     ).toThrow("array (PgInteger[]) is not in the frozen mapping");
     expect(() => fromDrizzle(pgTable("e", { a: text("a"), b: text("b") }))).toThrow(
-      "exactly one primary-key column",
+      "needs one primary-key column",
     );
+    const several = pgTable("h", { a: text("a"), b: integer("b") }, (h) => [
+      primaryKey({ columns: [h.a, h.b] }),
+    ]);
+    expect(() => fromDrizzle(several)).toThrow("its key is of several columns (a, b)");
+    // one writer may key a row by several: each is part of the key, and none is empty
+    const kept = fromDrizzle(several, { byServer: true });
+    expect([kept.a.def.primaryKey, kept.b.def.primaryKey, kept.b.def.nullable]).toEqual([
+      true,
+      true,
+      false,
+    ]);
     // SAFETY: deliberately not a Drizzle table, to exercise the runtime guard
     const notATable = {} as never;
     expect(() => fromDrizzle(notATable)).toThrow("not a Drizzle table");
@@ -254,7 +266,7 @@ describe("drizzleTable — role() is typed against the referenced kind", () => {
     expect(called.entries[0]?.allow).toEqual(spread.entries[0]?.allow);
     expect(called.kinds).toEqual(["workspace"]);
     expect(called.merge.get(called.tables.books.name)?.size).toBe(1);
-    expect(called.rolesFor("workspace")).toBe(workspace.roles);
+    expect(called.kindRoles("workspace")).toBe(workspace.roles);
   });
 
   test("a role the kind does not have is a compile error", () => {
@@ -288,12 +300,12 @@ describe("drizzleTable — role() is typed against the referenced kind", () => {
       },
     });
     expect(schema.entries[0]?.allow?.read).toEqual({ kind: "role", role: "guest" });
-    expect(schema.rolesFor("embargo")).toBe(workspace.roles);
+    expect(schema.kindRoles("embargo")).toBe(workspace.roles);
     expect(schema.sealedKinds.has("embargo")).toBe(true);
   });
 
   test("a reserved kind takes no allow; a declared kind requires one", () => {
-    const schema = syncSchema({ tables: { books: drizzleTable(books, { partition: global }) } });
+    const schema = syncSchema({ tables: { books: drizzleTable(books, { partition: everyone }) } });
     expect(schema.entries[0]?.partition).toBe("global");
     expect(schema.entries[0]?.allow).toBeUndefined();
     // @ts-expect-error a table in a declared kind needs an allow rule
@@ -303,7 +315,7 @@ describe("drizzleTable — role() is typed against the referenced kind", () => {
       syncSchema({
         tables: {
           books: drizzleTable(books, {
-            partition: global,
+            partition: everyone,
             allow: ({ deny }) => ({ $default: deny }),
           }),
         },

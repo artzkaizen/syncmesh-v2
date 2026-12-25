@@ -26,7 +26,7 @@ const facts = (holding: Readonly<Record<string, number>>, ours = 0): AdmissionFa
       Object.entries(holding).map(([digit, at]) => [peer(digit), new Map([[author, seq(at)]])]),
     ),
   held: () => new Map([[author, seq(ours)]]),
-  partitionsOf: () => ["org:acme"],
+  grantedPartitions: () => ["org:acme"],
   self,
 });
 

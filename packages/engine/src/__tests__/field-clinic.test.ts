@@ -1,6 +1,6 @@
 import type { RowKey } from "@syncmesh/kernel";
 
-import { readRow, readRows } from "@syncmesh/kernel";
+import { readRows } from "@syncmesh/kernel";
 import { describe, expect, test } from "bun:test";
 
 import { createLink } from "../link.js";
@@ -61,7 +61,7 @@ const write = async (
 };
 
 const cellOf = (who: ReturnType<typeof setup>, name: string) =>
-  readRow(who.engine.state(), PATIENT, P1)?.get(column(name));
+  who.engine.row(PATIENT, P1)?.get(column(name));
 
 const observationsOn = (who: ReturnType<typeof setup>) =>
   [...readRows(who.engine.state(), OBSERVATION).keys()].map(String).sort();

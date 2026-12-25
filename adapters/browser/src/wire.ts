@@ -3,6 +3,7 @@
 import type { TxReceipt } from "@syncmesh/storage";
 
 import type { MeshLink } from "./link.js";
+import type { MemberPush } from "./member-protocol.js";
 import type { Ask, HostMessage, Topic } from "./protocol.js";
 
 import { MeshHostGone, failures } from "./protocol.js";
@@ -21,6 +22,8 @@ export interface MeshWire {
   readonly listen: (topic: Topic, listener: (payload: unknown) => void) => () => void;
   /** Receipts for writes this tab made through that handle; the host routes nobody else's here. */
   readonly onCommit: (handle: number, listener: (receipt: TxReceipt) => void) => () => void;
+  /** What the host says to this tab unasked about presence, a document, or its own standing. */
+  readonly onMember: (listener: (push: MemberPush) => void) => () => void;
   readonly close: () => void;
 }
 
@@ -45,6 +48,7 @@ export function openWire(link: MeshLink, silence: number = SILENCE_MS): MeshWire
   const pending = new Map<number, (reply: HostMessage) => void>();
   const topics = new Map<Topic, Set<(payload: unknown) => void>>();
   const commits = new Map<number, Set<(receipt: TxReceipt) => void>>();
+  const members = new Set<(push: MemberPush) => void>();
   let next = 0;
   let dead = false;
 
@@ -90,6 +94,11 @@ export function openWire(link: MeshLink, silence: number = SILENCE_MS): MeshWire
       // SAFETY: the host posts a `commit` with the receipt its own handle reported, and nothing else
       const receipt = message.payload as TxReceipt;
       for (const listener of commits.get(message.handle) ?? []) listener(receipt);
+      arm();
+      return;
+    }
+    if (message.kind === "member") {
+      for (const listener of members) listener(message);
       arm();
       return;
     }
@@ -170,12 +179,17 @@ export function openWire(link: MeshLink, silence: number = SILENCE_MS): MeshWire
     ask,
     listen,
     onCommit,
+    onMember: (listener) => {
+      members.add(listener);
+      return () => void members.delete(listener);
+    },
     close: () => {
       offLost();
       if (!dead) link.port.postMessage({ kind: "bye" });
       die();
       topics.clear();
       commits.clear();
+      members.clear();
       link.close();
     },
   };

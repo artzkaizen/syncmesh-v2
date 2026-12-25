@@ -59,9 +59,15 @@ export interface StartRelayOptions {
   readonly posture?: RelayPosture;
   /** One listener for every room this host opens (D17); rooms open lazily, so it goes in here. */
   readonly onTelemetry?: TelemetryListener;
+  /** Where everything this host reports goes; see `RelayHostOptions.log`. */
+  readonly log?: RelayHostOptions["log"];
+  /** Name rooms, peers and events in the log; see `RelayHostOptions.identify`. */
+  readonly identify?: boolean;
   readonly fanout?: Fanout;
   /** Serve blobs from the room's own database (D18). Default true; `false` for a log-only relay. */
   readonly blobs?: boolean;
+  /** Require a live authority lease for the authenticated peer, including on resume. */
+  readonly authorize?: RelayHostOptions["authorize"];
   /**
    * The authority-visibility gate every room here applies (D24): catch-up and fan-out alike, so no
    * path into a device's log walks around it. Absent, no table is gated.
@@ -122,7 +128,10 @@ export const hostTuning = (
     idleAfter: options.idleAfter ?? (options.store === undefined ? DEFAULT_IDLE_AFTER : undefined),
     posture: options.posture,
     onTelemetry: options.onTelemetry,
+    log: options.log,
+    identify: options.identify,
     fanout: options.fanout,
+    authorize: options.authorize,
     admission: options.admission,
   });
 /**
@@ -139,7 +148,7 @@ export const asksUpgrade = (request: Request): boolean =>
  * a `Response` is a refusal, or the answer to a request that never asked to upgrade.
  *
  * Runtime-neutral in shape — `upgrade` is Bun's `server.upgrade(request, { data })`, which the
- * single-port mount in `@syncmesh/orpc` hands through from its own fetch — and the reason this
+ * single-port mount in `@syncmesh/procedures` hands through from its own fetch — and the reason this
  * is not inside {@link startRelay}: a server that answers procedures on the same port runs the
  * same gate and the same upgrade, and a second copy of either is where the two would drift.
  */
@@ -147,10 +156,10 @@ export async function upgradeRoom(
   host: RelayHost,
   request: Request,
   upgrade: (request: Request, options: { readonly data: SocketData }) => boolean,
-): Promise<Response | undefined> {
   // the posture judges the name the path carries; a single-log host folds it to its one room
   // only when the socket is bound, so an unlisted name is refused even where every path is one log
-  const room = requestRoom(request);
+  room = requestRoom(request),
+): Promise<Response | undefined> {
   // refused before a socket exists: a client the posture turns away costs the room nothing
   const refused = await host.gate(request, room);
   if (refused !== undefined) return refused;
@@ -163,7 +172,7 @@ export interface BunWebSocketHandlers {
   readonly open: (ws: BunSocket) => void;
   readonly message: (ws: BunSocket, message: string | Uint8Array) => void;
   readonly drain: (ws: BunSocket) => void;
-  readonly close: (ws: BunSocket) => void;
+  readonly close: (ws: BunSocket, code?: number) => void;
 }
 
 /** The half of Bun's socket a room drives: what it sends on, and what it hangs up. */
@@ -174,20 +183,29 @@ export interface BunSocket {
 }
 
 /**
+ * Bun's socket as a room drives it: a send that says whether the frame left, was buffered or was
+ * dropped, and a hang-up that carries its reason. What a host that mounts the rooms on a
+ * framework's socket route hands `host.accept` — Elysia's `ws.raw` is this socket.
+ *
+ * @example
+ * open: ({ raw, params }) => sessions.set(raw, host.accept(bunRelaySocket(raw), params.room)),
+ */
+export const bunRelaySocket = (ws: Pick<BunSocket, "send" | "close">): RelaySocket => ({
+  send: (frame): SendOutcome => {
+    const sent = ws.send(frame);
+    return sent === -1 ? "buffered" : sent === 0 ? "dropped" : "sent";
+  },
+  close: (reason) => ws.close(1000, reason),
+});
+
+/**
  * Bun's four socket callbacks, wired to a host — the `websocket` half of `Bun.serve`. Structural
  * over the socket so a server that mounts procedures and custody on one port can hand these to
  * its own `Bun.serve` without this package naming Bun's types.
  */
 export const bunWebSocket = (host: RelayHost): BunWebSocketHandlers => ({
   open(ws: BunSocket) {
-    const socket: RelaySocket = {
-      send: (frame): SendOutcome => {
-        const sent = ws.send(frame);
-        return sent === -1 ? "buffered" : sent === 0 ? "dropped" : "sent";
-      },
-      close: (reason) => ws.close(1000, reason),
-    };
-    ws.data.session = host.accept(socket, ws.data.room);
+    ws.data.session = host.accept(bunRelaySocket(ws), ws.data.room);
   },
   message(ws: BunSocket, message: string | Uint8Array) {
     // the protocol is binary; a text frame is noise
@@ -197,8 +215,8 @@ export const bunWebSocket = (host: RelayHost): BunWebSocketHandlers => ({
   drain(ws: BunSocket) {
     ws.data.session?.drain();
   },
-  close(ws: BunSocket) {
-    ws.data.session?.closed();
+  close(ws: BunSocket, code?: number) {
+    ws.data.session?.closed(code);
   },
 });
 

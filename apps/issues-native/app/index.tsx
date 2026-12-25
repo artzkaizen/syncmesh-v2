@@ -1,26 +1,26 @@
 import { LegendList } from "@legendapp/list/react-native";
-import { IssueStatus, WORKSPACE_ID } from "@syncmesh/issues";
-import { useLiveQuery } from "@syncmesh/react";
-import { Redirect, useLocalSearchParams, useRouter } from "expo-router";
+import { IssueStatus } from "@syncmesh/issues";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { SearchField, Spinner } from "heroui-native";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import { useQuery } from "syncmesh/react";
 
 import type { Filters } from "../src/filter-bar";
 import type { PersonRow } from "../src/people";
 import type { RowIssue } from "../src/row";
 
-import { mesh, useDevice } from "../src/device";
 import { FilterBar, OPEN_ONLY, isNarrowed } from "../src/filter-bar";
 import { StatusGlyph } from "../src/glyphs";
-import { sawAnswered, sawFirstRows, sawScale, sawSettled, summary } from "../src/measure";
 import { sawTap, useNativeTransition } from "../src/nav-timing";
 import { IssueRow, ROW_HEIGHT } from "../src/row";
+import { useMe } from "../src/session";
+import { api } from "../src/sync";
 
 /**
  * The list, read out of this phone's own database.
  *
- * `useLiveQuery` is the same hook the browser app uses over the same procedure, because the
+ * `useQuery` is the same hook the browser app uses over the same procedure, because the
  * procedure belongs to the app and neither platform owns it.
  */
 
@@ -92,22 +92,7 @@ function linesOf(addressable: readonly ListIssue[]): readonly Line[] {
 }
 
 export default function IssuesScreen() {
-  /**
-   * A fresh install goes to the picker before it goes anywhere.
-   *
-   * `chosen` is false only when nobody has ever answered on this device — not when the answer
-   * happens to be the default — so this fires once per install and never again. Defaulting quietly
-   * to Ada is what the app used to do, and it made the whole notion of "who am I" invisible.
-   *
-   * Its own component because the redirect is a return *before* the list's hooks, which the rules
-   * of hooks forbid inside one function. It hands nothing down: the list asks for what it wants.
-   */
-  if (!useDevice().chosen) return <Redirect href="/identity" />;
-  return <Issues />;
-}
-
-function Issues() {
-  const device = useDevice();
+  const me = useMe();
   const router = useRouter();
   /**
    * The push animation, timed from the screen it covers.
@@ -135,8 +120,8 @@ function Issues() {
     if (assignee !== undefined) setFilters((held) => ({ ...held, assigneeId: assignee }));
   }, [assignee]);
 
-  const teams = useLiveQuery(mesh.api.teams.list({ workspaceId: WORKSPACE_ID }));
-  const people = useLiveQuery(mesh.api.members.list({ workspaceId: WORKSPACE_ID }));
+  const teams = useQuery(api.teams.list());
+  const people = useQuery(api.members.list());
 
   /**
    * Searching and filtering are two procedures, and which one runs is decided here.
@@ -151,20 +136,19 @@ function Issues() {
    * scan of every issue on the device to deliberately return zero rows.
    */
   const searching = (filters.text ?? "").trim();
-  const found = useLiveQuery(
-    mesh.api.issues.search({ workspaceId: WORKSPACE_ID, text: searching, limit: 100 }),
-    { enabled: searching !== "" },
+  const found = useQuery(
+    searching === "" ? undefined : api.issues.search({ text: searching, limit: 100 }),
   );
-  const listed = useLiveQuery(
-    mesh.api.issues.list({
-      workspaceId: WORKSPACE_ID,
-      assigneeId: filters.assigneeId,
-      creatorId: filters.creatorId,
-      openOnly: filters.openOnly,
-      status: filters.status === undefined ? undefined : [...filters.status],
-      teamId: filters.teamId,
-    }),
-    { enabled: searching === "" },
+  const listed = useQuery(
+    searching === ""
+      ? api.issues.list({
+          assigneeId: filters.assigneeId,
+          creatorId: filters.creatorId,
+          openOnly: filters.openOnly,
+          status: filters.status === undefined ? undefined : [...filters.status],
+          teamId: filters.teamId,
+        })
+      : undefined,
   );
   const issues = searching === "" ? listed : found;
 
@@ -174,44 +158,7 @@ function Issues() {
     [people.data],
   );
 
-  /**
-   * Rows this device cannot address are left out, and that is a symptom rather than a tidy-up.
-   *
-   * The phone's own database holds at least one row with **no `id` and no `title`** but a real
-   * `status`, `priority` and `views` — a row folded from cells whose identity-bearing write never
-   * arrived, which SQLite permits because a `TEXT PRIMARY KEY` may be NULL. It is not renderable
-   * (nothing to key on, nothing to open) and not dismissable (it is what this device actually
-   * holds), so the list declines to draw it and the fact is written down here instead of being
-   * quietly lost. Where it comes from is an engine question — an update folded ahead of its
-   * insert is exactly the `missing-dependency` case recovery exists for — and it wants answering
-   * there, not with a filter.
-   */
-  const addressable = useMemo(
-    () => issues.data.filter((row): row is typeof row & { id: string } => row.id !== null),
-    [issues.data],
-  );
-
-  const lines = useMemo(() => linesOf(addressable), [addressable]);
-
-  /**
-   * The cold-join timeline, recorded as it happens rather than reconstructed after.
-   *
-   * `answered` walking `none → local → settled` marks the two instants worth knowing apart (see
-   * below), and the scale is read once it reaches the end, so a duration can be quoted against
-   * the work it covered rather than on its own. The numbers live in Settings; this records them.
-   */
-  useEffect(() => {
-    if (listed.answered !== "none") sawAnswered();
-    // rows, not an answer: the two diverge by the whole of a cold join
-    if (addressable.length > 0) sawFirstRows();
-    if (listed.answered !== "settled") return;
-    sawSettled();
-    void device.scale().then((scale) => {
-      sawScale(scale);
-      // eslint-disable-next-line no-console -- the number is the point, and a log outlives a screen
-      console.log("[join]", summary());
-    });
-  }, [addressable.length, listed.answered !== "none", listed.answered === "settled", device]);
+  const lines = useMemo(() => linesOf(issues.data), [issues.data]);
 
   const renderItem = useCallback(
     ({ item }: { readonly item: Line }) =>
@@ -243,7 +190,6 @@ function Issues() {
    * about a workspace it has simply not heard about yet — and two booleans let it, because a
    * device with no transport reports the second before the first.
    */
-  // if (issues.answered === "none") return <Notice>Reading the local replica…</Notice>;
   if (issues.error !== undefined)
     return (
       <Notice spinner={false}>This device could not read the list: {issues.error.message}</Notice>
@@ -305,7 +251,7 @@ function Issues() {
             </SearchField>
             <FilterBar
               filters={filters}
-              me={device.actor.account}
+              me={me.account}
               onChange={setFilters}
               people={people.data}
               teams={teams.data}

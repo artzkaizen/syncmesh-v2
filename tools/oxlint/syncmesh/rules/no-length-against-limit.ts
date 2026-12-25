@@ -43,7 +43,7 @@ function lengthAccess(node: ESTree.Node): boolean {
 }
 
 /** The identifier or trailing property a comparison is against — `LISTED`, `opts.limit`. */
-function nameOf(node: ESTree.Node): string | undefined {
+function nodeName(node: ESTree.Node): string | undefined {
 	if (node.type === "Identifier") return node.name;
 	if (node.type === "MemberExpression" && !node.computed && node.property.type === "Identifier")
 		return node.property.name;
@@ -85,7 +85,7 @@ export const noLengthAgainstLimitRule = defineRule({
 						? node.left
 						: undefined;
 				if (against === undefined) return;
-				const name = nameOf(against);
+				const name = nodeName(against);
 				if (name === undefined) return;
 				if (LIMITISH.test(name) || extra.has(name.toLowerCase()))
 					context.report({ node, messageId: "inferred" });

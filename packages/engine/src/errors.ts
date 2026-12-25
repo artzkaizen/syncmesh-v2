@@ -21,8 +21,18 @@ export class CannotRevert extends TaggedError("CannotRevert")<{
 /** Nothing persists state, so the log is its only copy and nothing may be removed from it. */
 export class CompactionRefused extends TaggedError("CompactionRefused")<{ message: string }> {}
 
+/**
+ * Work that reads every row an engine keeps, or its whole log, was asked of one that loads rows
+ * on demand (`EngineOptions.rows`): a server whose database is its only store. It holds neither
+ * in memory, and there is no honest short answer. Nothing was read and nothing was changed.
+ */
+export class HoldsNoTable extends TaggedError("HoldsNoTable")<{
+  work: "purge" | "compact";
+  message: string;
+}> {}
+
 export class ListenerFailure extends TaggedError("ListenerFailure")<{
-  hook: "onFoldBatch" | "onOutbound" | "onAcknowledge" | "onAdopt";
+  hook: "onFoldBatch" | "onOutbound" | "onAcknowledge" | "onAdopt" | "onStored" | "onDisplaced";
   message: string;
   cause: unknown;
 }> {}
@@ -44,7 +54,19 @@ export type EngineError =
   | QuarantineEvicted
   | UnreadableEvent
   | StrandedWrites
-  | LineageCellRefused;
+  | LineageCellRefused
+  | BlankRefused;
+
+/**
+ * A blank arrived that this device does not act on: signed by a device that is not the key
+ * holder it was configured with, or with none configured, or made from another write than the
+ * one this device holds under its number. Dropped, and nothing it names is touched.
+ */
+export class BlankRefused extends TaggedError("BlankRefused")<{
+  id: EventId;
+  signer: PeerId;
+  message: string;
+}> {}
 
 export class NoGrant extends TaggedError("NoGrant")<{ peer: PeerId; message: string }> {}
 export class GrantDeviceMismatch extends TaggedError("GrantDeviceMismatch")<{
@@ -58,9 +80,20 @@ export class GrantRevoked extends TaggedError("GrantRevoked")<{
   message: string;
 }> {}
 /**
- * The grant is unexpired but too old for the instance being written to, which set a grace window
- * (RFC-0016). Its own tag and not `NoGrant`: "renew and try again" is a different thing to put in
- * front of a person than "we do not know who you are", and only one of them is recoverable.
+ * The write names a user it was made for (plan/api-redesign.md, E2) and its author is not the
+ * server, whose word alone that is. Nothing reverses it: it is refused wherever it arrives.
+ */
+export class UserForged extends TaggedError("UserForged")<{
+  peer: PeerId;
+  user: string;
+  message: string;
+}> {}
+/**
+ * The author's grant was too old when the write was made: it had ended, or the instance being
+ * written to set a grace window (RFC-0016) and the grant was inside it. Its own tag and not
+ * `NoGrant`: "renew and try again" is a different thing to put in front of a person than "we do
+ * not know who you are", and only one of them is recoverable. The write is kept and taken once a
+ * newer grant for its author arrives.
  */
 export class GrantStale extends TaggedError("GrantStale")<{
   peer: PeerId;
@@ -193,6 +226,26 @@ export class PolicyDenied extends TaggedError("PolicyDenied")<{
   message: string;
 }> {}
 /**
+ * The row would not be what its table's `check` says every row is. `because` holds the parts of
+ * the check that failed. It binds every writer, so no other grant would have let it through.
+ */
+export class CheckRefused extends TaggedError("CheckRefused")<{
+  table: string;
+  key: string;
+  because: readonly PolicyStep[];
+  message: string;
+}> {}
+/**
+ * The partition's published rules use something this build has no evaluator for. The write is
+ * kept and passed on and not judged by older rules: two devices never judge one write by two
+ * rules. An update of the app reads them.
+ */
+export class RulesUnreadable extends TaggedError("RulesUnreadable")<{
+  table: string;
+  partition: string;
+  message: string;
+}> {}
+/**
  * The stamp runs further ahead of this device's clock than the drift bound allows (D34). Not a
  * forgery verdict — a phone with its clock set wrong writes exactly this — but a stamp admitted
  * as it stands would win every `lww` cell it touches and drag every receiver's clock after it.
@@ -208,7 +261,15 @@ export class ClockAhead extends TaggedError("ClockAhead")<{
   message: string;
 }> {}
 
-/** Why an event is refused, in ladder order: clock → grant → device → revocation → grace → partition → schema → policy; a reserved row also answers to its table's author class. */
+/** The row was put out of use by the key holder: erased for good, or restricted until that is lifted. */
+export class RowWithheld extends TaggedError("RowWithheld")<{
+  table: string;
+  key: string;
+  kind: "erased" | "restricted";
+  message: string;
+}> {}
+
+/** Why an event is refused, in ladder order: clock → user → grant → device → revocation → grace → partition → schema → policy; a reserved row also answers to its table's author class. */
 export type ValidationError =
   | ClockAhead
   | NoGrant
@@ -216,6 +277,7 @@ export type ValidationError =
   | UnknownChangeKind
   | GrantDeviceMismatch
   | GrantRevoked
+  | UserForged
   | GrantStale
   | UnknownTable
   | TableDropped
@@ -227,4 +289,7 @@ export type ValidationError =
   | SchemaViolation
   | DocChangeRefused
   | DocColumnWrite
-  | PolicyDenied;
+  | PolicyDenied
+  | CheckRefused
+  | RulesUnreadable
+  | RowWithheld;

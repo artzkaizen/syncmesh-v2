@@ -3,7 +3,7 @@ import type { Principal, ValidatorSchema } from "@syncmesh/engine";
 import { PGlite } from "@electric-sql/pglite";
 import { policyContext } from "@syncmesh/engine";
 import { parsePartitionKey } from "@syncmesh/kernel";
-import { evaluate, resolveAllow } from "@syncmesh/policy";
+import { all, deny, not, owner, rowIs, evaluate, resolveAllow } from "@syncmesh/policy";
 import { installCapture, installRls, principalSettings } from "@syncmesh/storage";
 import { JOBS, asFold } from "@syncmesh/storage/driver-tests";
 import { LADDER, PRINCIPALS, ROWS, RULES, asCells } from "@syncmesh/storage/driver-tests";
@@ -13,12 +13,14 @@ import { pgliteDriver } from "../index.js";
 
 const ACME = parsePartitionKey("org:acme").unwrap();
 
-const schemaFor = (allow: (typeof RULES)[number][1] | undefined): ValidatorSchema => ({
+const createReplicationSchema = (
+  allow: (typeof RULES)[number][1] | undefined,
+): ValidatorSchema => ({
   entries:
     allow === undefined
       ? [{ table: JOBS, partition: "org", visibility: "partition" }]
       : [{ table: JOBS, partition: "org", visibility: "partition", allow }],
-  rolesFor: () => LADDER,
+  kindRoles: () => LADDER,
 });
 
 describe("RLS from the read rules — Postgres itself is the filter", () => {
@@ -52,7 +54,7 @@ describe("RLS from the read rules — Postgres itself is the filter", () => {
 
     for (const [ruleName, block] of RULES) {
       await driver.run(`RESET ROLE`);
-      (await installRls(driver, schemaFor(block))).unwrap();
+      (await installRls(driver, createReplicationSchema(block))).unwrap();
       await driver.run(`SET ROLE syncmesh_app`);
       for (const [who, principal] of PRINCIPALS) {
         const expected = ROWS.filter((row) =>
@@ -78,7 +80,7 @@ describe("RLS from the read rules — Postgres itself is the filter", () => {
         `INSERT INTO jobs (id, title, rank, done, "_partition") VALUES ('b', 't', 2, false, 'org:globex')`,
       );
     });
-    (await installRls(driver, schemaFor(undefined))).unwrap();
+    (await installRls(driver, createReplicationSchema(undefined))).unwrap();
     await driver.run(`CREATE ROLE syncmesh_app NOLOGIN`);
     await driver.run(`GRANT USAGE ON SCHEMA public TO syncmesh_app`);
     await driver.run(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO syncmesh_app`);
@@ -97,4 +99,39 @@ describe("RLS from the read rules — Postgres itself is the filter", () => {
     expect(after).toEqual(["a", "b"]); // and died with it: no pin, no principal, table open
     await driver.run(`RESET ROLE`);
   });
+});
+
+test("compiled RLS denies a missing owner, and not() of a missing value, within the pinned partition", async () => {
+  const driver = pgliteDriver(new PGlite());
+  (await installCapture(driver, [JOBS])).unwrap();
+  await asFold(driver, () =>
+    driver.run(`INSERT INTO jobs(id,title,rank,done,hours,"_partition") VALUES
+    ('a','alice',1,false,NULL,'org:acme'), ('b','alice',1,false,2,'org:acme'),
+    ('e','alice',1,false,3,'org:acme'), ('c','alice',1,false,3,'org:other'), ('d','bob',1,false,NULL,'org:acme')`),
+  );
+  (
+    await installRls(
+      driver,
+      createReplicationSchema({
+        $default: deny,
+        read: all(owner("title"), not(rowIs({ hours: 2 }))),
+      }),
+    )
+  ).unwrap();
+  await driver.run("CREATE ROLE restricted NOLOGIN");
+  await driver.run("GRANT SELECT ON jobs TO restricted");
+  await driver.run("SET ROLE restricted");
+  const read = () => driver.all("SELECT id FROM jobs ORDER BY id");
+  expect(await read()).toEqual([]);
+  await driver.transaction!(async () => {
+    for (const { sql, params } of principalSettings(
+      { account: "alice", claims: {} },
+      { partition: ACME },
+    ))
+      await driver.run(sql, params);
+    // `a` has no hours to compare: the comparison fails, and a failure refuses either way round
+    expect(await read()).toEqual([["e"]]);
+  });
+  expect(await read()).toEqual([]);
+  await driver.run("RESET ROLE");
 });

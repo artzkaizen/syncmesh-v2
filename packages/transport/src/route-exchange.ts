@@ -17,8 +17,11 @@ import { routesFrame } from "./frame.js";
  * agreed to carry it.
  */
 export interface RouteExchange {
-  /** What to advertise now, or nothing when this link has no table or nothing to say. */
-  readonly advertisement: () => Uint8Array | undefined;
+  /**
+   * Says what this device can reach, as the far side should record it: split horizon applied.
+   * Nothing where this link has no table or nothing to say.
+   */
+  readonly advertise: () => void;
   /** What the far side says it can reach, recorded against this link's own peer. */
   readonly learn: (ads: readonly RouteAdWire[]) => void;
   /** This link is gone: every route through its peer goes with it. */
@@ -31,19 +34,20 @@ export interface RouteExchangeDeps {
   readonly routes: RouteTable | undefined;
   /** Whose link this is; `undefined` until the far side has named itself in its cursors. */
   readonly farSide: () => PeerId | undefined;
+  readonly send: (frame: Uint8Array) => void;
 }
 
 export function createRouteExchange(deps: RouteExchangeDeps): RouteExchange {
   const { routes, farSide } = deps;
   return {
-    advertisement: () => {
-      if (routes === undefined) return undefined;
+    advertise: () => {
+      if (routes === undefined) return;
       const ads = routes.advertise(farSide()).map((ad) => ({
         to: ad.to,
         hops: ad.hops,
         expiresAtMs: ad.expiresAt.epochMilliseconds,
       }));
-      return ads.length === 0 ? undefined : routesFrame(ads);
+      if (ads.length > 0) deps.send(routesFrame(ads));
     },
     learn: (ads) => {
       const peer = farSide();

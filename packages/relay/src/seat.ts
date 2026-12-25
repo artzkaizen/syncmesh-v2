@@ -5,8 +5,10 @@ import type { Grant } from "@syncmesh/wire";
 import { entitles, matchesInterest } from "@syncmesh/engine";
 import { durationMs } from "@syncmesh/temporal";
 
+import type { RelayFrame } from "./frames.js";
 import type { RoomState } from "./state.js";
 
+import { heardMark } from "./blank-offer.js";
 import {
   REVOKED,
   REVOKED_MESSAGE,
@@ -51,6 +53,13 @@ export interface Seat {
   readonly admit: (peer: PeerId, seat: (grant: Grant | undefined) => void) => void;
   /** Whether a join is waiting on its ticket: the socket's other frames are not acted on meanwhile. */
   readonly waiting: () => boolean;
+  /**
+   * Takes the socket's word of how far into this room's log it was last told (`heard`), and
+   * forgets the last one at each join. Answers whether the frame was that word.
+   */
+  readonly note: (frame: RelayFrame) => boolean;
+  /** The position the socket said it was last told, for the join it came behind; 0 when it said none. */
+  readonly heard: ReturnType<typeof heardMark>["at"];
   readonly close: () => void;
 }
 
@@ -87,6 +96,7 @@ export function createSeat(room: RoomState, refuse: (code: string, message: stri
     held = undefined;
     room.held.delete(offered);
   };
+  const told = heardMark(room);
   /** Set once the seat has hung up on a lapsed ticket: later fan-out passes it over, quietly. */
   let lapsedOut = false;
   /**
@@ -145,6 +155,8 @@ export function createSeat(room: RoomState, refuse: (code: string, message: stri
       room.held.add(offered);
     },
     waiting: () => held !== undefined,
+    note: told.note,
+    heard: told.at,
     close: release,
   };
 }

@@ -13,6 +13,7 @@ import { Result, TaggedError } from "@syncmesh/result";
 import type { StoreFailure } from "./store.js";
 import type { Coverage } from "./sync.js";
 
+import { namedBy } from "./named-rows.js";
 import { EMPTY_COVERAGE } from "./sync.js";
 
 /** A persisted row failed to decode; the cache is rebuilt from the log. */
@@ -60,6 +61,21 @@ export interface StateStore {
   ) => Promise<Result<void, StoreFailure>>;
   readonly clear: () => Promise<Result<void, StoreFailure>>;
   /**
+   * The records kept for these keys, in one read; a key with no record is left out. Declared by a
+   * store that can answer by key, which is what an engine that loads rows on demand
+   * (`EngineOptions.rows`) reads through.
+   */
+  readonly load?: (
+    keys: WriteKeys,
+  ) => Promise<Result<readonly RowWrite[], StoreFailure | StateCorrupt>>;
+  /**
+   * Every record kept for these tables. Declared beside `load`: an engine that loads rows on
+   * demand reads a few small tables whole when it opens (`EngineOptions.resident`).
+   */
+  readonly loadTables?: (
+    tables: readonly TableName[],
+  ) => Promise<Result<readonly RowWrite[], StoreFailure | StateCorrupt>>;
+  /**
    * Drops these rows — from the cache and from whatever the store projects them into — as if no
    * event had ever written them. What a purge does to rows this device may no longer read (D45);
    * a key with no row is skipped.
@@ -87,12 +103,14 @@ export type WriteKeys = ReadonlyMap<TableName, ReadonlySet<RowKey>>;
  */
 export function eventWriteKeys(events: readonly SyncEvent[]): WriteKeys {
   const keys = new Map<TableName, Set<RowKey>>();
+  const add = (table: TableName, key: RowKey): void =>
+    void keys.set(table, (keys.get(table) ?? new Set()).add(key));
   for (const event of events) {
     for (const change of event.changes) {
       if (change.kind === "doc" && change.genesis !== true) continue;
-      const set = keys.get(change.table) ?? new Set<RowKey>();
-      set.add(change.key);
-      keys.set(change.table, set);
+      add(change.table, change.key);
+      // an act of the key holder that hides rows, brings them back or says where they are moves them too
+      for (const [table, named] of namedBy(change)) for (const key of named) add(table, key);
     }
   }
   return keys;
@@ -134,6 +152,13 @@ export function createMemoryStateStore(): StateStore {
   return {
     isEmpty: () => ok(coverage.synced.size === 0 && coverage.local.size === 0),
     loadAll: () => ok(copy()),
+    load: (keys) => ok(rowWrites(tables, keys)),
+    loadTables: (named) =>
+      ok(
+        named.flatMap((table) =>
+          [...(tables.get(table) ?? [])].map(([key, record]) => ({ table, key, record })),
+        ),
+      ),
     loadCursors: () => ok(coverage),
     commit: (rows, next) => {
       for (const { table, key, record } of rows) {

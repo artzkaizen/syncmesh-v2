@@ -36,6 +36,38 @@ export const KIND = {
    * cover. Above `refusal`, so it leaves after the events of the same exchange; additive.
    */
   withheld: 10,
+  /**
+   * The key holder's signed answer to a write (plan/api-redesign.md, 15.1 part 4), carried to
+   * the author it names by whoever holds it. After the events of the same exchange.
+   */
+  answer: 11,
+  /**
+   * The protocol version the sender speaks (plan/api-redesign.md, 15.0 part 1): the first sealed
+   * frame of a proven link, read before the door and never handed to the session.
+   */
+  version: 12,
+  /**
+   * One message of two devices about a file's bytes (plan/api-redesign.md, 15.4). Last of all, so
+   * a file never holds up a row; additive, so an older peer ignores it.
+   */
+  file: 13,
+  /**
+   * Whether what was sent on one link arrived: asked and answered between two sessions, and read
+   * before either (`link-health.ts`). Additive, so an older peer ignores it and is not judged.
+   */
+  alive: 14,
+  /**
+   * Several frames of a session that left together (`bundle.ts`), each as it would have gone alone.
+   * Only to a far side that said it reads them.
+   */
+  bundle: 15,
+  /**
+   * How far a device moved since it last said where it stands: only the authors whose position
+   * changed. Only to a far side that said it reads these, and after a whole position.
+   */
+  moved: 16,
+  /** Which access records a device has, and which of them the other one wants (`records.ts`). */
+  records: 17,
 } as const;
 
 /**

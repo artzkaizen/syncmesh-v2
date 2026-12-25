@@ -1,28 +1,33 @@
-import type { Cursors } from "@syncmesh/engine";
+import type { Cursors, StoredEvent } from "@syncmesh/engine";
 import type { Engine, Interest, Narrowed, PurgeScope, Unsubscribe } from "@syncmesh/engine";
 import type { EventId, PeerId } from "@syncmesh/kernel";
 import type { Result } from "@syncmesh/result";
 import type { EventCrypto, GrantRegistry, Identity } from "@syncmesh/wire";
 
 import { createHub } from "@syncmesh/engine";
-import { TaggedError, omitUndefined } from "@syncmesh/result";
+import { omitUndefined } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { TransportBlobs } from "./blob-capability.js";
 import type { Bridge, BridgeOptions } from "./bridge.js";
 import type { DurabilityLost } from "./durability.js";
 import type { AdmissionAsk } from "./gate.js";
+import type { LastPage } from "./last-page.js";
 import type { LinkEvent, LinkFact } from "./link-events.js";
 import type { FrameLink } from "./link.js";
 import type { TransportCondition, TransportKind } from "./medium.js";
+import type { Neighbourhood, Surroundings } from "./neighbourhood.js";
 import type { PeerSessions, SessionLink } from "./peer-session.js";
 import type { ReadGate } from "./read-gate.js";
 import type { RouteMessage, RouteProfile } from "./route-scorer.js";
 import type { RouteTable } from "./routes.js";
-import type { Upgrader } from "./upgrade.js";
+import type { Hosted, RadioCosts, Search } from "./search.js";
+import type { LinkSays, Upgrader } from "./upgrade.js";
+import type { TransportVisibility } from "./visibility.js";
 
 import { bridgeFramedLink } from "./bridge.js";
 import { reportingUpgrader } from "./link-events.js";
+import { createMediumCondition } from "./medium-condition.js";
 import { createUpgrader } from "./upgrade.js";
 
 /**
@@ -35,6 +40,8 @@ export interface TransportContext {
   readonly grants: GrantRegistry;
   readonly now?: () => Temporal.Instant;
   readonly onGrantRequest?: BridgeOptions["onGrantRequest"];
+  /** What this device asks to be let in with, on every link, while it wants to be. */
+  readonly asks?: () => string | undefined;
   /** Where arriving ephemeral values go (D16); absent, presence frames are ignored. */
   readonly onPresence?: BridgeOptions["onPresence"];
   /**
@@ -57,6 +64,16 @@ export interface TransportContext {
    * why. Absent, refusals are still checked on arrival and then dropped.
    */
   readonly onRefusal?: BridgeOptions["onRefusal"];
+  /**
+   * The key holder's answers this device takes for its own writes and carries for others'
+   * (plan/api-redesign.md, 15.1 part 4). Absent, an answer that arrives is dropped.
+   */
+  readonly answers?: BridgeOptions["answers"];
+  /**
+   * This device's own writes the key holder has not answered for good, as the log holds them: a
+   * link to the key holder offers them again when it opens, and is told each one's answer.
+   */
+  readonly unanswered?: () => Promise<readonly StoredEvent[]>;
   /**
    * A holder proved, on a link, which lineage of its store it speaks from now and what that store
    * holds (D28 §2): a relay room's `hello` names its epoch and its cursors under its key. What it
@@ -113,12 +130,16 @@ export interface TransportContext {
    * existed and what a link whose peer is not yet known still does.
    */
   readonly sessions?: PeerSessions;
+  /** What the radios of this device know together. Absent, each goes by what it knows itself. */
+  readonly neighbourhood?: Neighbourhood;
   /**
    * What this device can seal and open (book ch. 14), handed to every bridge it builds. Absent,
    * every event travels in the clear — which is what a mesh with no sealed partition does, and
    * what a relay does for a partition it holds no key for.
    */
   readonly crypto?: EventCrypto;
+  /** A schema with sealed partitions requires a relay that excludes legacy readers. */
+  readonly requiresSealedEvents?: boolean;
   /** What each peer may be sent (D40); absent, every link carries everything — an ungranted mesh. */
   readonly readGate?: ReadGate;
   /**
@@ -146,69 +167,14 @@ export interface TransportContext {
   readonly purge?: (narrowed: Narrowed, scope: PurgeScope) => Promise<void>;
 }
 
-/**
- * Where a write sits in the log a store-and-forward hop keeps: which log, and how far into it.
- *
- * The lineage half matters as much as the position (RFC-0020 §3.2). An offset alone is a number
- * that means something different in every log, so a hop restarted over a fresh one would confirm
- * a write into a log that never held it. Carrying the lineage makes that case answerable —
- * {@link VisibilityLost} — instead of falsely settled.
- */
-export interface VisibilityToken {
-  /** The log's lineage id; a relay opened over a new log announces a new one. */
-  readonly epoch: string;
-  /** The position within *that* lineage. Monotone inside one, meaningless across two. */
-  readonly offset: number;
-}
-
-/**
- * The log this token names is not the log this device is now reading — a relay restarted over a
- * fresh store, or a token from another room. The write it stands for is untouched: it is in this
- * device's own log, signed, and will be re-offered on the next join. Only the *question* is
- * unanswerable, because the position it asked about no longer exists.
- */
-export class VisibilityLost extends TaggedError("VisibilityLost")<{
-  /** The lineage the token was minted against. */
-  expected: string;
-  /** The lineage this device is reading instead — what makes the two logs nameable in a log line. */
-  actual: string;
-  message: string;
-}> {}
-
-/** The caller stopped waiting. The write is unaffected — ask again with a longer deadline. */
-export class VisibilityTimeout extends TaggedError("VisibilityTimeout")<{
-  offset: number;
-  message: string;
-}> {}
-
-/**
- * Reading back what you just wrote (RFC-0020 §3.2, N1b). `synced()` answers *did the relay
- * durably take it?*; this answers *can I read it back yet?* — the question a UI asks after a
- * write it wants to draw as settled, and the one a server answers for a caller by handing the
- * token over so the caller can wait for its own device to arrive there.
- *
- * A capability, not an obligation: a radio has no ordered log to name a position in, so it
- * declares none and `mesh.visibility` answers a typed value rather than pretending.
- */
-export interface TransportVisibility {
-  /** How far this device has been told the log runs, in the lineage it was told under; `undefined` until a session has said. */
-  readonly token: () => VisibilityToken | undefined;
-  /**
-   * Settles once this device has been told about a position at or past the token's, in the same
-   * lineage — `VisibilityLost` when the lineage changed (including while waiting), and
-   * `VisibilityTimeout` when the caller's deadline passed first. Default deadline 10s.
-   */
-  readonly visibleAt: (
-    token: VisibilityToken,
-    options?: { readonly timeoutMs?: number },
-  ) => Promise<Result<void, VisibilityLost | VisibilityTimeout>>;
-}
+export type { TransportVisibility, VisibilityToken } from "./visibility.js";
+export { VisibilityLost, VisibilityTimeout } from "./visibility.js";
 
 /**
  * The two-tier port (D12-A): required `name/start/stop/whenReady`, optional capabilities.
  * An absent capability is a fact about the medium, not a bug.
  */
-export interface Transport {
+export interface Transport extends Surroundings {
   readonly name: string;
   /**
    * Check the link now, because something outside knows it may have changed.
@@ -298,6 +264,13 @@ export interface Transport {
    * honest answer for a medium with no end-of-catch-up to report.
    */
   readonly caughtUp?: () => Promise<void>;
+  /**
+   * Whether this source's last page really arrived, on the link it holds now. {@link caughtUp}
+   * also resolves at a deadline, so that a source that never speaks holds nothing up; this is
+   * for whoever must not take that silence for an answer. Absent on a medium with no end of
+   * catch-up to report.
+   */
+  readonly lastPage?: LastPage;
   /** Re-requests from the last contiguous position on every open session; the recovery after loss or reconnect. */
   readonly resync?: () => void;
   /**
@@ -358,6 +331,22 @@ export interface Transport {
    * that is down reads as `temporarily-unavailable`.
    */
   readonly condition?: () => TransportCondition;
+  /**
+   * Looks for devices as hard as it is told, from now on; before `start`, how it begins. Absent on
+   * a medium with nobody to look for. One that has it is told by the mesh, and looks hard until then.
+   */
+  readonly search?: (how: Search) => void;
+  /**
+   * Opens something others can join, on a medium that cannot simply be found; nothing where this
+   * device cannot. The invitation is handed to the other device over a link they have already.
+   */
+  readonly host?: () => Promise<Hosted | undefined>;
+  /** Joins what another device opened; answers how to leave it. */
+  readonly join?: (invitation: Uint8Array) => Promise<(() => void) | undefined>;
+  /** What the bench measured of it; absent, only what is known of its kind is used. */
+  readonly costs?: RadioCosts;
+  /** The owner of the phone is asked each time it is used. */
+  readonly asksOwner?: boolean;
 }
 
 // the two vocabularies a source is described by, kept where every other reader can take them
@@ -368,8 +357,8 @@ export interface FrameTransportOptions {
   readonly name: string;
   /** The medium behind this source, for diagnosis; absent reads as `"unknown"` (book ch. 18). */
   readonly kind?: TransportKind;
-  /** What this medium says about itself when it is not carrying; absent leaves `onStatus` the only word. */
-  readonly condition?: () => TransportCondition;
+  /** What this medium says about itself when it is not carrying; nothing leaves `onStatus` the only word. */
+  readonly condition?: () => TransportCondition | undefined;
   /** A packet or a frame that went nowhere, threaded into the upgrader so it reports too. */
   readonly onDropped?: (why: string) => void;
   /**
@@ -398,10 +387,14 @@ export interface FrameTransportOptions {
      * what every medium did before there was one.
      */
     mayDial: (claimed: PeerId) => Promise<boolean>,
+    /** Says in the log what became of nothing: a dial that failed, a packet of no link. */
+    dropped: (why: string) => void,
   ) => Promise<void> | void;
   readonly close?: () => Promise<void> | void;
   /** Milliseconds before `whenReady` force-resolves. Default 1000. */
   readonly forceReadyAfter?: number;
+  /** The protocol version this medium's links say they speak. Default `PROTOCOL_VERSION`. */
+  readonly version?: number;
 }
 
 /** Builds a transport from `open`: the base every framed medium extends. Attached links get the full session bridge. */
@@ -414,6 +407,7 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
   const status = createHub<boolean>();
   const links = createHub<LinkEvent>();
   let ready: Promise<void> = Promise.resolve();
+  const medium = createMediumCondition(options.condition, status);
 
   /** Every bridge this transport speaks through, whether it owns it or shares it. */
   const speaking = (): readonly Bridge[] => [
@@ -421,31 +415,34 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
     ...new Set([...joined.values()].map((held) => held.bridge)),
   ];
 
+  const tell = (say: (bridge: Bridge) => void): void => {
+    for (const bridge of speaking()) say(bridge);
+  };
+
   return {
     name,
-    ...omitUndefined({
-      kind: options.kind,
-      condition: options.condition,
-      route: options.route,
-    }),
+    condition: medium.read,
+    ...omitUndefined({ kind: options.kind, route: options.route }),
     start: async (ctx) => {
       // the mesh's clock where there is one, so a link event and the fold beside it agree
+      const { admits, asks, grants, onGrantRequest } = ctx;
       const at = ctx.now ?? (() => Temporal.Now.instant());
       const note = (fact: LinkFact): void => links.emit({ ...fact, transport: name, at: at() });
-      const attach = (link: FrameLink, peer?: PeerId): Bridge => {
+      const attach = (link: FrameLink, peer?: PeerId, says?: LinkSays): Bridge => {
         const bridgeOptions: BridgeOptions = {
           engine: ctx.engine,
           identity: ctx.identity,
-          grants: ctx.grants,
+          grants,
           ...omitUndefined({
             now: ctx.now,
-            onGrantRequest: ctx.onGrantRequest,
+            onGrantRequest,
             onPresence: ctx.onPresence,
             // signed custody: what this device can vouch for, where a peer's vouch for us lands,
             // and where its refusal does (D32). None is required; any subset is coherent
             incarnation: ctx.incarnation,
             onReceipt: ctx.onReceipt,
             onRefusal: ctx.onRefusal,
+            answers: ctx.answers,
             onSnapshot: ctx.onSnapshot,
             certificate: ctx.certificate,
             trust: ctx.trust,
@@ -473,7 +470,15 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
         if (ctx.routes !== undefined) Object.assign(bridgeOptions, { routes: ctx.routes });
         // one read gate on every link: what a device may be sent does not depend on the medium —
         // the gate judges the peer the handshake proved, never one a frame names (D40)
-        Object.assign(bridgeOptions, omitUndefined({ readGate: ctx.readGate, peer }));
+        Object.assign(
+          bridgeOptions,
+          omitUndefined({
+            readGate: ctx.readGate,
+            peer,
+            reads: says?.reads,
+            shown: says?.shown,
+          }),
+        );
         // once per peer, because a session builds its bridge once: subscribing where the bridge
         // is made is what keeps three media reaching one laptop from reporting its errors thrice
         const build = (framed: FrameLink): Bridge => {
@@ -483,44 +488,49 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
           );
           return bridge;
         };
-        if (ctx.sessions === undefined || peer === undefined) {
+        const own = () => {
           const bridge = build(link);
           bridges.add(bridge);
-          return bridge;
-        }
-        // named, so it joins the peer's one conversation; what this transport keeps is its seat
-        const member: SessionLink = { id: name, link, ...omitUndefined({ route: options.route }) };
+          const release = () => {
+            if (bridges.delete(bridge)) bridge.close();
+          };
+          return { ...bridge, close: release };
+        };
+        if (ctx.sessions === undefined || peer === undefined) return own();
+        const medium = omitUndefined({ route: options.route, ...says });
+        const member: SessionLink = { id: name, link, ...medium };
         const leave = ctx.sessions.join(peer, member, build);
         const session = ctx.sessions.get(peer);
-        if (session === undefined) {
-          // unreachable: `join` built it. Falling back to a bridge of our own is the answer that
-          // still syncs, rather than the one that throws inside a radio callback
-          const bridge = build(link);
-          bridges.add(bridge);
-          return bridge;
-        }
+        if (session === undefined) return own();
         joined.set(member, { bridge: session.bridge, leave });
-        return session.bridge;
+        // The upgrader closes one channel. Closing the shared bridge here would strand
+        // every other medium and leave the dead member first in line on the next dial.
+        const release = () => {
+          if (joined.delete(member)) leave();
+        };
+        return { ...session.bridge, close: release };
       };
       /**
        * Frame boundaries, the handshake, the door and the attach — in one place, so no adapter
        * can hand the bridge a channel it forgot to secure. What a medium supplies is a channel;
        * what makes a channel safe to carry a mesh over is not a fact about the medium.
        */
+      const dropped = (why: string): void => {
+        note({ kind: "dropped", why });
+        options.onDropped?.(why);
+      };
       const upgrade = reportingUpgrader(
         createUpgrader({
           identity: ctx.identity,
           transport: name,
-          attach: (link, peer) => attach(link, peer),
+          attach,
           // one decision per peer is the door's own property, not this transport's: see
           // `oneSeatPerPeer`, which is what the mesh wraps its gate in
-          ...omitUndefined({ admits: ctx.admits }),
-          onDropped: (why) => {
-            note({ kind: "dropped", why });
-            options.onDropped?.(why);
-          },
+          ...omitUndefined({ admits, asks, grants, onGrantRequest, version: options.version }),
+          onDropped: dropped,
         }),
         note,
+        medium.outdated,
       );
       /**
        * The cheap rung's refusal is reported too, and it is the one a lobby actually produces:
@@ -535,8 +545,8 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
           note({ kind: "refused", peer: claimed, why: "the door refused before a dial was spent" });
         return allowed;
       };
-      const opened = Promise.resolve(open(ctx, attach, upgrade, mayDial)).then(() =>
-        status.emit(true),
+      const opened = Promise.resolve(open(ctx, attach, upgrade, mayDial, dropped)).then(() =>
+        medium.said(true),
       );
       ready = Promise.race([
         opened,
@@ -548,18 +558,11 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
     flush: async () => {
       await Promise.all(speaking().map((bridge) => bridge.flush()));
     },
-    resync: () => {
-      for (const bridge of speaking()) bridge.resync();
-    },
-    requestSnapshot: (interest, adoptUnvouched) => {
-      for (const bridge of speaking()) bridge.requestSnapshot(interest, adoptUnvouched);
-    },
-    requestGrant: (invite) => {
-      for (const bridge of speaking()) bridge.requestGrant(invite);
-    },
-    sendPresence: (wire) => {
-      for (const bridge of speaking()) bridge.sendPresence(wire);
-    },
+    resync: () => tell((bridge) => bridge.resync()),
+    requestSnapshot: (interest, adoptUnvouched) =>
+      tell((bridge) => bridge.requestSnapshot(interest, adoptUnvouched)),
+    requestGrant: (invite) => tell((bridge) => bridge.requestGrant(invite)),
+    sendPresence: (wire) => tell((bridge) => bridge.sendPresence(wire)),
     stop: async () => {
       for (const bridge of bridges) bridge.close();
       bridges.clear();
@@ -567,20 +570,10 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
       // closing the conversation because one of its links stopped is the bug sessions prevent
       for (const held of joined.values()) held.leave();
       joined.clear();
-      status.emit(false);
+      medium.said(false);
       await close?.();
     },
     onStatus: status.subscribe,
     onLinkEvent: links.subscribe,
   };
 }
-
-/** The 20-line transport: one link from `pipe`, bridged. Enough for a relay socket or a loopback end. */
-export const linkTransport = (
-  name: string,
-  pipe: (ctx: TransportContext) => FrameLink | Promise<FrameLink>,
-): Transport =>
-  createFrameTransport({
-    name,
-    open: async (ctx, attach) => void attach(await pipe(ctx)),
-  });

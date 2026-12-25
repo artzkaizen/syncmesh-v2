@@ -9,7 +9,7 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
  * `max(id) + 1` — which is the one modelling mistake a local-first tracker cannot afford: two
  * people filing an issue on a plane both allocate 42 and one of them loses their issue at the
  * merge. Here the key is a UUID that never collides, and the human number is a separate,
- * nullable column an authority fills in ({@link issue}).
+ * nullable column the server fills in ({@link issue}).
  */
 
 /**
@@ -30,6 +30,7 @@ const when = () => integer({ mode: "timestamp_ms" });
  */
 export const team = sqliteTable("team", {
   id: text().primaryKey(),
+  workspaceId: text().notNull(),
   key: text().notNull(),
   name: text().notNull(),
   color: text().notNull(),
@@ -43,6 +44,7 @@ export const team = sqliteTable("team", {
  */
 export const member = sqliteTable("member", {
   id: text().primaryKey(),
+  workspaceId: text().notNull(),
   name: text().notNull(),
   handle: text().notNull(),
   email: text().notNull(),
@@ -53,6 +55,7 @@ export const member = sqliteTable("member", {
 /** A project: a body of work a team runs for a quarter. Ordered by `rank`, like issues are. */
 export const project = sqliteTable("project", {
   id: text().primaryKey(),
+  workspaceId: text().notNull(),
   teamId: text().notNull(),
   name: text().notNull(),
   summary: text().notNull(),
@@ -66,6 +69,7 @@ export const project = sqliteTable("project", {
 /** A label. `teamId` null means the whole workspace may use it; set means one team owns it. */
 export const label = sqliteTable("label", {
   id: text().primaryKey(),
+  workspaceId: text().notNull(),
   name: text().notNull(),
   color: text().notNull(),
   teamId: text(),
@@ -75,7 +79,7 @@ export const label = sqliteTable("label", {
  * The issue.
  *
  * `number` is nullable and no device writes it — see `issues.claimNumber`, the one call here
- * that needs an authority. Until it lands the UI shows `ENG-•`, which is an honest rendering of
+ * that needs the server. Until it lands the UI shows `ENG-•`, which is an honest rendering of
  * "filed, not yet numbered" and is what a tracker on a train should say.
  *
  * `description` sits on the row rather than in a side table. LiveStore's clone splits it out so
@@ -89,6 +93,7 @@ export const label = sqliteTable("label", {
  */
 export const issue = sqliteTable("issue", {
   id: text().primaryKey(),
+  workspaceId: text().notNull(),
   number: integer(),
   teamId: text().notNull(),
   projectId: text(),
@@ -116,6 +121,7 @@ export const issue = sqliteTable("issue", {
  */
 export const issueLabel = sqliteTable("issuelabel", {
   id: text().primaryKey(),
+  workspaceId: text().notNull(),
   issueId: text().notNull(),
   labelId: text().notNull(),
   addedBy: text().notNull(),
@@ -125,6 +131,7 @@ export const issueLabel = sqliteTable("issuelabel", {
 /** A comment. `editedAt` null means never edited, which is also what the UI wants to know. */
 export const comment = sqliteTable("comment", {
   id: text().primaryKey(),
+  workspaceId: text().notNull(),
   issueId: text().notNull(),
   authorId: text().notNull(),
   body: text().notNull(),
@@ -140,6 +147,7 @@ export const comment = sqliteTable("comment", {
  */
 export const reaction = sqliteTable("reaction", {
   id: text().primaryKey(),
+  workspaceId: text().notNull(),
   subject: text().notNull(),
   subjectId: text().notNull(),
   emoji: text().notNull(),
@@ -154,6 +162,7 @@ export const reaction = sqliteTable("reaction", {
  */
 export const activity = sqliteTable("activity", {
   id: text().primaryKey(),
+  workspaceId: text().notNull(),
   issueId: text().notNull(),
   actorId: text().notNull(),
   kind: text().notNull(),
@@ -169,6 +178,7 @@ export const activity = sqliteTable("activity", {
  */
 export const disclosure = sqliteTable("disclosure", {
   id: text().primaryKey(),
+  embargoId: text().notNull(),
   title: text().notNull(),
   body: text().notNull(),
   reporterId: text().notNull(),

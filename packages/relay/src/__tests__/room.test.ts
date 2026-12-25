@@ -21,13 +21,14 @@ import {
   ACME,
   GLOBEX,
   T0,
-  entryOf,
+  decodeTestEntry,
   fakeSocket,
-  mintFor,
+  createRelayGrant,
   scriptedRoom as open,
   peer,
   tick,
   write,
+  until,
 } from "./fixtures.js";
 
 const join = (peerId: PeerId, versions: readonly number[] = [1]) =>
@@ -42,7 +43,7 @@ describe("handshake (D14)", () => {
       await write(a, "n2", "two"),
       await write(a, "n3", "three"),
     ];
-    for (const wire of wires) (await store.append(entryOf(wire))).unwrap();
+    for (const wire of wires) (await store.append(decodeTestEntry(wire))).unwrap();
     const room = await open({ store });
 
     const s = fakeSocket();
@@ -168,7 +169,7 @@ describe("ingest", () => {
     await tick();
     sb.sent.length = 0;
 
-    const grantWire = mintFor(a.identity, "acct_a");
+    const grantWire = createRelayGrant(a.identity, "acct_a");
     const framed = grantFrame(grantWire);
     ca.receive(framed);
     await tick();
@@ -215,8 +216,12 @@ describe("the room's grant cache", () => {
 
   test("a re-issued grant supersedes the older one: one wire per device, the newest", async () => {
     const { a, room, ca, watcher } = await roomWithClient();
-    const broad = mintFor(a.identity, "acct_a");
-    const narrow = mintFor(a.identity, "acct_a", { now: later, partitions: [ACME] });
+    const broad = createRelayGrant(a.identity, "acct_a");
+    const narrow = createRelayGrant(a.identity, "acct_a", {
+      now: later,
+      partitions: [ACME],
+      replaces: broad,
+    });
     ca.receive(grantFrame(broad));
     ca.receive(grantFrame(narrow));
     await tick();
@@ -228,8 +233,12 @@ describe("the room's grant cache", () => {
 
   test("an older grant arriving late is not cached and stops at the relay", async () => {
     const { a, room, ca, watcher } = await roomWithClient();
-    const broad = mintFor(a.identity, "acct_a");
-    const narrow = mintFor(a.identity, "acct_a", { now: later, partitions: [ACME] });
+    const broad = createRelayGrant(a.identity, "acct_a");
+    const narrow = createRelayGrant(a.identity, "acct_a", {
+      now: later,
+      partitions: [ACME],
+      replaces: broad,
+    });
     ca.receive(grantFrame(narrow));
     ca.receive(grantFrame(broad)); // a replay, or a slower path's copy
     ca.receive(grantFrame(narrow)); // and the echo of what it already holds
@@ -243,8 +252,8 @@ describe("the room's grant cache", () => {
   test("grants for different devices both survive", async () => {
     const { a, room, ca } = await roomWithClient();
     const b = peer(160, "acct_b");
-    const mine = mintFor(a.identity, "acct_a");
-    const theirs = mintFor(b.identity, "acct_b");
+    const mine = createRelayGrant(a.identity, "acct_a");
+    const theirs = createRelayGrant(b.identity, "acct_b");
     ca.receive(grantFrame(mine));
     ca.receive(grantFrame(theirs));
     await tick();
@@ -295,6 +304,7 @@ describe("peer-to-peer facts pass through", () => {
     // SAFETY: test fixture seq
     const later = cursorsFrame(b.identity.peerId, new Map([[a.identity.peerId, 3 as never]]));
     cb.receive(later);
+    expect(await until(() => sa.sent.length > 0)).toBe(true);
     expect(sa.sent[0]).toEqual(later); // byte-identical, and never echoed to b
     expect(sb.ofKind("session").filter((f) => f.frame.kind === "cursors")).toHaveLength(0);
     room.close();
@@ -458,12 +468,14 @@ describe("backpressure", () => {
   });
 });
 
+// Replicating an event over fanout needs two separate logs. The corresponding
+// shared-log tests exercise two rooms over one database in one-copy-counterparts.
 describe("fanout (D09-B)", () => {
   test("an ingest on one instance reaches the other instance's clients; never doubled locally", async () => {
     const a = peer(40, "acct_a");
     const b = peer(80, "acct_b");
     const fanout = memoryFanout();
-    const one = await open({ fanout });
+    const one = await open({ fanout, store: createMemoryEventStore() });
     const two = await open({ fanout, store: createMemoryEventStore() });
     const sa = fakeSocket();
     const sb = fakeSocket();
@@ -494,7 +506,7 @@ describe("fanout (D09-B)", () => {
     const c = peer(120, "acct_c");
     const fanout = memoryFanout();
     const far = createMemoryEventStore();
-    const one = await open({ fanout });
+    const one = await open({ fanout, store: createMemoryEventStore() });
     const two = await open({ fanout, store: far });
 
     const sa = fakeSocket();
@@ -526,7 +538,7 @@ describe("fanout (D09-B)", () => {
     const ca = one.connect(fakeSocket().socket);
     ca.receive(join(a.identity.peerId));
     await tick();
-    const grant = mintFor(a.identity, "acct_a");
+    const grant = createRelayGrant(a.identity, "acct_a");
     ca.receive(grantFrame(grant));
     await tick();
 
@@ -609,7 +621,7 @@ describe("fanout (D09-B)", () => {
     const a = peer(40, "acct_a");
     const b = peer(80, "acct_b");
     const fanout = memoryFanout();
-    const one = await open({ fanout });
+    const one = await open({ fanout, store: createMemoryEventStore() });
     const two = await open({ fanout, store: createMemoryEventStore() });
 
     const ca = one.connect(fakeSocket().socket);

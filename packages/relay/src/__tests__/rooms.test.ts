@@ -13,7 +13,16 @@ import { openRelayRoom } from "../room.js";
 import { createRoomTable } from "../rooms.js";
 import { startRelay } from "../serve.js";
 import { relayTransport } from "../transport.js";
-import { bodyOf, fakeSocket, mintFor, peer, secureProbe, tick, until, write } from "./fixtures.js";
+import {
+  relayNoteBody,
+  fakeSocket,
+  createRelayGrant,
+  peer,
+  secureProbe,
+  tick,
+  until,
+  write,
+} from "./fixtures.js";
 
 const IDLE = Temporal.Duration.from({ milliseconds: 40 });
 
@@ -173,7 +182,7 @@ describe("idle-room eviction", () => {
     const ca = first.room.connect(sa.socket);
     ca.receive(joinFrame([1], a.identity.peerId, new Map()));
     await tick();
-    ca.receive(grantFrame(mintFor(a.identity, "acct_a")));
+    ca.receive(grantFrame(createRelayGrant(a.identity, "acct_a")));
     await tick();
     ca.closed();
     first.release();
@@ -252,7 +261,7 @@ describe("startRelay, with idle rooms evicted", () => {
 
       const tb = relayTransport({ dial: webSocketDial(relay.url), reconnectMs: 20 });
       await tb.start(b.context);
-      expect(await until(() => bodyOf(b, "n2") === "two", 10_000)).toBe(true);
+      expect(await until(() => relayNoteBody(b, "n2") === "two", 10_000)).toBe(true);
       await tb.stop();
     } finally {
       await relay.stop();

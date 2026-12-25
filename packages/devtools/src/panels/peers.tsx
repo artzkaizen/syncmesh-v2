@@ -30,7 +30,7 @@ import {
   useNowMs,
   useSync,
 } from "./link-kit.js";
-import { Carriers, Detail, Lag, rowsOf } from "./peer-view.js";
+import { Carriers, Detail, Lag, peerRows } from "./peer-view.js";
 
 /**
  * Who this device is talking to, and — the whole point — over what.
@@ -190,7 +190,7 @@ export function Peers({ source }: DevtoolsTabProps<LinksSource>) {
   const sync = useSync(source);
   const nowMs = useNowMs();
   const [chosen, setChosen] = useState<string | undefined>();
-  const rows = rowsOf(links, sync);
+  const rows = peerRows(links, sync);
   const row = rows.find((entry) => entry.peer.peer === chosen);
   return (
     <div style={{ display: "grid", gap: SPACE.lg, padding: SPACE.lg, minWidth: 0 }}>

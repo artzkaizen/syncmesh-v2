@@ -3,6 +3,7 @@ import type {
   EngineError,
   EngineOptions,
   EventStore,
+  Log,
   StateCorrupt,
   StateStore,
   StoreFailure,
@@ -19,6 +20,7 @@ import type {
 } from "@syncmesh/kernel";
 import type { DocColumnEntry, Table } from "@syncmesh/schema";
 import type {
+  AnswerStore,
   OpenStoresOptions,
   OperationStore,
   RowSync,
@@ -28,16 +30,19 @@ import type {
   StrictCapture,
 } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
-import type { Grant, Identity } from "@syncmesh/wire";
+import type { Grant, Identity, KeyRing } from "@syncmesh/wire";
 
 import { createValidator, openEngine } from "@syncmesh/engine";
 import { DEFAULT_MAX_DRIFT, createHlcClock, parseAdapterId } from "@syncmesh/kernel";
 import { Result, omitUndefined, panic } from "@syncmesh/result";
 import { syncedTables } from "@syncmesh/schema";
-import { installRls, openStores, operationStore } from "@syncmesh/storage";
+import { sqlNoticeArchive, installRls, openStores } from "@syncmesh/storage";
 
+import { deviceLedger } from "./answered.js";
 import { NoDefaultStore } from "./errors.js";
 import { deviceIncarnation } from "./identity.js";
+import { correctingAuthority, keyHolding, oneCopyEngine, storeSettings } from "./one-copy.js";
+import { createRefusalCorrections } from "./refusal-corrections.js";
 
 export type MeshOpenError = StoreFailure | StateCorrupt | NoDefaultStore | StoreLocked;
 
@@ -55,6 +60,7 @@ export interface BootOptions {
   readonly identity: Identity;
   readonly issuer?: PeerId;
   readonly authority?: PeerId;
+  readonly retired?: ValidatorOptions["retired"];
   readonly undoDepth?: number;
   /** How long after a replace its lineage counts as settled (gaps U21); the engine's default when absent. */
   readonly lineageSettleAfter?: Temporal.Duration;
@@ -65,7 +71,7 @@ export interface BootOptions {
   /** Your own SQLite connection: tables and capture are installed on it and it becomes the log too. */
   readonly driver?: SqlDriver;
   /**
-   * Stores already opened by someone else — what `scopedStores().storeFor(scope)` hands back, and
+   * Stores already opened by someone else — what `scopedStores().open(scope)` hands back, and
    * how a device runs one engine per top-level instance over one database each (D07).
    *
    * They stay the caller's to close, which is the point: leaving an org is `forget(scope)` and
@@ -76,6 +82,19 @@ export interface BootOptions {
   readonly dataDir: string;
   /** Refuse a write to a synced table outside a captured transaction (gaps U5); default `true`. */
   readonly strict?: StrictCapture;
+  /** The database is a server's only store; see `Storage.oneCopy`. */
+  readonly oneCopy?: boolean;
+  /** The partition kinds whose events are sealed. */
+  readonly sealedKinds?: ReadonlySet<string>;
+  /**
+   * The sealed partitions' keys this node holds: what a server's one copy seals its own write
+   * with as it is written. A device seals as an event leaves, and reads none of this.
+   */
+  readonly keys?: Pick<KeyRing, "currentKey" | "crypto">;
+  /** Keys it seals with and does not read by (`Trust.lent`). */
+  readonly lent?: Pick<KeyRing, "currentKey" | "crypto">;
+  /** Threaded to `EngineOptions.person`: whoever this node's own writes are made for. */
+  readonly person?: EngineOptions["person"];
   /** Install RLS from the read rules on boot; postgres drivers only. */
   readonly rls?: boolean;
   readonly now: () => Temporal.Instant;
@@ -91,7 +110,13 @@ export interface BootOptions {
    * `openEngine`, and a caller cannot subscribe to a call that has not returned.
    */
   readonly onError?: (error: EngineError) => void;
-  readonly grantFor: (peer: PeerId) => Grant | undefined;
+  /** Threaded to `EngineOptions.log`: where the engine and the mesh over it report (D51). */
+  readonly log?: Log;
+  /** Threaded to `EngineOptions.traceparent`. */
+  readonly traceparent?: () => string | undefined;
+  readonly getGrant: (peer: PeerId) => Grant | undefined;
+  /** The newest grant held for a peer, ended or not: what the validator judges its writes by. */
+  readonly latestGrant: (peer: PeerId) => Grant | undefined;
   /** Shipped config, threaded straight through: whether the ladder reads `_links` (D21). */
   readonly accounts?: boolean;
 }
@@ -104,6 +129,8 @@ export interface Booted {
   readonly driver?: SqlDriver;
   /** The write ledger's store, on that same connection; present exactly when `driver` is. */
   readonly operations?: OperationStore;
+  /** The key holder's answers to this device's writes, kept beside the ledger. */
+  readonly answers?: AnswerStore;
   /**
    * This store's lineage, minted into it on the first boot (D28) — what this device's custody
    * receipts sign over. Present exactly when `driver` is: a mesh over a bare event store has no
@@ -176,10 +203,10 @@ export function docColumns(schema: BootOptions["schema"]): DocColumns | undefine
 
 /** The validator an identity runs: grants when an issuer is configured, authorship when this process is the authority. */
 function validatorSettings(options: BootOptions, docs: DocColumns | undefined): ValidatorOptions {
-  const { schema, issuer, authority, grantFor, now } = options;
+  const { schema, issuer, authority, latestGrant, now } = options;
   const validatorOptions = {
     schema,
-    grantFor: issuer === undefined ? null : grantFor,
+    getGrant: issuer === undefined ? null : latestGrant,
     // being the authority is authorship, not a flag: this process is it when the named peer is us
     // arms the grace rung, and answers for a local write that has no stamp yet; an event
     // arriving from a peer carries its own, so both sides read it the same way
@@ -187,7 +214,9 @@ function validatorSettings(options: BootOptions, docs: DocColumns | undefined): 
     // the same bound the clock clamps to (D34): what this device will not adopt, it does not fold
     maxDrift: options.clockDrift ?? DEFAULT_MAX_DRIFT,
   } satisfies ValidatorOptions;
-  if (authority !== undefined) Object.assign(validatorOptions, { authority });
+  if (authority !== undefined)
+    Object.assign(validatorOptions, { authority, holder: authority === options.identity.peerId });
+  if (options.retired !== undefined) Object.assign(validatorOptions, { retired: options.retired });
   if (options.accounts === true) Object.assign(validatorOptions, { accounts: true });
   if (docs !== undefined) Object.assign(validatorOptions, { docs });
   return validatorOptions;
@@ -215,7 +244,7 @@ function resolveStores(
 ): Promise<Result<Stores | undefined, MeshOpenError>> {
   if (options.store !== undefined) return Promise.resolve(Result.ok(undefined));
   if (options.stores !== undefined) return Promise.resolve(Result.ok(options.stores));
-  const opened = omitUndefined({ tables, strict: options.strict });
+  const opened = storeSettings(options, tables);
   if (options.driver !== undefined) return openStores(options.driver, opened);
   return defaultStores(options.dataDir, String(options.identity.peerId), opened);
 }
@@ -236,6 +265,7 @@ function engineSettings(
   const { store, owned, docs, validate } = opened;
   const engineOptions = {
     peerId: options.identity.peerId,
+    getGrant: options.getGrant,
     clock: createHlcClock({ now: options.now, maxDrift: options.clockDrift ?? DEFAULT_MAX_DRIFT }),
     store,
     merge: options.schema.merge,
@@ -261,8 +291,9 @@ function engineSettings(
     Object.assign(engineOptions, { lineageSettleAfter: options.lineageSettleAfter });
   if (options.docAdapters !== undefined)
     Object.assign(engineOptions, { docAdapters: options.docAdapters });
-  if (options.onError !== undefined) Object.assign(engineOptions, { onError: options.onError });
-  return engineOptions;
+  const { onError, log, person, traceparent } = options;
+  Object.assign(engineOptions, omitUndefined({ onError, log, person, traceparent }));
+  return Object.assign(engineOptions, oneCopyEngine(options), keyHolding(options));
 }
 
 /** Opens the stores the options name (or the platform default) and boots the engine over them (D05). */
@@ -282,22 +313,25 @@ export function openMeshEngine(options: BootOptions): Promise<Result<Booted, Mes
     // one map for both: a doc change the validator admits is one the fold joins by the lineage rule
     const docs = docColumns(schema);
     const validate = createValidator(validatorSettings(options, docs));
-    const engine = yield* Result.await(
-      openEngine(engineSettings(options, { store, owned, docs, validate })),
-    );
+    const settings = engineSettings(options, { store, owned, docs, validate });
+    if (owned?.driver && options.authority === options.identity.peerId) {
+      const notices = yield* Result.await(sqlNoticeArchive(owned.driver, options.identity));
+      Object.assign(settings, { notices });
+    }
+    const driver = owned?.driver ?? options.driver;
+    const ledger = yield* Result.await(deviceLedger(driver, owned?.beforeWrite, settings));
+    const engine = yield* Result.await(openEngine(settings));
+    // the authority answers what it refuses for good, so no device keeps a write it turned down:
+    // with a correction, or where its database is its only store with a blank and the rows as
+    // they stand (plan/api-redesign.md, 15.0 part 3), which its rooms issue
+    const correcting = createRefusalCorrections(engine, correctingAuthority(options));
     const booted = { engine, store, validate };
     if (owned?.rowSync !== undefined) Object.assign(booted, { rowSync: owned.rowSync });
     // the stores' own connection over yours: on a device it journals a write across both files,
     // and a ledger on the bare driver would write its log rows past the journal (RFC-0022)
-    const driver = owned?.driver ?? options.driver;
     yield* Result.await(installPolicies(options, driver));
     if (driver !== undefined) {
-      Object.assign(booted, { driver });
-      // the ledger lives in the log's file: a receipt that lands in the background opens it (D39)
-      const operations = yield* Result.await(
-        operationStore(driver, omitUndefined({ beforeWrite: owned?.beforeWrite })),
-      );
-      Object.assign(booted, { operations });
+      Object.assign(booted, { driver }, ledger);
       /*
        * Beside the device key, in the same table and for the same reason: both are true of this
        * database and neither may outlive it.
@@ -311,8 +345,10 @@ export function openMeshEngine(options: BootOptions): Promise<Result<Booted, Mes
       const lineage = await deviceIncarnation(driver);
       if (lineage.isOk()) Object.assign(booted, { incarnation: lineage.value });
       else
-        console.warn(
-          `[syncmesh] this store cannot sign for what it holds: ${lineage.error.message}`,
+        engine.log.warn(
+          "mesh.custody.unrecorded",
+          `this store cannot sign for what it holds: ${lineage.error.message}`,
+          { cause: lineage.error },
         );
     }
     // the same rule `close` follows below: stores you opened are yours to mark
@@ -323,10 +359,11 @@ export function openMeshEngine(options: BootOptions): Promise<Result<Booted, Mes
       // a driver or a set of stores you passed stays yours to close; the default store is ours.
       // Over your driver the session is still marked as ended cleanly, or every launch after
       // would check the log page by page as if the last one had crashed (D39)
-      close: () => {
-        if (options.stores !== undefined) return Promise.resolve();
-        if (options.driver !== undefined) return owned?.markClean() ?? Promise.resolve();
-        return owned?.close() ?? Promise.resolve();
+      close: async () => {
+        // a correction still being written is a write: the log does not close under it
+        await correcting.close();
+        if (options.stores !== undefined) return;
+        await (options.driver === undefined ? owned?.close() : owned?.markClean());
       },
     });
   });

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { createSqlDoor, refusalFor } from "../source/sql.js";
+import { createSqlDoor, sqlRefusal } from "../source/sql.js";
 
 /**
  * The door is a speed bump and not a boundary, so what is tested is that the bump is in the right
@@ -10,11 +10,11 @@ import { createSqlDoor, refusalFor } from "../source/sql.js";
 
 describe("the read-only SQL door", () => {
   test("carries a SELECT", () => {
-    expect(refusalFor("SELECT peer, COUNT(*) FROM syncmesh_events GROUP BY peer")).toBeUndefined();
+    expect(sqlRefusal("SELECT peer, COUNT(*) FROM syncmesh_events GROUP BY peer")).toBeUndefined();
   });
 
   test("carries a PRAGMA, which is how a device is asked about its own migration", () => {
-    expect(refusalFor("PRAGMA user_version")).toBeUndefined();
+    expect(sqlRefusal("PRAGMA user_version")).toBeUndefined();
   });
 
   test.each([
@@ -24,26 +24,26 @@ describe("the read-only SQL door", () => {
     ["DROP TABLE events"],
     ["WITH gone AS (DELETE FROM issue RETURNING *) SELECT * FROM gone"],
   ])("refuses %s", (sql) => {
-    expect(refusalFor(sql)).toContain("SELECT or PRAGMA");
+    expect(sqlRefusal(sql)).toContain("SELECT or PRAGMA");
   });
 
   test("refuses a second statement after a semicolon", () => {
-    expect(refusalFor("SELECT 1; DELETE FROM syncmesh_events")).toContain(
+    expect(sqlRefusal("SELECT 1; DELETE FROM syncmesh_events")).toContain(
       "one statement at a time",
     );
   });
 
   test("a trailing semicolon is punctuation, not a second statement", () => {
-    expect(refusalFor("SELECT 1;")).toBeUndefined();
+    expect(sqlRefusal("SELECT 1;")).toBeUndefined();
   });
 
   test("refuses the core column, which is the bytes an author signed", () => {
-    expect(refusalFor("SELECT core FROM syncmesh_events")).toContain("length(core)");
+    expect(sqlRefusal("SELECT core FROM syncmesh_events")).toContain("length(core)");
   });
 
   test("carries the weight of the log, which is the reading a devtool is owed", () => {
-    expect(refusalFor("SELECT SUM(length(core)) FROM syncmesh_events")).toBeUndefined();
-    expect(refusalFor("SELECT octet_length( core ) FROM syncmesh.events")).toBeUndefined();
+    expect(sqlRefusal("SELECT SUM(length(core)) FROM syncmesh_events")).toBeUndefined();
+    expect(sqlRefusal("SELECT octet_length( core ) FROM syncmesh.events")).toBeUndefined();
   });
 
   test("a refusal is a value, and the database is never asked", async () => {

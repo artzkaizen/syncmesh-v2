@@ -2,6 +2,7 @@ import type {
   OpenStoresOptions,
   SqlRow,
   SqliteDriver,
+  StoreLock,
   StoreLocked,
   Stores,
 } from "@syncmesh/storage";
@@ -60,6 +61,19 @@ export function bunSqliteDriver(logPath: string, schema = schemaName([])): Sqlit
   });
 }
 
+/**
+ * An exclusive hold on one database file, by a `.lock` file beside it: a second opener fails now
+ * with `StoreLocked`, and the hold goes with the process.
+ */
+export function lockStore(path: string): Result<StoreLock, StoreLocked> {
+  const beside = new Database(lockPath(path), { create: true, strict: true });
+  return acquireStoreLock({
+    path,
+    run: (sql) => beside.run(sql),
+    close: () => beside.close(),
+  });
+}
+
 export interface DefaultStoreOptions extends OpenStoresOptions {
   /** The store's name; `<dir>/<name>.db` is the log, and the rest of its files hang off that. */
   readonly name: string;
@@ -79,13 +93,8 @@ export async function defaultStore(
 ): Promise<Result<Stores, StoreFailure | StoreLocked>> {
   mkdirSync(options.dir, { recursive: true });
   const logPath = join(options.dir, `${options.name}.db`);
-  const lockDb = new Database(lockPath(logPath), { create: true, strict: true });
   // over the store, not the file: every file named after `logPath` is held and released together
-  const lock = acquireStoreLock({
-    path: logPath,
-    run: (sql) => lockDb.run(sql),
-    close: () => lockDb.close(),
-  });
+  const lock = lockStore(logPath);
   if (lock.isErr()) return lock;
   // the app's schema names the derived half, so a changed column refolds instead of migrating
   // a file that is not a database throws from the driver's own constructor — before any store

@@ -4,7 +4,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { createValidator, openEngine } from "@syncmesh/engine";
 import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
 import { pgliteDriver } from "@syncmesh/postgres";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { installRls, openStores } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
@@ -24,7 +24,7 @@ const jobs = pgTable("jobs", {
 });
 
 // … and what syncing it means
-const org = partition("org", { roles: ladder("owner", "dispatcher", "tech", "viewer") });
+const org = partition("org", { roles: ranked("owner", "dispatcher", "tech", "viewer") });
 const schema = syncSchema({
   tables: {
     jobs: {
@@ -65,7 +65,7 @@ const causeTag = (thrown: Error | string): string => {
 const open = async (as?: Principal) => {
   const driver = pgliteDriver(new PGlite());
   const stores = (await openStores(driver, { tables: [schema.tables.jobs] })).unwrap();
-  const validate = createValidator({ schema, grantFor: null });
+  const validate = createValidator({ schema, getGrant: null });
   const engine = (
     await openEngine({
       peerId: device.peerId,
@@ -182,7 +182,7 @@ describe("Drizzle over a mesh — the Postgres face", () => {
     const rows = async (as: Principal) => {
       const { db, read } = meshDrizzle({
         engine: seeded.engine,
-        validate: createValidator({ schema, grantFor: null }),
+        validate: createValidator({ schema, getGrant: null }),
         driver: seeded.driver,
         schema,
         partition: ACME,
@@ -203,7 +203,7 @@ describe("Drizzle over a mesh — the Postgres face", () => {
       .values({ id: "j1", title: "one", status: "open", rank: 1, assignee: "tech7" });
     const asTech = meshDrizzle({
       engine: seeded.engine,
-      validate: createValidator({ schema, grantFor: null }),
+      validate: createValidator({ schema, getGrant: null }),
       driver: seeded.driver,
       schema,
       partition: ACME,
@@ -265,7 +265,7 @@ describe("RLS through the face — read() retired at the call site", () => {
     const handleFor = (as: Principal) =>
       meshDrizzle({
         engine: seeded.engine,
-        validate: createValidator({ schema, grantFor: null }),
+        validate: createValidator({ schema, getGrant: null }),
         driver: seeded.driver,
         schema,
         partition: ACME,

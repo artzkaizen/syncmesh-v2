@@ -1,5 +1,4 @@
-import { ISSUE_STATUS, PRIORITY_NAME, WORKSPACE_ID } from "@syncmesh/issues";
-import { useLiveQuery } from "@syncmesh/react";
+import { ISSUE_STATUS, PRIORITY_NAME } from "@syncmesh/issues";
 import { Stack, useRouter } from "expo-router";
 import { useState } from "react";
 import {
@@ -12,14 +11,15 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useQuery } from "syncmesh/react";
 
 import type { Choice } from "../../src/picker-sheet";
 
-import { mesh, useActor } from "../../src/device";
 import { PriorityGlyph, StatusGlyph } from "../../src/glyphs";
 import { Avatar } from "../../src/people";
 import { PickerSheet } from "../../src/picker-sheet";
 import { PropertyPill, PropertyRow } from "../../src/property-row";
+import { api } from "../../src/sync";
 
 /**
  * Filing an issue.
@@ -36,10 +36,9 @@ import { PropertyPill, PropertyRow } from "../../src/property-row";
 type Sheet = "status" | "priority" | "assignee" | "team" | undefined;
 
 export default function NewIssueScreen() {
-  const actor = useActor();
   const router = useRouter();
-  const teams = useLiveQuery(mesh.api.teams.list({ workspaceId: WORKSPACE_ID }));
-  const people = useLiveQuery(mesh.api.members.list({ workspaceId: WORKSPACE_ID }));
+  const teams = useQuery(api.teams.list());
+  const people = useQuery(api.members.list());
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -59,10 +58,8 @@ export default function NewIssueScreen() {
   const file = () => {
     if (!ready) return;
     setFiling(true);
-    void mesh.api.issues
+    void api.issues
       .create({
-        workspaceId: WORKSPACE_ID,
-        actorId: actor.account,
         teamId: team.id,
         title: title.trim(),
         description: description.trim() === "" ? undefined : description.trim(),
@@ -71,7 +68,7 @@ export default function NewIssueScreen() {
         priority,
         assigneeId: assigneeId ?? null,
       })
-      .committed.then((landed) => {
+      .then((landed) => {
         if (landed.isErr()) {
           setFiling(false);
           Alert.alert("The issue was refused", landed.error.message);

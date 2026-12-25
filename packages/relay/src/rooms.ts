@@ -41,6 +41,8 @@ export interface RoomTableOptions {
    */
   readonly idleAfter?: Temporal.Duration;
   readonly now: () => Temporal.Instant;
+  /** Told of each room closed for having nobody on it; a room closed with the host is not one. */
+  readonly onEvict?: (name: string) => void;
 }
 
 /**
@@ -113,6 +115,11 @@ export function createRoomTable(options: RoomTableOptions): RoomTable {
       idleSince: undefined,
     };
     entries.set(name, fresh);
+    // a room that failed to open is not kept: the next socket for that name opens it afresh,
+    // where holding the rejection would refuse the name for the life of the process
+    fresh.opened.catch(() => {
+      if (entries.get(name) === fresh) entries.delete(name);
+    });
     return fresh;
   };
 
@@ -139,8 +146,10 @@ export function createRoomTable(options: RoomTableOptions): RoomTable {
       if (
         idleMs !== undefined &&
         entry.idleSince.until(at).total({ unit: "milliseconds" }) >= idleMs
-      )
+      ) {
         evict(name, entry);
+        options.onEvict?.(name);
+      }
     }
   };
 
@@ -165,7 +174,10 @@ export function createRoomTable(options: RoomTableOptions): RoomTable {
           if (entry.sockets > 0) return;
           entry.idleSince = options.now();
           // a zero window closes the room now: no sweep runs to close it later
-          if (idleMs === 0 && entries.get(name) === entry) evict(name, entry);
+          if (idleMs === 0 && entries.get(name) === entry) {
+            evict(name, entry);
+            options.onEvict?.(name);
+          }
         },
       };
     },
@@ -180,6 +192,7 @@ export function createRoomTable(options: RoomTableOptions): RoomTable {
       }
       if (idlest === undefined) return false;
       evict(idlest[0], idlest[1]);
+      options.onEvict?.(idlest[0]);
       return true;
     },
     sockets: (name) => entries.get(name)?.sockets,

@@ -18,8 +18,19 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 
+/** One entry of a manifest's `exports`: where its types and its code are. */
+interface EntryPoint {
+  readonly types?: string;
+  readonly default?: string;
+}
+
 interface Manifest {
   readonly name: string;
+  readonly version?: string;
+  /** The entry points a consumer may import, keyed `.` and `./<subpath>`. */
+  readonly exports?: Readonly<Record<string, EntryPoint>>;
+  /** The commands it installs, by name. */
+  readonly bin?: Readonly<Record<string, string>>;
   readonly private?: boolean;
   readonly engines?: { readonly bun?: string; readonly node?: string };
   readonly peerDependencies?: Readonly<Record<string, string>>;
@@ -28,6 +39,10 @@ interface Manifest {
 interface Publishable {
   readonly name: string;
   readonly dir: string;
+  /** The tarball `bun pm pack` writes for it: `@scope/name` flattened, then the version. */
+  readonly tarball: string;
+  /** Every entry point as a consumer spells it: the name, then `name/<subpath>` for each other. */
+  readonly entries: readonly string[];
   /** Declares `engines.bun` and not `engines.node`: installable everywhere, importable only on Bun. */
   readonly bunOnly: boolean;
   /**
@@ -35,6 +50,8 @@ interface Publishable {
    * Native runtime, whose own entry points are Flow source that plain `node` cannot parse.
    */
   readonly nativeOnly: boolean;
+  /** The command it is, for a package that has one and nothing to import. */
+  readonly command: string | undefined;
 }
 
 const bunOnly = (manifest: Manifest): boolean =>
@@ -47,7 +64,7 @@ const nativeOnly = (manifest: Manifest): boolean =>
   NATIVE_PEERS.some((peer) => manifest.peerDependencies?.[peer] !== undefined);
 
 const publishable = (): readonly Publishable[] =>
-  ["packages", "adapters"].flatMap((group) =>
+  ["packages", "adapters", "native"].flatMap((group) =>
     readdirSync(join(root, group), { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => join(root, group, entry.name))
@@ -64,8 +81,14 @@ const publishable = (): readonly Publishable[] =>
           {
             name: manifest.name,
             dir,
+            tarball: `${manifest.name.replace("@", "").replace("/", "-")}-${manifest.version ?? "0.0.0"}.tgz`,
+            entries: Object.keys(manifest.exports ?? { ".": {} }).map((subpath) =>
+              subpath === "." ? manifest.name : `${manifest.name}${subpath.slice(1)}`,
+            ),
             bunOnly: bunOnly(manifest),
             nativeOnly: nativeOnly(manifest),
+            command:
+              manifest.exports === undefined ? Object.keys(manifest.bin ?? {})[0] : undefined,
           },
         ];
       }),
@@ -164,6 +187,23 @@ const durableRoundTrip = (
   }
 };
 
+/** What a new app is written into, by the command that writes one. */
+const WRITTEN = "written";
+
+/** Runs an installed command as a person would: it writes an app, and the app has a manifest. */
+const writes = (command: string, project: string): string | undefined => {
+  try {
+    run(join(project, "node_modules/.bin", command), [WRITTEN], project);
+    readFileSync(join(project, WRITTEN, "package.json"));
+    return undefined;
+  } catch (cause) {
+    return String(cause);
+  }
+};
+
+/** The package whose every entry point is imported, not only its root (plan/api-redesign.md 5.1). */
+const ONE_PACKAGE = "syncmesh";
+
 /** Which adapter each runtime's default store is, and so which one its round trip proves. */
 const DEFAULT_STORE = {
   node: "@syncmesh/sqlite-node",
@@ -185,10 +225,10 @@ function main(): number {
     }
     const files = readdirSync(tarballs).filter((f) => f.endsWith(".tgz"));
     const specs = Object.fromEntries(
-      packages.map(({ name }) => {
-        const file = files.find((f) => f.startsWith(name.replace("@", "").replace("/", "-")));
-        if (file === undefined) throw new Error(`no tarball for ${name}`);
-        return [name, `file:${join(tarballs, file)}`];
+      // by its whole name: `syncmesh-0.0.0.tgz` is not the first file that starts with `syncmesh`
+      packages.map(({ name, tarball }) => {
+        if (!files.includes(tarball)) throw new Error(`no tarball for ${name}`);
+        return [name, `file:${join(tarballs, tarball)}`];
       }),
     );
     writeFileSync(
@@ -199,10 +239,11 @@ function main(): number {
           private: true,
           type: "module",
           // the peers an app supplies: drizzle-orm for the client, react for the hooks, Loro for
-          // the loro@1 adapter
+          // the loro@1 adapter, hono for `syncmesh/hono`
           dependencies: {
             ...specs,
             "drizzle-orm": "1.0.0-rc.4",
+            hono: "^4.10.0",
             "loro-crdt": "1.17.1",
             react: "^19",
             "react-dom": "^19",
@@ -218,18 +259,27 @@ function main(): number {
       `installed ${packages.length} tarballs with npm ${run("npm", ["--version"], project).trim()} under node ${process.version}\n`,
     );
 
-    for (const { name, bunOnly: onBun, nativeOnly: onNative } of packages) {
+    for (const { name, entries, bunOnly: onBun, nativeOnly: onNative, command } of packages) {
+      if (command !== undefined) {
+        const failure = writes(command, project);
+        process.stdout.write(`${failure === undefined ? "runs    " : "FAILS   "} ${command}\n`);
+        if (failure !== undefined) failures.push(`${command}\n${failure}`);
+        continue;
+      }
       if (onNative) {
         process.stdout.write(`rn-only  ${name} (installed, not imported: a React Native peer)\n`);
         continue;
       }
       // a package that declares only `engines.bun` is imported with bun, from the same install
       const runtime = onBun ? "bun" : "node";
-      const failure = evaluate(runtime, project, `await import(${JSON.stringify(name)})`);
-      process.stdout.write(
-        `${failure === undefined ? "imports " : "FAILS   "} ${name} (${runtime})\n`,
-      );
-      if (failure !== undefined) failures.push(`${name} (${runtime})\n${failure}`);
+      // the one package under one name is its entry points: each has to resolve for a consumer
+      for (const entry of name === ONE_PACKAGE ? entries : [name]) {
+        const failure = evaluate(runtime, project, `await import(${JSON.stringify(entry)})`);
+        process.stdout.write(
+          `${failure === undefined ? "imports " : "FAILS   "} ${entry} (${runtime})\n`,
+        );
+        if (failure !== undefined) failures.push(`${entry} (${runtime})\n${failure}`);
+      }
     }
     for (const runtime of ["node", "bun"] as const) {
       const adapter = DEFAULT_STORE[runtime];

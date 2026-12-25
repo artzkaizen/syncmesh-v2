@@ -1,6 +1,6 @@
 /**
  * The policy vectors' fixtures (gap U3): who writes, where, and the manifest every rung of the
- * ladder has a table in. Fixed seeds, so every signature is deterministic.
+ * ranked has a table in. Fixed seeds, so every signature is deterministic.
  */
 import type {
   ColumnName,
@@ -12,28 +12,24 @@ import type {
 } from "@syncmesh/kernel";
 
 import { parseAdapterId } from "@syncmesh/kernel";
-import { flat, from, ladder, local, partition, syncSchema, t, user } from "@syncmesh/schema";
+import {
+  unranked,
+  from,
+  ranked,
+  deviceOnly,
+  partition,
+  syncSchema,
+  t,
+  personal,
+} from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
-import { createIdentity } from "@syncmesh/wire";
 import { z } from "zod";
+
+export * from "./identities.js";
 
 export const NOW_MS = 1_700_000_000_000;
 export const NOW = Temporal.Instant.fromEpochMilliseconds(NOW_MS);
 export const MINUTE = 60_000;
-
-const seed = (start: number) => Uint8Array.from({ length: 32 }, (_, i) => (start + i) % 256);
-export const ISSUER = createIdentity(seed(1)).unwrap();
-export const AUTHORITY = createIdentity(seed(33)).unwrap();
-export const DEVICE = createIdentity(seed(65)).unwrap();
-export const ADMIN = createIdentity(seed(97)).unwrap();
-export const MEMBER = createIdentity(seed(129)).unwrap();
-export const VIEWER = createIdentity(seed(161)).unwrap();
-export const STRANGER = createIdentity(seed(193)).unwrap();
-export const OUTSIDER = createIdentity(seed(225)).unwrap();
-export const REVOKED = createIdentity(seed(17)).unwrap();
-export const LEAD = createIdentity(seed(49)).unwrap();
-export const ACCOUNT = createIdentity(seed(81)).unwrap();
-export const LINKED = createIdentity(seed(113)).unwrap();
 
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- fixed vector names; the schema below owns their rules */
 export const name = <T>(s: string) => s as T;
@@ -47,15 +43,19 @@ export const procedure = (s: string) => name<Procedure>(s);
 export const ACME = part("org:acme");
 export const BETA = part("org:beta");
 export const GAMMA = part("org:gamma");
+export const DELTA = part("org:delta");
 export const STRICT = part("org:strict");
+export const DESIGN = part("workspace:acme/design");
+export const OPS = part("workspace:acme/ops");
 export const TEAM = part("team:t1");
 export const LORO = parseAdapterId("loro@1").unwrap();
 
-const org = partition("org", { roles: ladder("admin", "member", "viewer") });
-const team = partition("team", { roles: flat("lead", "ops") });
+const org = partition("org", { roles: ranked("admin", "member", "viewer") });
+const workspace = partition("workspace", { within: org });
+const team = partition("team", { roles: unranked("lead", "ops") });
 
 /** Every rung of the ladder has a table here that reaches it. */
-export const policySchema = syncSchema({
+const declared = syncSchema({
   dropped: ["oldnotes"],
   tables: {
     notes: {
@@ -194,12 +194,61 @@ export const policySchema = syncSchema({
         update: role("member"),
       }),
     },
+    pages: {
+      columns: { id: t.text().primaryKey(), title: t.text(), authorId: t.text() },
+      partition: workspace,
+      allow: ({ any, owner, role }) => ({
+        $default: any(owner("authorId"), {
+          kind: "outerRole",
+          partition: "org",
+          admits: ["admin"],
+        }),
+        insert: role("member"),
+      }),
+    },
+    blocks: {
+      columns: { id: t.text().primaryKey(), pageId: t.text(), authorId: t.text() },
+      partition: workspace,
+      allow: ({ owner, role }) => ({ $default: owner("authorId"), insert: role("member") }),
+    },
+    bookings: {
+      columns: {
+        id: t.text().primaryKey(),
+        title: t.text(),
+        startsAt: t.timestamp(),
+        endsAt: t.timestamp(),
+        photo: t.json().nullable(),
+      },
+      partition: org,
+      files: new Map([["photo", { maxBytes: 2000, accept: ["image/*"] }]]),
+      check: {
+        kind: "is",
+        op: "lt",
+        left: { of: "next", column: "startsAt" },
+        right: { of: "next", column: "endsAt" },
+      },
+      allow: ({ role }) => ({
+        $default: role("admin"),
+        insert: role("member"),
+        move: { kind: "all", of: [role("admin"), { kind: "roleAt", role: "member" }] },
+      }),
+    },
     settings: { columns: { id: t.text().primaryKey(), value: t.text() } },
-    profiles: { columns: { id: t.text().primaryKey(), name: t.text() }, partition: user },
-    drafts: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: local },
+    profiles: { columns: { id: t.text().primaryKey(), name: t.text() }, partition: personal },
+    drafts: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: deviceOnly },
     feed: { columns: { id: t.text().primaryKey(), line: t.text() }, visibility: "authority" },
   },
 });
+
+/** A page's blocks go with it: said by an app's own Drizzle table, so written in here. */
+export const policySchema = {
+  ...declared,
+  entries: declared.entries.map((entry) =>
+    entry.table.name === "blocks"
+      ? { ...entry, follows: { table: table("pages"), column: column("pageId") } }
+      : entry,
+  ),
+};
 
 /** The schema's document columns, keyed the way the validator and the fold key them. */
 export const docs: DocColumns = new Map(

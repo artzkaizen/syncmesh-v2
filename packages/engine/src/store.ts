@@ -1,8 +1,8 @@
-import type { Hlc, PeerId } from "@syncmesh/kernel";
+import type { Hlc, PartitionKey, PeerId, Stamp } from "@syncmesh/kernel";
 import type { EventId, SeqNum, SyncEvent } from "@syncmesh/kernel";
 import type { SignedEvent } from "@syncmesh/wire";
 
-import { compareHlc } from "@syncmesh/kernel";
+import { compareHlc, eventStamp } from "@syncmesh/kernel";
 import { Result, TaggedError } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
@@ -89,6 +89,22 @@ export interface EventStore {
   /** All or nothing where the backend can promise it; idempotent by event id. */
   readonly appendBatch: (entries: readonly StoredEvent[]) => Promise<Result<void, StoreFailure>>;
   readonly has: (id: EventId) => Promise<Result<boolean, StoreFailure>>;
+  /**
+   * Which of `ids` the log holds: what `has` answers one id at a time, in one read. Optional: a
+   * store whose events are objects in memory has nothing cheaper than `has` to offer, and
+   * declaring nothing is how it says so.
+   */
+  readonly holding?: (
+    ids: readonly EventId[],
+  ) => Promise<Result<ReadonlySet<EventId>, StoreFailure>>;
+  /**
+   * The synced entries written at these stamps, in no order; a stamp the log holds nothing at is
+   * left out. What finds the event that wrote a cell. Optional: over a store that does not answer
+   * it, this device's writes name no {@link SyncEvent.basis}.
+   */
+  readonly stamped?: (
+    stamps: readonly Stamp[],
+  ) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
   readonly all: () => Promise<Result<readonly StoredEvent[], StoreFailure>>;
   /**
    * The log's tail by stamp, newest first, as headers and never as entries — both scopes, so a
@@ -117,10 +133,15 @@ export interface EventStore {
    * its own map, which is the cheapest form the question has there.
    */
   readonly stranded: (mine: PeerId) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
-  /** Events in the scope above the given per-author cursors, ordered by author then sequence. Synced by default. */
+  /**
+   * Events in the scope above the given per-author cursors, ordered by author then sequence. Synced
+   * by default. With `partitions`, a store may leave out events in any other partition (an event in
+   * none is always kept) without decoding them; one that cannot returns them all.
+   */
   readonly allSince: (
     cursors: Cursors,
     scope?: SeqScope,
+    partitions?: readonly PartitionKey[],
   ) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
   /** Highest sequence number this peer has appended in the scope, if any. */
   readonly lastSeq: (
@@ -137,6 +158,12 @@ export interface EventStore {
   /** Per author and scope, the highest sequence number compaction has removed; empty until the first compaction. */
   readonly compactedBelow: () => Promise<Result<Coverage, StoreFailure>>;
   /**
+   * Per author, the stamp of the newest synced event compaction removed: the clock an author's
+   * events not yet folded here are all above. Optional: a store that keeps no stamp with its floor
+   * declares nothing, and compaction then collects no tombstone over it (gaps O1).
+   */
+  readonly compactedStamps?: () => Promise<Result<ReadonlyMap<PeerId, Hlc>, StoreFailure>>;
+  /**
    * Whether compaction removed this event: the log does not hold it, it is at or below its
    * author's floor in its scope ({@link EventStore.compactedBelow}), and it is not in a run below
    * that floor the log never held — one withheld or scoped out of what this device was sent (D23,
@@ -144,7 +171,9 @@ export interface EventStore {
    * already stands in the folded state, and taking it again would put it back in the log below
    * its floor (gaps U1).
    */
-  readonly compacted: (event: SyncEvent) => Promise<Result<boolean, StoreFailure>>;
+  readonly compacted: (
+    event: Pick<SyncEvent, "id" | "peerId" | "seqNum" | "local">,
+  ) => Promise<Result<boolean, StoreFailure>>;
   /**
    * Per author, the highest synced sequence a snapshot install took coverage for with no events
    * behind it (D46): history this log never held, which only the folded state stands for. Kept in
@@ -184,6 +213,7 @@ export interface MemorySeed {
 
 /** The memory store, with what a store persisting it has to keep beside its entries. */
 export interface MemoryEventStore extends EventStore {
+  readonly stamped: NonNullable<EventStore["stamped"]>;
   /** The runs below the compaction floors the log never held, ordered by author and start. */
   readonly holes: () => readonly SeqRun[];
 }
@@ -215,12 +245,18 @@ const underFloors = (runs: readonly SeqRun[], floors: Record<SeqScope, Map<PeerI
     return [run.to > floor ? { ...run, to: floor } : run];
   });
 
+/** One stamp as a map key. */
+const stampKey = ({ hlc: [at, logical], peer }: Stamp): string =>
+  `${at.epochMilliseconds}:${logical}:${peer}`;
+
 export function createMemoryEventStore(seed: MemorySeed = {}): MemoryEventStore {
   const events = new Map<EventId, StoredEvent>();
+  /** The synced event at each stamp, so `stamped` answers a write without walking the log. */
+  const stamped = new Map<string, EventId>();
   const floors = { synced: seeded(seed.floors?.synced), local: seeded(seed.floors?.local) };
   const holes = createFloorHoles(underFloors(seed.holes ?? [], floors));
   let installed: Cursors = new Map(seed.installed);
-  const below = (event: SyncEvent): boolean =>
+  const below = (event: Pick<SyncEvent, "peerId" | "seqNum" | "local">): boolean =>
     event.seqNum <= (floors[event.local === true ? "local" : "synced"].get(event.peerId)?.seq ?? 0);
   /**
    * The highest sequence ever appended, per scope and author, so `lastSeq` — asked on every
@@ -233,6 +269,7 @@ export function createMemoryEventStore(seed: MemorySeed = {}): MemoryEventStore 
     const { event } = entry;
     if (events.has(event.id)) return;
     events.set(event.id, entry);
+    if (event.local !== true) stamped.set(stampKey(eventStamp(event)), event.id);
     if (below(event)) holes.fill(event.peerId, event.local === true, event.seqNum);
     const head = heads[event.local === true ? "local" : "synced"];
     const known = head.get(event.peerId);
@@ -249,6 +286,13 @@ export function createMemoryEventStore(seed: MemorySeed = {}): MemoryEventStore 
       return ok(undefined);
     },
     has: (id) => ok(events.has(id)),
+    stamped: (stamps) =>
+      ok(
+        stamps.flatMap((stamp) => {
+          const id = stamped.get(stampKey(stamp));
+          return (id === undefined ? undefined : events.get(id)) ?? [];
+        }),
+      ),
     all: () => ok([...events.values()]),
     stranded: (mine) => ok([...events.values()].filter((entry) => isStranded(entry, mine))),
     allSince: (cursors, scope = "synced") =>
@@ -280,6 +324,7 @@ export function createMemoryEventStore(seed: MemorySeed = {}): MemoryEventStore 
         const old = Temporal.Instant.compare(event.hlc[0], olderThan) < 0;
         if (!below || !old) continue;
         events.delete(id);
+        stamped.delete(stampKey(eventStamp(event)));
         removed += 1;
         recorded.set(event.peerId, raisedFloor(recorded.get(event.peerId), event));
       }
@@ -294,6 +339,14 @@ export function createMemoryEventStore(seed: MemorySeed = {}): MemoryEventStore 
         synced: new Map([...floors.synced].map(([peer, f]) => [peer, f.seq])),
         local: new Map([...floors.local].map(([peer, f]) => [peer, f.seq])),
       }),
+    compactedStamps: () =>
+      ok(
+        new Map(
+          [...floors.synced].flatMap(([peer, { hlc }]) =>
+            hlc === undefined ? [] : [[peer, hlc] as const],
+          ),
+        ),
+      ),
     compacted: (event) =>
       ok(
         !events.has(event.id) &&
@@ -311,6 +364,7 @@ export function createMemoryEventStore(seed: MemorySeed = {}): MemoryEventStore 
         const entry = events.get(id);
         return entry !== undefined && events.delete(id) ? [entry.event] : [];
       });
+      for (const event of gone) stamped.delete(stampKey(eventStamp(event)));
       // an evicted event below the floor is one a later delivery brings back, not a compacted one
       for (const event of gone)
         if (below(event))

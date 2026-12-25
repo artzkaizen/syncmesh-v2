@@ -2,7 +2,7 @@ import type { Coverage, EventHeader } from "@syncmesh/engine";
 import type { Hlc, PartitionKey, PeerId, SeqNum } from "@syncmesh/kernel";
 
 import { StateCorrupt, StoreFailure } from "@syncmesh/engine";
-import { eventId, hlcOf, parsePartitionKey, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
+import { eventId, createHlc, parsePartitionKey, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 
 import type { SqlRow, SqlValue, SqlDriver } from "./driver.js";
@@ -57,6 +57,22 @@ export const inTransaction = <T>(driver: SqlDriver, fn: () => Promise<T>): Promi
   const { transaction } = driver;
   return onConnection(driver, () => transaction(fn));
 };
+
+/** A driver whose every statement is a turn of its own; see {@link turnTakingDriver}. */
+export type TurnTakingDriver = Pick<SqlDriver, "run" | "all">;
+
+/**
+ * `driver` as a store reads and writes through it for itself: each statement takes the
+ * connection's turn ({@link onConnection}), so none joins a transaction somebody else has open,
+ * whose rollback would undo it after it answered `ok`.
+ *
+ * Never inside a turn or a transaction of the caller's own: the statement would wait for the end
+ * of the one it is called from.
+ */
+export const turnTakingDriver = (driver: SqlDriver): TurnTakingDriver => ({
+  run: (sql, params) => onConnection(driver, () => driver.run(sql, params)),
+  all: (sql, params) => onConnection(driver, () => driver.all(sql, params)),
+});
 
 /** A `MAX(seq)`-style cell: NULL is absent, anything else must be a sequence number. */
 export const parseSeqCell = (
@@ -175,5 +191,5 @@ export const hlcRow = (row: SqlRow | undefined): Result<Hlc | undefined, StoreFa
   const b = Number(logical);
   if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a < 0 || b < 0)
     return Result.err(new StoreFailure({ message: "stored stamp is not a pair of integers" }));
-  return Result.ok(hlcOf(a, b));
+  return Result.ok(createHlc(a, b));
 };

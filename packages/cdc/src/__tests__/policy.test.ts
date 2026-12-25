@@ -14,7 +14,6 @@ import {
   TASKS,
   WRITE,
   authority,
-  failure,
   forgerAt,
   mappings,
   peerAt,
@@ -86,23 +85,27 @@ describe("a device write to a CDC-backed collection", () => {
 });
 
 /**
- * The authority signs everything CDC produces, so a rule
- * that reads the *author* is answering a question about the authority. `owner()` therefore
- * denies the real owner; a rule that reads the **column** does not.
+ * The authority signs everything CDC produces and names no user, so its writes are not judged by
+ * the rules, which are the members' (plan/decisions/D54.md). Who may read a projected row still
+ * is, for whoever asks.
  */
 describe("ownership on a CDC-backed collection", () => {
-  test("owner() refuses the projection, because it is asking about the authority", async () => {
+  test("the projection is the server's own write, whoever owner() says may write the row", async () => {
     const engine = peerAt(authority);
     const source = manualChangeSource({ name: "app" });
     const running = await capture(engine, source);
 
     // ownerId is the person's account, and the authority's is `acct_system`
     source.commit((tx) => tx.insert("owned", { id: "o1", orgId: "acme", ownerId: "acct_alice" }));
-    const stopped = failure(await running.done);
+    await until(() => source.pending() === 0, "the projection");
+    running.stop();
+    await running.done;
 
-    expect(stopped._tag).toBe("EventRefused");
-    expect(stopped._tag === "EventRefused" && stopped.cause._tag).toBe("PolicyDenied");
-    expect(engine.state().has(OWNED)).toBe(false);
+    expect(engine.rowsIn(OWNED, ACME).size).toBe(1);
+    // and another device, which judges it by who signed it, takes it too
+    const device = peerAt(phone);
+    const [entry] = (await engine.eventsSince(new Map())).unwrap().slice(-1);
+    expect((await device.receive(entry!)).unwrap()).toMatchObject({ folded: 1 });
   });
 
   test("rowIs admits it, because it is asking about the row", async () => {

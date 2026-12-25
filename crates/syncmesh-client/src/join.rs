@@ -95,6 +95,8 @@ pub struct JoinPolicy {
     /// peer claimed for each. Unvouched state then adopts per author at most that floor, for those
     /// authors only, and a schema with document columns adopts nothing.
     pub floor: Option<Cursors>,
+    /// Leave coverage unchanged if the provisional offer moved since the operator saw it.
+    pub exact_offer: bool,
 }
 
 /// What a completed install installed, and whether anything vouched for it.
@@ -106,6 +108,8 @@ pub struct SnapshotInstalled {
     /// No certificate from `trust` matched the rows.
     pub provisional: bool,
     pub batch: FoldBatch,
+    /// Positions the provisional manifest claimed, before any cap the receiver imposed.
+    pub offered: Option<Cursors>,
 }
 
 /// How one requested install ended.
@@ -185,6 +189,7 @@ impl JoinExchange {
         let policy = JoinPolicy {
             adopt_unvouched,
             floor: None,
+            exact_offer: false,
         };
         self.request_under(interest, policy)
     }
@@ -355,12 +360,24 @@ impl JoinExchange {
             &rows,
         );
         let vouched = signed.is_some();
-        let synced = adopted(
-            &held.policy,
-            &held.at,
-            signed.as_ref(),
-            engine.has_doc_columns(),
-        );
+        let moved = !vouched
+            && held.policy.exact_offer
+            && held.policy.floor.as_ref().is_some_and(|cap| {
+                let ours = engine.cursors();
+                let missing =
+                    |at: &Cursors| crate::rejoin::below_floor(engine.peer_id(), &ours, at, at);
+                missing(cap) != missing(&held.at)
+            });
+        let synced = if moved {
+            None
+        } else {
+            adopted(
+                &held.policy,
+                &held.at,
+                signed.as_ref(),
+                engine.has_doc_columns(),
+            )
+        };
         // the scope travels with the coverage it qualifies, so an install that adopts nothing
         // keeps neither; `local` stays empty, because a device's own local-only events never travel
         let (coverage, scope) = match synced {
@@ -387,6 +404,7 @@ impl JoinExchange {
                     scope: held.scope,
                     provisional: !vouched,
                     batch: installed.batch,
+                    offered: (!vouched).then_some(held.at),
                 },
                 vouched,
             },

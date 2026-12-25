@@ -1,9 +1,9 @@
 import type { PeerId } from "@syncmesh/kernel";
 import type { Grant } from "@syncmesh/wire";
 
-import { parsePartitionKey, readRow } from "@syncmesh/kernel";
+import { parsePartitionKey } from "@syncmesh/kernel";
 import { allow, deny, role } from "@syncmesh/policy";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, verifyGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
@@ -15,7 +15,7 @@ import { createValidator } from "../validate.js";
 import { CREATE, N1, NOTES, PEER_A, PEER_B, fakeClock, row } from "./fixtures.js";
 
 const ACME = parsePartitionKey("org:acme").unwrap();
-const org = partition("org", { roles: ladder("admin", "member") });
+const org = partition("org", { roles: ranked("admin", "member") });
 const schema = syncSchema({
   tables: {
     notes: {
@@ -31,7 +31,7 @@ const ISSUER = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 50 + i))
 const NOW = Temporal.Instant.fromEpochMilliseconds(1_700_000_000_000);
 
 /** A real signed grant for whichever device asks — the authority holds one like everyone else. */
-const grantFor = (device: PeerId, account: string, grantRole: string): Grant =>
+const createTestGrant = (device: PeerId, account: string, grantRole: string): Grant =>
   verifyGrant(
     issueGrant(ISSUER, {
       account,
@@ -54,7 +54,7 @@ const peerAt = (peerId: typeof PEER_A, startMs: number, account = "acct_a", gran
     merge: schema.merge,
     validate: createValidator({
       schema,
-      grantFor: (peer) => grantFor(peer, account, grantRole),
+      getGrant: (peer) => createTestGrant(peer, account, grantRole),
       authority: PEER_B, // B is the authority; A is an ordinary device
     }),
   });
@@ -79,7 +79,7 @@ describe("policy as data", () => {
 
     const refused = await writeNote(device, "after the tightening");
     expect(refused.isErr() && refused.error._tag).toBe("PolicyDenied");
-    expect(readRow(device.state(), NOTES, N1)?.get(schema.tables.notes.columnNames.title)).toBe(
+    expect(device.row(NOTES, N1)?.get(schema.tables.notes.columnNames.title)).toBe(
       "allowed by the bundle",
     );
 
@@ -133,9 +133,7 @@ describe("corrections", () => {
     expect((await server.eventsSince(new Map())).unwrap().length).toBe(before + 1);
 
     await sync(server, device);
-    expect(readRow(device.state(), NOTES, N1)?.get(schema.tables.notes.columnNames.title)).toBe(
-      "eight hours",
-    );
+    expect(device.row(NOTES, N1)?.get(schema.tables.notes.columnNames.title)).toBe("eight hours");
     const held = corrections(device);
     expect(held).toHaveLength(1);
     expect(held[0]).toMatchObject({
@@ -175,7 +173,7 @@ describe("corrections", () => {
         ...(built.schemaVersion !== undefined && { schemaVersion: built.schemaVersion }),
         validate: createValidator({
           schema: built,
-          grantFor: (peer) => grantFor(peer, account, grantRole),
+          getGrant: (peer) => createTestGrant(peer, account, grantRole),
           authority: PEER_B,
         }),
       });
@@ -225,9 +223,7 @@ describe("corrections", () => {
     );
     expect(forged.isErr() && forged.error._tag).toBe("ReadOnlyPartition");
     // the whole event is refused, so the fix it carried never happened either
-    expect(readRow(device.state(), NOTES, N1)?.get(schema.tables.notes.columnNames.title)).toBe(
-      "twelve hours",
-    );
+    expect(device.row(NOTES, N1)?.get(schema.tables.notes.columnNames.title)).toBe("twelve hours");
     expect(corrections(device)).toEqual([]);
 
     // and nothing forged reaches a peer, because the author never produced an event

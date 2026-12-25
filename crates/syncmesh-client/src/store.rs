@@ -11,9 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use syncmesh_core::event::{Change, PeerId, RowKey, SeqNum, SyncEvent, TableName};
 use syncmesh_core::hlc::Hlc;
 use syncmesh_core::record::RowRecord;
+use syncmesh_core::stamp::Stamp;
 use syncmesh_core::state::State;
 
 use crate::coverage::higher_floor;
+use crate::placed::named_by;
 
 /// Per author, the highest sequence below which a peer holds **every** event — the contiguous half
 /// of D13's pair, and the only half anti-entropy can ask a question with.
@@ -132,6 +134,28 @@ pub trait EventStore {
     fn installed_below(&self) -> Result<Cursors, StoreError>;
     /// Raises [`EventStore::installed_below`] to `floor`, per author; never lowers it.
     fn record_installed(&mut self, floor: &Cursors) -> Result<(), StoreError>;
+    /// Stores `entry` at its id whatever the log holds there: what a blank does to the event it
+    /// rules out (plan/api-redesign.md, 15.0 part 3).
+    fn replace(&mut self, entry: &StoredEvent) -> Result<(), StoreError>;
+
+    /// The synced entries written at these stamps, in no order; a stamp the log holds nothing at
+    /// is left out. What finds the event that wrote a cell. The default scans; stores with an
+    /// index override it.
+    fn stamped(&self, stamps: &[Stamp]) -> Result<Vec<StoredEvent>, StoreError> {
+        Ok(self
+            .all()?
+            .into_iter()
+            .filter(|e| !e.local && stamps.contains(&e.event.stamp()))
+            .collect())
+    }
+
+    /// One event by author and sequence. The default scans; stores with an index override it.
+    fn get(&self, peer: &PeerId, seq: SeqNum) -> Result<Option<StoredEvent>, StoreError> {
+        Ok(self
+            .all()?
+            .into_iter()
+            .find(|e| &e.event.peer_id == peer && e.event.seq_num == seq))
+    }
 }
 
 /// One materialised row on its way to the state store.
@@ -151,6 +175,11 @@ pub trait StateStore {
     fn load_coverage(&self) -> Result<Coverage, StoreError>;
     /// Rows and coverage land together or not at all.
     fn commit(&mut self, rows: &[RowWrite], coverage: &Coverage) -> Result<(), StoreError>;
+    /// Drops these rows as if no event had ever written them; a key with no row is skipped. A
+    /// store that keeps no row it was not handed has nothing to drop.
+    fn remove(&mut self, _rows: &[(TableName, RowKey)]) -> Result<(), StoreError> {
+        Ok(())
+    }
     fn clear(&mut self) -> Result<(), StoreError>;
 }
 
@@ -168,6 +197,10 @@ pub fn write_keys_of<'a>(
             keys.entry(change.table().to_owned())
                 .or_default()
                 .insert(change.key().to_owned());
+            // an act that hides rows, brings them back or says where they are moves them too
+            for (table, named) in named_by(change) {
+                keys.entry(table).or_default().extend(named);
+            }
         }
     }
     keys
@@ -254,6 +287,11 @@ impl EventStore for MemoryEventStore {
         Ok(())
     }
 
+    fn replace(&mut self, entry: &StoredEvent) -> Result<(), StoreError> {
+        self.events.insert(entry.id(), entry.clone());
+        Ok(())
+    }
+
     fn has(&self, id: &str) -> Result<bool, StoreError> {
         Ok(self.events.contains_key(id))
     }
@@ -292,6 +330,14 @@ impl EventStore for MemoryEventStore {
         self.installed = higher_floor(&self.installed, floor);
         Ok(())
     }
+
+    fn get(&self, peer: &PeerId, seq: SeqNum) -> Result<Option<StoredEvent>, StoreError> {
+        let held = |local| {
+            self.events
+                .get(&syncmesh_core::event::event_id(peer, seq, local))
+        };
+        Ok(held(false).or_else(|| held(true)).cloned())
+    }
 }
 
 /// The folded rows in memory.
@@ -329,6 +375,15 @@ impl StateStore for MemoryStateStore {
                 .insert(row.key.clone(), row.record.clone());
         }
         self.coverage = coverage.clone();
+        Ok(())
+    }
+
+    fn remove(&mut self, rows: &[(TableName, RowKey)]) -> Result<(), StoreError> {
+        for (table, key) in rows {
+            if let Some(records) = self.state.tables.get_mut(table) {
+                records.remove(key);
+            }
+        }
         Ok(())
     }
 

@@ -9,6 +9,8 @@ import {
   claimHas,
   claimIncludes,
   deny,
+  gte,
+  isIn,
   not,
   owner,
   patchOnly,
@@ -17,7 +19,7 @@ import {
   rowIs,
   type AllowBlock,
 } from "../ast.js";
-import { evaluate, explain, roleAtLeast, type RoleSet } from "../evaluate.js";
+import { evaluate, explain, roleAtLeast, type RoleSet } from "../index.js";
 import { ruleText } from "../text.js";
 import { ctx, grant, grantWithoutRole, row } from "./fixtures.js";
 
@@ -37,11 +39,37 @@ describe("evaluate — every node, both outcomes", () => {
     expect(evaluate(role("member"), ctx({ grant: grantWithoutRole() }))).toBe(false);
   });
 
-  test("owner: the row's column equals the account; the patch is read first, then the row", () => {
+  test("owner: the row's column equals the account; the stored row is read first, then the write", () => {
     expect(evaluate(owner("createdBy"), ctx({ row: row({ createdBy: "acct_a" }) }))).toBe(true);
     expect(evaluate(owner("createdBy"), ctx({ row: row({ createdBy: "acct_b" }) }))).toBe(false);
     expect(evaluate(owner("createdBy"), ctx({ patch: row({ createdBy: "acct_a" }) }))).toBe(true);
     expect(evaluate(owner("createdBy"), ctx())).toBe(false);
+  });
+
+  test("owner: a writer who puts their own account in the column does not become the owner", () => {
+    const theirs = row({ createdBy: "acct_b", body: "theirs" });
+    const takeover = row({ createdBy: "acct_a", body: "mine now" });
+    expect(evaluate(owner("createdBy"), ctx({ row: theirs, patch: takeover }))).toBe(false);
+    // the owner hands the row on: judged by who held it, not by who is named next
+    const mine = row({ createdBy: "acct_a" });
+    expect(
+      evaluate(owner("createdBy"), ctx({ row: mine, patch: row({ createdBy: "acct_b" }) })),
+    ).toBe(true);
+    // an edit that reached this device before the row's insert left no owner to read
+    const partial = row({ body: "edited first" });
+    expect(evaluate(owner("createdBy"), ctx({ row: partial, patch: takeover }))).toBe(true);
+  });
+
+  test("claim(...).has / .equals read the stored row before the write, as owner does", () => {
+    const stored = row({ entityId: "e_munich", ownerMemberId: "m_2" });
+    const written = row({ entityId: "e_berlin", ownerMemberId: "m_1" });
+    expect(evaluate(claimHas("entities", "entityId"), ctx({ row: stored, patch: written }))).toBe(
+      false,
+    );
+    expect(
+      evaluate(claimEquals("member", "ownerMemberId"), ctx({ row: stored, patch: written })),
+    ).toBe(false);
+    expect(evaluate(claimHas("entities", "entityId"), ctx({ patch: written }))).toBe(true);
   });
 
   test("claim(...).has / .equals read dotted paths; non-scalars never match", () => {
@@ -82,6 +110,30 @@ describe("evaluate — every node, both outcomes", () => {
       evaluate(rowIs({ status: "open", n: 1 }), ctx({ row: row({ status: "open", n: 2 }) })),
     ).toBe(false);
     expect(evaluate(rowIs({ status: "open" }), ctx())).toBe(false);
+  });
+
+  test("rowIs is the state the row is in: a write that changes the column is judged by the old value", () => {
+    const draft = row({ status: "draft" });
+    const approving = row({ status: "approved" });
+    expect(evaluate(rowIs({ status: "draft" }), ctx({ row: draft, patch: approving }))).toBe(true);
+    expect(evaluate(rowIs({ status: "draft" }), ctx({ row: approving, patch: draft }))).toBe(false);
+    // an insert has no stored row, so the row being written is the row
+    expect(evaluate(rowIs({ status: "draft" }), ctx({ patch: draft }))).toBe(true);
+  });
+
+  test("compare and isIn check the value being written, and the stored one where the write is silent", () => {
+    const stored = row({ qty: 5, status: "open" });
+    expect(evaluate(gte("qty", 0), ctx({ row: stored, patch: row({ qty: -1 }) }))).toBe(false);
+    expect(evaluate(gte("qty", 0), ctx({ row: stored, patch: row({ status: "closed" }) }))).toBe(
+      true,
+    );
+    expect(
+      evaluate(
+        isIn("status", ["open", "closed"]),
+        ctx({ row: stored, patch: row({ status: "x" }) }),
+      ),
+    ).toBe(false);
+    expect(evaluate(isIn("status", ["open", "closed"]), ctx({ row: stored }))).toBe(true);
   });
 
   test("patchOnly: every touched column is listed; no patch passes", () => {

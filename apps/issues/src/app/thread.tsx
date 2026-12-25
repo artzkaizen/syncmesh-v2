@@ -1,12 +1,12 @@
-import { useLiveQuery } from "@syncmesh/react";
 import { useMemo, useState } from "react";
+import { useQuery } from "syncmesh/react";
 
 import type { ActivityRow, CommentRow } from "./view.js";
 
-import { WORKSPACE_ID } from "../domain.js";
 import { Avatar } from "./atoms.js";
-import { useActor, useCatalog } from "./context.js";
-import { mesh } from "./mesh.js";
+import { useCatalog } from "./context.js";
+import { say } from "./say.js";
+import { api } from "./sync.js";
 import {
   BUTTON,
   CAPTION,
@@ -35,11 +35,7 @@ import {
 const EMOJI = ["👍", "🎉", "👀", "🚀", "😄", "❤️"] as const;
 
 function Reactions({ subjectId }: { readonly subjectId: string }) {
-  const { api } = mesh;
-  const actor = useActor().account;
-  const tally = useLiveQuery(
-    api.reactions.tally({ workspaceId: WORKSPACE_ID, subject: "comment", subjectId }),
-  ).data;
+  const tally = useQuery(api.reactions.tally({ subject: "comment", subjectId })).data;
   const [open, setOpen] = useState(false);
   return (
     <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: SPACE.xs }}>
@@ -47,13 +43,13 @@ function Reactions({ subjectId }: { readonly subjectId: string }) {
         <button
           key={row.emoji}
           onClick={() =>
-            api.reactions.remove({
-              workspaceId: WORKSPACE_ID,
-              subject: "comment",
-              subjectId,
-              emoji: row.emoji,
-              actorId: actor,
-            })
+            say(
+              api.reactions.remove({
+                subject: "comment",
+                subjectId,
+                emoji: row.emoji,
+              }),
+            )
           }
           style={{ ...BUTTON, borderRadius: RADIUS.pill, color: COLOR.text, padding: "1px 7px" }}
           title="Take it back"
@@ -76,14 +72,14 @@ function Reactions({ subjectId }: { readonly subjectId: string }) {
               onClick={() => {
                 // the id is `(actor, subject, emoji)`, so tapping twice writes the same key and
                 // the fold has nothing new to do — idempotent without a check
-                api.reactions.add({
-                  workspaceId: WORKSPACE_ID,
-                  subject: "comment",
-                  subjectId,
-                  emoji,
-                  actorId: actor,
-                });
                 setOpen(false);
+                return say(
+                  api.reactions.add({
+                    subject: "comment",
+                    subjectId,
+                    emoji,
+                  }),
+                );
               }}
               style={{ ...BUTTON, borderRadius: RADIUS.pill, padding: "1px 6px" }}
               type="button"
@@ -165,9 +161,8 @@ function sentence(
 }
 
 function History({ issueId }: { readonly issueId: string }) {
-  const { api } = mesh;
   const catalog = useCatalog();
-  const rows = useLiveQuery(api.history.forIssue({ workspaceId: WORKSPACE_ID, issueId })).data;
+  const rows = useQuery(api.history.forIssue({ issueId })).data;
   const name = (id: string) => catalog.member.get(id)?.name;
   const labelName = (id: string) => catalog.label.get(id)?.name;
   return (
@@ -184,21 +179,19 @@ function History({ issueId }: { readonly issueId: string }) {
 
 /** The composer. `comment.insert` is `owner("authorId")`, so this tab can only ever speak as itself. */
 function Composer({ issueId }: { readonly issueId: string }) {
-  const { api } = mesh;
-  const actor = useActor().account;
   const [body, setBody] = useState("");
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
         if (body.trim() === "") return;
-        api.comments.post({
-          workspaceId: WORKSPACE_ID,
-          issueId,
-          authorId: actor,
-          body: body.trim(),
-        });
         setBody("");
+        void say(
+          api.comments.post({
+            issueId,
+            body: body.trim(),
+          }),
+        );
       }}
       style={{ display: "grid", gap: SPACE.sm }}
     >
@@ -234,13 +227,9 @@ const SHOWN = 50;
  * order happens here, once, rather than in the SQL where it would cost the index.
  */
 export function Thread({ issueId }: { readonly issueId: string }) {
-  const { api } = mesh;
   const [shown, setShown] = useState(SHOWN);
-  const newestFirst = useLiveQuery(
-    api.comments.forIssue({ workspaceId: WORKSPACE_ID, issueId, limit: shown }),
-  ).data;
-  const total = useLiveQuery(api.comments.total({ workspaceId: WORKSPACE_ID, issueId })).data[0]
-    ?.total;
+  const newestFirst = useQuery(api.comments.forIssue({ issueId, limit: shown })).data;
+  const total = useQuery(api.comments.total({ issueId })).data[0]?.total;
   const comments = useMemo(() => [...newestFirst].reverse(), [newestFirst]);
   // exact: the count is its own read with no LIMIT, so this is a subtraction and not a guess
   const earlier = total === undefined ? 0 : Math.max(0, total - comments.length);

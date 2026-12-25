@@ -16,18 +16,17 @@
     }
   },
   "dependencies": {
-    "@syncmesh/client": "workspace:*",
     "@syncmesh/drizzle": "workspace:*",
-    "@syncmesh/result": "workspace:*",
-    "@syncmesh/transport": "workspace:*"
+    "@syncmesh/procedures": "workspace:*",
+    "@syncmesh/result": "workspace:*"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "^18.0.1",
+    "@syncmesh/client": "workspace:*",
     "@syncmesh/config": "workspace:*",
     "@syncmesh/docs": "workspace:*",
     "@syncmesh/engine": "workspace:*",
     "@syncmesh/kernel": "workspace:*",
-    "@syncmesh/orpc": "workspace:*",
     "@syncmesh/schema": "workspace:*",
     "@syncmesh/sqlite-bun": "workspace:*",
     "@syncmesh/storage": "workspace:*",

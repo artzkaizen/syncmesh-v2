@@ -10,7 +10,7 @@ import type { OpenDriver } from "./index.js";
 
 import { sqlEventStore } from "../event-store.js";
 import { openStores } from "../open-stores.js";
-import { A, B, at, entry, seq, sqlOf, sqlText } from "./fixtures.js";
+import { A, B, at, entry, seq, driverSql, sqlText } from "./fixtures.js";
 
 /**
  * D39: a log is read whole or refused, never read around — and a log written with holes on
@@ -26,10 +26,10 @@ import { A, B, at, entry, seq, sqlOf, sqlText } from "./fixtures.js";
 /** Deletes one event under the store, as a torn page would: no gap is recorded for it. */
 const tear = (driver: SqlDriver, peer: string, n: number) => {
   const { p } = sqlText(driver);
-  return driver.run(`DELETE FROM ${sqlOf(driver).events} WHERE peer = ${p(1)} AND seq = ${p(2)}`, [
-    peer,
-    n,
-  ]);
+  return driver.run(
+    `DELETE FROM ${driverSql(driver).events} WHERE peer = ${p(1)} AND seq = ${p(2)}`,
+    [peer, n],
+  );
 };
 
 const refused = (read: Result<unknown, { readonly message: string }>, what: string) => {

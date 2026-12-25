@@ -1,4 +1,4 @@
-import { compareHlc, readRow, type RowKey } from "@syncmesh/kernel";
+import { compareHlc, type RowKey } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import { describe, expect, test } from "bun:test";
 
@@ -23,7 +23,7 @@ import {
   setup,
 } from "./fixtures.js";
 
-const body = (engine: Engine, k: RowKey) => readRow(engine.state(), NOTES, k)?.get(column("body"));
+const body = (engine: Engine, k: RowKey) => engine.row(NOTES, k)?.get(column("body"));
 const N2 = key("n2");
 
 describe("openEngine — boot from the log", () => {
