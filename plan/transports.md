@@ -265,10 +265,18 @@ question is only how a note reaches everybody with few messages.
    neighbour that has it, and another one after a second. So a note crosses to each phone once, and also
    reaches phones that are far out of range of who wrote it. Each note is signed by its writer, so nobody on
    the way can change it.
-4. **Nobody keeps to themselves.** Every five minutes a phone that hears others it has no link to gives its
-   least useful link up for one of them. In 1,500 made-up rooms no group had closed itself off; along a
-   street of 100 it was 1.3%, and this mends it.
-5. **There is no leader**, no server and no list of who is linked to whom.
+4. **All radios of a phone share one view of who is around.** Somebody it is linked to over Wi-Fi is not
+   dialled over Bluetooth too, but for one spare link: when the Wi-Fi goes, that one is there already.
+   A radio an app adds with `createTransport` is held to 8 links and does the same.
+5. **Two crowds that are apart find each other.** Each mesh has a small mark, which every phone in it takes
+   over from its neighbours and says in its announcement. A phone that hears another mark links to it, and
+   the two are one. Without that, 46% of an office on two Wi-Fis never heard of the rest, in the
+   simulation. With it, none.
+6. **Who comes and goes.** A link that is silent is closed and its place is free. A phone that leaves says
+   so. One that comes back says how far it was, and gets what is after that and nothing else.
+7. **Access records are asked for too.** Two phones that meet mention whose records they have, and send
+   only those the other one lacks.
+8. **There is no leader**, no server and no list of who is linked to whom.
 
 **How many belong to a partition?** Nothing sets a limit. What grows: every phone keeps one access record of
 some 420 bytes for each member, and one position of 38 bytes for each who ever wrote.
@@ -278,19 +286,30 @@ Whole clients in one process, real encryption and databases, simulated radios
 
 | | Before | Now |
 | --- | --- | --- |
-| 20 phones in a room, 5 s with nothing to do | 2,858 dials, 58 MB | 0 dials, 7 KB |
-| 50 phones find each other | 893 dials | 113 dials, 1.6 s |
-| 50 phones, a note from each | 40 MB | 2.7 MB |
-| 100 phones, one note reaches all | not tried | 0.25 s, 94 KB in all |
-| 100 devices on one Wi-Fi, one note | about 9,900 messages, each linked to 99 | 926 messages, each linked to 8 |
+| 20 phones in a room, 5 s with nothing to do | 2,858 dials, 58 MB | 0 dials, 5 KB |
+| 50 phones, a note from each | 40 MB | 1 MB |
+| 100 phones, a note from each | 26 MB, 35 s | 3.6 MB, 7 s |
+| 100 phones, one note reaches all | not tried | 0.2 s, 62 KB in all |
+| 100 phones meet for the first time | 17 MB | 4.5 MB in all, 45 KB for each phone |
+| 100 devices on one Wi-Fi, one note | about 9,900 messages, each linked to 99 | 922 messages, each linked to 8 |
 
-One laptop core does the work of all of them, so times from 100 up say more about it than about phones:
-100 notes from 100 phones took it 40 s, and 200 phones formed one mesh in 93 s.
+Of the 3.6 MB, 1.8 are the notes: 100 of them, each sent once to each of 100 phones. Of the 45 KB, 41 are
+the access records of 99 others. One laptop core does the work of all, so times from 100 up say more about
+it than about phones.
 
-**Open.** At a first meeting the access records go over every link, 17 MB in all for 100 phones; they could
-be asked for as notes are. A radio of an app's own (`createTransport`) links to everybody it hears. The
-Rust peer still says its whole position each time. What a crowded air does to real Bluetooth, where the
-packets of a hundred phones collide, is in no number here.
+**What grows with the crowd.** `plan/tool/crowd-laws.ts` moves people about and lets links form and break.
+At the same density a larger crowd costs a phone nearly the same, and only the way gets longer:
+
+| People | 95% have a note after | Links each | Dials a minute, each |
+| --- | --- | --- | --- |
+| 50 | 0.6 s | 3.4 | 1.0 |
+| 200 | 0.9 s | 3.6 | 1.2 |
+| 800 | 1.2 s | 3.5 | 1.6 |
+| 3,200 | 2.1 s | 3.5 | 1.8 |
+
+**Open.** An access record is 420 bytes, and every member holds everybody's, so a partition of 10,000 is
+4 MB on each phone before the first note. The Rust peer still says its whole position each time. What a
+crowded air does to real Bluetooth, where the packets of a hundred phones collide, is in no number here.
 
 ## Found on one, moved to another
 
@@ -456,6 +475,29 @@ not sent back; "did that arrive?" is asked only where nothing else said so.
 **Left:** encryption is 41 bytes on each message, 24 of them a random number where a counter would do.
 Three phones that all see each other send three times as much for one note. For files, a third of the
 CPU is the checksum and a third the encryption, both in JavaScript.
+
+## What a note takes on the disk
+
+10,000 notes of 99 bytes each, one after the other, on the phone that wrote them:
+
+| | Bytes for each note |
+| --- | --- |
+| The text itself | 99 |
+| A SQLite table | 161 |
+| A Postgres table | 211 |
+| `syncmesh`: the app's own table | 163 |
+| the signed history, which is what other phones are sent | 503 |
+| the values with who wrote each last, to merge by | 262 |
+| whose version of the row stands | 140 |
+| the record of the write, to say whether it arrived | 282 |
+| **`syncmesh`, all of it** | **1,373** |
+
+Old history can be cut away (`compaction`), the rest stays. About 300 of these bytes are one device's name
+written five times as 64 letters, where a small number would do. That is not done.
+
+**The mistake was beside that.** The record of who holds a write was one row for each write *and each
+device*: 729 bytes more for every device in reach, so 37 KB for one note with fifty of them. It is one row
+for each device now, 16 bytes a note with fifty, and a receipt is taken in after 0.02 ms and not 1.5.
 
 ## Battery and the background
 
