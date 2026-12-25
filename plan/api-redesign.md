@@ -853,8 +853,8 @@ const client = createClient(options); // synchronous; usable at once
 | `procedures` | no | `{}` | |
 | `url` | no | | The server's sync path. Absent: a client with no server (section 5.9) |
 | `auth` | no | the browser's cookies | `{ token: () => string }` for apps that hold a token instead |
-| `nearby` | no | `false` | `true`: every radio this device has. Or `{ bluetooth, lan, wifi }` to choose |
-| `transports` | no | `[]` | More ways to reach a device, of the app's own: `[zigbee(stick)]`, each made with `createTransport` from `syncmesh/transports` (`plan/transports.md`) |
+| `transports` | no | `[]` | The ways to reach another device without the server: `[ble(), lan(), awdl(), wifiAware(), hotspot()]`, a `relay(address)`, and any of the app's own, made with `createTransport`. All from `syncmesh/transports` (`plan/transports.md`) |
+| `battery` | no | `"balanced"` | `"save"` or `"fast"`: what matters more. The phone's own battery saver always wins |
 | `access` | no | from the server | `sharedKey(secret)` for a closed group with no server |
 | `storage` | no | by platform | SQLite in the origin's private files in a browser; the phone's SQLite on Expo; a file on Bun and Node |
 | `name` | no | from the schema | Two independent copies in one origin |
@@ -872,7 +872,8 @@ What comes back:
 | `client.files` | `put(source)`, `get(ref)`, `fits(source, column)`, `keep(ref)`, `release(ref)` (section 15.4) |
 | `client.documents` | Opens a document column for editing |
 | `client.writes` | The ledger of this device's writes: `unsent()`, `get(id)`, `undo(write)`, `onCorrected(fn)` |
-| `client.nearby` | `status`, `request()` to ask the phone for permission |
+| `client.transports` | `status`, `request()` to ask the phone for permission |
+| `client.battery` | `get()`, `set()`, `subscribe()`: the app's own switch for its users |
 | `client.devices` | Which devices this one reaches, and over what |
 | `client.access` | With no server: create a partition, invite, accept, remove (section 5.9) |
 | `client.recovery` | What is stuck and what can be done about it |
@@ -1058,25 +1059,31 @@ tables: { pages: { table: pages, partition: organization, merge: { content: loro
 
 ```ts
 import { createClient } from "syncmesh/expo";
+import { awdl, ble, hotspot, lan, wifiAware } from "syncmesh/transports";
 
-export const client = createClient({ schema, procedures, url: SERVER, nearby: true });
+export const client = createClient({
+  schema,
+  procedures,
+  url: SERVER,
+  transports: [ble(), lan(), awdl(), wifiAware(), hotspot()],
+});
 ```
 
 ```json
 { "expo": { "plugins": ["syncmesh/expo"] } }
 ```
 
-- `nearby: true` uses every way this phone has of reaching another: Bluetooth, the local
-  network, and the phone-to-phone Wi-Fi the platform has (AWDL, Wi-Fi Aware). It picks the fastest link it has to each device and moves to a better
-  one when it appears.
+- Each names one way of reaching another phone, and one that this phone lacks does nothing. The client
+  gives each a job: Bluetooth and the local network wait, and the others are switched on for something
+  big. It picks the best link it has to each device and moves to a better one when it appears.
 - A phone talks only to devices whose access was signed by the same key. What it advertises is
   derived from the mesh id, which outlives a replaced key (section 15.3). No UUIDs, group names or ids are configured.
 - The config plugin adds the permission texts, the background modes and the Android service.
-- `client.nearby.request()` asks the phone's owner for permission. The system requires that to
-  come from a tap, so the app decides where the button is. `client.nearby.status` reads `on`,
+- `client.transports.request()` asks the phone's owner for permission. The system requires that to
+  come from a tap, so the app decides where the button is. `client.transports.status` reads `on`,
   `off`, `no-permission`, `no-hardware` or `in-background`, with a sentence.
 - `client.devices` lists who is in reach and over what.
-- In a browser `nearby` does nothing and the status says so: a browser has no radios to offer.
+- In a browser they do nothing and the status says so: a browser has no radios to offer.
 
 **No server at all.** `createClient` with no `url`. There are two ways for devices to belong
 together, and the app picks by who the group is.
@@ -1085,7 +1092,7 @@ together, and the app picks by who the group is.
 
 ```ts
 const client = createClient({
-  schema, procedures, nearby: true,
+  schema, procedures, transports: [ble(), lan()],
   access: sharedKey(secret, { partition: organization.membership("crew-7", "member") }),
 });
 ```
@@ -1194,7 +1201,7 @@ from reading the code, not measured.
 | **E11** | **`.server()` calls over syncmesh's own endpoint**, so a route is never needed for a device to reach the server; `.http` only adds a public route | a procedure is not a route | Small | No |
 | **E12** | **One owner process and hand-over**: a database lock, the owner's address beside it, and non-owners passing requests and connections through | more than one process | Medium | No |
 | **E13** | **An HTTP-stream carrier** for the same frames, tried when a WebSocket cannot open | networks and hosts that block upgrades | Medium | No new frames |
-| **E14** | **Radio defaults and the Expo config plugin**: ids derived from the signing key, permissions and background modes written by the plugin, `client.nearby` | `nearby: true` | Small in code; needs phones to prove | No |
+| **E14** | **Radio defaults and the Expo config plugin**: ids derived from the signing key, permissions and background modes written by the plugin, `client.transports` | `transports: [ble(), lan()]` | Small in code; needs phones to prove | No |
 | **E15** | **The access surface for a mesh with no server**: shared key, owner device, invites, requests, a second owner, backup words. Grants, grant requests and account links exist; the shared key, the second owner and the backup are new | section 5.9 | Medium | The shared key and second owner: yes, small |
 
 | **E16** | **Partitions inside partitions.** A partition's id carries the ids of what it is within (`workspace:acme/design`). Access can say "every workspace within organization acme, as admin". So an inherited role, and a workspace made offline, are judged the same by every device with no lookup. A device read may span the partitions within one. Today partitions are flat, and D07's tree was never built; this builds the keys and the access, not tree storage | `within`, `inherit` | Large | Yes: the partition key and the grant format |
@@ -1421,7 +1428,10 @@ lowest cost; the method is in section 8.
 | Corrected on review | Three faults (section 14, H5 and H6). The lock is held by one connection while the engine writes through others, so it does not stop an old owner writing; two owners can number the same event. Fix: an owner number in the database, raised on each change of owner and checked inside every write transaction, so a stale owner's write fails by the database's own rule. A transaction pooler cannot hold the lock, and `database: db` is often one; so `connection` names a direct URL, and a pooler is detected at start. And a nightly job, an import or a queue worker started with the same code would take over sync when the owner restarts (about 8 times a month in the simulation); such processes get `connectServer({ url, token })`, which calls the owner and never runs sync (a token made for scripts, never the signing secret: section 15.3). The owner has to be a long-lived process: a serverless function cannot be one |
 | Pick | **(b)** |
 
-### D-19 · Radios: `nearby: true`
+### D-19 · Radios: `nearby: true` (replaced)
+
+**Replaced on 2026-12-24 by (b), as an open list:** `transports: [ble(), lan()]`, to which an app can add a
+transport of its own. The argument is in `plan/transports.md`. Below is why (c) was picked first.
 
 | | |
 | --- | --- |
@@ -2409,7 +2419,7 @@ return <img src={url} />;
 | Until someone has it | The device offers a file it made on every connection until the server or another device has it. That closes the open test above |
 | On a device | Files on disk, not rows in SQLite: the browser's private file system, the app's files directory on a phone. A tab writes there directly and tells the worker. A private window has no such store: there files are fetched only when asked for, and `client.status` warns until a file made there has left the device |
 | When a device fetches | With the row, newest first, inside a budget (`limits.files.onDevice`, 2 GB unless set); a column can say `fetch: "on-demand"` |
-| Between phones | Over whatever link `nearby` has to the other phone. Over Bluetooth alone a file moves slowly, and `useFile` reads `slow-link` for one too large to send that way. The repo's phone links today are Bluetooth, the local network, AWDL and Wi-Fi Aware; there is no Wi-Fi Direct, and the first version was wrong to name it. How large a file Bluetooth alone carries is for the phone trial (step 10) to set |
+| Between phones | Over whatever link there is to the other phone. A file a person waits for comes over any link, also over Bluetooth, slowly; one nobody waits for reads `slow-link` over 1 MB, until there is a faster one. The repo's phone links today are Bluetooth, the local network, AWDL and Wi-Fi Aware; there is no Wi-Fi Direct, and the first version was wrong to name it. How large a file Bluetooth alone carries is for the phone trial (step 10) to set |
 | On the server | `fileStore: s3({ … })` or any files-sdk adapter, keyed `<partition>/<hash>`. With none, the database, in 256 KiB rows. `bunx syncmesh files move` copies from one to the other |
 | Straight to the bucket | When the adapter can sign URLs, uploads go to the bucket in parts and a file not on the device plays from it |
 | A sealed partition | The bytes are sealed under the partition's key before they leave the device. They travel and are stored under a name derived from that key and the hash, so the server never sees the hash of the plain file. `FileRef.hash` is always of the plain bytes, and sits inside the sealed row |
