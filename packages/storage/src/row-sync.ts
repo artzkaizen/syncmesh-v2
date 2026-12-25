@@ -44,7 +44,7 @@ export const rowSyncDdl = (dialect: SqlDialect = "sqlite"): readonly string[] =>
     hlc_ms BIGINT NOT NULL,
     hlc_logical INTEGER NOT NULL,
     PRIMARY KEY (tbl, key)
-  )`,
+  )${dialect === "sqlite" ? " WITHOUT ROWID" : ""}`,
   /**
    * One row, or none: the highest stamp of this device's own writes any peer has acknowledged.
    *

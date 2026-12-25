@@ -50,7 +50,7 @@ export interface OperationsView {
    */
   readonly unsettled: () => Promise<Result<readonly OperationRow[], StoreFailure>>;
   /**
-   * Who holds the event, and since when. Delivery, never approval.
+   * Who holds the event, and when it last said it holds more. Delivery, never approval.
    *
    * A holder here has **claimed** custody in its cursors, not signed for it: the signed path
    * exists (`transport/src/custody.ts`) and reaches nothing yet, so a row is a peer's word.

@@ -287,6 +287,10 @@ export interface CaptureSql {
 export interface OperationSql {
   /** Every table and index of the ledger; idempotent, run on open. */
   readonly ddl: readonly string[];
+  /** One row where an earlier build kept a row for each write and holder. */
+  readonly hasRowPerWrite: string;
+  /** Joins those into one row for each holder, and drops them. */
+  readonly joinRows: readonly string[];
   /** `id, peer, seq, label, at_ms, status`. */
   readonly insertOp: string;
   /** The full row by op id. */
@@ -299,8 +303,8 @@ export interface OperationSql {
   readonly selectSoleCustody: string;
   /** `corrected_by, corrected_reason, peer, seq` — the displaced write learns why (ch. 20). */
   readonly markCorrected: string;
-  /** `holder, at_ms, author, through_seq`: one receipt per op the holder's cursor now covers. */
-  readonly insertReceiptsThrough: string;
+  /** `holder, at_ms, author, through_seq`: how far the holder's cursor covers, never back. */
+  readonly upsertAcknowledged: string;
   /** `holder, at_ms` per receipt of one event — `peer, seq`. */
   readonly selectReceipts: string;
   /**
@@ -313,26 +317,21 @@ export interface OperationSql {
   readonly deleteStaleVouches: string;
   /**
    * `holder, at_ms, author, incarnation`: the incarnations this holder vouched under after `at_ms`,
-   * for `author` or under another incarnation. Every receipt re-stamps each vouch up to its
-   * `throughSeq`, so a row under the same incarnation is a newer receipt and the older one arriving
-   * late is not written; a row under another one is a lineage the incoming receipt contradicts,
-   * whose clock is no order between them (D32).
+   * for `author` or under another incarnation. A row under the same incarnation is a newer receipt,
+   * and the older one arriving late is not written; a row under another one is a lineage the
+   * incoming receipt contradicts, whose clock is no order between them (D32).
    */
   readonly selectNewerVouch: string;
+  /** `holder, author`: what this holder signed for `author` before, which its next one replaces. */
+  readonly deleteVouch: string;
   /**
-   * `holder, author, through_seq, at_ms`: the vouches a later receipt from the same holder no
-   * longer reaches — signed before it, above its `throughSeq` — because the holder's run went down
-   * (a purge, D45; a torn log, D39) and it signs for less than it did (D32).
-   */
-  readonly deleteWithdrawnVouches: string;
-  /**
-   * `holder, author, through_seq`: the vouches a holder signed for `author` above what it proved
-   * it holds now, whenever it signed them — its log came back shorter under the same lineage
+   * `held, holder, author, held`: a holder's vouch for `author` ends where what it proved it holds
+   * now ends, whenever it signed it — its log came back shorter under the same lineage
    * (`retireLineages`, D28 §2).
    */
-  readonly deleteUnheldVouches: string;
-  /** `holder, incarnation, at_ms, author, through_seq`: one vouch per op the signature covers. */
-  readonly insertVouchesThrough: string;
+  readonly shortenVouch: string;
+  /** `holder, incarnation, at_ms, author, through_seq`: the last op the signature covers. */
+  readonly insertVouch: string;
   /** `holder, incarnation, at_ms` per vouch of one event — `peer, seq`. */
   readonly selectVouches: string;
   /**

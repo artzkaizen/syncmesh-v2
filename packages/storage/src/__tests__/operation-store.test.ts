@@ -11,6 +11,7 @@ const A = "a".repeat(64) as PeerId;
 const B = "b".repeat(64) as PeerId;
 const C = "c".repeat(64) as PeerId;
 const seq = (n: number) => n as SeqNum;
+const holderNumbered = (n: number) => n.toString(16).padStart(64, "0") as PeerId;
 /* oxlint-enable anti-slop/require-safety-comment-for-type-assertion */
 
 const open = async () => {
@@ -200,7 +201,7 @@ describe("operationStore", () => {
     const flaky = {
       ...driver,
       run: (sql: string, params?: Parameters<typeof driver.run>[1]) =>
-        failing && sql.includes("INSERT") && sql.includes("vouches")
+        failing && sql.includes("INSERT") && sql.includes("vouched")
           ? Promise.reject(new Error("the disk filled between the delete and the insert"))
           : driver.run(sql, params),
     };
@@ -217,6 +218,46 @@ describe("operationStore", () => {
     expect((await store.vouches(A, seq(3))).unwrap()).toEqual([
       { holder: B, incarnation: "inc-1", atMs: 10 },
     ]);
+  });
+
+  test("a hundred writes that twenty devices hold are twenty rows, and not two thousand", async () => {
+    const { driver, store } = await open();
+    for (let n = 1; n <= 100; n += 1)
+      (await store.record({ id: `op-${n}`, peer: A, seq: seq(n), label: "l", atMs: n })).unwrap();
+    for (let n = 0; n < 20; n += 1) {
+      const holder = holderNumbered(n);
+      (await store.acknowledge(holder, A, seq(100), 10)).unwrap();
+      (await store.vouch(holder, A, seq(100), "inc-1", 10)).unwrap();
+    }
+    for (const table of ["acknowledged", "vouched"])
+      expect(await driver.all(`SELECT COUNT(*) FROM syncmesh.${table}`)).toEqual([[20]]);
+    expect((await store.vouches(A, seq(1))).unwrap()).toHaveLength(20);
+    expect((await store.receipts(A, seq(100))).unwrap()).toHaveLength(20);
+  });
+
+  test("a ledger that kept a row for each write and holder is joined as it is opened", async () => {
+    const { driver, store } = await open();
+    for (const n of [1, 2, 3])
+      (await store.record({ id: `op-${n}`, peer: A, seq: seq(n), label: "l", atMs: n })).unwrap();
+    // the tables as an earlier build made them
+    for (const sql of [
+      `CREATE TABLE syncmesh.receipts (peer TEXT, seq INTEGER, holder TEXT, at_ms INTEGER)`,
+      `CREATE TABLE syncmesh.vouches (peer TEXT, seq INTEGER, holder TEXT, incarnation TEXT, at_ms INTEGER)`,
+      `INSERT INTO syncmesh.receipts VALUES ('${A}', 1, '${B}', 5), ('${A}', 2, '${B}', 6), ('${A}', 1, '${C}', 7)`,
+      `INSERT INTO syncmesh.vouches VALUES ('${A}', 1, '${B}', 'inc-1', 8), ('${A}', 2, '${B}', 'inc-1', 8)`,
+    ])
+      await driver.run(sql);
+
+    const again = (await operationStore(driver)).unwrap();
+    expect((await again.unsettled()).unwrap().map((op) => op.id)).toEqual(["op-3"]);
+    expect((await again.receipts(A, seq(1))).unwrap()).toEqual([
+      { holder: B, atMs: 6 },
+      { holder: C, atMs: 7 },
+    ]);
+    expect((await again.vouches(A, seq(2))).unwrap()).toEqual([
+      { holder: B, incarnation: "inc-1", atMs: 8 },
+    ]);
+    expect((await operationStore(driver)).isOk()).toBe(true);
   });
 
   test("a correction marks the displaced write and keeps the why", async () => {

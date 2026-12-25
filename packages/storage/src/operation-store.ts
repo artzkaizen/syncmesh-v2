@@ -19,7 +19,7 @@ import { attempt, inTransaction, turnTakingDriver } from "./sql.js";
  * The write's durable record (book ch. 10): allocated before commit, written in the same
  * transaction as the event, read back after any crash — a caller looks an ambiguous outcome up
  * here instead of retrying into a duplicate. Receipts are the replication half: one row per
- * peer whose acknowledged cursors cover the event. A receipt is delivery, never approval.
+ * peer that holds writes of an author, saying how far. A receipt is delivery, never approval.
  */
 
 /** Where the write stands on this device. `blocked` arrives with recovery (Phase 2). */
@@ -63,6 +63,7 @@ export type { OperationRefusal, RefusalRow } from "./operation-refusals.js";
 
 export interface ReceiptRow {
   readonly holder: PeerId;
+  /** When the holder last said it holds more of this author. */
   readonly atMs: number;
 }
 
@@ -242,6 +243,10 @@ export function operationStore(
         for (const statement of namespaceDdl(driver.dialect ?? "sqlite"))
           await driver.run(statement);
         for (const statement of [...sql.ddl, inputs.ddl]) await driver.run(statement);
+        if ((await driver.all(sql.hasRowPerWrite)).length > 0)
+          await inTransaction(driver, async () => {
+            for (const statement of sql.joinRows) await driver.run(statement);
+          });
       }),
     );
     // every statement but `record`'s, which is made inside the write's own transaction
@@ -293,7 +298,7 @@ export function operationStore(
         }),
       acknowledge: (holder, author, throughSeq, atMs) =>
         write("receipt insert failed", () =>
-          own.run(sql.insertReceiptsThrough, [holder, atMs, author, throughSeq]),
+          own.run(sql.upsertAcknowledged, [holder, atMs, author, throughSeq]),
         ),
       vouch: (holder, author, throughSeq, incarnation, atMs) =>
         // one transaction: a newer receipt landing between the check and the insert, or a failed
@@ -311,23 +316,17 @@ export function operationStore(
             // a newer vouch from another lineage: two stores' clocks give no order, so each one's
             // claim is withdrawn and neither is written until the holder signs again
             if (newer.length > 0) return;
-            await driver.run(sql.deleteWithdrawnVouches, [holder, author, throughSeq, atMs]);
+            await driver.run(sql.deleteVouch, [holder, author]);
             await driver.run(sql.deleteCoveredRefusals, [holder, author, throughSeq]);
-            await driver.run(sql.insertVouchesThrough, [
-              holder,
-              incarnation,
-              atMs,
-              author,
-              throughSeq,
-            ]);
+            await driver.run(sql.insertVouch, [holder, incarnation, atMs, author, throughSeq]);
           }),
         ),
       retireLineages: (holder, incarnation, author, held) =>
         write("vouch withdrawal failed", () =>
           inTransaction(driver, async () => {
             await driver.run(sql.deleteStaleVouches, [holder, incarnation]);
-            // a run that holds nothing is a run through 0: every vouch above it goes
-            await driver.run(sql.deleteUnheldVouches, [holder, author, held ?? 0]);
+            if (held === undefined) await driver.run(sql.deleteVouch, [holder, author]);
+            else await driver.run(sql.shortenVouch, [held, holder, author, held]);
           }),
         ),
       vouches: (peer, seq) =>
