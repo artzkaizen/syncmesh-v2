@@ -1,41 +1,58 @@
-import { decodeCbor, encodeCbor } from "@syncmesh/wire";
+import { decodeCbor, encodeCbor, isSafeNonNegative } from "@syncmesh/wire";
 
-import { KIND } from "./frame-parts.js";
+import { unbundled } from "./bundle.js";
+import { KIND, frameClass } from "./frame-parts.js";
 
 /**
  * Whether one link still answers, and how fast it really is, from the traffic it carries.
  *
- * Whenever something is sent on a link that owes no answer, a tiny question follows it. The answer
- * says three things nothing else does: that what went before it arrived, how long that took, and
- * so how fast the link is. An idle link is asked nothing. A link that never answered one is not
- * judged: the far side may be a build that knows no such question.
+ * After something is sent a tiny question may follow it. The answer says three things nothing else
+ * does: that what went before it arrived, how long that took, and so how fast the link is. Where
+ * the far side says what it holds soon after, that is the answer, and nothing is asked.
+ *
+ * A quiet link is asked less and less often, down to once in five minutes: a radio that is woken
+ * every few seconds to hear that nothing happened costs a battery for nothing.
  */
 
 const TAG = KIND.alive;
-const [ASK, ANSWER, DEAD] = [0, 1, 2] as const;
-/** The longest of these frames: a link is named in one. */
-const LONGEST = 80;
+const [ASK, ANSWER, DEAD, UP] = [0, 1, 2, 3] as const;
+/** The longest of these frames: one may carry what it takes to join a network. */
+const LONGEST = 600;
 
 /** Says over a link that works that another one, by name, does not. */
 export const deadFrame = (name: string): Uint8Array => encodeCbor([TAG, DEAD, name]);
 /** Asks whether what went before this on the link arrived; {@link arrivedFrame} answers it. */
 export const askFrame = (id: number): Uint8Array => encodeCbor([TAG, ASK, id]);
-export const arrivedFrame = (id: number): Uint8Array => encodeCbor([TAG, ANSWER, id]);
+/** Answers it, with how many frames came in on the link so far. */
+export const arrivedFrame = (id: number, frames?: number): Uint8Array =>
+  encodeCbor(frames === undefined ? [TAG, ANSWER, id] : [TAG, ANSWER, id, frames]);
+/** Asks the far side to switch a radio on, by name, and hands it what it needs to join. */
+export const upFrame = (name: string, invitation?: Uint8Array): Uint8Array =>
+  encodeCbor(invitation === undefined ? [TAG, UP, name] : [TAG, UP, name, invitation]);
 
 /** Never sooner than this: a phone's radio and its process both pause for a moment. */
 const LEAST_MS = 400;
 /** An answer is overdue at this many times what one usually takes. */
 const OVERDUE = 3;
+/** How long a question waits for the far side to say by itself that something arrived. */
+const PAUSE_MS = 250;
+/** A frame larger than this may still be under way when a question behind it is answered. */
+const SMALL = 4096;
 /** Below this many bytes an answer times the delay and says nothing of the speed. */
 const TELLS_SPEED = 16_000;
 /** What was measured is measured again after this long, and only while there is something big to send. */
 const STALE_MS = 10_000;
 /** A frame that would take longer than this at the speed the medium states is not risked on finding out. */
 const TRY_MS = 3000;
+/** A quiet link is asked after this long, then after twice as long each time, at most the last. */
+export const FIRST_QUIET_MS = 5000;
+const MOST_QUIET_MS = 300_000;
+/** Nothing at all came back for this long after a question: the link is over. */
+const GONE_MS = 7500;
 
 export interface LinkHealth {
-  /** Something of this size was handed to the link. */
-  readonly sent: (bytes: number) => void;
+  /** This was handed to the link. */
+  readonly sent: (frame: Uint8Array) => void;
   /** Reads a frame that arrived; whether it was one of this file's and goes no further. */
   readonly heard: (frame: Uint8Array) => boolean;
   /** It owes an answer that is long overdue. */
@@ -51,33 +68,68 @@ export interface LinkHealth {
   readonly close: () => void;
 }
 
-export function createLinkHealth(deps: {
+export interface LinkHealthDeps {
   readonly send: (frame: Uint8Array) => void;
   /** What the medium says of itself: where to begin, before anything was measured. */
   readonly said: () => number;
   /** How long an answer takes, in milliseconds, where the medium says. */
   readonly delay?: number | undefined;
   readonly onLost: () => void;
+  /** Nothing comes back at all: whoever holds the link may let go of it. */
+  readonly onGone: () => void;
+  /** Fewer frames came in over there than were sent here: something was lost, and the link is well. */
+  readonly onMissed: () => void;
   /** The far side said a link does not reach it. */
   readonly onDead: (name: string) => void;
-}): LinkHealth {
+  /** The far side asks for a radio to be switched on. */
+  readonly onUp: (name: string, invitation?: Uint8Array) => void;
+  /** Quiet for this long, it is asked for the first time. {@link FIRST_QUIET_MS} but in a test. */
+  readonly quietMs?: number | undefined;
+}
+
+/** What says by itself that the far side has something: where it stands, or that it holds a run. */
+const SAYS_ARRIVED = new Set<number | undefined>([
+  KIND.cursors,
+  KIND.moved,
+  KIND.receipt,
+  KIND.digest,
+]);
+/**
+ * Worth no question of their own: a comparison says the same and more the next time, and where this
+ * device stands is asked for again by whoever waits to hear it.
+ */
+const UNASKED = SAYS_ARRIVED;
+const kinds = (frame: Uint8Array) => unbundled(frame).map(frameClass);
+
+interface Question {
+  readonly id: number;
+  readonly at: number;
+  readonly bytes: number;
+  /** How many frames had been handed over, where all of them were small. */
+  readonly sent: number | undefined;
+}
+
+export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
+  const first = deps.quietMs ?? FIRST_QUIET_MS;
   let delay = deps.delay ?? 100;
   let speed: number | undefined;
   let measuredAt = -Infinity;
-  let answered = false;
-  let lost = false;
-  let closed = false;
+  let [answered, lost, closed] = [false, false, false];
   /** Bytes handed over since the last question left. */
   let since = 0;
-  let asked: { readonly id: number; readonly at: number; readonly bytes: number } | undefined;
-  let id = 0;
-  let turns = 0;
+  let asked: Question | undefined;
+  /**
+   * Frames handed over and frames that came in; and both, as they were at the last answer. Without
+   * the grants, of which some are sent before a session counts anything.
+   */
+  const count = { sent: 0, came: 0, large: false };
+  let agreed: { readonly sent: number; readonly came: number } | undefined = { sent: 0, came: 0 };
+  /** When the question left that nothing at all came back after. */
+  let silentSince: number | undefined;
+  let [id, turns, wait, quiet] = [0, 0, LEAST_MS, first];
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let wait = LEAST_MS;
-  const arm = (): void => {
-    clearTimeout(timer);
-    timer = setTimeout(overdue, wait);
-  };
+  /** What asks next: a moment after something was sent, or long after nothing was. */
+  let next: ReturnType<typeof setTimeout> | undefined;
 
   const say = (frame: Uint8Array): void => {
     try {
@@ -86,54 +138,119 @@ export function createLinkHealth(deps: {
       // the link said so itself, which whoever holds it hears
     }
   };
-  const ask = (): void => {
+  const later = (ms: number): void => {
+    clearTimeout(next);
+    if (!closed) next = setTimeout(ask, ms);
+  };
+  const arm = (): void => {
+    clearTimeout(timer);
+    timer = setTimeout(overdue, wait);
+  };
+  function ask(): void {
     if (closed) return;
+    clearTimeout(next);
     id += 1;
-    asked = { id, at: performance.now(), bytes: since };
+    const sent = count.large ? undefined : count.sent;
+    asked = { id, at: performance.now(), bytes: since, sent };
+    count.large = false;
+    silentSince ??= asked.at;
     since = 0;
     const usual = delay + (asked.bytes * 8000) / (speed ?? deps.said());
     // a link already taken for lost is asked again, less and less often
     wait = lost ? Math.min(30_000, 1000 * 2 ** turns) : Math.max(LEAST_MS, OVERDUE * usual);
     arm();
     say(askFrame(id));
-  };
+  }
   function overdue(): void {
-    if (!answered || closed) return (asked = undefined);
+    if (closed) return;
+    if (
+      silentSince !== undefined &&
+      performance.now() - silentSince > GONE_MS * (first / FIRST_QUIET_MS)
+    )
+      return deps.onGone();
     turns += 1;
-    const first = !lost;
-    lost = true;
-    if (first) deps.onLost();
+    // one that never answered is a build that knows no such question, or is not there: the
+    // silence tells them apart, and until then it is not judged
+    if (answered && !lost) {
+      lost = true;
+      deps.onLost();
+    }
     ask();
   }
+  const settled = (): void => {
+    [asked, silentSince, turns] = [undefined, undefined, 0];
+    clearTimeout(timer);
+    if (since > 0) return later(PAUSE_MS);
+    later(quiet);
+  };
+  /** Whether as many came in over there as were sent here, since the last time both agreed. */
+  const compare = (sent: number | undefined, came: number): void => {
+    const missed =
+      sent !== undefined && agreed !== undefined && came - agreed.came < sent - agreed.sent;
+    agreed = sent === undefined ? undefined : { sent, came };
+    if (missed) deps.onMissed();
+  };
+  const answer = (about: number, came: number | undefined): void => {
+    if (asked === undefined || about !== asked.id) return;
+    if (came !== undefined) compare(asked.sent, came);
+    const took = performance.now() - asked.at;
+    if (asked.bytes >= TELLS_SPEED) {
+      const seen = (asked.bytes * 8000) / Math.max(1, took - delay, took / 4);
+      measuredAt = performance.now();
+      speed = speed === undefined ? seen : 0.7 * speed + 0.3 * seen;
+    } else delay = answered ? 0.8 * delay + 0.2 * took : took;
+    // nothing was sent and all is well: it is left alone for longer
+    if (asked.bytes === 0) quiet = Math.min(MOST_QUIET_MS, quiet * 2);
+    [answered, lost] = [true, false];
+    settled();
+  };
+  /** A frame of the session came in. */
+  const traffic = (all: readonly (number | undefined)[]): void => {
+    if (all[0] !== KIND.grant) count.came += 1;
+    quiet = first;
+    // an answer waits its turn behind whatever else the far side is sending: while that still
+    // comes in, the link is busy and not dead
+    if (asked !== undefined) {
+      if (!lost) arm();
+      return;
+    }
+    if (since >= TELLS_SPEED || !all.some((kind) => SAYS_ARRIVED.has(kind))) return;
+    since = 0;
+    later(quiet);
+  };
+  const wasAsked = (about: number): void => {
+    say(arrivedFrame(about, count.came));
+    if (asked !== undefined || since > 0) return;
+    // asked is as good as answered: one question in a while is enough for both ends
+    quiet = Math.min(MOST_QUIET_MS, quiet * 2);
+    later(quiet * 1.2);
+  };
+  later(PAUSE_MS);
 
   return {
-    sent: (bytes) => {
-      since += bytes;
-      if (asked === undefined) ask();
+    sent: (frame) => {
+      const all = kinds(frame);
+      since += frame.length;
+      if (all[0] !== KIND.grant) count.sent += 1;
+      count.large ||= frame.length > SMALL;
+      quiet = first;
+      if (asked !== undefined) return;
+      if (since >= TELLS_SPEED) return ask();
+      if (!all.every((kind) => UNASKED.has(kind))) later(Math.max(PAUSE_MS, 2 * delay));
     },
     heard: (frame) => {
+      silentSince = asked === undefined ? undefined : performance.now();
       if (frame[1] !== TAG || frame.length > LONGEST) {
-        // an answer waits its turn behind whatever else the far side is sending: while that
-        // still comes in, the link is busy and not dead
-        if (asked !== undefined && !lost) arm();
+        traffic(kinds(frame));
         return false;
       }
       const parts = decodeCbor(frame).unwrapOr(undefined);
       if (!Array.isArray(parts)) return false;
-      const [, kind, about] = parts;
-      if (kind === ASK) say(arrivedFrame(Number(about)));
+      const [, kind, about, extra] = parts;
+      if (kind === ASK) wasAsked(Number(about));
       if (kind === DEAD) deps.onDead(String(about));
-      if (kind !== ANSWER || asked === undefined || about !== asked.id) return true;
-      const took = performance.now() - asked.at;
-      if (asked.bytes >= TELLS_SPEED) {
-        const seen = (asked.bytes * 8000) / Math.max(1, took - delay, took / 4);
-        measuredAt = performance.now();
-        speed = speed === undefined ? seen : 0.7 * speed + 0.3 * seen;
-      } else delay = answered ? 0.8 * delay + 0.2 * took : took;
-      [answered, lost, turns] = [true, false, 0];
-      asked = undefined;
-      clearTimeout(timer);
-      if (since > 0) ask();
+      if (kind === UP) deps.onUp(String(about), extra instanceof Uint8Array ? extra : undefined);
+      if (kind === ANSWER) answer(Number(about), isSafeNonNegative(extra) ? extra : undefined);
       return true;
     },
     lost: () => lost,
@@ -155,6 +272,7 @@ export function createLinkHealth(deps: {
     close: () => {
       closed = true;
       clearTimeout(timer);
+      clearTimeout(next);
     },
   };
 }

@@ -1,9 +1,14 @@
-import type { Backoff } from "@syncmesh/transport";
+import type { PeerId } from "@syncmesh/kernel";
+import type { Backoff, Need, Neighbourhood } from "@syncmesh/transport";
 
+import { createIslands, isWorthDialling, readNeed } from "@syncmesh/transport";
+
+import type { AirNameOptions } from "./air-name.js";
 import type { discovery } from "./dial.js";
 import type { BleAdvertisement } from "./radio.js";
 
-import { hintFrom, inFleet } from "./advert.js";
+import { hintFrom, hintNames, inFleet, markIn, needIn } from "./advert.js";
+import { createAirName } from "./air-name.js";
 import { shouldDial } from "./dial.js";
 
 /**
@@ -35,6 +40,8 @@ export type BleVerdict =
   | "another-fleet"
   /** Seen already and still within its TTL: a peer re-advertises about once a second. */
   | "already-known"
+  /** One of the two has links enough: this device looks for none, or that one has no place. */
+  | "enough"
   /** Theirs to dial. Exactly one end connects; this one waits to be written to. */
   | "theirs-to-dial"
   /** A dial to this peer failed recently and the backoff has not run out. */
@@ -82,10 +89,12 @@ export interface BleSighting {
  * higher up would keep a stranger's phone alive in our own table.
  */
 export interface Rungs {
+  readonly self: () => boolean;
   /** Whether the advertisement carried any identifying field at all, hint-shaped or not. */
   readonly announced: () => boolean;
   readonly ours: () => boolean;
   readonly fresh: () => boolean;
+  readonly enough: () => boolean;
   readonly mine: () => boolean;
   readonly ready: () => boolean;
 }
@@ -97,27 +106,37 @@ export interface Rungs {
  * `self`, which compares hints, and `mine`, which is `shouldDial`. It is not skipped — see
  * `dialling-unnamed` for why a peer that announced nothing is still worth a connection.
  */
-export const judge = (hint: string | undefined, self: string, rungs: Rungs): BleVerdict => {
-  if (hint === self) return "self";
+export const judge = (hint: string | undefined, rungs: Rungs): BleVerdict => {
+  if (rungs.self()) return "self";
   if (!rungs.ours()) return "another-fleet";
   if (hint === undefined && rungs.announced()) return "unreadable";
   if (!rungs.fresh()) return "already-known";
+  if (rungs.enough()) return "enough";
   if (hint !== undefined && !rungs.mine()) return "theirs-to-dial";
   if (!rungs.ready()) return "backing-off";
   return hint === undefined ? "dialling-unnamed" : "dialling";
 };
 
+/** What an advertisement is held against: who this device is, its fleet, and whom it knows. */
+interface Judging {
+  readonly serviceUuid: string;
+  readonly group: string | undefined;
+  readonly self: PeerId;
+  /** What this device is called in the air now. */
+  readonly hint: () => string;
+  /** The peers it is linked to, which are called something else in the air after a while. */
+  readonly linked: () => Iterable<PeerId>;
+  readonly seen: ReturnType<typeof discovery>;
+  readonly backoff: Backoff;
+  /** How many links it has or is making, and how many its radio carries. */
+  readonly links: () => number;
+  readonly most: number;
+  /** Whether it looks for links at all. */
+  readonly looks: () => boolean;
+}
+
 /** One advertisement judged, with the key its link is known by. */
-export const judgeAdvert = (
-  advert: BleAdvertisement,
-  on: {
-    readonly self: string;
-    readonly serviceUuid: string;
-    readonly ours: Uint8Array | undefined;
-    readonly seen: ReturnType<typeof discovery>;
-    readonly backoff: Backoff;
-  },
-) => {
+export const judgeAdvert = (advert: BleAdvertisement, on: Judging) => {
   const hint = hintFrom(advert, on.serviceUuid);
   /**
    * What this link is known by: the hint where one arrived, the peripheral id where none
@@ -132,15 +151,27 @@ export const judgeAdvert = (
    * outside — see `./sighting.ts`. The order and the short-circuiting are unchanged:
    * `fresh` records as it answers, so a stranger's phone must be refused above it.
    */
-  const verdict = judge(hint, on.self, {
+  const verdict = judge(hint, {
+    self: () => hint !== undefined && hintNames(hint, on.self),
     // said *something*, whether or not we could read it — which is what separates
     // somebody's headphones from an iPhone that has gone quiet behind a lock screen
     announced: () => advert.localName !== undefined || advert.serviceDataBase64 !== undefined,
     // the only refusal this medium has room for: another fleet's phone is not a threat,
     // merely not ours to spend a connection and a handshake on
-    ours: () => inFleet(advert, on.ours, on.serviceUuid),
-    fresh: () => on.seen.sighted(key, advert.peripheralId),
-    mine: () => hint !== undefined && shouldDial(on.self, hint),
+    ours: () => inFleet(advert, on.group, on.serviceUuid),
+    fresh: () => {
+      if (!on.seen.sighted(key, advert.peripheralId)) return false;
+      if (hint === undefined || ![...on.linked()].some((peer) => hintNames(hint, peer)))
+        return true;
+      // asked again next time: once that link ends, this is how the peer is found
+      on.seen.forget(key);
+      return false;
+    },
+    enough: () =>
+      !on.looks() ||
+      !isWorthDialling(on.links(), on.most, hint === undefined ? "room" : needIn(hint)),
+    // where only one of the two looks for a link, it is the one that dials
+    mine: () => hint !== undefined && (needIn(hint) !== "wants" || shouldDial(on.hint(), hint)),
     ready: () => on.backoff.ready(key),
   });
   /**
@@ -151,4 +182,84 @@ export const judgeAdvert = (
    */
   if (verdict === "backing-off") on.seen.forget(key);
   return { hint, key, verdict };
+};
+
+const TICK_MS = 5000;
+/** One link too many goes each minute. */
+const SPARES_EVERY = 12;
+
+/** Judges what is in the air, under the name this device has in it now. */
+export const createJudge = (
+  self: PeerId,
+  options: AirNameOptions & { readonly name?: string; readonly tickMs?: number },
+  on: Pick<Judging, "seen" | "backoff" | "linked" | "links" | "most"> & {
+    readonly say: Parameters<typeof createAirName>[2]["said"];
+    readonly hood: Neighbourhood | undefined;
+    /** Links to one though it has links enough: it holds something else, and nobody passes it on. */
+    readonly ask: (key: string) => void;
+    readonly release: (peer: PeerId) => void;
+  },
+) => {
+  const { seen, linked, links, most, say, hood } = on;
+  const { serviceUuid, group, name: radio = "ble" } = options;
+  const name = createAirName(self, options, {
+    mark: hood?.mark,
+    renamed: (says) => {
+      // which of two connects goes by both names, so everybody is judged again under the new one
+      seen.forgetAll();
+      say(says);
+    },
+    said: say,
+  });
+  /** On a network with others it looks for nobody, and has a place for who is not on it. */
+  const need = (): Need => {
+    const alone = readNeed(links(), most);
+    return alone === "wants" && hood?.networked(radio) === true ? "room" : alone;
+  };
+  const looks = (): boolean => need() === "wants";
+  const judging: Judging = { ...on, group, hint: name.hint, looks, self, serviceUuid };
+  /** A link was made or ended, over this radio or another. */
+  const counted = (): void => {
+    name.stands(need());
+    // alone, even a device that is full is worth asking
+    if (links() === 0) seen.forgetAll();
+  };
+  const isReached = (key: string): boolean =>
+    [...linked(), ...(hood?.elsewhere(radio) ?? [])].some((peer) => hintNames(key, peer));
+  const islands =
+    hood && createIslands({ ask: on.ask, hood, isReached, looks, tickMs: options.tickMs });
+  const offLinks = hood?.onLinks(counted);
+  /**
+   * Lets go of who is reached on the network as well, but for one: that one goes on at once when the
+   * network is gone, and the others are found again then.
+   */
+  const sparing = setInterval(
+    () => {
+      if (hood?.networked(radio) !== true) return;
+      const there = hood.elsewhere(radio);
+      const [, second] = [...linked()].filter((peer) => there.has(peer));
+      if (second !== undefined) on.release(second);
+    },
+    SPARES_EVERY * (options.tickMs ?? TICK_MS),
+  );
+  return {
+    judge: (advert: BleAdvertisement) => {
+      const judged = judgeAdvert(advert, judging);
+      const mark = markIn(advert, serviceUuid);
+      const isOurs = judged.verdict !== "self" && judged.verdict !== "another-fleet";
+      if (judged.hint !== undefined && mark !== undefined && isOurs)
+        islands?.heard(judged.hint, mark);
+      return judged;
+    },
+    /** Whether it still looks for a link by the time it is about to make one. */
+    looks,
+    counted,
+    says: name.says,
+    stop: (): void => {
+      name.stop();
+      islands?.stop();
+      clearInterval(sparing);
+      offLinks?.();
+    },
+  };
 };

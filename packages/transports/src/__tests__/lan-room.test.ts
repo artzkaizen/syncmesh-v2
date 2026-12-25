@@ -67,6 +67,7 @@ const openRing = async (size: number) => {
     const right = names[(i + 1) % size];
     const hears = [left, right].filter((n): n is string => n !== undefined);
     return lan({
+      spreadMs: 0,
       id: ROOM,
       network: air.createNetwork(names[i] ?? String(i), hears),
       name: `lan:${String(i)}`,

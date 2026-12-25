@@ -18,10 +18,11 @@
     "./app.plugin.js": "./app.plugin.cjs"
   },
   "dependencies": {
+    "@syncmesh/client": "workspace:*",
     "@syncmesh/procedures": "workspace:*",
     "@syncmesh/react-native": "workspace:*",
     "@syncmesh/rn-ble": "^0.2.0",
-    "@syncmesh/rn-nearby": "workspace:*",
+    "@syncmesh/rn-phone": "workspace:*",
     "@syncmesh/schema": "workspace:*",
     "@syncmesh/sqlite-expo": "workspace:*",
     "@syncmesh/storage": "workspace:*",

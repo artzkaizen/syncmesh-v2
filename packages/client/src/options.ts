@@ -30,6 +30,7 @@ import type {
 } from "@syncmesh/wire";
 
 import type { SessionProvider } from "./auth.js";
+import type { BatterySetting, Phone } from "./battery.js";
 import type { MeshDocuments } from "./documents.js";
 import type { Knock, MeshShaping } from "./transports.js";
 
@@ -91,6 +92,10 @@ export interface MeshOptions<
    * backoff reset, the radio stops and restarts discovery.
    */
   readonly knocks?: readonly Knock[];
+  /** Whether this device would rather be quick or save its battery. Default `"balanced"`. */
+  readonly battery?: BatterySetting;
+  /** What the phone says of its battery and whether the app is open; absent, it is plugged in. */
+  readonly phone?: Phone;
   /** Fleet shaping (book ch. 17): periodic re-peering, and what belongs to the room rather than a medium. */
   readonly mesh?: MeshShaping;
   /**

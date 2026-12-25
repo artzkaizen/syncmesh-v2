@@ -2,7 +2,7 @@ import type { WirePort } from "@syncmesh/sqlite-wasm";
 
 import { createPlaintextVault } from "@syncmesh/client";
 import { partition, ranked, sqlite, syncSchema } from "@syncmesh/procedures";
-import { openClient } from "@syncmesh/procedures/device";
+import { ble, openClient } from "@syncmesh/procedures/device";
 import { Result } from "@syncmesh/result";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -46,7 +46,7 @@ const procedures = {
       await db.insert(notes).values({ id: input.id, body: "hello" });
     }),
 };
-const options = { schema, procedures, nearby: true, log: () => undefined } as const;
+const options = { schema, procedures, transports: [ble()], log: () => undefined } as const;
 
 const scratch: string[] = [];
 afterEach(() => {

@@ -36,8 +36,20 @@ describe("the LAN network on Node's sockets", () => {
     seedsForA = [netB.discoveryAddress()];
     seedsForB = [netA.discoveryAddress()];
 
-    const a = lan({ id: "loopback", network: netA, name: "lan:a", announceEveryMs: 20 });
-    const b = lan({ id: "loopback", network: netB, name: "lan:b", announceEveryMs: 20 });
+    const a = lan({
+      spreadMs: 0,
+      id: "loopback",
+      network: netA,
+      name: "lan:a",
+      announceEveryMs: 20,
+    });
+    const b = lan({
+      spreadMs: 0,
+      id: "loopback",
+      network: netB,
+      name: "lan:b",
+      announceEveryMs: 20,
+    });
     await a.start(peers[0]);
     await b.start(peers[1]);
 

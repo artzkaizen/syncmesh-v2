@@ -112,6 +112,7 @@ export async function openDeviceFiles(deps: DeviceFilesDeps) {
     server,
     forms,
     signal: stopping.signal,
+    asked: standings.asked,
     onProgress: (hash, progress) =>
       standings.stand(hash, { status: "fetching", progress, error: undefined }),
   });

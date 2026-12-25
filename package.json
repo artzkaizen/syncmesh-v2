@@ -49,5 +49,8 @@
     "bun": ">=1.4.5",
     "node": ">=22"
   },
-  "packageManager": "bun@1.4.5"
+  "packageManager": "bun@1.4.5",
+  "patchedDependencies": {
+    "@syncmesh/rn-ble@0.2.0": "patches/@syncmesh%2Frn-ble@0.2.0.patch"
+  }
 }

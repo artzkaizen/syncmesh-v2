@@ -247,6 +247,8 @@ describe("what one packet may carry", () => {
     expect(subscriberLimit(182)).toBe(182);
     expect(subscriberLimit(undefined)).toBe(MINIMUM_PAYLOAD);
     expect(subscriberLimit(5)).toBe(MINIMUM_PAYLOAD);
+    // a packet holds 514 where Android refuses a value of more than 512
+    expect(subscriberLimit(514)).toBe(ATT_MAX_ATTRIBUTE_LENGTH);
   });
 });
 
@@ -284,6 +286,7 @@ const room = async () => {
   const events: string[] = [];
   const transports = peers.map((peer, i) =>
     bleTransport({
+      spreadMs: 0,
       radio: air.createRadio(peerHint(peer.identity.peerId)),
       serviceUuid: SERVICE,
       characteristicUuid: CHAR,

@@ -11,7 +11,7 @@ import type { RouteCandidate, RouteProfile } from "./route-scorer.js";
 
 import { fileFrame, readFileFrame } from "./file-frame.js";
 import { frameClass, KIND } from "./frame-parts.js";
-import { createLinkHealth, deadFrame } from "./link-health.js";
+import { createLinkHealth, deadFrame, upFrame } from "./link-health.js";
 import { ORDINARY_LINK, pickRoutes } from "./route-scorer.js";
 
 /**
@@ -41,6 +41,14 @@ export interface SessionLink {
   readonly route?: () => RouteProfile;
   /** Hears that the medium sees this link getting weak, before anything on it is lost. */
   readonly onWeak?: (listener: () => void) => Unsubscribe;
+  /** Nothing comes back on it any more: the medium lets go of it, and may find the peer again. */
+  readonly onGone?: () => void;
+  /** The access records the two ends showed each other when the link was proven. */
+  readonly shown?: readonly Uint8Array[];
+  /** What the peer said it can read (`bundle.ts`); asked for each time something leaves. */
+  readonly reads?: () => number;
+  /** How long it may be quiet before it is asked; the usual, but in a test. */
+  readonly quietMs?: number | undefined;
 }
 
 export interface PeerSession {
@@ -53,6 +61,8 @@ export interface PeerSession {
   readonly bandwidth: () => number;
   /** The transports currently carrying this peer, for `$status` and for a person reading a log. */
   readonly carriers: () => readonly string[];
+  /** Asks this peer to switch one of its radios on, and hands it what it needs to join. */
+  readonly raise: (name: string, invitation?: Uint8Array) => boolean;
   readonly close: () => void;
 }
 
@@ -101,6 +111,8 @@ export function createPeerSessions(
   onFile?: (peer: PeerId, wire: Uint8Array) => void,
   /** Told when a link stopped answering while the peer has others: what was on it has to go again. */
   onLost?: (peer: PeerId) => void,
+  /** A peer asked for one of this device's radios, by name. */
+  onRaise?: (peer: PeerId, name: string, invitation?: Uint8Array) => void,
 ): PeerSessions {
   const sessions = new Map<PeerId, Held>();
 
@@ -147,7 +159,7 @@ export function createPeerSessions(
           const { sendLatest } = member.link;
           if (slot !== undefined && sendLatest !== undefined) sendLatest(slot, frame);
           else member.link.send(frame);
-          health.get(member)?.sent(frame.length);
+          health.get(member)?.sent(frame);
           return;
         } catch (cause) {
           failure = cause;
@@ -175,6 +187,7 @@ export function createPeerSessions(
       peer,
       bridge,
       carriers: () => [...members.keys()].map((member) => member.id),
+      raise: (name, invitation) => Result.try(() => put(upFrame(name, invitation))).isOk(),
       sendFile: (wire) => Result.try(() => put(fileFrame(wire))).isOk(),
       bandwidth: () =>
         Math.max(
@@ -215,6 +228,10 @@ export function createPeerSessions(
           held.session.bridge.resync();
           onLost?.(peer);
         },
+        quietMs: member.quietMs,
+        onGone: () => member.onGone?.(),
+        onMissed: () => held.session.bridge.resync(),
+        onUp: (name, invitation) => onRaise?.(peer, name, invitation),
         onDead: (name) => {
           for (const [each, state] of held.health) if (each.id === name) state.distrust();
         },

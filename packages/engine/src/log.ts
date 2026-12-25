@@ -53,6 +53,7 @@ export type LogEventName =
   | "mesh.recovery.failed"
   | "mesh.correction.failed"
   | "mesh.store.empty"
+  | "mesh.link"
   | "mesh.notice"
   | "storage.notice";
 

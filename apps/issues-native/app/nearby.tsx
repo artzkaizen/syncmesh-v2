@@ -28,7 +28,10 @@ const useUnsent = (moved: string): readonly RecordedWrite[] => {
 
 /** Whom this phone reaches without a network, and what it is still carrying. */
 export default function NearbyScreen() {
-  const radios = useSyncExternalStore(client.nearby.status.subscribe, client.nearby.status.get);
+  const radios = useSyncExternalStore(
+    client.transports.status.subscribe,
+    client.transports.status.get,
+  );
   const devices = useDevices(client);
   const { state } = useStatus(client);
   const unsent = useUnsent(`${state} ${String(devices.length)}`);
@@ -41,7 +44,7 @@ export default function NearbyScreen() {
         <Caption>{radios.message}</Caption>
         {/* the system asks the phone's owner, and wants that to come from a tap */}
         {radios.state === "no-permission" ? (
-          <Button onPress={() => void client.nearby.request()}>Find phones nearby</Button>
+          <Button onPress={() => void client.transports.request()}>Find phones nearby</Button>
         ) : null}
       </Section>
 

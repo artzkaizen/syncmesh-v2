@@ -11,26 +11,27 @@ import { judge, judgeAdvert } from "../sighting.js";
 /** Every rung open, and silent by default, so a test names only what it is changing. */
 const open = (shut: Partial<Rungs> = {}): Rungs => ({
   announced: () => false,
+  enough: () => false,
   fresh: () => true,
   mine: () => true,
   ours: () => true,
   ready: () => true,
+  self: () => false,
   ...shut,
 });
 
-const SELF = "a1b2";
-
 describe("what a radio decides about an advertisement", () => {
   test("nothing refused it, so it is dialled", () => {
-    expect(judge("c3d4", SELF, open())).toBe("dialling");
+    expect(judge("c3d4", open())).toBe("dialling");
   });
 
   test("each rung names itself", () => {
-    expect(judge(SELF, SELF, open())).toBe("self");
-    expect(judge("c3d4", SELF, open({ ours: () => false }))).toBe("another-fleet");
-    expect(judge("c3d4", SELF, open({ fresh: () => false }))).toBe("already-known");
-    expect(judge("c3d4", SELF, open({ mine: () => false }))).toBe("theirs-to-dial");
-    expect(judge("c3d4", SELF, open({ ready: () => false }))).toBe("backing-off");
+    expect(judge("c3d4", open({ self: () => true }))).toBe("self");
+    expect(judge("c3d4", open({ ours: () => false }))).toBe("another-fleet");
+    expect(judge("c3d4", open({ fresh: () => false }))).toBe("already-known");
+    expect(judge("c3d4", open({ enough: () => true }))).toBe("enough");
+    expect(judge("c3d4", open({ mine: () => false }))).toBe("theirs-to-dial");
+    expect(judge("c3d4", open({ ready: () => false }))).toBe("backing-off");
   });
 
   test("a rung below a refusal is never asked", () => {
@@ -40,7 +41,9 @@ describe("what a radio decides about an advertisement", () => {
      * discovery table — and it would be re-judged, and re-refused, for as long as it was in range.
      */
     const asked: string[] = [];
-    const verdict = judge("c3d4", SELF, {
+    const verdict = judge("c3d4", {
+      self: () => false,
+      enough: () => false,
       announced: () => true,
       fresh: () => (asked.push("fresh"), true),
       mine: () => (asked.push("mine"), true),
@@ -53,7 +56,9 @@ describe("what a radio decides about an advertisement", () => {
 
   test("the rungs are asked in the order a scan result meets them", () => {
     const asked: string[] = [];
-    judge("c3d4", SELF, {
+    judge("c3d4", {
+      self: () => false,
+      enough: () => false,
       announced: () => true,
       fresh: () => (asked.push("fresh"), true),
       mine: () => (asked.push("mine"), true),
@@ -69,7 +74,7 @@ describe("what a radio decides about an advertisement", () => {
    * Before this, the sighting was dropped and the pair never relinked.
    */
   test("an advertisement that named nobody is still dialled, on the scan filter's word", () => {
-    expect(judge(undefined, SELF, open())).toBe("dialling-unnamed");
+    expect(judge(undefined, open())).toBe("dialling-unnamed");
   });
 
   /**
@@ -81,20 +86,22 @@ describe("what a radio decides about an advertisement", () => {
    * filter excluded whenever another app scans unfiltered.
    */
   test("a device that announced something unreadable is somebody else's, and stays refused", () => {
-    expect(judge(undefined, SELF, open({ announced: () => true }))).toBe("unreadable");
+    expect(judge(undefined, open({ announced: () => true }))).toBe("unreadable");
   });
 
   test("an unnamed peer still faces every rung that does not need a name", () => {
-    expect(judge(undefined, SELF, open({ ours: () => false }))).toBe("another-fleet");
-    expect(judge(undefined, SELF, open({ fresh: () => false }))).toBe("already-known");
-    expect(judge(undefined, SELF, open({ ready: () => false }))).toBe("backing-off");
+    expect(judge(undefined, open({ ours: () => false }))).toBe("another-fleet");
+    expect(judge(undefined, open({ fresh: () => false }))).toBe("already-known");
+    expect(judge(undefined, open({ ready: () => false }))).toBe("backing-off");
   });
 
   test("`shouldDial` is skipped without a name, because it has nothing to compare", () => {
     // the end that could not announce itself is the backgrounded one, and its own scanning is
     // throttled too far to dial us — so waiting for it to take the turn would wait forever
     const asked: string[] = [];
-    const verdict = judge(undefined, SELF, {
+    const verdict = judge(undefined, {
+      self: () => false,
+      enough: () => false,
       announced: () => false,
       fresh: () => true,
       mine: () => (asked.push("mine"), false),
@@ -114,7 +121,20 @@ describe("a peer turned away for its backoff", () => {
     const serviceUuid = "19d74c40-95d0-4b3c-a4a3-d4a8c8bdfe01";
     const peer = parsePeerId("f".repeat(64)).unwrap();
     const advert = { peripheralId: "phone-b", ...advertisement(peer, serviceUuid) };
-    const on = { self: "0000", serviceUuid, ours: undefined, seen, backoff };
+    const self = parsePeerId("0".repeat(64)).unwrap();
+    const [linked, links, looks] = [() => [], () => 0, () => true];
+    const on = {
+      self,
+      serviceUuid,
+      group: undefined,
+      hint: () => "0000",
+      linked,
+      links,
+      looks,
+      most: 4,
+      seen,
+      backoff,
+    };
 
     const first = judgeAdvert(advert, on);
     expect(first.verdict).toBe("dialling");

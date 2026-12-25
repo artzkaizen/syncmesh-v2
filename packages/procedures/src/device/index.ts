@@ -86,5 +86,23 @@ export { NO_DUTIES } from "./duties.js";
 export { GroupRefused, NO_GROUP } from "./group-types.js";
 export type { SharedAccess } from "./shared-key.js";
 export { sharedKey } from "./shared-key.js";
-export type { Nearby, NearbyChoice, NearbyStatus, OpenRadios, Radios } from "./nearby.js";
-export { openNearby } from "./nearby.js";
+export type {
+  AnyTransport,
+  ClientTransports,
+  KnownTransport,
+  OpenRadios,
+  RadioChoice,
+  RadioName,
+  Radios,
+  RadioStatus,
+} from "./radios.js";
+export {
+  awdl,
+  ble,
+  divideTransports,
+  hotspot,
+  lan,
+  openTransports,
+  relay,
+  wifiAware,
+} from "./radios.js";

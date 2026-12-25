@@ -1637,6 +1637,8 @@ impl RelayLink {
             | Frame::Answer { .. }
             | Frame::Routes { .. }
             | Frame::Withheld { .. }
+            // said only to a build that says it reads them
+            | Frame::Moved { .. }
             | Frame::Snapshot(_)
             | Frame::Version { .. }
             | Frame::Unknown => {}

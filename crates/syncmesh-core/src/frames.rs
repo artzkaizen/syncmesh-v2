@@ -46,8 +46,17 @@ pub mod tag {
     /// Whether what was sent on one link arrived: asked and answered between two sessions, and
     /// read before either. Additive, so an older peer ignores it.
     pub const ALIVE: u8 = 14;
+    /// Several frames of a session that left together, each as it would have gone alone. Only to
+    /// a far side that said it reads them ([`super::READS_BUNDLES`]).
+    pub const BUNDLE: u8 = 15;
+    /// How far a device moved since it last said where it stands: only the authors whose position
+    /// changed. Only to a far side that said it reads these, which this build does not say.
+    pub const MOVED: u8 = 16;
+    /// Which access records a device has, and which of them the other one wants. Only to a far side
+    /// that said it reads these, which this build does not say.
+    pub const RECORDS: u8 = 17;
 
-    pub const ALL: [u8; 15] = [
+    pub const ALL: [u8; 18] = [
         GRANT,
         GRANT_REQUEST,
         CURSORS,
@@ -63,6 +72,9 @@ pub mod tag {
         VERSION,
         FILE,
         ALIVE,
+        BUNDLE,
+        MOVED,
+        RECORDS,
     ];
 }
 
@@ -209,6 +221,11 @@ pub enum Frame {
         /// Absent from a build that declares none, and from an older one.
         schema_version: Option<SchemaVersion>,
     },
+    /// The authors whose position moved since the sender last said where it stands.
+    Moved {
+        cursors: Cursors,
+        ahead: Ahead,
+    },
     Event {
         wire: Vec<u8>,
     },
@@ -260,6 +277,7 @@ impl Frame {
             Frame::Grant { .. } => "grant",
             Frame::GrantRequest { .. } => "grant-request",
             Frame::Cursors { .. } => "cursors",
+            Frame::Moved { .. } => "moved",
             Frame::Event { .. } => "event",
             Frame::Presence { .. } => "presence",
             Frame::Digest { .. } => "digest",
@@ -284,6 +302,7 @@ impl Frame {
             Frame::GrantRequest { peer_id, invite } => {
                 grant_request_frame(peer_id, invite.as_deref())
             }
+            Frame::Moved { cursors, ahead } => moved_frame(cursors, ahead),
             Frame::Cursors {
                 from,
                 cursors,
@@ -467,6 +486,14 @@ pub fn cursors_frame(
     encode(&Value::Array(items))
 }
 
+pub fn moved_frame(cursors: &[(PeerId, SeqNum)], ahead: &[(PeerId, Vec<SeqNum>)]) -> Vec<u8> {
+    encode(&Value::Array(vec![
+        tag_value(tag::MOVED),
+        cursor_pairs(cursors),
+        ahead_pairs(ahead),
+    ]))
+}
+
 /// What the sender holds, and the two facts that make it comparable: the slice it counted and
 /// the events it had folded when it counted them.
 pub fn digest_frame(
@@ -489,6 +516,24 @@ pub fn digest_frame(
     if let Some(ahead) = ahead {
         items.push(ahead_pairs(ahead));
     }
+    encode(&Value::Array(items))
+}
+
+/// A digest that says which of the far side's positions it answers, counted from the first one it
+/// was sent: a build that skips the comparison in the middle of a burst says so with each it makes.
+pub fn digest_frame_answering(
+    scope: &str,
+    at: &[(PeerId, SeqNum)],
+    digests: &[(String, Digest)],
+    ahead: &[(PeerId, Vec<SeqNum>)],
+    answers: u64,
+) -> Vec<u8> {
+    let plain = digest_frame(scope, at, digests, Some(ahead));
+    let mut items = match decode(&plain) {
+        Ok(Value::Array(items)) => items,
+        _ => return plain,
+    };
+    items.push(Value::Int(answers as i64));
     encode(&Value::Array(items))
 }
 
@@ -695,6 +740,91 @@ pub fn read_file_frame(frame: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// What a build says it can read, beside its protocol version: frames that were put together.
+pub const READS_BUNDLES: u64 = 1;
+
+/// The version frame of a build that reads more than single frames: `[kind, version, reads]`.
+pub fn version_frame_reading(version: u64, reads: u64) -> Vec<u8> {
+    encode(&Value::Array(vec![
+        Value::Int(i64::from(tag::VERSION)),
+        Value::Int(version as i64),
+        Value::Int(reads as i64),
+    ]))
+}
+
+pub fn bundle_frame(frames: &[Vec<u8>]) -> Vec<u8> {
+    let inner = frames.iter().cloned().map(Value::Bytes).collect();
+    encode(&Value::Array(vec![
+        Value::Int(i64::from(tag::BUNDLE)),
+        Value::Array(inner),
+    ]))
+}
+
+/// What two devices say of the access records they hold, each by the first eight bytes of its hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordsSaid {
+    /// The sender has these.
+    Mention { names: Vec<u8> },
+    /// Of the ones mentioned it wants these, and lacks `later` too, which it asked for elsewhere.
+    Answer { names: Vec<u8>, later: Vec<u8> },
+}
+
+pub fn records_frame(said: &RecordsSaid) -> Vec<u8> {
+    let mut items = vec![tag_value(tag::RECORDS)];
+    match said {
+        RecordsSaid::Mention { names } => {
+            items.push(Value::Int(0));
+            items.push(Value::Bytes(names.clone()));
+        }
+        RecordsSaid::Answer { names, later } => {
+            items.push(Value::Int(1));
+            items.push(Value::Bytes(names.clone()));
+            items.push(Value::Bytes(later.clone()));
+        }
+    }
+    encode(&Value::Array(items))
+}
+
+/// What a frame says of access records; `None` for any other frame.
+pub fn read_records_frame(frame: &[u8]) -> Option<RecordsSaid> {
+    if class_of(frame) != Some(tag::RECORDS) {
+        return None;
+    }
+    let Ok(Value::Array(parts)) = decode(frame) else {
+        return None;
+    };
+    let bytes = |at: usize| match parts.get(at) {
+        Some(Value::Bytes(names)) if names.len() % 8 == 0 => Some(names.clone()),
+        _ => None,
+    };
+    match parts.get(1) {
+        Some(Value::Int(0)) => Some(RecordsSaid::Mention { names: bytes(2)? }),
+        Some(Value::Int(1)) => Some(RecordsSaid::Answer {
+            names: bytes(2)?,
+            later: bytes(3)?,
+        }),
+        _ => None,
+    }
+}
+
+/// What a frame is made of: each frame of a bundle in its order; `None` for any other frame.
+pub fn unbundled(frame: &[u8]) -> Option<Vec<Vec<u8>>> {
+    if class_of(frame) != Some(tag::BUNDLE) {
+        return None;
+    }
+    let outer = decode(frame).ok()?;
+    let inner = outer.as_array()?.get(1)?.as_array()?;
+    Some(
+        inner
+            .iter()
+            .filter_map(|each| match each {
+                Value::Bytes(bytes) => Some(bytes.clone()),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
 /// What one end of a link says of whether it still carries ([`tag::ALIVE`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Alive {
@@ -725,9 +855,9 @@ pub fn read_alive_frame(frame: &[u8]) -> Option<Alive> {
         return None;
     }
     match decode(frame).ok()?.as_array()? {
-        [_, Value::Int(0), Value::Int(id)] => Some(Alive::Ask(*id)),
-        [_, Value::Int(1), Value::Int(id)] => Some(Alive::Arrived(*id)),
-        [_, Value::Int(2), Value::Text(name)] => Some(Alive::Dead(name.clone())),
+        [_, Value::Int(0), Value::Int(id), ..] => Some(Alive::Ask(*id)),
+        [_, Value::Int(1), Value::Int(id), ..] => Some(Alive::Arrived(*id)),
+        [_, Value::Int(2), Value::Text(name), ..] => Some(Alive::Dead(name.clone())),
         _ => None,
     }
 }
@@ -809,6 +939,10 @@ pub fn decode_frame(frame: &[u8]) -> Result<Frame, MalformedFrame> {
                 schema_version,
             })
         }
+        tag::MOVED => Ok(Frame::Moved {
+            cursors: decode_cursor_pairs(payload)?,
+            ahead: decode_ahead_pairs(extra)?,
+        }),
         tag::DIGEST => decode_digest(&outer),
         tag::ROUTES => decode_routes(payload),
         tag::SNAPSHOT => decode_snapshot(&outer),

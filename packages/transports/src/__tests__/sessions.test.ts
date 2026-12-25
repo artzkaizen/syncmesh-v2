@@ -30,7 +30,7 @@ const bothMedia = (peers: readonly SuitePeer[]) => {
       fabric: air.createFabric(`d${i}`, "wifi-aware"),
       name: `wifi:${i}`,
     }),
-    lan: lan({ id: ROOM, network: room.createNetwork(`d${i}`), name: `lan:${i}` }),
+    lan: lan({ spreadMs: 0, id: ROOM, network: room.createNetwork(`d${i}`), name: `lan:${i}` }),
   }));
 
   const settle = async () => {

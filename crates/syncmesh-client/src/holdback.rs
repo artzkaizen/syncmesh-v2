@@ -53,6 +53,11 @@ impl Holdback {
         at
     }
 
+    /// Whether this device has it already, folded or parked.
+    pub fn holds(&self, author: &PeerId, seq: u64, engine: &Engine) -> bool {
+        seq <= self.through(author, engine)
+    }
+
     /// Buffers the entry; `true` when the buffer overflowed and a resync must take over. One at
     /// or below what the engine already holds is not buffered: the engine's dedup is the right
     /// place for it and the holdback would only stall behind it.

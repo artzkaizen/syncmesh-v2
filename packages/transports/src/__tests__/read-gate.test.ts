@@ -75,6 +75,7 @@ const openRoom = async (
   const names = peers.map((_p, i) => `device-${String(i)}`);
   const transports = peers.map((_p, i) =>
     lan({
+      spreadMs: 0,
       id: ROOM,
       network: air.createNetwork(
         names[i] ?? String(i),
@@ -136,6 +137,7 @@ describe("the read gate on peer links (D40)", () => {
     const again = virtualLan();
     const transports = [author, reader].map((_device, i) =>
       lan({
+        spreadMs: 0,
         id: ROOM,
         network: again.createNetwork(`d${String(i)}`, [`d${String(1 - i)}`]),
         name: `lan:again:${String(i)}`,

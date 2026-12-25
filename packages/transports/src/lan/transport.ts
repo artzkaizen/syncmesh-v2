@@ -1,18 +1,15 @@
-import type { PeerId } from "@syncmesh/kernel";
-import type { Transport, TransportCondition, Upgraded } from "@syncmesh/transport";
+import type { Search, Transport, TransportCondition } from "@syncmesh/transport";
 
 import { Result, omitUndefined, panic } from "@syncmesh/result";
-import {
-  createBackoff,
-  createDiscovery,
-  createFrameTransport,
-  createLiveness,
-  shouldDial,
-} from "@syncmesh/transport";
+import { createBackoff, createDiscovery, createFrameTransport } from "@syncmesh/transport";
 
-import type { LanAddress, LanNetwork, LanStream } from "./network.js";
+import type { LanAddress, LanNetwork } from "./network.js";
 
 import { MAX_ROOM_BYTES, announcement, readAnnouncement } from "./advert.js";
+import { createBeacon } from "./beacon.js";
+import { createChoosing } from "./choosing.js";
+import { createDialler } from "./dialler.js";
+import { createLinks } from "./links.js";
 
 /**
  * The fast offline room: every device on one access point, found by multicast and linked over
@@ -44,6 +41,10 @@ export interface LanOptions {
   readonly announceEveryMs?: number;
   /** How long a peer stays known after its last announcement. Default is discovery's. */
   readonly ttlMs?: number;
+  /** Within how long the devices of a network dial one that has a place. Default 300 ms. */
+  readonly spreadMs?: number;
+  /** How many devices this one links to, of all that are heard. Default {@link DEFAULT_LAN_LINKS}. */
+  readonly maxLinks?: number;
   /**
    * How often a connection that has gone quiet is prodded, and at 2.5× that, given up on.
    *
@@ -65,45 +66,25 @@ export interface LanOptions {
 export const LAN_BANDWIDTH_BPS = 20_000_000;
 
 export const DEFAULT_ANNOUNCE_EVERY_MS = 2_000;
-
-/** One peer's link, and what is known about who is on the far end of it. */
-interface Held {
-  readonly link: Upgraded;
-  /**
-   * Who the announcement said would be there, on a link this device dialled. A claim, not a
-   * fact: it stops a second dial to the same peer, and never says a frame may be routed here.
-   */
-  readonly claimed?: PeerId | undefined;
-}
-
+/** Everybody is linked to everybody up to nine devices, and past that a note goes over a few. */
+export const DEFAULT_LAN_LINKS = 8;
 export function lan(options: LanOptions): Transport {
   const { network, id: room } = options;
   // outside anything async: a room id that will not fit is a wiring mistake, and every
   // announcement this adapter ever sends would fail on it
   if (new TextEncoder().encode(room).length > MAX_ROOM_BYTES)
     panic(`the room id "${room}" does not fit in an announcement (${MAX_ROOM_BYTES} bytes)`);
-  const held = new Map<number, Held>();
-  /**
-   * The peer on each link, and only once the handshake has proved it. Anyone on the access point
-   * can announce any peer id, so claiming to reach a peer on the strength of one would be
-   * routing a frame at a signature nobody checked (E28).
-   */
-  const proven = new Map<number, PeerId>();
+  const links = createLinks();
   const drop = (why: string) => options.onDropped?.(why);
   let condition: TransportCondition = "ok";
-  let nextLink = 0;
-  let closeLink = (link: number): void => void link;
+  const most = options.maxLinks ?? DEFAULT_LAN_LINKS;
+  let how: Search = "look";
+  /** Announces as often as {@link how} says, from now. */
+  let pace = (): void => undefined;
   let stopAnnouncing = (): void => undefined;
-  let stopWatching = (): void => undefined;
+  let choosing: ReturnType<typeof createChoosing> | undefined;
   /** Assigned by `open`, because everything it drops and re-announces belongs to that run. */
   let wake = (): void => undefined;
-
-  /** Whether a link to this peer already exists, proved or merely dialled. */
-  const linkedTo = (peer: string): boolean => {
-    for (const id of proven.values()) if (id === peer) return true;
-    for (const entry of held.values()) if (entry.claimed === peer) return true;
-    return false;
-  };
 
   const transport = createFrameTransport({
     name: options.name ?? "lan",
@@ -122,55 +103,9 @@ export function lan(options: LanOptions): Transport {
        * dialling each announcement spends this device on a link that is not going to open.
        */
       const backoff = createBackoff();
-      /**
-       * Peers this device is dialling right now.
-       *
-       * Announcements repeat — that is what makes a late arrival findable — so without this, the
-       * next one arrives while the first `dial` is still awaiting and opens a second connection
-       * to the same device. The far end accepts both and answers on one, and everything written
-       * to the other is lost.
-       */
-      const dialing = new Set<PeerId>();
       const seen = createDiscovery<LanAddress>(
         options.ttlMs === undefined ? {} : { ttlMs: options.ttlMs },
       );
-      /** Who a link is to, as far as this device knows — a proof, a claim, or neither. */
-      const nameOf = (link: number): string =>
-        (proven.get(link) ?? held.get(link)?.claimed)?.slice(0, 8) ?? "an unnamed peer";
-      /**
-       * The deadline that ends a connection nobody closed.
-       *
-       * A switched-off access point, or this device's own interface going down, leaves every TCP
-       * connection open as far as this process can tell: the kernel accepts what it is handed and
-       * carries none of it, and no `close` arrives on either end. Silence is therefore the only
-       * evidence there is, and a link this device prodded and heard nothing back from is one to
-       * hang up on and re-dial rather than hold.
-       */
-      const alive = createLiveness<number>({
-        ...omitUndefined({ everyMs: options.keepaliveMs }),
-        // the far side answers cursors with a digest, always: a re-request is this protocol's
-        // keepalive, and the one frame both ends already know how to handle
-        probe: () => transport.resync?.(),
-        dead: (link) => {
-          drop(`the connection to ${nameOf(link)} went quiet and was hung up on`);
-          closeLink(link);
-        },
-      });
-      stopWatching = alive.stop;
-
-      closeLink = (link) => {
-        const entry = held.get(link);
-        if (entry === undefined) return;
-        held.delete(link);
-        alive.forget(link);
-        const peer = proven.get(link) ?? entry.claimed;
-        proven.delete(link);
-        // stop knowing the peer too: otherwise its next announcement reads as one already seen
-        // and nothing re-dials, so the device is gone until the process restarts
-        if (peer !== undefined) seen.forget(peer);
-        entry.link.close();
-      };
-
       /**
        * Everything this device holds is dropped and discovery starts again, because something
        * outside knows the network moved (`Transport.wake`).
@@ -183,67 +118,61 @@ export function lan(options: LanOptions): Transport {
        * network that just came back should serve.
        */
       wake = () => {
-        // deleted from under the iterator by `closeLink`, which a Map allows
-        for (const [link, entry] of held) {
-          const peer = proven.get(link) ?? entry.claimed;
-          if (peer !== undefined) backoff.forget(peer);
-          closeLink(link);
-        }
-        say(); // found now, rather than one announcement from now
+        for (const peer of links.drop()) backoff.forget(peer);
+        beacon.say(); // found now, rather than one announcement from now
       };
 
-      /**
-       * A stream handed to the upgrader, and remembered by a number of our own.
-       *
-       * Everything between the bytes and the bridge — boundaries, the handshake, the door — is
-       * the upgrader's. What is left here is what is actually LAN's: which streams exist, and
-       * who the announcement claimed is on them.
-       */
-      const hold = (stream: LanStream, claimed?: PeerId): void => {
-        const id = (nextLink += 1);
-        // watched before it is upgraded, so the deadline is re-armed by anything that arrives —
-        // including the peer's hello, which is the first evidence this connection carries at all
-        const link = upgrade.bytes(alive.watch(id, stream), {
-          ...omitUndefined({ claimed, maxFrameBytes: options.maxFrameBytes }),
-          onProven: (peer) => void proven.set(id, peer),
-          // a refused peer keeps announcing; without this its next beat buys another handshake
-          onRefused: (peer) => backoff.failed(peer),
-          onClosed: (why) => {
-            drop(why);
-            closeLink(id);
-          },
-        });
-        held.set(id, { link, ...omitUndefined({ claimed }) });
-      };
-
-      const dial = async (peer: PeerId, address: LanAddress): Promise<void> => {
-        dialing.add(peer);
-        // the cheap refusal: a peer the door will not take is not worth a socket and a handshake
-        if (!(await mayDial(peer))) {
-          dialing.delete(peer);
+      const dialler = createDialler({
+        mayDial,
+        backoff,
+        connect: (address) => network.dial(address),
+        opened: (stream, peer) => {
+          condition = "ok";
+          links.hold(stream, peer);
+        },
+        failed: (peer, why) => {
+          // its next announcement is a fresh sighting; backoff decides if it dials
           seen.forget(peer);
-          return;
-        }
-        const opened = await Result.tryPromise({
-          try: () => network.dial(address),
-          catch: (cause) => cause,
-        });
-        dialing.delete(peer);
-        if (opened.isErr()) {
+          if (why === undefined) return;
           condition = "connecting-failed";
-          drop(`could not dial ${peer.slice(0, 8)}: ${String(opened.error)}`);
-          backoff.failed(peer);
-          seen.forget(peer); // its next announcement is a fresh sighting; backoff decides if it dials
-          return;
-        }
-        backoff.succeeded(peer);
-        condition = "ok";
-        hold(opened.value, peer);
-      };
+          drop(`could not dial ${peer.slice(0, 8)}: ${why}`);
+        },
+      });
+
+      const choose = createChoosing({
+        backoff,
+        changed: () => beacon.say(),
+        dial: (peer, address) => void dialler.dial(peer, address),
+        linkedTo: (peer) => links.includes(peer) || dialler.busy(peer),
+        links: () => links.count() + dialler.running(),
+        most,
+        self,
+        spreadMs: options.spreadMs,
+      });
+      links.begin({
+        counted: choose.counted,
+        drop,
+        ended: (peer, signed) => {
+          // stop knowing the peer too: otherwise its next announcement reads as one already seen
+          // and nothing re-dials, so the device is gone until the process restarts
+          seen.forget(peer);
+          // before anybody was proven: the other one had no place, or did not answer
+          if (!signed) backoff.failed(peer);
+        },
+        keepaliveMs: options.keepaliveMs,
+        maxFrameBytes: options.maxFrameBytes,
+        probe: () => transport.resync?.(),
+        refused: backoff.failed,
+        sessions: ctx.sessions !== undefined,
+        upgrade,
+      });
+      choosing = choose;
 
       network.onConnection((stream) => {
+        // one more than is kept: it may be somebody who has nobody, for whom another one goes
+        if (links.count() > most) return stream.close();
         // whoever dialled is a peer we have not named: the handshake names it, or nothing does
-        hold(stream);
+        links.hold(stream);
       });
 
       network.onAnnouncement((bytes, from) => {
@@ -252,37 +181,34 @@ export function lan(options: LanOptions): Transport {
         if (heard.room !== room) return; // another app on the same access point, not our mesh
         if (heard.peer === self) return; // our own announcement, reflected back by the group
         // the host is where the datagram came from, not what it claimed: one of the two is cheap to forge
-        seen.sighted(heard.peer, { host: from.host, port: heard.port });
-        if (linkedTo(heard.peer) || dialing.has(heard.peer)) return;
-        if (!shouldDial(self, heard.peer)) return; // the other end dials; we accept when it does
-        if (!backoff.ready(heard.peer)) return;
-        void dial(heard.peer, { host: from.host, port: heard.port });
+        const isNew = seen.sighted(heard.peer, { host: from.host, port: heard.port });
+        // it looks for somebody, and this device says so only now and then: it is answered at once
+        if (isNew && how === "wait") beacon.say();
+        choose.heard(heard.peer, { host: from.host, port: heard.port }, heard.need);
       });
 
-      const say = (): void => {
-        try {
-          network.announce(announcement(self, room, network.address().port));
-          condition = "ok";
-        } catch (cause) {
-          condition = "discovery-failed";
-          drop(`the announcement did not leave: ${String(cause)}`);
-        }
-        // peers that went quiet and hold no link are forgotten, so a re-announcement is new again
-        for (const gone of seen.lost(linkedTo)) backoff.forget(gone);
-      };
-
-      say(); // found now, rather than one interval from now
-      const beat = setInterval(say, options.announceEveryMs ?? DEFAULT_ANNOUNCE_EVERY_MS);
-      // a repeating announcement is not a reason for a process to stay alive
-      beat.unref?.();
-      stopAnnouncing = () => clearInterval(beat);
+      const beacon = createBeacon({
+        often: options.announceEveryMs ?? DEFAULT_ANNOUNCE_EVERY_MS,
+        announce: () =>
+          network.announce(announcement(self, room, network.address().port, choose.need())),
+        said: (failed) => {
+          condition = failed === undefined ? "ok" : "discovery-failed";
+          if (failed !== undefined) drop(`the announcement did not leave: ${failed}`);
+          // peers that went quiet and hold no link are forgotten, so a re-announcement is new again
+          for (const gone of seen.lost(links.includes)) {
+            backoff.forget(gone);
+            choose.gone(gone);
+          }
+        },
+      });
+      stopAnnouncing = beacon.stop;
+      pace = () => beacon.pace(how);
+      pace();
     },
     close: async () => {
       stopAnnouncing();
-      stopWatching();
-      for (const [, entry] of held) entry.link.close();
-      held.clear();
-      proven.clear(); // a closed network reaches nobody, whatever it proved while it was open
+      choosing?.stop();
+      links.end();
       const stopped = await Result.tryPromise({
         try: () => network.close(),
         catch: (cause) => cause,
@@ -293,21 +219,27 @@ export function lan(options: LanOptions): Transport {
 
   return {
     ...transport,
+    search: (next) => {
+      if (next === how) return;
+      how = next;
+      pace();
+    },
     /**
      * The peers with an open session on this network (E28). Only those the handshake proved: a
      * link that has been dialled but has not finished its session is absent, which is correct —
      * it cannot carry a frame yet either.
      */
-    reaches: () => new Set(proven.values()),
+    reaches: links.reached,
     /** See `wake` in `open`: drop every connection and start from an announcement. */
     wake: () => wake(),
     /**
-     * No `maxLinks`. An access point is not a BLE controller: it does not degrade every link at
-     * the seventh, and a number invented here would be a budget the medium never asked for.
+     * An access point carries many links and does not degrade at the seventh. A room of devices does:
+     * two hundred that are all linked to each other are twenty thousand connections, over each of
+     * which every one says where it stands after every note. A few links each carry a note as far.
      */
-    drop: (peer) => {
-      for (const [link, id] of proven) if (id === peer) closeLink(link);
-      for (const [link, entry] of held) if (entry.claimed === peer) closeLink(link);
-    },
+    maxLinks: () => most,
+    unlinked: () => choosing?.others() ?? 0,
+    hears: () => choosing?.all() ?? [],
+    drop: (peer) => void links.drop(peer),
   };
 }

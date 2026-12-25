@@ -1,11 +1,13 @@
 {
-  "name": "@syncmesh/rn-nearby",
-  "version": "0.1.0",
-  "description": "Nearby devices for React Native: AWDL and Wi-Fi Aware behind one Expo module",
+  "name": "@syncmesh/rn-phone",
+  "version": "0.2.0",
+  "description": "The Wi-Fi of a phone, its battery state and its background service, for syncmesh",
   "license": "Apache-2.0",
   "files": [
     "src",
     "ios",
+    "android",
+    "!android/build",
     "app.plugin.cjs",
     "expo-module.config.json",
     "*.podspec"

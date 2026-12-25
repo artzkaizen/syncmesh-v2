@@ -1,17 +1,16 @@
-import type { SessionProvider, Storage } from "@syncmesh/client";
+import type { Battery, BatterySetting, SessionProvider, Storage } from "@syncmesh/client";
 import type { Log } from "@syncmesh/engine";
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
 import type { FileStore } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
-import type { Transport } from "@syncmesh/transport";
 
 import type { ClientOptions as MeshClientOptions } from "../options.js";
 import type { Router } from "../procedures.js";
 import type { ActiveKeep } from "./active.js";
 import type { Carrier } from "./carrier.js";
 import type { Schedule } from "./enrol.js";
-import type { NearbyChoice, OpenRadios } from "./nearby.js";
 import type { CopyOpening } from "./per-user.js";
+import type { AnyTransport, OpenRadios } from "./radios.js";
 import type { SharedAccess } from "./shared-key.js";
 import type { DeviceId } from "./status.js";
 
@@ -45,22 +44,19 @@ export interface ClientOptions<R extends Router, C extends ColumnsMap, PC extend
    */
   readonly access?: SharedAccess;
   /**
-   * Reaches the other devices around this one, with or without a server: every way this device
-   * has, or the ones named. Where a runtime has no radio it does nothing and `client.nearby` says so.
+   * The ways to reach other devices, with or without a server: `[ble(), lan(), awdl(), wifiAware()]`
+   * from `syncmesh/transports`, a `relay(address)`, and any an app made with `createTransport`.
+   *
+   * Name all that would do. Each device uses what it has, and whichever link suits what is being
+   * sent carries it; `client.transports` says whether they are on. Absent, only a server is reached.
    */
-  readonly nearby?: boolean | NearbyChoice;
+  readonly transports?: readonly AnyTransport[];
   /**
-   * More ways to reach other devices: a radio or a network of the app's own, each written with
-   * `createTransport` (`syncmesh/transports`). Used beside `nearby`, the server and the relay, and
-   * one link to a device is as good as another: whichever suits what is being sent carries it. A
-   * transport belongs to one client.
+   * Whether this device would rather be quick or save its battery. Each radio has its own job
+   * either way: this is how much waiting is worth. The phone's own battery saver always means
+   * `"save"`. `client.battery` changes it later. Default `"balanced"`.
    */
-  readonly transports?: readonly Transport[];
-  /**
-   * A relay the devices of a group with no server meet at (`syncmesh/relay`): it forwards and
-   * keeps what they signed, and judges none of it.
-   */
-  readonly relay?: string;
+  readonly battery?: Battery;
   /** For an app that holds a token instead of the browser's cookies: sent with everything asked of the server. */
   readonly auth?: { readonly token: () => string };
   /**
@@ -94,7 +90,7 @@ export interface InterimWiring<
   PC extends PresenceMap,
 > extends Pick<
   MeshClientOptions<R, C, PC>,
-  "identity" | "vault" | "trust" | "transports" | "knocks" | "windows" | "link" | "start"
+  "identity" | "vault" | "trust" | "transports" | "knocks" | "phone" | "windows" | "link" | "start"
 > {
   /** Who is signed in, on a device that is handed its session and so does not enrol by itself. */
   readonly session?: SessionProvider;
@@ -115,6 +111,8 @@ export interface InterimWiring<
   readonly fileStore?: FileStore;
   /** The radios this runtime has: a phone's own. */
   readonly radios?: OpenRadios;
+  /** What the app chose, kept by a client that opens its copy again. */
+  readonly battery?: BatterySetting;
   /** Which person's copy this storage is, on a device that keeps one copy per person. */
   readonly copy?: CopyOpening;
 }

@@ -79,12 +79,14 @@ const pair = async () => {
   };
   const transports: readonly Transport[] = [
     bleTransport({
+      spreadMs: 0,
       radio: sender.radio,
       serviceUuid: SERVICE,
       characteristicUuid: CHAR,
       name: "ble:a",
     }),
     bleTransport({
+      spreadMs: 0,
       radio: air.createRadio(names[1] ?? "b", [names[0] ?? "a"]),
       serviceUuid: SERVICE,
       characteristicUuid: CHAR,

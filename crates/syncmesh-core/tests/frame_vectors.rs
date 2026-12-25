@@ -49,7 +49,7 @@ fn session_frames_decode_to_their_kind_and_reencode_byte_for_byte() {
     assert_eq!(doc["otherId"].as_str(), Some(other.peer_id().as_str()));
 
     let list = doc["vectors"].as_array().unwrap();
-    assert_eq!(list.len(), 28);
+    assert_eq!(list.len(), 32);
     let mut tags: Vec<u8> = Vec::new();
     for v in list {
         let what = v["description"].as_str().unwrap();
@@ -65,8 +65,12 @@ fn session_frames_decode_to_their_kind_and_reencode_byte_for_byte() {
         let file = frames::read_file_frame(&wire).map(|file| frames::file_frame(&file));
         // nor is what a link says of itself
         let alive = frames::read_alive_frame(&wire).map(|said| frames::alive_frame(&said));
+        let bundle = frames::unbundled(&wire).map(|inner| frames::bundle_frame(&inner));
+        let records = frames::read_records_frame(&wire).map(|said| frames::records_frame(&said));
         let again = file
             .or(alive)
+            .or(records)
+            .or(bundle)
             .unwrap_or_else(|| frame.encode().expect("known"));
         assert_eq!(to_hex(&again), to_hex(&wire), "{what}");
         if !tags.contains(&tag) {

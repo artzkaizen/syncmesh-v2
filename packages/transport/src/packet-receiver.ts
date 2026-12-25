@@ -130,9 +130,12 @@ export function createPacketReceiver(
 
   return {
     heard: heardData,
-    /** Whether this says that the link it came on is over, and not the one before it. */
+    /**
+     * Whether this says that the link it came on is over, and not the one before it. A device that
+     * was turned away hears nothing else of the far side.
+     */
     isOver: (packet: Uint8Array): boolean =>
-      packet.length === OVER_BYTES && run === packetRun(packet),
+      packet.length === OVER_BYTES && (run === undefined || run === packetRun(packet)),
     /** Which opening of the far side was heard last. */
     run: () => run,
     close: (): void => clearTimeout(sayTimer),

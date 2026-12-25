@@ -101,6 +101,10 @@ export type {
 export { BLOB_MISSING } from "./blob-capability.js";
 export type { DiscoveryOptions, Sighting } from "./discovery.js";
 export { DEFAULT_TTL_MS, createDiscovery, shouldDial } from "./discovery.js";
+export type { Need } from "./places.js";
+export { NEEDS, isWorthDialling, readNeed } from "./places.js";
+export { createIslands } from "./islands.js";
+export type { Neighbourhood, Surroundings } from "./neighbourhood.js";
 export type { Liveness, LivenessOptions } from "./liveness.js";
 export { DEFAULT_KEEPALIVE_MS, SILENCE_FACTOR, createLiveness } from "./liveness.js";
 export type { Hello, SessionKeys } from "./handshake.js";
@@ -126,7 +130,7 @@ export { DEFAULT_MAX_FRAME_BYTES, LENGTH_BYTES, framed } from "./framing.js";
 export type { PeerSession, PeerSessions, SessionLink } from "./peer-session.js";
 export { createPeerSessions } from "./peer-session.js";
 export type { AdmissionStage } from "./gate.js";
-export type { Upgraded, Upgrader, UpgradeOptions, UpgraderDeps } from "./upgrade.js";
+export type { LinkSays, Upgraded, Upgrader, UpgradeOptions, UpgraderDeps } from "./upgrade.js";
 export { createUpgrader } from "./upgrade.js";
 export { PROTOCOL_VERSION } from "./version-gate.js";
 export type { LinkEvent, LinkEventKind, LinkFact } from "./link-events.js";
@@ -137,12 +141,12 @@ export { createReadGate } from "./read-gate.js";
 export type { Withheld } from "./withheld.js";
 export { openDigests, servable, withholds } from "./withheld.js";
 export { fileFrame } from "./file-frame.js";
-export { arrivedFrame, askFrame, deadFrame } from "./link-health.js";
-export type {
-  LinkFacts,
-  LinkTo,
-  Medium,
-  MediumLink,
-  TransportDefinition,
-} from "./create-transport.js";
+export type { Hosted, RadioCosts, Search } from "./search.js";
+export { movedFrame } from "./moved.js";
+export type { RecordsSaid } from "./records.js";
+export { readRecordsFrame, recordsFrame } from "./records.js";
+export { READS_BUNDLES, bundleFrame, unbundled } from "./bundle.js";
+export { arrivedFrame, askFrame, deadFrame, upFrame } from "./link-health.js";
+export type { LinkFacts } from "./link-facts.js";
+export type { LinkTo, Medium, MediumLink, TransportDefinition } from "./create-transport.js";
 export { createTransport } from "./create-transport.js";

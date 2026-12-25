@@ -8,6 +8,7 @@ import type { DurabilityLost, RouteTable } from "@syncmesh/transport";
 
 import type { MeshAccounts } from "./accounts.js";
 import type { Auth } from "./auth.js";
+import type { BatterySetting } from "./battery.js";
 import type { Blobs } from "./blobs.js";
 import type { DeliveredOptions, ReceivedOptions } from "./delivered.js";
 import type { Direct } from "./direct.js";
@@ -114,6 +115,8 @@ export interface Mesh<
   readonly blobs: Blobs;
   /** The devices linked to this one with nobody between, for bytes that are no event. */
   readonly direct: Direct;
+  /** Whether this device would rather be quick or save its battery; changed at any time. */
+  readonly battery: BatterySetting;
   /**
    * Reading back what was just written (RFC-0020 §3.2): `token()` names how far this device has
    * been told the log runs, and `visibleAt(token)` waits to fold that far — `NoSuchCapability` on

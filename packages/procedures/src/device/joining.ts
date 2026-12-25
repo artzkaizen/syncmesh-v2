@@ -19,7 +19,7 @@ import { roomSealed } from "../sealed-room.js";
 import { httpCarrier } from "./carrier.js";
 import { enrolling } from "./enrol.js";
 import { grouping } from "./groups.js";
-import { nearbyChoice } from "./nearby.js";
+import { divideTransports } from "./radios.js";
 import { warnRowRules } from "./shared-rules.js";
 
 /** The headers that carry a token an app holds in place of the browser's cookies. */
@@ -35,12 +35,11 @@ const meetingRoom = (partition: string, mesh: string): string =>
 
 /** Whether a client is a device with no server that is to meet others: one that may be in a group. */
 export const meetsOthers = <R extends Router, C extends ColumnsMap, PC extends PresenceMap>(
-  { url, access, nearby = false, relay, transports = [] }: ClientOptions<R, C, PC>,
+  { url, access, transports = [] }: ClientOptions<R, C, PC>,
   interim: InterimWiring<R, C, PC>,
 ): boolean => {
   const handed = interim.session !== undefined || interim.trust !== undefined;
-  const meets =
-    access !== undefined || nearby !== false || relay !== undefined || transports.length > 0;
+  const meets = access !== undefined || transports.length > 0;
   return url === undefined && !handed && interim.refusal === undefined && meets;
 };
 
@@ -71,7 +70,8 @@ export const createGroup = <R extends Router, C extends ColumnsMap, PC extends P
   options: ClientOptions<R, C, PC>,
   interim: InterimWiring<R, C, PC>,
 ) => {
-  const { access, nearby = false, relay, transports = [] } = options;
+  const { access } = options;
+  const { own, radios, relay } = divideTransports(options.transports);
   if (!meetsOthers(options, interim)) return undefined;
   if (access !== undefined) warnRowRules(options.schema, createLogger(options.log));
   return grouping({
@@ -80,8 +80,8 @@ export const createGroup = <R extends Router, C extends ColumnsMap, PC extends P
     vault: interim.vault,
     shared: access,
     radios: interim.radios,
-    transports,
-    choice: nearbyChoice(nearby),
+    transports: own,
+    choice: radios,
     self: installKey(options.storage?.driver, interim.vault),
     clock: options.clock ?? (() => Temporal.Now.instant()),
     read: groupReading(options.schema, options.storage?.driver),

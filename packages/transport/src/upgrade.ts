@@ -35,12 +35,16 @@ import { createVersionGate, type VersionGate, type VersionMismatch } from "./ver
  */
 
 /** What a medium says of one link, as it is now. */
-export type LinkSays = Pick<SessionLink, "route" | "onWeak">;
+export type LinkSays = Pick<
+  SessionLink,
+  "route" | "onWeak" | "onGone" | "quietMs" | "reads" | "shown"
+>;
 
 export interface Upgraded {
   /** Who the handshake proved is there; `undefined` until it has, and after a refusal. */
   readonly peer: () => PeerId | undefined;
-  readonly close: () => void;
+  /** Ends the link; `why` is what a person reads of it in the log. */
+  readonly close: (why?: string) => void;
 }
 
 export interface UpgradeOptions {
@@ -173,6 +177,13 @@ const heldUntilRead = (
   return buffered;
 };
 
+/** The access records among frames that came in before anybody read them. */
+const grantsIn = (frames: readonly Uint8Array[]): readonly Uint8Array[] =>
+  frames.flatMap((frame) => {
+    const said = decodeFrame(frame).unwrapOr(undefined);
+    return said?.kind === "grant" ? [said.wire] : [];
+  });
+
 export function createUpgrader(deps: UpgraderDeps): Upgrader {
   const upgrade = (link: FrameLink, options: UpgradeOptions): Upgraded => {
     const who = options.claimed?.slice(0, 8) ?? "an inbound peer";
@@ -268,12 +279,14 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
      * `PRESENTATION_WAIT`): cut to what the far side is in where its access is held here, and
      * whole where it is not, since only the grant itself says which partitions the two share.
      */
+    let shown: Uint8Array | undefined;
     const present = (): void => {
       const theirs = peer === undefined ? undefined : deps.grants?.get(peer);
       const wire = deps.grants?.wire(deps.identity.peerId);
       const own = theirs === undefined || wire === undefined ? wire : sliceGrant(wire, theirs);
       const secured = session;
       if (secured === undefined) return;
+      shown = own;
       const asked = deps.asks?.();
       const said = [
         ...(asked === undefined ? [] : [grantRequestFrame(deps.identity.peerId, asked)]),
@@ -359,7 +372,11 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
         options.onRefused?.(proven);
         return close(`${proven.slice(0, 8)} was not admitted here`);
       }
-      bridge = deps.attach(buffered, proven, options.says);
+      bridge = deps.attach(buffered, proven, {
+        ...options.says,
+        shown: [...(shown === undefined ? [] : [shown]), ...grantsIn(buffered.held())],
+        reads: () => versions.reads(),
+      });
     };
 
     const begin = (proven: PeerId): void => {
@@ -371,7 +388,7 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
     // a medium that delivered the far side's hello inside our own send proved it before this line
     if (peer !== undefined) begin(peer);
 
-    return { peer: () => peer, close: () => close("the medium closed this link") };
+    return { peer: () => peer, close: (why = "the medium closed this link") => close(why) };
   };
 
   return {

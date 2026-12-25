@@ -1,6 +1,7 @@
-import type { Mesh } from "@syncmesh/client";
+import type { BatterySetting, Mesh } from "@syncmesh/client";
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
 
+import { createBattery } from "@syncmesh/client";
 import { createLogger } from "@syncmesh/engine";
 
 import type { DutyAsks, DutyOperations } from "../duties/surface.js";
@@ -14,8 +15,8 @@ import type { GroupAccess } from "./group-types.js";
 import type { InspectDoor } from "./inspect-door.js";
 import type { Joining } from "./joining.js";
 import type { Members } from "./members.js";
-import type { Nearby } from "./nearby.js";
 import type { ClientOptions, InterimWiring } from "./options.js";
+import type { ClientTransports } from "./radios.js";
 
 import { heedActs } from "../duties/heed.js";
 import { openFiles } from "../files/open.js";
@@ -33,9 +34,9 @@ import {
   deviceRecovery,
   rememberFiles,
 } from "./members.js";
-import { openNearby } from "./nearby.js";
 import { meshOptions, openCopy } from "./open-copy.js";
 import { perUserClient, reopeningOnly } from "./per-user.js";
+import { openTransports } from "./radios.js";
 import { laterCaughtUp, watchCaughtUp } from "./settling.js";
 
 export { bearer } from "./joining.js";
@@ -51,7 +52,9 @@ export interface Client<
   /** With no server: starting a group, letting devices in, and who is in it. */
   readonly access: GroupAccess;
   /** The radios this device reaches others over, and asking its owner to allow them. */
-  readonly nearby: Nearby;
+  readonly transports: ClientTransports;
+  /** Whether this device would rather be quick or save its battery: a switch for the app's users. */
+  readonly battery: BatterySetting;
   /** What `syncmesh/devtools` reads this device through. Not for application code. */
   readonly "~inspect": InspectDoor;
 }
@@ -106,19 +109,21 @@ export function openClientOnce<
 ): DeviceClient<R, PC, M> {
   const { session, server, link, windows, keep, refusal, ...rest } = interim;
   const { carrier: _carrier, schedule: _schedule, copy: _copy, ...more } = rest;
-  const { radios: _radios, fileStore: _fileStore, ...handed } = more;
+  const { radios: _radios, fileStore: _fileStore, ...others } = more;
+  const battery = interim.battery ?? createBattery(options.battery);
+  const handed = { ...others, battery };
   const { url } = options;
   const headers = bearer(options.auth?.token);
   const group = createGroup(options, interim);
   const enrolment = group ?? createEnrolment(options, interim, headers);
   const copy = openCopy<C, PC>(meshOptions(options, handed, session), enrolment, refusal);
-  const nearby = openNearby(options.nearby ?? false, interim.radios, options.transports);
+  const reach = openTransports(options.transports, interim.radios);
   const { opened } = copy;
   // whoever a radio reaches is of the same mesh: the key that signs access is what they share
   void opened
     .then((mesh) => {
       heedActs(mesh, createLogger(options.log));
-      return nearby.join(mesh, group === undefined ? copy.issuer() : group.meets());
+      return reach.join(mesh, group === undefined ? copy.issuer() : group.meets());
     })
     .catch(() => undefined);
   const mesh = copy.current;
@@ -173,11 +178,12 @@ export function openClientOnce<
     close: () => {
       forget();
       duties.close();
-      nearby.close();
-      return core.close().finally(nearby.released);
+      reach.close();
+      return core.close().finally(reach.released);
     },
     access: group?.access ?? NO_GROUP,
-    nearby: { status: nearby.status, request: nearby.request },
+    transports: { status: reach.status, request: reach.request },
+    battery,
     presence: createPresence<PC>({
       topics: options.schema.presence,
       active: core.active,
@@ -219,12 +225,13 @@ export function openClient<
   interim: InterimWiring<R, C, PC> = {},
 ): DeviceClient<R, PC, M> {
   if (!meetsOthers(options, interim)) return openClientOnce(options, interim);
+  const kept = { ...interim, battery: interim.battery ?? createBattery(options.battery) };
   return perUserClient<R, PC, M, DeviceClient<R, PC, M>>({
     // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
     procedures: options.procedures ?? ({} as R),
     last: { read: () => undefined, write: () => undefined },
     open: () => {
-      const client = openClientOnce(options, interim);
+      const client = openClientOnce(options, kept);
       const { access, acting } = client["~mesh"];
       return { client, access: access && reopeningOnly(access), ready: acting };
     },

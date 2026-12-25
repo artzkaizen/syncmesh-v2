@@ -2,7 +2,7 @@ import type { DeviceClient, OpenRadios } from "@syncmesh/procedures/device";
 import type { FrameLink, Transport } from "@syncmesh/transport";
 
 import { createPlaintextVault } from "@syncmesh/client";
-import { openClient } from "@syncmesh/procedures/device";
+import { ble, openClient } from "@syncmesh/procedures/device";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { createFrameTransport, loopbackPair } from "@syncmesh/transport";
 import { eq } from "drizzle-orm";
@@ -147,4 +147,4 @@ export const strangersRadio = () => {
 
 /** A phone of a group with no server, in none until it says which. */
 export const phone = (kept = storage(), more = {}) =>
-  openClient({ ...quiet, storage: kept, nearby: true }, { ...vault, ...more });
+  openClient({ ...quiet, storage: kept, transports: [ble()] }, { ...vault, ...more });

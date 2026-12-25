@@ -1,6 +1,6 @@
 const { createRunOncePlugin } = require("@expo/config-plugins");
 const { default: withBluetooth } = require("@syncmesh/rn-ble/app.plugin.js");
-const withNearby = require("@syncmesh/rn-nearby/app.plugin.js");
+const withPhone = require("@syncmesh/rn-phone/app.plugin.js");
 
 const REASON = "Syncs directly with nearby devices when there is no network.";
 
@@ -10,17 +10,17 @@ const REASON = "Syncs directly with nearby devices when there is no network.";
  * devices look for each other under.
  *
  * @type {import("@expo/config-plugins").ConfigPlugin<
- *   { reason?: string; background?: boolean; wifiAware?: boolean } | undefined
+ *   { reason?: string; background?: boolean; hotspot?: boolean } | undefined
  * >}
  */
 const withSyncmesh = (config, options = {}) => {
-  const { reason = REASON, background = true, wifiAware = false } = options;
+  const { reason = REASON, background = true, hotspot = true } = options;
   const bluetooth = withBluetooth(config, {
     bluetoothAlwaysPermission: reason,
     modes: background ? ["central", "peripheral"] : [],
     neverForLocation: true,
   });
-  return withNearby(bluetooth, { localNetworkReason: reason, wifiAware });
+  return withPhone(bluetooth, { background, hotspot, localNetworkReason: reason });
 };
 
 module.exports = createRunOncePlugin(withSyncmesh, "syncmesh/expo", "0.0.0");

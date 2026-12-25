@@ -4,11 +4,13 @@ import type { Router } from "@syncmesh/procedures";
 import type { ActiveMode, ClientOptions, DeviceClient } from "@syncmesh/procedures/device";
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
 
+import { createBattery } from "@syncmesh/client";
 import { openClient, perUserClient } from "@syncmesh/procedures/device";
 import { foreground } from "@syncmesh/react-native";
 import { installNativeCrypto } from "@syncmesh/react-native/crypto";
 import { createSecureStoreVault } from "@syncmesh/react-native/keystore";
 import { reachability } from "@syncmesh/react-native/network";
+import { nativePhone } from "@syncmesh/react-native/phone";
 
 import { copyName, lastUser, phoneStorage } from "./copies.js";
 import { phoneFileStore } from "./files.js";
@@ -30,7 +32,7 @@ const unreachable = (url: string | undefined): Error | undefined =>
  * Each person who signs in on the phone has a copy of their own, as in a browser.
  *
  * @example
- * export const client = createClient({ schema, procedures, url: "https://app.example/sync", nearby: true });
+ * export const client = createClient({ schema, procedures, url: "https://app.example/sync", transports: [ble(), lan(), awdl(), wifiAware()] });
  */
 export function createClient<
   R extends Router = Record<never, never>,
@@ -41,6 +43,9 @@ export function createClient<
   installNativeCrypto(options.log);
   const refusal = unreachable(options.url);
   const turns = createRadioTurns();
+  // one for every copy this phone opens: what its user chose is about the phone, and not a person
+  const battery = createBattery(options.battery);
+  const phone = nativePhone();
   return perUserClient<R, PC, M, DeviceClient<R, PC, M>>({
     // SAFETY: absent procedures leave `R` at its default, the empty router, which `{}` is
     procedures: options.procedures ?? ({} as R),
@@ -59,6 +64,8 @@ export function createClient<
         {
           copy: { ...known, owner: user ?? null },
           knocks: [foreground(), reachability()],
+          battery,
+          ...(phone !== undefined && { phone }),
           vault: createSecureStoreVault(),
           fileStore: phoneFileStore(copyName(options.name, user)),
           radios: async (choice, mesh, use) => {

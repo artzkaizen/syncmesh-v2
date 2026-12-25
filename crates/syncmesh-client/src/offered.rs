@@ -12,6 +12,8 @@ use crate::store::StoredEvent;
 
 /// Nothing was confirmed for this long, so what was sent is taken for lost.
 const QUIET_MS: i64 = 2_000;
+/// How long two copies that go on changing are not compared again.
+const COMPARE_MS: i64 = 30_000;
 
 /// Where the far side said it stands: its cursors, and what it holds above them.
 type Position = (Vec<(PeerId, SeqNum)>, BTreeMap<PeerId, Vec<SeqNum>>);
@@ -22,17 +24,44 @@ pub(crate) struct Offered {
     /// When something was last confirmed, or first looked at.
     moved_ms: Option<i64>,
     last: Option<Position>,
+    /// How many positions the far side has said.
+    heard: u64,
+    compared_ms: Option<i64>,
 }
 
 impl Offered {
-    /// The far side said where it stands. The same position said again is a question, and not
-    /// progress.
-    pub fn heard(&mut self, cursors: &[(PeerId, SeqNum)], ahead: &BTreeMap<PeerId, Vec<SeqNum>>) {
+    /// The far side said where it stands. The same position said again, or one further back, is a
+    /// question, and not progress. Answers whether this device says in turn what its copy looks
+    /// like: to a question, and else only once in a while.
+    pub fn heard(
+        &mut self,
+        cursors: &[(PeerId, SeqNum)],
+        ahead: &BTreeMap<PeerId, Vec<SeqNum>>,
+        now_ms: i64,
+    ) -> bool {
+        self.heard += 1;
         let said = (cursors.to_vec(), ahead.clone());
-        if self.last.as_ref() == Some(&said) {
+        let question = self
+            .last
+            .as_ref()
+            .is_none_or(|last| *last == said || is_behind(cursors, &last.0));
+        if question {
             self.forget();
         }
         self.last = Some(said);
+        let lately = self
+            .compared_ms
+            .is_some_and(|at| now_ms.saturating_sub(at) < COMPARE_MS);
+        if !question && lately {
+            return false;
+        }
+        self.compared_ms = Some(now_ms);
+        true
+    }
+
+    /// Which of the far side's positions is answered now, counted from its first.
+    pub fn answers(&self) -> u64 {
+        self.heard
     }
 
     pub fn sent(&mut self, id: String) {
@@ -62,4 +91,13 @@ impl Offered {
         self.out.clear();
         self.moved_ms = None;
     }
+}
+
+/// Whether a position is before another in anything.
+fn is_behind(now: &[(PeerId, SeqNum)], before: &[(PeerId, SeqNum)]) -> bool {
+    before.iter().any(|(author, seq)| {
+        now.iter()
+            .find(|(each, _)| each == author)
+            .is_none_or(|(_, at)| at < seq)
+    })
 }

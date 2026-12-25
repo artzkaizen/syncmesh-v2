@@ -39,6 +39,7 @@ const chain = async (of: readonly (readonly PartitionKey[])[]) => {
   const names = peers.map((_p, i) => `d${String(i)}`);
   const transports = peers.map((_p, i) =>
     lan({
+      spreadMs: 0,
       id: "sealed",
       network: air.createNetwork(
         names[i]!,

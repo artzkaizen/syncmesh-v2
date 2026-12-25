@@ -65,7 +65,13 @@ const pair = async (loseFirstWrite: boolean) => {
         return radio.write(...args);
       },
     };
-    return bleTransport({ radio: dropping, serviceUuid, characteristicUuid, keepaliveMs: 100 });
+    return bleTransport({
+      spreadMs: 0,
+      radio: dropping,
+      serviceUuid,
+      characteristicUuid,
+      keepaliveMs: 100,
+    });
   });
   await Promise.all(transports.map((transport, i) => transport.start(i === 0 ? a : b)));
   const settle = async () => {

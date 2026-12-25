@@ -169,7 +169,11 @@ describe("the protocol version at the opening of a device-to-device link", () =>
   });
 
   test("a version frame that is not a whole number reads as no version at all", () => {
-    expect(decodeFrame(versionFrame(7)).unwrap()).toEqual({ kind: "version", version: 7 });
+    expect(decodeFrame(versionFrame(7)).unwrap()).toEqual({
+      kind: "version",
+      version: 7,
+      reads: 0,
+    });
     // a fraction is what a broken peer would send
     const broken = decodeFrame(versionFrame(1.5));
     expect(broken.isErr()).toBe(true);

@@ -7,6 +7,7 @@ import type { BleRadio } from "./radio.js";
 
 import { base64ToBytes, bytesToBase64 } from "./base64.js";
 import { fragment, reassembler, type ReassemblyOptions } from "./fragment.js";
+import { createPace } from "./pace.js";
 
 /**
  * One peer's link, as whole frames.
@@ -35,8 +36,11 @@ export class SendFailed extends TaggedError("SendFailed")<{
 }> {}
 
 export interface LinkOptions extends ReassemblyOptions {
-  /** Only the three a link uses: what it writes with, what it notifies with, and how it hangs up. */
-  readonly radio: Pick<BleRadio, "write" | "setCharacteristicValue" | "disconnect">;
+  /** Only what a link uses: what it writes and notifies with, how it hangs up, and its pace. */
+  readonly radio: Pick<
+    BleRadio,
+    "write" | "setCharacteristicValue" | "disconnect" | "pace" | "refuse"
+  >;
   readonly serviceUuid: string;
   readonly characteristicUuid: string;
   /** The peer this link is to, for error messages a person has to read. */
@@ -46,6 +50,8 @@ export interface LinkOptions extends ReassemblyOptions {
    * with one writes, a link without one notifies.
    */
   readonly connectionId?: string | undefined;
+  /** Whom to notify, on the dialled side; every subscriber where the platform named nobody. */
+  readonly central?: string | undefined;
   /** What this direction may put in a packet; re-read on every send, since it can be renegotiated. */
   readonly limit: () => number;
   /**
@@ -97,9 +103,41 @@ const tagOf = (packet: Uint8Array): number | undefined =>
     ? undefined
     : new DataView(packet.buffer, packet.byteOffset, LINK_TAG_BYTES).getUint32(0, false);
 
+/**
+ * Lets go of a central: a packet of nothing but its tag, which is a goodbye, and then its writes are
+ * refused. Where a link ends at the dialled side the dialler has no other way to hear of it.
+ */
+const sayGoodbye = async (
+  options: Pick<LinkOptions, "radio" | "serviceUuid" | "characteristicUuid">,
+  central: string,
+  tag: number,
+): Promise<void> => {
+  const { radio, serviceUuid, characteristicUuid } = options;
+  const nothing = bytesToBase64(tagged(tag, new Uint8Array(0)));
+  await radio
+    .setCharacteristicValue(serviceUuid, characteristicUuid, nothing, true, [central])
+    .catch(() => undefined);
+  await radio.refuse?.(central).catch(() => undefined);
+};
+
+/** Turns away a central that wrote for the first time, where there is no place for it. */
+export const turnAway = async (
+  options: Pick<LinkOptions, "radio" | "serviceUuid" | "characteristicUuid">,
+  central: string,
+  valueBase64: string,
+): Promise<void> => {
+  const tag = tagOf(base64ToBytes(valueBase64).unwrapOr(new Uint8Array(0)));
+  if (tag !== undefined) await sayGoodbye(options, central, tag);
+};
+
 export function bleLink(options: LinkOptions): FrameLink & {
   /** A packet in from the radio; says whether it was this link's — under its tag, or adopting one. */
   readonly accept: (valueBase64: string) => boolean;
+  /**
+   * Whether a packet says that the dialler is on a new connection. Its session began again with it,
+   * and this end's has to, or each waits for a hello the other one sent before.
+   */
+  readonly isOver: (valueBase64: string) => boolean;
 } {
   const { radio, serviceUuid, characteristicUuid, peer, connectionId } = options;
   const listeners = new Set<(frame: Uint8Array) => void>();
@@ -124,16 +162,24 @@ export function bleLink(options: LinkOptions): FrameLink & {
    */
   let tag = connectionId === undefined ? undefined : (options.tag ?? randomTag());
 
+  const pace =
+    connectionId === undefined || radio.pace === undefined
+      ? undefined
+      : // a radio that will not is one that keeps its own pace
+        createPace((how) => void radio.pace?.(connectionId, how).catch(() => undefined));
+
   /** One packet out, by whichever primitive this end owns. */
   const put = async (packet: Uint8Array, under: number): Promise<void> => {
     const value = bytesToBase64(tagged(under, packet));
+    pace?.packet();
     if (connectionId !== undefined) {
       // with response: the promise settling is the only evidence the packet left the radio, and
       // without-response would resolve on a queue rather than on the air
       await radio.write(connectionId, serviceUuid, characteristicUuid, value, "withResponse");
       return;
     }
-    await radio.setCharacteristicValue(serviceUuid, characteristicUuid, value, true);
+    const to = options.central === undefined ? undefined : [options.central];
+    await radio.setCharacteristicValue(serviceUuid, characteristicUuid, value, true, to);
   };
 
   /** The next frame to put on the air: ordinary ones first, then the oldest slot still held. */
@@ -204,7 +250,17 @@ export function bleLink(options: LinkOptions): FrameLink & {
     },
     close: () => {
       listeners.clear();
+      pace?.stop();
+      // whichever end lets go, the other one hears of it, and does not talk on to nobody
       if (connectionId !== undefined) void radio.disconnect(connectionId).catch(() => undefined);
+      else if (options.central !== undefined && tag !== undefined)
+        void sayGoodbye(options, options.central, tag);
+    },
+    isOver: (valueBase64) => {
+      const under = tagOf(base64ToBytes(valueBase64).unwrapOr(new Uint8Array(0)));
+      return (
+        connectionId === undefined && tag !== undefined && under !== undefined && under !== tag
+      );
     },
     /** A packet in from the radio, whichever way it arrived. */
     accept: (valueBase64) => {
@@ -227,6 +283,11 @@ export function bleLink(options: LinkOptions): FrameLink & {
       }
       // another central's notification from the same peripheral: addressed to it, not lost here
       else if (under !== tag) return false;
+      if (decoded.value.length === LINK_TAG_BYTES) {
+        fail(new Error("the other device let go of it"));
+        return false;
+      }
+      pace?.packet();
       const frame = rx.accept(decoded.value.subarray(LINK_TAG_BYTES));
       if (frame !== undefined) for (const listener of listeners) listener(frame);
       return true;

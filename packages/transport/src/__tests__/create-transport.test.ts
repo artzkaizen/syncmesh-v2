@@ -13,7 +13,7 @@ const connect: Connect = async (peers) => {
   await Promise.all(transports.map((transport, i) => transport.start(peers[i]!)));
   return {
     transports,
-    settle: () => Bun.sleep(150),
+    settle: air.quiet,
     stop: async () => {
       await Promise.all(transports.map((transport) => transport.stop()));
     },

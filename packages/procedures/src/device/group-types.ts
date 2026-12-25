@@ -166,7 +166,7 @@ export const refused = (message: string) => Result.err(new GroupRefused({ messag
 const elsewhere = () =>
   Promise.resolve(
     refused(
-      "this client has a server, or was given no way to meet others: `nearby`, `relay` or `access` with no `url` make a group",
+      "this client has a server, or was given no way to meet others: `transports` or `access` with no `url` make a group",
     ),
   );
 

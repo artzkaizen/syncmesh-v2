@@ -144,6 +144,7 @@ const openChain = async (peers: Parameters<Connect>[0]) => {
   });
   const transports = adapters.map((adapter, i) =>
     bleTransport({
+      spreadMs: 0,
       radio: adapter.radio,
       serviceUuid: SERVICE,
       characteristicUuid: CHAR,

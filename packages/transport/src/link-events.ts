@@ -59,9 +59,8 @@ export type LinkFact = Omit<LinkEvent, "transport" | "at">;
 /**
  * One upgrade's callbacks, with the transport listening in.
  *
- * The adapter's own callbacks still run and still run last, because they are what closes its
- * paths and backs its dials off — reporting must not change what a medium does about an ending,
- * only that somebody else hears about it.
+ * The adapter's own callbacks run first: they write down whom the medium reaches now, and somebody
+ * who hears of a link opening or ending asks exactly that.
  *
  * The proved peer is remembered for the close that follows it, which is the whole value of the
  * `closed` variant: "the session with an inbound peer failed" is a log line, and "the session
@@ -79,8 +78,8 @@ const reported = (
     ...options,
     onProven: (peer) => {
       proven = peer;
-      note({ kind: "proven", peer });
       options.onProven?.(peer);
+      note({ kind: "proven", peer });
     },
     /**
      * `proven` again, with the reason it happened twice. It is the same fact — this peer signed
@@ -88,8 +87,8 @@ const reported = (
      * medium never reports: the far side's half of a link dying without a close.
      */
     onSuperseded: (peer) => {
-      note({ kind: "proven", peer, why: "the peer handshook again; the older session is gone" });
       options.onSuperseded?.(peer);
+      note({ kind: "proven", peer, why: "the peer handshook again; the older session is gone" });
     },
     /**
      * `refused`, with the one reason no reconnect mends. The `onRefused` that follows it says
@@ -110,8 +109,8 @@ const reported = (
       options.onRefused?.(peer);
     },
     onClosed: (why) => {
-      note({ kind: "closed", ...omitUndefined({ peer: proven }), why });
       options.onClosed?.(why);
+      note({ kind: "closed", ...omitUndefined({ peer: proven }), why });
     },
   };
 };

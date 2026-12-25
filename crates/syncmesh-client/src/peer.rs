@@ -39,9 +39,10 @@ use syncmesh_core::fragment::{
     DEFAULT_MAX_ASSEMBLIES, DEFAULT_MAX_MESSAGE_BYTES, Reassembler, fragment,
 };
 use syncmesh_core::frames::{
-    Alive, Frame, PROTOCOL_VERSION, SnapshotFrame, alive_frame, answer_frame, class_of,
-    cursors_frame, decode_frame, digest_frame, event_frame, grant_frame, grant_request_frame,
-    presence_frame, read_alive_frame, receipt_frame, refusal_frame, tag, version_frame,
+    Alive, Frame, PROTOCOL_VERSION, READS_BUNDLES, SnapshotFrame, alive_frame, answer_frame,
+    class_of, cursors_frame, decode_frame, digest_frame_answering, event_frame, grant_frame,
+    grant_request_frame, presence_frame, read_alive_frame, receipt_frame, refusal_frame, tag,
+    unbundled, version_frame_reading,
 };
 use syncmesh_core::framing::{DEFAULT_MAX_FRAME_BYTES, FrameReader, frame_with_length};
 use syncmesh_core::handshake::{
@@ -495,6 +496,12 @@ impl PeerSession {
     /// One plaintext frame from the far side.
     pub fn on_frame(&mut self, engine: &mut Engine, plain: &[u8], now_ms: i64) -> Vec<PeerAction> {
         let mut out = Vec::new();
+        if let Some(frames) = unbundled(plain) {
+            for frame in frames {
+                out.extend(self.on_frame(engine, &frame, now_ms));
+            }
+            return out;
+        }
         // the far side measures this link by how soon this comes back
         if let Some(Alive::Ask(id)) = read_alive_frame(plain) {
             out.push(PeerAction::Send(alive_frame(&Alive::Arrived(id))));
@@ -564,6 +571,8 @@ impl PeerSession {
             // the version exchange is the link's, read before the session is: one that reaches
             // a session over an already sealed medium is its host's to have checked
             Frame::Withheld { .. }
+            // said only to a build that says it reads them
+            | Frame::Moved { .. }
             | Frame::Routes { .. }
             | Frame::Version { .. }
             | Frame::Unknown => {}
@@ -590,7 +599,7 @@ impl PeerSession {
     ) {
         let theirs = cursors_to_map(&cursors);
         let their_ahead: Ahead = ahead.unwrap_or_default().into_iter().collect();
-        self.offered.heard(&cursors, &their_ahead);
+        let compares = self.offered.heard(&cursors, &their_ahead, now_ms);
         engine.acknowledge(from.clone(), theirs.clone(), now_ms);
         let mut turn = Turn::default();
         match engine.events_since(&theirs, None) {
@@ -624,7 +633,9 @@ impl PeerSession {
                 }
             }
         }
-        turn.push(tag::DIGEST, self.digest(engine));
+        if compares {
+            turn.push(tag::DIGEST, self.digest(engine));
+        }
         // what this device carries for the peer about the peer's own writes: the key holder's
         // answers, and the blanks that stand for writes of its that were refused. The peer holds
         // those writes, so no exchange of positions would ever offer it either (15.0 part 3)
@@ -751,6 +762,9 @@ impl PeerSession {
         };
         let entry = StoredEvent::from_verified(verified);
         let author = entry.event.peer_id.clone();
+        let known = self
+            .holdback
+            .holds(&author, entry.event.seq_num.get(), engine);
         // a blank stands at an id this device may have passed: the holdback would drop it as
         // held, so it goes to the engine ahead of whatever the run then lets go of
         if entry.event.blank.is_some() {
@@ -770,6 +784,10 @@ impl PeerSession {
         }
         let ready = self.holdback.drain(&author, engine);
         if ready.is_empty() {
+            // it was here already, so the far side has not heard where this device stands
+            if known {
+                self.send_cursors(engine, out);
+            }
             return;
         }
         let offered: BTreeSet<String> = ready.iter().map(StoredEvent::id).collect();
@@ -1030,11 +1048,12 @@ impl PeerSession {
     fn digest(&self, engine: &Engine) -> Vec<u8> {
         let synced: Vec<(PeerId, SeqNum)> = engine.coverage().synced.into_iter().collect();
         let ahead: Vec<(PeerId, Vec<SeqNum>)> = engine.ahead().into_iter().collect();
-        digest_frame(
+        digest_frame_answering(
             &self.scope,
             &synced,
             &digest_pairs(&self.open_digests(engine)),
-            Some(&ahead),
+            &ahead,
+            self.offered.answers(),
         )
     }
 
@@ -1493,7 +1512,10 @@ impl PeerLink {
     /// Our protocol version, sealed: the first frame of a proven link, and of every session the
     /// far side starts on it afterwards.
     fn announce(&mut self, out: &mut Vec<PeerAction>) {
-        if let Some(sealed) = self.secure.seal(&version_frame(self.version)) {
+        if let Some(sealed) = self
+            .secure
+            .seal(&version_frame_reading(self.version, READS_BUNDLES))
+        {
             self.write(&sealed, None, out);
         }
     }

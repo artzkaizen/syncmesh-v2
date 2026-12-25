@@ -13,9 +13,12 @@ const NONE = 2;
 
 /** Past this a link is too slow for a large file: Bluetooth is, and every network is not. */
 const FAST = 1_000_000;
-/** The largest file sent over a slow link. */
+/** The largest file sent over a slow link that nobody waits for. */
 const SMALL = 1024 * 1024;
 const SLOW_PART = 16 * 1024;
+/** How many parts are under way at once. On a slow link a note waits behind them. */
+const AHEAD = 6;
+const SLOW_AHEAD = 2;
 
 /** A part not here after this long, with nothing else coming either, is asked for again. */
 const QUIET = Temporal.Duration.from({ seconds: 1 });
@@ -74,7 +77,13 @@ export function openPeerLine({ direct, find }: PeerLineDeps) {
     else if (kind === PART && fourth instanceof Uint8Array) settle?.({ bytes: fourth });
   });
 
-  const ask = (peer: PeerId, hash: string, partition: string, at: number): Promise<Got> =>
+  const ask = (
+    peer: PeerId,
+    hash: string,
+    partition: string,
+    at: number,
+    most?: number,
+  ): Promise<Got> =>
     new Promise((resolve) => {
       const name = slot(peer, hash, at);
       let stop = (): void => undefined;
@@ -87,7 +96,7 @@ export function openPeerLine({ direct, find }: PeerLineDeps) {
         resolve(got);
       };
       waiting.set(name, settle);
-      const length = (direct.bandwidth(peer) ?? 0) >= FAST ? FILE_PART : SLOW_PART;
+      const length = most ?? part(peer);
       const send = (): void => {
         if (!direct.send(peer, encodeCbor([ASK, hash, partition, at, length]))) settle(undefined);
       };
@@ -104,19 +113,36 @@ export function openPeerLine({ direct, find }: PeerLineDeps) {
       stop = () => clearInterval(again);
     });
 
+  /** How much is asked for at once over the link there is now. */
+  const part = (peer: PeerId): number =>
+    (direct.bandwidth(peer) ?? 0) >= FAST ? FILE_PART : SLOW_PART;
+
+  /** Whether a file may use the link there is: a slow one is kept for what is small, or waited for. */
+  const suits = (peer: PeerId, size: number, awaited: boolean): boolean =>
+    awaited || size <= SMALL || (direct.bandwidth(peer) ?? 0) >= FAST;
+
   return {
     /** The devices in reach a file of this size may come from, the fastest link first. */
-    near: (size: number) => {
+    near: (size: number, awaited: boolean) => {
       const reached = direct
         .peers()
         .map((peer) => ({ peer, bandwidth: direct.bandwidth(peer) ?? 0 }))
-        .sort((a, b) => b.bandwidth - a.bandwidth);
-      const able = reached.filter(({ bandwidth }) => bandwidth >= FAST || size <= SMALL);
-      return { peers: able.map(({ peer }) => peer), slow: able.length < reached.length };
+        .sort((a, b) => b.bandwidth - a.bandwidth)
+        .map(({ peer }) => peer);
+      const able = reached.filter((peer) => suits(peer, size, awaited));
+      return { peers: able, slow: reached.filter((peer) => !able.includes(peer)) };
     },
+    suits,
     ask,
-    /** How much is asked for at once over the link there is now. */
-    part: (peer: PeerId): number => ((direct.bandwidth(peer) ?? 0) >= FAST ? FILE_PART : SLOW_PART),
+    part,
+    ahead: (peer: PeerId): number => (part(peer) === FILE_PART ? AHEAD : SLOW_AHEAD),
+    /** Whether a device has a file: one byte of it is asked for, whatever the link carries. */
+    has: async (peer: PeerId, hash: string, partition: string): Promise<boolean> => {
+      const got = await ask(peer, hash, partition, 0, 1);
+      return got !== undefined && got !== "none" && got.bytes.byteLength > 0;
+    },
+    /** Says how much of a file waits to come from a device beside this one; nothing is none. */
+    wants: (...want: Parameters<Direct["wants"]>): void => direct.wants(...want),
     close: (): void => {
       off();
       offRerouted();

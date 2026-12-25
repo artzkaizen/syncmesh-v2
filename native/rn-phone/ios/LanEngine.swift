@@ -29,18 +29,38 @@ final class LanEngine {
   static var isAvailable: Bool { true }
 
   /// Joins the group and starts listening, and answers with the port peers should be told.
-  func start(group host: String, groupPort: UInt16) throws -> UInt16 {
+  ///
+  /// **The answer waits for the listener.** Its port is given out only once it is ready, and one
+  /// read before that is zero, which announces a device nobody can dial.
+  func start(
+    group host: String, groupPort: UInt16, started: @escaping (Result<UInt16, Error>) -> Void
+  ) throws {
     stop()
 
     let listening = try NWListener(using: .tcp, on: .any)
     listening.newConnectionHandler = { [weak self] connection in
       self?.queue.async { self?.accept(connection) }
     }
-    listening.stateUpdateHandler = { [weak self] state in
+    var answered = false
+    listening.stateUpdateHandler = { [weak self, weak listening] state in
       // `.waiting` is a network coming up, not a failure — reporting it would make every cold
       // start look broken
-      if case let .failed(error) = state {
-        self?.reporter?.lanFailed(describe(error))
+      switch state {
+      case .ready:
+        guard !answered, let port = listening?.port?.rawValue else { return }
+        answered = true
+        self?.port = port
+        started(.success(port))
+      case let .failed(error):
+        if answered { self?.reporter?.lanFailed(describe(error)) } else {
+          answered = true
+          started(.failure(P2pListenerFailedException(describe(error))))
+        }
+      case .cancelled:
+        guard !answered else { return }
+        answered = true
+        started(.failure(P2pListenerFailedException("it was stopped before it was ready")))
+      default: break
       }
     }
     listening.start(queue: queue)
@@ -66,11 +86,6 @@ final class LanEngine {
     }
     joined.start(queue: queue)
     self.group = joined
-
-    // the listener's port is assigned asynchronously; nothing may announce before it exists, and
-    // the caller holds the promise until it does
-    port = listening.port?.rawValue ?? 0
-    return port
   }
 
   /// An interface-scoped address arrives as `fe80::1%en0`; the scope is this device's, not the peer's.

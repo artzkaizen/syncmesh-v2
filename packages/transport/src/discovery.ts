@@ -84,6 +84,8 @@ export function createDiscovery<T>(options: DiscoveryOptions = {}) {
       return gone;
     },
     forget: (key: string): void => void seen.delete(key),
+    /** Everybody is new again, as after this device's own name changed. */
+    forgetAll: (): void => seen.clear(),
     known: (): number => seen.size,
   };
 }

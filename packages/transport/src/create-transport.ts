@@ -1,36 +1,22 @@
 import type { Unsubscribe } from "@syncmesh/engine";
+import type { PeerId } from "@syncmesh/kernel";
 
 import { createHub } from "@syncmesh/engine";
 import { omitUndefined } from "@syncmesh/result";
 import { bytesToHex, hexToBytes } from "@syncmesh/wire";
 
+import type { LinkFacts } from "./link-facts.js";
+import type { RadioCosts, Search } from "./search.js";
 import type { Transport } from "./transport.js";
-import type { LinkSays, Upgraded, Upgrader } from "./upgrade.js";
+import type { Upgraded, Upgrader } from "./upgrade.js";
 
 import { createBackoff } from "./admission.js";
 import { shouldDial } from "./discovery.js";
+import { linkFacts } from "./link-facts.js";
 import { createPacketLink } from "./packet-link.js";
 import { LARGE, MOST_HELD, packetRun, SMALL } from "./packet.js";
+import { isWorthDialling } from "./places.js";
 import { createFrameTransport } from "./transport.js";
-
-/**
- * What the device says of one link. Pass on what the radio reports, each time it reports it, and
- * leave out what it does not: a link that says nothing is measured.
- */
-export interface LinkFacts {
-  /** Bits a second. Only where measuring begins. */
-  readonly capacity?: number;
-  /** Milliseconds until an answer. Only where measuring begins. */
-  readonly delay?: number;
-  /** Signal strength in dBm, as the radio reads it. A falling one has the link checked early. */
-  readonly signal?: number;
-  /** The most bytes one packet holds. 1,200 where nothing is said. */
-  readonly packetBytes?: number;
-  /** Each byte costs somebody money: used only while no free link reaches the device. */
-  readonly metered?: boolean;
-  /** It carries nothing for now. */
-  readonly suspended?: boolean;
-}
 
 /** One device in reach, as a transport hands it over. */
 export interface LinkTo {
@@ -65,6 +51,18 @@ export interface Medium {
   readonly found: (announcement: Uint8Array, connect: () => void) => void;
   /** A device is in reach: call it on both sides, whichever of them connected. */
   readonly link: (to: LinkTo) => MediumLink;
+  /**
+   * Hears how hard to look for other devices, at once and each time it changes: a radio that waits
+   * all day the way it looks for somebody empties a battery. Where nothing listens, the radio is
+   * switched off and on as a whole instead, and off only while it holds no link.
+   *
+   * @example
+   * medium.onSearch((how) => {
+   *   if (how === "off") return radio.stopScan();
+   *   radio.scan(how === "wait" ? "lowPower" : "fast");
+   * });
+   */
+  readonly onSearch: (listener: (how: Search) => void) => void;
 }
 
 /** A transport as somebody writes it. */
@@ -73,48 +71,40 @@ export interface TransportDefinition {
   readonly name: string;
   /** Turns the radio on; what it returns turns it off. */
   readonly open: (medium: Medium) => (() => void) | Promise<() => void>;
+  /**
+   * Opens something another device can join, where a radio cannot simply find it: a hotspot. What it
+   * answers is handed to the other device over a link the two have already, encrypted, and there
+   * goes to {@link TransportDefinition.join}. Nothing, where this device cannot open one.
+   */
+  readonly host?: Transport["host"];
+  /** Joins what another device opened, and answers how to leave it. Links are made as always. */
+  readonly join?: Transport["join"];
+  /**
+   * What `benchRadio` measured of it on a phone (`@syncmesh/react-native/bench`). Without it the radio counts as dear: it does not wait
+   * while another one can, and is switched on for something to send.
+   */
+  readonly costs?: RadioCosts;
+  /**
+   * How many devices one is linked to at a time, of all it hears; 8 where nothing is said. A note
+   * reaches the others through them, so a few are enough in a crowd of any size.
+   */
+  readonly maxLinks?: number;
+  /**
+   * The phone asks its owner each time it is used, as it does before it joins a hotspot. Such a radio
+   * is switched on only for something a person waits for with the app open, and only where no radio
+   * that asks nobody can do it.
+   */
+  readonly asksOwner?: boolean;
 }
 
-/** Where a link begins before it was measured or said anything. */
-const [FIRST_SPEED, FIRST_PACKET] = [1_000_000, 1200];
+const MOST_LINKS = 8;
 const ANNOUNCED = 8;
-/** How long a device leaves it to the other one to connect. */
+/**
+ * How long a device leaves it to the other one to connect; one that has nobody waits less, because
+ * the other one may have links enough and look for none.
+ */
 const OTHER_CONNECTS_MS = 10_000;
-/** A signal this many decibels under its best is a link that may be ending. */
-const WEAKER = 10;
-
-/** What a medium said of one link so far, in the words the session reads. */
-const linkFacts = () => {
-  const weak = createHub<void>();
-  let facts: LinkFacts = {};
-  let [signal, best]: [number | undefined, number] = [undefined, -Infinity];
-  const says: LinkSays = {
-    route: () => ({
-      direct: true,
-      bandwidthBps: facts.capacity ?? FIRST_SPEED,
-      ...omitUndefined({
-        delayMs: facts.delay,
-        metered: facts.metered,
-        suspended: facts.suspended,
-      }),
-    }),
-    onWeak: (listener) => weak.subscribe(listener),
-  };
-  return {
-    says,
-    packetBytes: () => facts.packetBytes ?? FIRST_PACKET,
-    report: (said: LinkFacts): void => {
-      facts = { ...facts, ...said };
-      if (said.signal === undefined) return;
-      // one reading is off by several decibels with nobody moving, so it is their average that tells
-      signal = signal === undefined ? said.signal : 0.9 * signal + 0.1 * said.signal;
-      best = Math.max(best, signal);
-      if (signal > best - WEAKER) return;
-      best = signal;
-      weak.emit();
-    },
-  };
-};
+const LONELY_WAITS_MS = 2000;
 
 /** Bytes that came in before anybody read, kept in order until somebody does. */
 const heldUntilRead = (over: () => void) => {
@@ -139,7 +129,15 @@ const heldUntilRead = (over: () => void) => {
 };
 
 /** Opens one link over a device in reach, and hands back what its transport tells it. */
-const openLink = (to: LinkTo, upgrade: Upgrader, live: Set<() => void>, met: Met) => {
+const openLink = (
+  to: LinkTo,
+  upgrade: Upgrader,
+  live: Set<() => void>,
+  met: Met,
+  onEnd: () => void,
+  /** There is no place for it: it is let go, and told so. */
+  full: boolean,
+) => {
   const { proven, refused } = met;
   const { says, packetBytes, report } = linkFacts();
   const ended = createHub<void>();
@@ -152,11 +150,12 @@ const openLink = (to: LinkTo, upgrade: Upgrader, live: Set<() => void>, met: Met
     ended.emit();
     up?.close();
     to.close?.();
+    onEnd();
   };
   live.add(end);
   const options = {
-    says,
-    onProven: (peer: string) => ended.subscribe(proven(peer)),
+    says: { ...says, onGone: end },
+    onProven: (peer: PeerId) => ended.subscribe(proven(peer, end)),
     onRefused: refused,
     onClosed: end,
   };
@@ -169,6 +168,7 @@ const openLink = (to: LinkTo, upgrade: Upgrader, live: Set<() => void>, met: Met
   // a step later, so what the transport reports as it makes the link holds for its first packet too
   queueMicrotask(() => {
     if (over) return;
+    if (full && to.stream === true) return end();
     if (to.stream !== true && first !== undefined && isLeftover(first, met.ended)) return end();
     if (to.stream === true) {
       const onClose = (listener: () => void) => ended.subscribe(listener);
@@ -181,6 +181,11 @@ const openLink = (to: LinkTo, upgrade: Upgrader, live: Set<() => void>, met: Met
       const run = packets.farRun();
       if (run !== undefined) met.ended.set(run, performance.now());
     });
+    if (full) {
+      // it has to be heard first: a goodbye names the run that it ends
+      held.read(packets.received);
+      return end();
+    }
     up = upgrade.frames({ ...packets.link, close: end }, options);
     held.read(packets.received);
   });
@@ -190,7 +195,7 @@ const openLink = (to: LinkTo, upgrade: Upgrader, live: Set<() => void>, met: Met
 /** What a transport keeps of the devices it met. */
 interface Met {
   /** Notes that a device is linked, and answers what to do once it is not. */
-  readonly proven: (peer: string) => () => void;
+  readonly proven: (peer: PeerId, end: () => void) => () => void;
   /** A door said no to it: it is not dialled again for a while, however often it is heard. */
   readonly refused: (peer: string) => void;
   /** The far ends of links that are over, and since when. */
@@ -233,51 +238,126 @@ const isLeftover = (packet: Uint8Array, ended: Map<number, number>): boolean => 
  *     },
  *   });
  */
-export function createTransport({ name, open }: TransportDefinition): Transport {
-  let stop: (() => void) | undefined;
+export function createTransport(definition: TransportDefinition): Transport {
+  const { name, open, costs, host, join, asksOwner, maxLinks = MOST_LINKS } = definition;
   const live = new Set<() => void>();
-  return createFrameTransport({
+  /** Who each proven link is to, by what ends it. */
+  const reached = new Map<() => void, PeerId>();
+  let how: Search = "look";
+  let listeners: ((how: Search) => void)[] = [];
+  let stop: (() => void) | undefined;
+  /** Switches it on, with what the running mesh gave it; nothing while no mesh runs it. */
+  let begin: (() => Promise<void>) | undefined;
+  /** One change of the switch after the other: opening takes a radio its time. */
+  let turning: Promise<void> = Promise.resolve();
+
+  const off = (): void => {
+    stop?.();
+    stop = undefined;
+    listeners = [];
+  };
+  const follow = async (): Promise<void> => {
+    if (begin === undefined) return;
+    if (how !== "off" && stop === undefined) await begin();
+    else if (how === "off" && listeners.length === 0 && live.size === 0) off();
+  };
+  const turn = (): void => {
+    // one that will not open again is as one that hears nobody: the mesh goes on without it
+    turning = turning.then(follow).catch(() => undefined);
+  };
+
+  const transport = createFrameTransport({
     name,
     open: async (ctx, _attach, upgrade) => {
-      const announcement = hexToBytes(ctx.identity.peerId).unwrap().slice(0, ANNOUNCED);
-      const mine = bytesToHex(announcement);
-      // a slow radio takes seconds to prove a link, and is not to be asked for a second one meanwhile
-      const ended = new Map<number, number>();
-      const tries = createBackoff({ firstMs: 5000, maxMs: 60_000 });
-      /** How many links there are to each device, by what it announces. */
-      const linked = new Map<string, number>();
-      /** Since when each device is heard and not linked. */
-      const waited = new Map<string, number>();
-      const doors = createBackoff({ firstMs: 10_000, maxMs: 300_000 });
-      const refused = (peer: string): void => doors.failed(peer.slice(0, mine.length));
-      const proven: Met["proven"] = (peer) => {
-        const key = peer.slice(0, mine.length);
-        const count = (by: number): void => void linked.set(key, (linked.get(key) ?? 0) + by);
-        count(1);
-        tries.succeeded(key);
-        return () => count(-1);
-      };
-      stop = await open({
+      const { announcement, found, met } = createMeetings(
+        ctx.identity.peerId,
+        reached,
+        () => live.size,
+        maxLinks,
+      );
+      const medium: Medium = {
         announcement,
-        found: (heard, connect) => {
-          const key = bytesToHex(heard);
-          if (key === mine || (linked.get(key) ?? 0) > 0) return void waited.delete(key);
-          const since = waited.get(key) ?? performance.now();
-          waited.set(key, since);
-          // the other one is to connect; where it does not hear this device, it never will
-          if (!shouldDial(mine, key) && performance.now() - since < OTHER_CONNECTS_MS) return;
-          if (!tries.ready(key) || !doors.ready(key)) return;
-          // until the link is proven this is one try, and the next waits longer
-          tries.failed(key);
-          connect();
+        found,
+        // one more than it keeps: it may be somebody who has nobody, for whom another one goes
+        link: (to) => openLink(to, upgrade, live, met, turn, live.size > maxLinks),
+        onSearch: (listener) => {
+          listeners.push(listener);
+          listener(how);
         },
-        link: (to) => openLink(to, upgrade, live, { proven, refused, ended }),
-      });
+      };
+      begin = async () => {
+        stop = await open(medium);
+      };
+      if (how !== "off") await begin();
     },
     close: () => {
+      begin = undefined;
       for (const end of live) end();
-      stop?.();
-      stop = undefined;
+      off();
     },
   });
+  return {
+    ...transport,
+    ...omitUndefined({ costs, host, join, asksOwner }),
+    maxLinks: () => maxLinks,
+    reaches: () => new Set(reached.values()),
+    drop: (peer) => {
+      for (const [end, id] of reached) if (id === peer) end();
+    },
+    search: (next) => {
+      if (next === how) return;
+      how = next;
+      for (const listener of listeners) listener(how);
+      turn();
+    },
+  };
 }
+
+/** Who was heard, who is linked, and which of the two connects. */
+const createMeetings = (
+  peerId: PeerId,
+  reached: Map<() => void, PeerId>,
+  /** How many links it has or is making, and how many it keeps. */
+  links: () => number,
+  most: number,
+) => {
+  const announcement = hexToBytes(peerId).unwrap().slice(0, ANNOUNCED);
+  const mine = bytesToHex(announcement);
+  const ended = new Map<number, number>();
+  // a slow radio takes seconds to prove a link, and is not to be asked for a second one meanwhile
+  const tries = createBackoff({ firstMs: 5000, maxMs: 60_000 });
+  /** How many links there are to each device, by what it announces. */
+  const linked = new Map<string, number>();
+  /** Since when each device is heard and not linked. */
+  const waited = new Map<string, number>();
+  const doors = createBackoff({ firstMs: 10_000, maxMs: 300_000 });
+  const met: Met = {
+    ended,
+    refused: (peer) => doors.failed(peer.slice(0, mine.length)),
+    proven: (peer, end) => {
+      reached.set(end, peer);
+      const key = peer.slice(0, mine.length);
+      const count = (by: number): void => void linked.set(key, (linked.get(key) ?? 0) + by);
+      count(1);
+      tries.succeeded(key);
+      return () => {
+        reached.delete(end);
+        count(-1);
+      };
+    },
+  };
+  const patience = (): number => (links() === 0 ? LONELY_WAITS_MS : OTHER_CONNECTS_MS);
+  const found: Medium["found"] = (heard, connect) => {
+    const key = bytesToHex(heard);
+    if (key === mine || (linked.get(key) ?? 0) > 0) return void waited.delete(key);
+    const since = waited.get(key) ?? performance.now();
+    waited.set(key, since);
+    // the other one is to connect; where it does not hear this device, it never will
+    if (!shouldDial(mine, key) && performance.now() - since < patience()) return;
+    if (!isWorthDialling(links(), most, "room") || !tries.ready(key) || !doors.ready(key)) return;
+    // until the link is proven this is one try, and the next waits longer
+    tries.failed(key);
+    connect();
+  };
+  return { announcement, found, met };
+};

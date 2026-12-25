@@ -31,7 +31,12 @@ const openRoom = (peers: readonly SuitePeer[], admits: (ask: AdmissionAsk) => Pr
       fabric: air.createFabric(`d${String(i)}`, "wifi-aware"),
       name: `wifi:${String(i)}`,
     }),
-    lan: lan({ id: ROOM, network: room.createNetwork(`d${String(i)}`), name: `lan:${String(i)}` }),
+    lan: lan({
+      spreadMs: 0,
+      id: ROOM,
+      network: room.createNetwork(`d${String(i)}`),
+      name: `lan:${String(i)}`,
+    }),
   }));
 
   const start = async () => {

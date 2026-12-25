@@ -56,6 +56,18 @@ export const KIND = {
    * before either (`link-health.ts`). Additive, so an older peer ignores it and is not judged.
    */
   alive: 14,
+  /**
+   * Several frames of a session that left together (`bundle.ts`), each as it would have gone alone.
+   * Only to a far side that said it reads them.
+   */
+  bundle: 15,
+  /**
+   * How far a device moved since it last said where it stands: only the authors whose position
+   * changed. Only to a far side that said it reads these, and after a whole position.
+   */
+  moved: 16,
+  /** Which access records a device has, and which of them the other one wants (`records.ts`). */
+  records: 17,
 } as const;
 
 /**

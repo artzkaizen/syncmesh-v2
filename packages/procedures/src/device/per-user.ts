@@ -233,14 +233,15 @@ export function perUserClient<
       signOut: () => settled((client) => client.auth.signOut()),
       acceptKeys: () => settled((client) => client.auth.acceptKeys()),
     },
-    nearby: {
+    battery: now().battery,
+    transports: {
       status: {
-        get: () => now().nearby.status.get(),
+        get: () => now().transports.status.get(),
         subscribe: followingSubscription(seat, (client, listener) =>
-          client.nearby.status.subscribe(listener),
+          client.transports.status.subscribe(listener),
         ),
       },
-      request: () => now().nearby.request(),
+      request: () => now().transports.request(),
     },
     access: followingAccess(seat, copies.moving),
     writes: followingCalls(seat, (client) => client.writes),

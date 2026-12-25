@@ -64,9 +64,9 @@ interface RnLanNative {
 
 const lanModule = (): RnLanNative | null =>
   // SAFETY: `requireOptionalNativeModule` is declared over `any`, so this type argument is this
-  // file's claim about the module rather than a check of it — and `RNNearbyModule.swift` is
+  // file's claim about the module rather than a check of it — and `RNWifiModule.swift` is
   // written against the same names, which is the claim this boundary exists to make in one place
-  requireOptionalNativeModule<RnLanNative>("RNNearby");
+  requireOptionalNativeModule<RnLanNative>("RNWifi");
 
 export interface LanBuildOptions extends RnLanOptions {
   /** Whether this build may open sockets at all. Default `true`. */

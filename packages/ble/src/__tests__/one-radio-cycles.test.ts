@@ -117,6 +117,7 @@ test("one phone's radio cycles and the pair converges again", async () => {
 
   const transports = [
     bleTransport({
+      spreadMs: 0,
       radio: aliceRadio.radio,
       serviceUuid: SERVICE,
       characteristicUuid: CHAR,
@@ -124,6 +125,7 @@ test("one phone's radio cycles and the pair converges again", async () => {
       keepaliveMs: 60,
     }),
     bleTransport({
+      spreadMs: 0,
       radio: bobRadio,
       serviceUuid: SERVICE,
       characteristicUuid: CHAR,

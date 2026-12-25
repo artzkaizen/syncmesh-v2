@@ -1,26 +1,27 @@
 import ExpoModulesCore
 import Foundation
 
-/// Peer-to-peer Wi-Fi for React Native: two radios, one module, one port.
+/// The Wi-Fi of an iPhone: the network it is on, Apple's own from device to device, and joining one
+/// that another phone opened.
 ///
 /// The JavaScript side is `@syncmesh/transports`' `RnP2pManager`, and this is written against it
 /// rather than the other way round — the port states exactly what the mesh touches, and every
 /// member here exists because that statement asked for it.
 ///
-/// **Every event names its radio.** A device can run both engines at once, and a fabric routes by
+/// **Every event names its radio.** A device runs several engines at once, and a fabric routes by
 /// the handle in the event; an event that did not say which radio it came from would be buffered
 /// by the fabric that did not own the handle, for as long as the process lived.
 ///
 /// Bytes cross as `Data`, which Expo converts to and from `Uint8Array` on both sides. There is no
 /// base64 anywhere here, on purpose: this is the bulk pipe, and an encode that costs a third of
 /// the bandwidth and a JavaScript loop per frame is the wrong tax to pay on it.
-public final class RNNearbyModule: Module, P2pReporting, LanReporting {
+public final class RNWifiModule: Module, P2pReporting, LanReporting {
   /// One serial queue for both engines and every path, so the maps below need no locking.
   private let queue = DispatchQueue(label: "dev.syncmesh.p2p", qos: .userInitiated)
 
   private var awdl: AwdlEngine?
-  private var aware: WifiAwareEngine?
   private var lan: LanEngine?
+  private lazy var hotspot = HotspotEngine(queue: queue)
   private var paths: [String: P2pPath] = [:]
 
   /// Inbound paths that arrived before JavaScript subscribed.
@@ -32,16 +33,16 @@ public final class RNNearbyModule: Module, P2pReporting, LanReporting {
   private var watching = false
 
   public func definition() -> ModuleDefinition {
-    Name("RNNearby")
+    Name("RNWifi")
 
     Events(
       "onPeerFound", "onPeerLost", "onPath", "onPathData", "onPathClosed", "onRadioFailed",
-      "onAnnouncement", "onLanConnection", "onLanData", "onLanClosed")
+      "onAnnouncement", "onLanConnection", "onLanData", "onLanClosed",
+      "onHotspotConnection", "onHotspotData", "onHotspotClosed")
 
     Function("supports") { (radio: String) -> Bool in
       switch radio {
       case AwdlEngine.radio: return AwdlEngine.isAvailable
-      case WifiAwareEngine.radio: return WifiAwareEngine.isAvailable
       default: return false
       }
     }
@@ -95,10 +96,19 @@ public final class RNNearbyModule: Module, P2pReporting, LanReporting {
 
     Function("lanSupports") { () -> Bool in LanEngine.isAvailable }
 
-    AsyncFunction("lanStart") { (group: String, groupPort: Int) -> Int in
+    AsyncFunction("lanStart") { (group: String, groupPort: Int, promise: Promise) in
       let made = self.lan ?? LanEngine(queue: self.queue, reporter: self)
       self.lan = made
-      return Int(try made.start(group: group, groupPort: UInt16(groupPort)))
+      do {
+        try made.start(group: group, groupPort: UInt16(groupPort)) { started in
+          switch started {
+          case let .success(port): promise.resolve(Int(port))
+          case let .failure(error): promise.reject(error)
+          }
+        }
+      } catch {
+        promise.reject(error)
+      }
     }.runOnQueue(queue)
 
     Function("lanAnnounce") { (bytes: Data) in
@@ -128,6 +138,32 @@ public final class RNNearbyModule: Module, P2pReporting, LanReporting {
       self.lan?.stop()
     }.runOnQueue(queue)
 
+    // MARK: a network another phone opened
+
+    /// An iPhone joins and never opens: Personal Hotspot has no interface an app could use.
+    Function("hotspotSupports") { () -> [String: Bool] in ["host": false, "join": true] }
+
+    AsyncFunction("hotspotJoin") {
+      (ssid: String, passphrase: String, hosts: [String], port: Int, promise: Promise) in
+      self.hotspot.join(
+        ssid: ssid, passphrase: passphrase, hosts: hosts, port: UInt16(clamping: port)
+      ) { opened in
+        self.queue.async {
+          switch opened {
+          case let .failure(error): promise.reject(error)
+          case let .success(path):
+            self.holdLan(path, events: "onHotspot")
+            promise.resolve(path.handle)
+          }
+        }
+      }
+    }.runOnQueue(queue)
+
+    AsyncFunction("hotspotStop") {
+      for path in self.paths.values where path.radio == HotspotEngine.radio { path.close() }
+      self.hotspot.stop()
+    }.runOnQueue(queue)
+
     /// Only here does an inbound path reach JavaScript — and anything that arrived first goes now.
     OnStartObserving("onPath") {
       self.queue.async {
@@ -143,7 +179,7 @@ public final class RNNearbyModule: Module, P2pReporting, LanReporting {
         for path in self.paths.values { path.close() }
         self.paths.removeAll()
         self.awdl?.stop()
-        self.aware?.stop()
+        self.hotspot.stop()
         self.lan?.stop()
       }
     }
@@ -156,10 +192,6 @@ public final class RNNearbyModule: Module, P2pReporting, LanReporting {
     case AwdlEngine.radio:
       let made = awdl ?? AwdlEngine(queue: queue, reporter: self)
       awdl = made
-      return made
-    case WifiAwareEngine.radio:
-      let made = aware ?? WifiAwareEngine(queue: queue, reporter: self)
-      aware = made
       return made
     default:
       return UnknownEngine(radio: radio)
@@ -188,15 +220,15 @@ public final class RNNearbyModule: Module, P2pReporting, LanReporting {
   }
 
   /// A LAN socket, reported on its own events so a fabric never sees a radio's traffic.
-  private func holdLan(_ path: P2pPath) {
+  private func holdLan(_ path: P2pPath, events: String = "onLan") {
     paths[path.handle] = path
     path.onData = { [weak self] chunk in
-      self?.sendEvent("onLanData", ["path": path.handle, "bytes": chunk])
+      self?.sendEvent(events + "Data", ["path": path.handle, "bytes": chunk])
     }
     path.onClosed = { [weak self] in
       guard let self else { return }
       self.paths[path.handle] = nil
-      self.sendEvent("onLanClosed", ["path": path.handle])
+      self.sendEvent(events + "Closed", ["path": path.handle])
     }
     path.start()
   }
@@ -248,7 +280,6 @@ protocol P2pEngine {
 }
 
 extension AwdlEngine: P2pEngine {}
-extension WifiAwareEngine: P2pEngine {}
 
 /// A radio this build has never heard of — refused where it is asked for, rather than later.
 private struct UnknownEngine: P2pEngine {

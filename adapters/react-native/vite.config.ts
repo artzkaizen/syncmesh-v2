@@ -11,6 +11,9 @@ export default library({
     "src/ble.ts",
     "src/p2p.ts",
     "src/lan.ts",
+    "src/hotspot.ts",
+    "src/phone.ts",
+    "src/bench.ts",
     "src/keystore.ts",
   ],
 });

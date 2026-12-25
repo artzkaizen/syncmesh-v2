@@ -22,11 +22,10 @@ export interface TransferDeps {
   readonly peers: PeerLine;
   readonly forms: Forms;
   readonly onProgress: (hash: string, share: number) => void;
+  /** Whether a person waits for this file now. */
+  readonly asked: (hash: string) => boolean;
   readonly signal: AbortSignal;
 }
-
-/** How many parts of a file are under way at once. */
-const AHEAD = 6;
 
 /** Who a file comes from. */
 type Sender = PeerId | "server";
@@ -88,14 +87,14 @@ export function createTransfers(deps: TransferDeps) {
     peer: PeerId,
     { ref }: FileForm,
     partition: string,
-    from: number,
+    { from, whole }: { readonly from: number; readonly whole: string },
   ): ReadableStream<Uint8Array> => {
     let at = from;
     /** Parts asked for ahead, by where each begins: a link is kept full while the last is written down. */
     const ahead = new Map<number, ReturnType<typeof peers.ask>>();
     const next = (): ReturnType<typeof peers.ask> => {
       const length = peers.part(peer);
-      for (let n = 0; n < AHEAD; n += 1) {
+      for (let n = 0; n < peers.ahead(peer); n += 1) {
         const begin = at + n * length;
         if (begin < ref.size && !ahead.has(begin))
           ahead.set(begin, peers.ask(peer, ref.hash, partition, begin));
@@ -107,6 +106,9 @@ export function createTransfers(deps: TransferDeps) {
     return new ReadableStream<Uint8Array>({
       pull: async (controller) => {
         if (at >= ref.size) return controller.close();
+        // nobody looks at it any more, and the link is slow: the rest keeps until there is a faster one
+        if (!peers.suits(peer, ref.size, deps.asked(whole)))
+          return controller.error(new Error("the rest waits for a faster link"));
         const got = signal.aborted ? undefined : await next();
         if (got === "none" || got === undefined || got.bytes.byteLength === 0)
           return controller.error(new Error("the device has no more of this file"));
@@ -117,11 +119,23 @@ export function createTransfers(deps: TransferDeps) {
     });
   };
 
+  /** Whether a faster link can be had for what is left of it is no question of files. */
+  const wants = async ({ hash, size }: FileRef, from: PeerId): Promise<void> =>
+    peers.wants(hash, {
+      awaited: () => deps.asked(hash),
+      bytes: size - (await bytes.held(hash)),
+      from,
+    });
+
   const fromPeer = async (peer: PeerId, ref: FileRef, partition: string): Promise<boolean> => {
+    await wants(ref, peer);
     for (const form of forms.of(ref, partition)) {
       const at = await bytes.held(ref.hash);
       if (at >= ref.size && ref.size > 0) break;
-      const travelled = peerStream(peer, form, partition, form.from(at));
+      const travelled = peerStream(peer, form, partition, {
+        from: form.from(at),
+        whole: ref.hash,
+      });
       const came = await Result.tryPromise({
         try: () => receive(ref, form, travelled),
         catch: asError,
@@ -132,26 +146,42 @@ export function createTransfers(deps: TransferDeps) {
     return settled(ref, partition, peer);
   };
 
+  const fetchOnce = async (ref: FileRef, partitions: readonly string[]): Promise<Fetched> => {
+    const near = peers.near(ref.size, deps.asked(ref.hash));
+    let slow: PeerId | undefined;
+    let failure: Error | undefined;
+    for (const partition of partitions) {
+      const reached = await fromServer(ref, partition).catch((cause: unknown) => {
+        failure = asError(cause);
+        return false;
+      });
+      if (reached) return "here";
+      for (const peer of near.peers) {
+        if (signal.aborted) return "stopped";
+        if (wrong.get(ref.hash)?.has(peer) === true) continue;
+        if (await fromPeer(peer, ref, partition)) return "here";
+      }
+      // a faster radio is worth switching on only for a file somebody has
+      for (const peer of near.slow)
+        if (!signal.aborted && (await peers.has(peer, ref.hash, partition))) slow ??= peer;
+    }
+    if (slow !== undefined) {
+      await wants(ref, slow);
+      return "slow";
+    }
+    if (failure !== undefined) throw failure;
+    return "nobody";
+  };
+
   return {
     /** Brings one file here, asking in each partition a row names it in. */
     fetch: async (ref: FileRef, partitions: readonly string[]): Promise<Fetched> => {
-      const near = peers.near(ref.size);
-      let failure: Error | undefined;
-      for (const partition of partitions) {
-        const reached = await fromServer(ref, partition).catch((cause: unknown) => {
-          failure = asError(cause);
-          return false;
-        });
-        if (reached) return "here";
-        for (const peer of near.peers) {
-          if (signal.aborted) return "stopped";
-          if (wrong.get(ref.hash)?.has(peer) === true) continue;
-          if (await fromPeer(peer, ref, partition)) return "here";
-        }
-      }
-      if (near.slow) return "slow";
-      if (failure !== undefined) throw failure;
-      return "nobody";
+      const got = await fetchOnce(ref, partitions).catch((cause: unknown) => {
+        peers.wants(ref.hash);
+        throw cause;
+      });
+      if (got !== "slow") peers.wants(ref.hash);
+      return got;
     },
   };
 }

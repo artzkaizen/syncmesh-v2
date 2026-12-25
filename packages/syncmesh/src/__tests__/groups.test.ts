@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { sharedKey } from "syncmesh";
 import { syncmesh as mountOnBun } from "syncmesh/bun";
 import { createRelay } from "syncmesh/relay";
+import { relay } from "syncmesh/transports";
 
 import { until } from "./fixtures.js";
 import { authored, site } from "./groups-schema.js";
@@ -141,12 +142,12 @@ describe("a group an owner's phone signs for", () => {
 
 describe("a group that meets at a relay", () => {
   test("reaches the devices no radio does, and leaves out whoever has another key", async () => {
-    const relay = createRelay({
+    const meeting = createRelay({
       dataDir: mkdtempSync(join(tmpdir(), "relay-")),
       secret: "5e".repeat(32),
       log: () => undefined,
     });
-    const host = Bun.serve({ port: 0, ...mountOnBun(relay) });
+    const host = Bun.serve({ port: 0, ...mountOnBun(meeting) });
     const crew = { partition: site.membership("crew-7", "member") };
     const opened = (secret: string) =>
       openClient(
@@ -154,7 +155,7 @@ describe("a group that meets at a relay", () => {
           ...quiet,
           storage: storage(),
           access: sharedKey(secret, crew),
-          relay: `http://localhost:${String(host.port)}/sync`,
+          transports: [relay(`http://localhost:${String(host.port)}/sync`)],
         },
         vault,
       );
@@ -170,7 +171,7 @@ describe("a group that meets at a relay", () => {
     const odd = await fetch(`http://localhost:${String(host.port)}/sync/..%2Fescape`);
     expect(odd.status).toBe(404);
     await Promise.all([later.close(), stranger.close()]);
-    await relay.close();
+    await meeting.close();
     await host.stop(true);
   });
 });

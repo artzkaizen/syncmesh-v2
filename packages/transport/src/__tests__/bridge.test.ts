@@ -42,7 +42,9 @@ describe("the bridge over a loopback", () => {
     expect(sent.filter((frame) => frame.kind === "cursors")).toHaveLength(1);
     await offer(two.seqNum);
     expect(sent.filter((frame) => frame.kind === "cursors")).toHaveLength(2);
-    expect(sent.filter((frame) => frame.kind === "digest")).toHaveLength(3);
+    // what the copy looks like is said to the first and to the one repeated, which asks; in the
+    // middle of a burst it is not
+    expect(sent.filter((frame) => frame.kind === "digest")).toHaveLength(2);
     bridge.close();
   });
 
@@ -179,6 +181,36 @@ describe("the bridge over a loopback", () => {
     for (let round = 0; round < 3; round += 1) await control.flush();
     expect(requests).toEqual([{ peerId: String(newcomer.identity.peerId), invite: "inv-42" }]);
     expect(newcomer.grants.get(newcomer.identity.peerId)?.account).toBe("acct_n");
+  });
+
+  test("takes what a link held for it, there and then", async () => {
+    const [alice, bob] = [peer(40, "acct_a"), peer(80, "acct_b", 500)];
+    (await write(alice, "n1", "early")).unwrap();
+    const early: Uint8Array[] = [];
+    const says = { now: () => T0 };
+    const ax = bridgeFramedLink(
+      { close: () => undefined, onFrame: () => () => undefined, send: (f) => void early.push(f) },
+      { ...alice, ...says },
+    );
+    await ax.flush();
+    const errors: BridgeError[] = [];
+    const bx = bridgeFramedLink(
+      {
+        close: () => undefined,
+        onFrame: (take) => {
+          for (const frame of early) take(frame);
+          return () => undefined;
+        },
+        send: () => undefined,
+      },
+      { ...bob, ...says },
+    );
+    bx.onError((error) => void errors.push(error));
+    await bx.flush();
+    expect(early.length).toBeGreaterThan(0);
+    expect(errors).toEqual([]);
+    ax.close();
+    bx.close();
   });
 
   test("send on a dead link is a loud error value, not silence", async () => {

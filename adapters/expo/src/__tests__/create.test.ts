@@ -1,7 +1,7 @@
-import type { FileRef, NearbyStatus } from "@syncmesh/procedures/device";
+import type { FileRef, RadioStatus } from "@syncmesh/procedures/device";
 
 import { syncSchema } from "@syncmesh/procedures";
-import { fileRef, sharedKey } from "@syncmesh/procedures/device";
+import { awdl, ble, fileRef, lan, sharedKey, wifiAware } from "@syncmesh/procedures/device";
 import { partition, ranked } from "@syncmesh/schema";
 import { virtualLan } from "@syncmesh/transports/testing";
 import { describe, expect, test } from "bun:test";
@@ -50,7 +50,7 @@ const phone = (name: string) =>
     schema,
     procedures,
     name,
-    nearby: true,
+    transports: [ble(), lan(), awdl(), wifiAware()],
     log: () => undefined,
     access: sharedKey("a long shared secret", { partition: site.membership("crew-7", "member") }),
   });
@@ -64,16 +64,18 @@ const until = async (holds: () => Promise<boolean> | boolean): Promise<boolean> 
   }
   return false;
 };
-const reads = (client: Phone, state: NearbyStatus["state"]) =>
-  until(() => client.nearby.status.get().state === state);
+const reads = (client: Phone, state: RadioStatus["state"]) =>
+  until(() => client.transports.status.get().state === state);
 
 describe("createClient on a phone", () => {
   test("opens no radio before its owner was asked, then reaches the phone beside it", async () => {
     const one = phone("one");
     (await one.api.add({ id: "n1" })).unwrap();
     expect(await reads(one, "no-permission")).toBe(true);
-    await one.nearby.request();
+    await one.transports.request();
     expect(await reads(one, "on")).toBe(true);
+    // a screen compares what it read with what it reads now, and draws again where they differ
+    expect(one.transports.status.get()).toBe(one.transports.status.get());
     // an owner who was asked is not asked again by the next client on this phone
     const two = phone("two");
     expect(await until(async () => (await ids(two)).includes("n1"))).toBe(true);

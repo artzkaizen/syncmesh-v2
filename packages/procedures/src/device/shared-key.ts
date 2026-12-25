@@ -29,7 +29,7 @@ const SHORTEST = 16;
  *
  * @example
  * createClient({
- *   schema, procedures, nearby: true,
+ *   schema, procedures, transports: [ble(), lan()],
  *   access: sharedKey(secret, { partition: organization.membership("crew-7", "member") }),
  * });
  */

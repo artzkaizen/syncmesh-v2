@@ -15,8 +15,30 @@ export { DEFAULT_TTL_MS } from "@syncmesh/transport";
 
 export function discovery(options: DiscoveryOptions = {}) {
   const seen = createDiscovery<string>(options);
+  /** What was last heard from each place: a device that is called something else is not two. */
+  const names = new Map<string, string>();
   return {
     ...seen,
+    sighted: (hint: string, peripheralId: string): boolean => {
+      const before = names.get(peripheralId);
+      if (before !== undefined && before !== hint) seen.forget(before);
+      names.set(peripheralId, hint);
+      return seen.sighted(hint, peripheralId);
+    },
+    /** How many are heard now, without the ones `linked` says are. */
+    others: (linked: (hint: string) => boolean): number => {
+      seen.lost(() => false);
+      let count = 0;
+      for (const [peripheralId, hint] of names) {
+        if (seen.where(hint) === undefined) names.delete(peripheralId);
+        else if (!linked(hint)) count += 1;
+      }
+      return count;
+    },
+    forgetAll: (): void => {
+      names.clear();
+      seen.forgetAll();
+    },
     /** The peripheral id last advertised under a hint — what `connect` takes, and it can change. */
     peripheralFor: seen.where,
   };

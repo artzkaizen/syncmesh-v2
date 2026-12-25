@@ -29,6 +29,7 @@ import { openInternal } from "./internal.js";
 import { joinIfEmpty } from "./join.js";
 import { openProtectedWorkspace, attachLocal } from "./local.js";
 import { createNarrowing, type watchNarrowing } from "./narrowing.js";
+import { openRadios } from "./open-radios.js";
 import { createPeers } from "./peers.js";
 import { createPersonSeat } from "./person.js";
 import { openPresence } from "./presence.js";
@@ -43,7 +44,6 @@ import { createSynced } from "./synced.js";
 import { followTelemetry } from "./telemetry.js";
 import { createGrantKeyRing, createTransportContext } from "./transport-context.js";
 import { transportsSurface } from "./transports-surface.js";
-import { runTransports } from "./transports.js";
 import { createMeshVisibility, visibilitySettings } from "./visibility.js";
 import { wireOperations } from "./wired-operations.js";
 
@@ -214,13 +214,7 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
   const { routes, direct } = transportContext;
   // the log's session follows the app into the background and back (D39)
   const phases = followPhases(booted.session);
-  const links = runTransports(
-    options.transports ?? [],
-    transportContext,
-    options.mesh ?? {},
-    options.knocks ?? [],
-    omitUndefined({ start: options.start, onPhase: phases.phase }),
-  );
+  const { around, battery, plan, links } = openRadios(options, transportContext, phases.phase);
   // a device holding nothing asks for state instead of history; one that holds coverage does not
   void joinIfEmpty(engine, { ready: links.ready, list: links.list });
   const docs = openDocuments(engine, schema, options.documents, {
@@ -251,6 +245,7 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
     },
     blobs,
     direct,
+    battery,
     visibility: createMeshVisibility(() => links.list()),
     accounts,
     corrections: internal.corrections,
@@ -292,6 +287,8 @@ function assemble<C extends ColumnsMap, D extends SqlDialect, PC extends Presenc
       closed.abort();
       await docs?.stop(); // a paced burst goes, and a blob offer under way ends, before transports close
       swept.stop();
+      plan.stop();
+      around.stop();
       wired.stop();
       syncStates.stop();
       presence.stop(); // an explicit departure, so peers see this device leave now

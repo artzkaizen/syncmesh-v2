@@ -120,14 +120,17 @@ export function createMoving(deps: MovingDeps) {
     return false;
   };
 
-  /** Brings what somebody asked for, and then what the rows name, the one named last first. */
+  /**
+   * Brings what somebody asked for, the smallest first, and then what the rows name, the one named
+   * last first.
+   */
   const bringAll = async (): Promise<boolean> => {
     const named = naming.newest();
     const queue = new Map(
       [
-        ...named.filter(
-          ({ ref }) => standings.asked(ref.hash) || held.get(ref.hash)?.kept === true,
-        ),
+        ...named
+          .filter(({ ref }) => standings.asked(ref.hash) || held.get(ref.hash)?.kept === true)
+          .sort((a, b) => a.ref.size - b.ref.size),
         ...named.filter(({ rules }) => rules.fetch !== "on-demand"),
       ].map(({ ref }) => [ref.hash, ref]),
     );

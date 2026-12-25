@@ -30,6 +30,9 @@ export function createHoldback(engine: Engine, gapLimit: number) {
   };
 
   return {
+    /** Whether this device has it already, folded or parked. */
+    held: (event: Pick<StoredEvent["event"], "peerId" | "seqNum">): boolean =>
+      Number(event.seqNum) <= through(event.peerId),
     /**
      * Buffers the entry; `true` when the buffer overflowed and a resync must take over.
      *

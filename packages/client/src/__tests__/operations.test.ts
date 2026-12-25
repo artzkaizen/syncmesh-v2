@@ -270,7 +270,8 @@ describe("the write ledger", () => {
     const settle = async () => {
       for (let round = 0; round < 12; round += 1) {
         await control.flush();
-        await new Promise((resolve) => setTimeout(resolve, 0));
+        // a confirmation is said at most every 50 ms
+        await new Promise((resolve) => setTimeout(resolve, 10));
       }
     };
 

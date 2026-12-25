@@ -1,5 +1,11 @@
 import type { PeerId } from "@syncmesh/kernel";
-import type { ByteStream, Transport, TransportCondition, Upgraded } from "@syncmesh/transport";
+import type {
+  ByteStream,
+  Search,
+  Transport,
+  TransportCondition,
+  Upgraded,
+} from "@syncmesh/transport";
 
 import { parsePeerId } from "@syncmesh/kernel";
 import { Result, omitUndefined, panic } from "@syncmesh/result";
@@ -72,6 +78,42 @@ interface Held {
 }
 
 /** The shared body; `awdl` and `wifiAware` are the two names it is reachable under. */
+const switchOff = async (
+  fabric: Pick<P2pFabric, "stop">,
+  drop: (why: string) => void,
+): Promise<void> => {
+  const stopped = await Result.tryPromise({ try: () => fabric.stop(), catch: String });
+  if (stopped.isErr()) drop(`the radio did not shut down cleanly: ${stopped.error}`);
+};
+
+/** A radio that is up or down, and goes down only once it carries nothing. */
+const createPower = (deps: {
+  readonly fabric: Pick<P2pFabric, "stop">;
+  readonly publish: () => Promise<void>;
+  readonly idle: () => boolean;
+  readonly drop: (why: string) => void;
+}) => {
+  let up = false;
+  return {
+    open: async (how: Search): Promise<void> => {
+      if (how === "off") return;
+      up = true;
+      await deps.publish();
+    },
+    follow: (how: Search): void => {
+      if (how !== "off") {
+        if (!up) void deps.publish();
+        up = true;
+        return;
+      }
+      // the platform cannot stop looking and keep a path, so what it carries is let finish
+      if (!up || !deps.idle()) return;
+      up = false;
+      void switchOff(deps.fabric, deps.drop);
+    },
+  };
+};
+
 /** The announced id as a peer id, when it is one — what the door's cheap rung is given. */
 const claimedPeer = (claimed: string | undefined): PeerId | undefined => {
   if (claimed === undefined) return undefined;
@@ -101,6 +143,9 @@ const p2pTransport = (protocol: P2pProtocol, adapter: string, options: P2pOption
   let stopWatching = (): void => undefined;
   /** Assigned by `open`, because what it drops and re-publishes belongs to that run. */
   let wake = (): void => undefined;
+  let how: Search = "look";
+  /** Puts the radio up or takes it down as {@link how} says. */
+  let follow = (): void => undefined;
 
   const transport = createFrameTransport({
     name: options.name ?? adapter,
@@ -152,19 +197,21 @@ const p2pTransport = (protocol: P2pProtocol, adapter: string, options: P2pOption
        * therefore the only evidence there is — and a path this device prodded and heard nothing
        * back from is one to drop and open again rather than hold.
        */
+      const gone = (id: string): void => {
+        drop(`the path to ${id} went quiet and was dropped`);
+        backoff.forget(id);
+        closePath(id);
+        // and asked for again, because a peer is reported to a discovery session and this
+        // device may be the one whose session went away
+        void publish();
+      };
+      const asked = ctx.sessions !== undefined;
       const alive = createLiveness<string>({
         ...omitUndefined({ everyMs: options.keepaliveMs }),
         // the far side answers cursors with a digest, always: a re-request is this protocol's
         // keepalive, and the one frame both ends already know how to handle
         probe: () => transport.resync?.(),
-        dead: (id) => {
-          drop(`the path to ${id} went quiet and was dropped`);
-          backoff.forget(id);
-          closePath(id);
-          // and asked for again, because a peer is reported to a discovery session and this
-          // device may be the one whose session went away
-          void publish();
-        },
+        dead: (id) => gone(id),
       });
       stopWatching = alive.stop;
 
@@ -175,6 +222,8 @@ const p2pTransport = (protocol: P2pProtocol, adapter: string, options: P2pOption
         alive.forget(id);
         proven.delete(id);
         entry.link.close();
+        // told to stop looking while it still carried something: now it carries nothing
+        follow();
       };
 
       /**
@@ -207,7 +256,12 @@ const p2pTransport = (protocol: P2pProtocol, adapter: string, options: P2pOption
         // including the peer's hello, which is the first evidence this path carries at all
         const link = upgrade.bytes(alive.watch(id, stream), {
           ...omitUndefined({ claimed: announced, maxFrameBytes: options.maxFrameBytes }),
-          onProven: (peer) => void proven.set(id, peer),
+          onProven: (peer) => {
+            proven.set(id, peer);
+            // the session asks a proven path by itself, and a quiet one hardly ever
+            if (asked) alive.release(id);
+          },
+          says: { onGone: () => gone(id), quietMs: options.keepaliveMs },
           // a refused peer is still published; without this its next report buys another path
           onRefused: () => backoff.failed(id),
           onClosed: (why) => {
@@ -263,23 +317,27 @@ const p2pTransport = (protocol: P2pProtocol, adapter: string, options: P2pOption
         closePath(id);
       });
 
-      await publish();
+      const power = createPower({ fabric, publish, idle: () => held.size === 0, drop });
+      follow = () => power.follow(how);
+      await power.open(how);
     },
     close: async () => {
       stopWatching();
+      follow = () => undefined;
       for (const [, entry] of held) entry.link.close();
       held.clear();
       proven.clear(); // a stopped radio reaches nobody, whatever it proved while it was up
-      const stopped = await Result.tryPromise({
-        try: () => fabric.stop(),
-        catch: (cause) => cause,
-      });
-      if (stopped.isErr()) drop(`the radio did not shut down cleanly: ${String(stopped.error)}`);
+      await switchOff(fabric, drop);
     },
   });
 
   return {
     ...transport,
+    /** Up or down: this radio has no cheap way of waiting that an app could choose. */
+    search: (next) => {
+      how = next;
+      follow();
+    },
     reaches: () => new Set(proven.values()),
     maxLinks: () => options.maxLinks ?? DEFAULT_MAX_LINKS,
     /** See `wake` in `open`: drop every path and publish the service again. */

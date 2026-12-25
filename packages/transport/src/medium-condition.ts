@@ -9,7 +9,7 @@ import type { TransportCondition } from "./medium.js";
  * reconnect changes what the build speaks.
  */
 export function createMediumCondition(
-  own: (() => TransportCondition) | undefined,
+  own: (() => TransportCondition | undefined) | undefined,
   status: Hub<boolean>,
 ) {
   /** Whether the medium is up, as `onStatus` last said it; `undefined` before it has. */

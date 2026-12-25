@@ -178,6 +178,30 @@
       "kind": "unknown",
       "tag": 14,
       "wireHex": "830e0263626c65"
+    },
+    {
+      "description": "bundle, two frames that would each have gone alone",
+      "kind": "unknown",
+      "tag": 15,
+      "wireHex": "820f8243820c0544830e0007"
+    },
+    {
+      "description": "moved, the one author whose position changed",
+      "kind": "moved",
+      "tag": 16,
+      "wireHex": "83108182582032b53e882e3daac180d7a5f6224d61b6401b43f901db09f0e4d84ce4e4a2718b0880"
+    },
+    {
+      "description": "records, two that the sender has",
+      "kind": "unknown",
+      "tag": 17,
+      "wireHex": "831100500000000000000000a1a1a1a1a1a1a1a1"
+    },
+    {
+      "description": "records, one that is wanted and one that was asked for elsewhere",
+      "kind": "unknown",
+      "tag": 17,
+      "wireHex": "84110148000000000000000048a1a1a1a1a1a1a1a1"
     }
   ],
   "versionGate": {

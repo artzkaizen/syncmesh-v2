@@ -47,6 +47,7 @@ const open = async (ours: string, theirs: string) => {
     counting(air.createRadio(names[1] ?? "b", [names[0] ?? "a"])),
   ];
   const source = bleTransport({
+    spreadMs: 0,
     radio: radios[0]!.radio,
     serviceUuid: SERVICE,
     characteristicUuid: CHAR,
@@ -54,6 +55,7 @@ const open = async (ours: string, theirs: string) => {
     ...(ours !== "" && { group: ours }),
   });
   const other = bleTransport({
+    spreadMs: 0,
     radio: radios[1]!.radio,
     serviceUuid: SERVICE,
     characteristicUuid: CHAR,

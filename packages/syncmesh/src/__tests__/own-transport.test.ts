@@ -107,10 +107,12 @@ describe("a transport of the app's own", () => {
       },
     };
     const phones = await twoPhones(500_000);
+    // both were measured, and both wait cheaply: neither is kept for something big
+    const costs = { wait: 5, look: 60, linked: 3, send: 80, raiseMs: 500 };
     const pair = (air: Air, name: string, facts: LinkFacts) =>
       phones.add([
-        airTransport(air, 1, facts, { name }).transport,
-        airTransport(air, 2, facts, { name }).transport,
+        airTransport(air, 1, facts, { name, costs }).transport,
+        airTransport(air, 2, facts, { name, costs }).transport,
       ]);
     await pair(counted, "mobile", { metered: true, capacity: 100_000_000 });
     await pair(free, "zigbee", { capacity: 2_000_000 });

@@ -43,6 +43,7 @@ export function createIntake(deps: IntakeDeps): (wire: Uint8Array) => void {
     const take = async (): Promise<void> => {
       const author = verified.value.event.peerId;
       const ready = direct ? [verified.value] : holdback.drain(author);
+      if (ready.length === 0 && holdback.held(verified.value.event)) confirming.knew();
       if (ready.length === 0 || !(await fold(ready))) return;
       // durable now, so the claim can be signed: a cursor says this and proves none of it — and
       // a re-page's answer below the cursor vouches for no run

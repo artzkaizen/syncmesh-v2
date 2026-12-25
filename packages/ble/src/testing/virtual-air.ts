@@ -1,3 +1,5 @@
+import { omitUndefined } from "@syncmesh/result";
+
 import type {
   BleAdvertisement,
   BleRadio,
@@ -5,6 +7,9 @@ import type {
   BleValueChanged,
   BleWriteRequested,
 } from "../radio.js";
+
+import { base64ToBytes } from "../base64.js";
+import { ATT_MAX_ATTRIBUTE_LENGTH } from "../radio.js";
 
 /**
  * A virtual air: several radios that can actually hear each other.
@@ -49,6 +54,11 @@ interface Wire {
 export interface VirtualAir {
   /** A radio for one device; `reachable` limits its neighbours, for a chain rather than a room. */
   readonly createRadio: (id: string, reachable?: readonly string[]) => BleRadio;
+  /**
+   * The app on a device is killed: it hears nothing any more and has told nobody. The phone keeps
+   * who had dialled it connected, as Android does.
+   */
+  readonly restartApp: (id: string) => void;
   /** Everything queued has been delivered and every fold has settled. */
   readonly settle: () => Promise<void>;
   /** The next `count` packets vanish after a successful send — a radio, not a socket. */
@@ -110,6 +120,29 @@ const sub = <T>(set: Set<T>, cb: T) => {
   return () => void set.delete(cb);
 };
 
+/** Whether Android would refuse it, whatever the packets of this air hold. */
+const isTooLong = (value: string): boolean =>
+  base64ToBytes(value).unwrapOr(new Uint8Array(0)).length > ATT_MAX_ATTRIBUTE_LENGTH;
+
+/** An app that is gone hears nothing, says nothing, and has nobody subscribed to it. */
+const killApp = (gone: Endpoint): void => {
+  const { onScan, onValue, onWrite, onSubscribers, onConnection, subscribers } = gone;
+  for (const each of [onScan, onValue, onWrite, onSubscribers, onConnection, subscribers])
+    each.clear();
+  Object.assign(gone, { advertising: undefined, scanning: false });
+};
+
+/** Who listens to a device now, all of them, as a platform reports it. */
+const tellSubscribers = (to: Endpoint, wires: ReadonlyMap<string, Wire>, mtu: number): void => {
+  const centralIds = [...to.subscribers].flatMap((each) => wires.get(each)?.central ?? []);
+  const event: BleSubscribers = {
+    characteristicUuid: "",
+    centralIds: [...new Set(centralIds)],
+    maximumUpdateValueLength: mtu - 3,
+  };
+  to.onSubscribers.forEach((cb) => cb(event));
+};
+
 export function virtualAir(mtu = 185, options: AirOptions = {}): VirtualAir {
   const endpoints = new Map<string, Endpoint>();
   const reach = new Map<string, readonly string[] | undefined>();
@@ -168,6 +201,7 @@ export function virtualAir(mtu = 185, options: AirOptions = {}): VirtualAir {
     drop: (count) => void (dropping = count),
     setReach: (id, reachable) => void reach.set(id, reachable),
     setLoss: (rate) => void (loss = rate),
+    restartApp: (id) => killApp(endpoint(id)),
     settle: async () => {
       for (let round = 0; round < 12; round += 1) {
         await inFlight;
@@ -179,12 +213,8 @@ export function virtualAir(mtu = 185, options: AirOptions = {}): VirtualAir {
       const self = endpoint(id);
       return {
         startAdvertising: (options) => {
-          const advert: Advertising = {};
-          if (options.localName !== undefined)
-            Object.assign(advert, { localName: options.localName });
-          if (options.serviceDataBase64 !== undefined)
-            Object.assign(advert, { serviceDataBase64: options.serviceDataBase64 });
-          self.advertising = advert;
+          const { localName, serviceDataBase64 } = options;
+          self.advertising = omitUndefined({ localName, serviceDataBase64 });
           broadcast(self);
           return Promise.resolve();
         },
@@ -217,10 +247,19 @@ export function virtualAir(mtu = 185, options: AirOptions = {}): VirtualAir {
         },
         disconnect: (connectionId) => {
           const wire = wires.get(connectionId);
-          if (wire !== undefined) endpoint(wire.peripheral).subscribers.delete(connectionId);
           wires.delete(connectionId);
+          if (wire !== undefined) {
+            const target = endpoint(wire.peripheral);
+            target.subscribers.delete(connectionId);
+            // a radio in range hears the hanging up; one that is not finds out by the silence
+            if (inRange(id, target.id)) later(() => tellSubscribers(target, wires, mtu));
+          }
           return Promise.resolve();
         },
+        refuse: async (centralId) =>
+          wires.forEach(({ central, connectionId: each }) => {
+            if (central === centralId) self.subscribers.delete(each);
+          }),
         discoverServices: () => Promise.resolve(),
         subscribe: (connectionId) => {
           const wire = wires.get(connectionId);
@@ -229,33 +268,28 @@ export function virtualAir(mtu = 185, options: AirOptions = {}): VirtualAir {
             return Promise.reject(new Error("out of range"));
           const target = endpoint(wire.peripheral);
           target.subscribers.add(connectionId);
-          const event: BleSubscribers = {
-            characteristicUuid: "",
-            centralIds: [wire.central],
-            maximumUpdateValueLength: mtu - 3,
-          };
-          over(wire, () => target.onSubscribers.forEach((cb) => cb(event)));
+          over(wire, () => tellSubscribers(target, wires, mtu));
           return Promise.resolve();
         },
         requestMtu: (_connectionId, asked) => Promise.resolve(Math.min(asked, mtu)),
         write: (connectionId, _service, characteristicUuid, valueBase64) => {
+          if (isTooLong(valueBase64)) return Promise.reject(new Error("the value is too long"));
           const wire = wires.get(connectionId);
           if (wire === undefined) return Promise.reject(new Error("no such connection"));
           const target = endpoint(wire.peripheral);
+          const refused = inRange(id, target.id) && !target.subscribers.has(connectionId);
+          if (refused) return Promise.reject(new Error("writing is not permitted"));
           // the dialled end is told which central wrote, which is how it names the peer
-          const event: BleWriteRequested = {
-            characteristicUuid,
-            valueBase64,
-            centralId: wire.central,
-          };
+          const event = { characteristicUuid, valueBase64, centralId: wire.central };
           over(wire, () => target.onWrite.forEach((cb) => cb(event)));
           return Promise.resolve();
         },
-        setCharacteristicValue: (_service, characteristicUuid, valueBase64) => {
-          // a notification goes to every central subscribed to *this* device
+        setCharacteristicValue: (_service, characteristicUuid, valueBase64, _notify, to) => {
+          if (isTooLong(valueBase64)) return Promise.reject(new Error("the value is too long"));
+          // a notification goes to every central subscribed to *this* device, or those it names
           for (const connectionId of self.subscribers) {
             const wire = wires.get(connectionId);
-            if (wire === undefined) continue;
+            if (wire === undefined || to?.includes(wire.central) === false) continue;
             const central = endpoint(wire.central);
             const event: BleValueChanged = { connectionId, characteristicUuid, valueBase64 };
             over(wire, () => central.onValue.forEach((cb) => cb(event)));

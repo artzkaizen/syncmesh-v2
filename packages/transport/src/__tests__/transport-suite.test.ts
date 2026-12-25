@@ -20,6 +20,7 @@ const connectOverLoopback: Connect = async (peers) => {
     settle: async () => {
       for (let round = 0; round < 8; round += 1) {
         for (const pair of pairs) await pair.control.flush();
+        for (const transport of transports.flat()) await transport.flush?.();
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
     },

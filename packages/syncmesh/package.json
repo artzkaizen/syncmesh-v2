@@ -147,9 +147,11 @@
     "@syncmesh/wire": "workspace:*"
   },
   "devDependencies": {
+    "@syncmesh/ble": "workspace:*",
     "@syncmesh/config": "workspace:*",
     "@syncmesh/docs": "workspace:*",
     "@syncmesh/transport": "workspace:*",
+    "@syncmesh/transports": "workspace:*",
     "@types/bun": "catalog:",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",

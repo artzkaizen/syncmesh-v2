@@ -4,6 +4,7 @@ import { Result } from "@syncmesh/result";
 
 import type { FrameLink } from "./link.js";
 
+import { READS_RECORDS } from "./bundle.js";
 import { KIND, frameClass } from "./frame-parts.js";
 import { decodeFrame, versionFrame } from "./frame.js";
 
@@ -51,6 +52,8 @@ export interface VersionGate {
   readonly announce: () => boolean;
   /** Whether the far side was found to speak another version: nothing may be attached to the link. */
   readonly barred: () => boolean;
+  /** What the far side said it can read beside single frames; zero until it has said. */
+  readonly reads: () => number;
   readonly close: () => void;
 }
 
@@ -81,6 +84,7 @@ export function createVersionGate(session: FrameLink, options: VersionGateOption
   const ours = options.version ?? PROTOCOL_VERSION;
   const listeners = new Set<(frame: Uint8Array) => void>();
   let barred = false;
+  let reads = 0;
 
   const bar = (found: VersionMismatch): void => {
     if (barred) return;
@@ -94,6 +98,7 @@ export function createVersionGate(session: FrameLink, options: VersionGateOption
       const decoded = decodeFrame(frame);
       // unreadable is unsaid: whatever follows it is a frame with no version before it
       if (decoded.isErr() || decoded.value.kind !== "version") return;
+      ({ reads } = decoded.value);
       const found = mismatch(options.peer(), ours, decoded.value.version);
       if (found !== undefined) bar(found);
       return;
@@ -121,8 +126,12 @@ export function createVersionGate(session: FrameLink, options: VersionGateOption
   return {
     link,
     announce: () =>
-      Result.try({ try: () => session.send(versionFrame(ours)), catch: (cause) => cause }).isOk(),
+      Result.try({
+        try: () => session.send(versionFrame(ours, READS_RECORDS)),
+        catch: (cause) => cause,
+      }).isOk(),
     barred: () => barred,
+    reads: () => reads,
     close: off,
   };
 }

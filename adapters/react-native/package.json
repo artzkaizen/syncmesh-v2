@@ -52,6 +52,21 @@
       "types": "./dist/lan.d.ts",
       "default": "./dist/lan.js"
     },
+    "./hotspot": {
+      "@syncmesh/source": "./src/hotspot.ts",
+      "types": "./dist/hotspot.d.ts",
+      "default": "./dist/hotspot.js"
+    },
+    "./phone": {
+      "@syncmesh/source": "./src/phone.ts",
+      "types": "./dist/phone.d.ts",
+      "default": "./dist/phone.js"
+    },
+    "./bench": {
+      "@syncmesh/source": "./src/bench.ts",
+      "types": "./dist/bench.d.ts",
+      "default": "./dist/bench.js"
+    },
     "./keystore": {
       "@syncmesh/source": "./src/keystore.ts",
       "types": "./dist/keystore.d.ts",
@@ -62,6 +77,7 @@
     "@syncmesh/ble": "workspace:*",
     "@syncmesh/client": "workspace:*",
     "@syncmesh/result": "workspace:*",
+    "@syncmesh/transport": "workspace:*",
     "@syncmesh/transports": "workspace:*",
     "@syncmesh/wire": "workspace:*"
   },
@@ -69,7 +85,7 @@
     "@syncmesh/config": "workspace:*",
     "@syncmesh/sqlite-bun": "workspace:*",
     "@types/bun": "catalog:",
-    "expo": "~57.0.18",
+    "expo": "~57.0.34",
     "expo-constants": "~57.0.18",
     "expo-crypto": "~57.0.3",
     "expo-network": "~57.0.2",

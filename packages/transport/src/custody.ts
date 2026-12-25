@@ -156,11 +156,17 @@ const refusalKey = (parked: Parked): string => `${parked.entry.event.id}:${parke
 /** The frames that carry credentials rather than data: grants, the ask for one, and custody. */
 export function controlFrames(
   options: BridgeOptions,
-  deps: { readonly custody: Custody; readonly errors: (error: BridgeError) => void },
+  deps: {
+    readonly custody: Custody;
+    readonly errors: (error: BridgeError) => void;
+    /** The far side handed over an access record, which it is not to be sent again. */
+    readonly showed: (wire: Uint8Array) => void;
+  },
 ): (frame: Frame) => void {
   return (frame) => {
     switch (frame.kind) {
       case "grant": {
+        deps.showed(frame.wire);
         const registered = options.grants.register(frame.wire);
         if (registered.isErr()) deps.errors(registered.error);
         return;

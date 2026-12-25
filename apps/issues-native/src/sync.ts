@@ -1,6 +1,7 @@
 import { procedures, schema } from "@syncmesh/issues";
 import Constants from "expo-constants";
 import { createClient } from "syncmesh/expo";
+import { awdl, ble, hotspot, lan, wifiAware } from "syncmesh/transports";
 
 import { token } from "./seat";
 
@@ -19,7 +20,7 @@ export const client = createClient({
   schema,
   procedures,
   url: `${SERVER}/sync`,
-  nearby: true,
+  transports: [ble(), lan(), awdl(), wifiAware(), hotspot()],
   auth: { token },
 });
 export const { api } = client;

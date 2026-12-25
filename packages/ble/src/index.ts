@@ -2,9 +2,9 @@ export {
   GROUP_TAG_BYTES,
   HINT_CHARS,
   advertisement,
-  groupFrom,
   groupTag,
   hintFrom,
+  hintNames,
   peerHint,
 } from "./advert.js";
 export { NotBase64, base64ToBytes, bytesToBase64 } from "./base64.js";

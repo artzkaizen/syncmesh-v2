@@ -11,6 +11,7 @@ import type {
 import type { Result as ResultType } from "@syncmesh/result";
 import type { ColumnsMap, PresenceMap, Table } from "@syncmesh/schema";
 
+import { createBattery } from "@syncmesh/client";
 import { serverLink } from "@syncmesh/procedures";
 import {
   assembleClient,
@@ -24,7 +25,7 @@ import {
   tabKeep,
   NO_DUTIES,
   NO_GROUP,
-  openNearby,
+  openTransports,
 } from "@syncmesh/procedures/device";
 
 import type { LastingWire } from "./lasting-wire.js";
@@ -231,7 +232,7 @@ function tabCopyOver<
     log: options.log,
     files,
   });
-  const nearby = openNearby(options.nearby ?? false, undefined);
+  const reach = openTransports(options.transports, undefined);
   const forget = rememberFiles(files);
   const client = {
     ...core,
@@ -240,7 +241,9 @@ function tabCopyOver<
       return core.close();
     },
     ...members,
-    nearby: { status: nearby.status, request: nearby.request },
+    transports: { status: reach.status, request: reach.request },
+    // a page has no radio whose battery it could spare
+    battery: createBattery(options.battery),
     presence: createPresence<PC>({
       topics: schema.presence,
       active: core.active,

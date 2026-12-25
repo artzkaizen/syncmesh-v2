@@ -15,9 +15,10 @@ type RnEventPayload =
       readonly rssi?: number;
       readonly discoveredAt?: number;
       readonly advertisement?: {
-        readonly localName?: string;
+        readonly localName?: string | null;
         readonly serviceUuids?: readonly string[];
-        readonly serviceDataBase64?: Readonly<Record<string, string>>;
+        readonly serviceDataBase64?: Readonly<Record<string, string>> | null;
+        readonly manufacturerDataBase64?: string | null;
       };
     }
   | { readonly connectionId: string; readonly state: string }
@@ -27,7 +28,7 @@ type RnEventPayload =
       readonly valueBase64: string;
     };
 
-import { peerHint } from "../advert.js";
+import { hintFrom, peerHint } from "../advert.js";
 import { bleRadioFrom } from "../rn-ble.js";
 
 /**
@@ -121,6 +122,27 @@ describe("rn-ble as a BleRadio", () => {
     expect(seen[0]?.peripheralId).toBe("phone-b");
   });
 
+  test("reads an advertisement of Android's, which says null for what is not there", () => {
+    const rn = fake();
+    const radio = bleRadioFrom(rn.manager);
+    const seen: BleAdvertisement[] = [];
+    radio.onScanResult((advert) => void seen.push(advert));
+    const serviceDataBase64 = { svc: "AAChssPU" };
+    rn.emit("onScanResult", {
+      peripheralId: "phone-b",
+      advertisement: { localName: null, serviceDataBase64, manufacturerDataBase64: null },
+    });
+    expect(hintFrom(seen[0] ?? { peripheralId: "" }, "svc")).toBe("0000a1b2c3");
+  });
+
+  test("notifies the central it is told to", async () => {
+    const rn = fake();
+    await bleRadioFrom(rn.manager).setCharacteristicValue("s", "c", "", true, ["one"]);
+    expect(rn.calls).toEqual([
+      { name: "setCharacteristicValue", args: ["s", "c", "", true, ["one"]] },
+    ]);
+  });
+
   test("a peer id's hint survives the round trip, which is what discovery compares", () => {
     const rn = fake();
     const radio = bleRadioFrom(rn.manager);
@@ -159,6 +181,7 @@ describe("rn-ble as a BleRadio", () => {
               // written to by whoever dialled, notified from by whoever was dialled into
               properties: ["write", "writeWithoutResponse", "notify"],
               permissions: ["writeable"],
+              writesFromSubscribersOnly: true,
             },
           ],
         },

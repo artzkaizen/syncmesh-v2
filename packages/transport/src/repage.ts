@@ -31,7 +31,7 @@ export interface Repage {
   /** Whether an arriving event is folded straight: it is below the cursor of a link re-paging. */
   readonly direct: (event: SyncEvent) => boolean;
   /** A digest arrived: the far side's answer to one cursors frame is complete. */
-  readonly answered: () => void;
+  readonly answered: (answers?: number) => void;
 }
 
 export interface RepageDeps {
@@ -76,9 +76,10 @@ export function createRepage(deps: RepageDeps): Repage {
       askedUnder !== undefined &&
       Number(event.seqNum) <= Number(engine.coverage().synced.get(event.peerId) ?? 0) &&
       stale(),
-    answered: () => {
-      digests += 1;
-      // the far side answers every cursors frame with exactly one digest, in order, so the
+    answered: (answers) => {
+      // one that says which position it answers is believed, since not every one is answered then
+      digests = answers ?? digests + 1;
+      // else the far side answers every cursors frame with exactly one digest, in order, so the
       // digest counted at `askedAt` closes the answer to the ask. A lost digest only delays
       // this. A lost cursors frame does not: if the ask itself never arrives, the digest
       // answering the next, ordinary cursors frame is counted as its answer, and the cursors

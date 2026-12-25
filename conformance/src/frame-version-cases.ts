@@ -1,10 +1,15 @@
+import type { PeerId, SeqNum } from "@syncmesh/kernel";
+
 import {
   KIND,
   PROTOCOL_VERSION,
   arrivedFrame,
   askFrame,
+  bundleFrame,
   deadFrame,
   fileFrame,
+  movedFrame,
+  recordsFrame,
   versionFrame,
 } from "@syncmesh/transport";
 import { bytesToHex, encodeCbor } from "@syncmesh/wire";
@@ -24,6 +29,34 @@ export const ALIVE_CASES = [
   { description: "alive, answering that it did", wire: arrivedFrame(7) },
   { description: "alive, naming another link nothing is heard on", wire: deadFrame("ble") },
 ].map((each) => ({ ...each, kind: "unknown", tag: KIND.alive }));
+
+/** Frames that left together, as one: only to a far side that said it reads them. */
+export const BUNDLE_CASE = {
+  description: "bundle, two frames that would each have gone alone",
+  kind: "unknown",
+  tag: KIND.bundle,
+  wire: bundleFrame([versionFrame(PROTOCOL_VERSION), askFrame(7)]),
+};
+
+/** Which access records a device has, and which of them the other one wants. */
+export const RECORDS_CASES = [
+  {
+    description: "records, two that the sender has",
+    wire: recordsFrame({ kind: "mention", names: ["00".repeat(8), "a1".repeat(8)] }),
+  },
+  {
+    description: "records, one that is wanted and one that was asked for elsewhere",
+    wire: recordsFrame({ kind: "answer", later: ["a1".repeat(8)], names: ["00".repeat(8)] }),
+  },
+].map((each) => ({ ...each, kind: "unknown", tag: KIND.records }));
+
+/** How far a device moved, after it said once where it stands. */
+export const movedCase = (author: PeerId, seq: SeqNum) => ({
+  description: "moved, the one author whose position changed",
+  kind: "moved",
+  tag: KIND.moved,
+  wire: movedFrame(new Map([[author, seq]]), new Map()),
+});
 
 /** The frame that opens every proven link: the tag the version exchange below reads. */
 export const VERSION_CASE = {

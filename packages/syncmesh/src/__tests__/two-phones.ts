@@ -1,3 +1,4 @@
+import type { Battery, Phone } from "@syncmesh/client";
 import type { SqlDriver } from "@syncmesh/storage";
 import type { FrameLink, Transport } from "@syncmesh/transport";
 
@@ -41,10 +42,12 @@ const procedures = {
 export const phone = (
   transports: readonly Transport[] = [],
   driver: SqlDriver = bunSqliteDriver(":memory:"),
+  more: { readonly battery?: Battery; readonly phone?: Phone } = {},
 ) =>
   openClient(
     {
       transports,
+      ...(more.battery !== undefined && { battery: more.battery }),
       schema,
       procedures,
       log: () => undefined,
@@ -53,7 +56,7 @@ export const phone = (
         partition: organization.membership("crew", "member"),
       }),
     },
-    { vault: createPlaintextVault() },
+    { vault: createPlaintextVault(), ...(more.phone !== undefined && { phone: more.phone }) },
   );
 
 /** Two ends of a link with a speed and a delay. `cut` loses everything from then on and says so to nobody. */

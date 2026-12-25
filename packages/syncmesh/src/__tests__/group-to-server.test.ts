@@ -1,7 +1,7 @@
 import type { LoroDoc } from "loro-crdt";
 import type { FileRef } from "syncmesh";
 
-import { openClient } from "@syncmesh/procedures/device";
+import { ble, openClient } from "@syncmesh/procedures/device";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { blob, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
@@ -121,7 +121,7 @@ const paging = {
 const documents = { adapters: [loro()] };
 
 test("a document and a counter come over as they stood, and a file is named", async () => {
-  const given = { ...quiet, schema: paged, procedures: paging, documents, nearby: true };
+  const given = { ...quiet, schema: paged, procedures: paging, documents, transports: [ble()] };
   const ada = openClient({ ...given, storage: storage() }, vault);
   const group = (await ada.access.create(site, { name: "Depot" })).unwrap();
   (await ada.api.add({ id: "p1" })).unwrap();

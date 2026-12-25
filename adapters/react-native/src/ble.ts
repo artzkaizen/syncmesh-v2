@@ -2,6 +2,7 @@ import type { BleRadio, RnBleManager } from "@syncmesh/ble";
 
 import { bleRadioFrom } from "@syncmesh/ble";
 import { requireOptionalNativeModule } from "expo";
+import { Platform } from "react-native";
 
 /**
  * The phone's Bluetooth radio, as the mesh's {@link BleRadio} — or nothing, with a reason.
@@ -72,6 +73,19 @@ const negotiator = (module: RnBleManager): Pick<RnBleManager, "requestMtu"> => {
   return ask === undefined ? {} : { requestMtu: (connection, mtu) => ask(connection, mtu) };
 };
 
+/** Letting go of whoever dialled this phone, which an older module does not have. */
+const refuser = (module: RnBleManager): Pick<RnBleManager, "refuseCentral"> => {
+  const refuse = module.refuseCentral?.bind(module);
+  return refuse === undefined ? {} : { refuseCentral: (centralId) => refuse(centralId) };
+};
+
+/** How often the radios of a link meet, which Android lets an app ask for. */
+const pacer = (module: RnBleManager): Pick<RnBleManager, "requestConnectionPriority"> => {
+  const ask = module.requestConnectionPriority?.bind(module);
+  if (ask === undefined || Platform.OS !== "android") return {};
+  return { requestConnectionPriority: (connection, priority) => ask(connection, priority) };
+};
+
 /**
  * The native module, bound a method at a time, with the adapter's state read on the way past.
  *
@@ -86,7 +100,7 @@ const negotiator = (module: RnBleManager): Pick<RnBleManager, "requestMtu"> => {
  * stale exactly when a settings screen is being read.
  */
 const watched = (module: RnBleManager): RnBleManager => ({
-  connect: (peripheral) => module.connect(peripheral),
+  connect: (peripheral, options) => module.connect(peripheral, options),
   getState: async () => {
     const state = await module.getState();
     report(state);
@@ -96,8 +110,10 @@ const watched = (module: RnBleManager): RnBleManager => ({
   discoverServices: (connection) => module.discoverServices(connection),
   publishServices: (spec) => module.publishServices(spec),
   ...negotiator(module),
-  setCharacteristicValue: (service, characteristic, value, notify) =>
-    module.setCharacteristicValue(service, characteristic, value, notify),
+  ...pacer(module),
+  ...refuser(module),
+  setCharacteristicValue: (service, characteristic, value, notify, centralIds) =>
+    module.setCharacteristicValue(service, characteristic, value, notify, centralIds),
   startAdvertising: (options) => module.startAdvertising(options),
   startScan: (options) => module.startScan(options),
   stopAdvertising: () => module.stopAdvertising(),
