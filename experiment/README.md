@@ -29,20 +29,37 @@ line of JSON for each fact, with the time and the device:
 | `link`    | a link came or ended, and why                                                      |
 | `act`     | what the experiment did to a link                                                  |
 
-`measure` counts from the lines of all devices: the share delivered and within 30 seconds, the median
-and the 95th percentile of the delay, the time to switch, bytes for each delivery, and whether all ended
-with the same.
+`measure` counts from the lines of all devices: the share delivered and within 30 seconds; the median,
+the 95th percentile and the longest of the delays; the time until nobody uses the harmed link; bytes for
+each delivery, and how many of them only measured; and whether all ended with the same.
 
-**Phones have to be set to one time first.** A delay is the difference between two clocks. Bytes to a
-relay are not counted yet: `sent` has the links to neighbours.
+**What to know before a number is used:**
+
+- Phones have to be set to one time first. A delay is the difference between two clocks.
+- Bytes are counted as they are handed to a link, before it encrypts and packs them.
+- Bytes to a relay are not counted yet: `sent` has the links to neighbours.
 
 ## A trial
 
 ```sh
-bun run --cwd experiment trial
-bun run --cwd experiment trial -- wifi silent measured 2
+bun run --cwd experiment trial                                  # two devices, every case once
+bun run --cwd experiment trial -- --setting venue --runs 10     # thirty, ten situations
+bun run --cwd experiment trial -- --setting venue --harm silent --ranking measured --seed 6
 ```
 
-Two devices with two links write a change each twice a second for 28 seconds. After 8, the link they use
-is cut, or falls silent, or halves its speed every second. The media are simulated, the rest is the real
-client. The records are in `experiment/.runs/`.
+| `--setting` | Who, and what they have                                                                    |
+| ----------- | ------------------------------------------------------------------------------------------ |
+| `wifi`      | two devices beside each other, Bluetooth and a local network, a change each twice a second |
+| `relay`     | the same with the internet instead of the network                                          |
+| `venue`     | thirty on 60 by 40 metres, on one network; Bluetooth reaches 18 metres, a change every 5 s |
+
+They write for 28 seconds. After 8, the link they use is harmed: `cut` ends it, `silent` lets everything
+on it vanish, `worse` halves its speed every second. The media are simulated, the rest is the real client.
+
+A `--seed` is one situation: who stands where, and who writes when. Each is played in both rankings at the
+same time, so they can be compared one by one. The records are in `experiment/.runs/`. `--jobs` is how many
+run at once; a run of thirty needs about a processor core.
+
+A busy computer makes all delays longer. So each run measures how late the computer is with what is due,
+and one that was more than 150 ms late at the worst twentieth of the time is played again, three times at
+most, and then left out. That is decided by the lateness alone, and never by what the run came to.

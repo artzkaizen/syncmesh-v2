@@ -13,6 +13,7 @@ export type Harm = "cut" | "silent" | "worse";
 
 /** One medium as each device has it, and what can be done to it while they run. */
 export interface Medium {
+  readonly name: string;
   readonly transport: (device: string) => Transport;
   readonly harm: (how: Harm) => void;
 }
@@ -46,8 +47,12 @@ const createPipe = (bytesPerSecond: number, delayMs: number) => {
   };
 };
 
-/** Bluetooth as phones have it: some 34 KB a second, in packets of 512 bytes. */
-export const bluetooth = (): Medium => {
+/**
+ * Bluetooth as phones have it: some 34 KB a second, in packets of 512 bytes.
+ *
+ * @param near Whom a device's radio reaches; everybody, where nothing is said.
+ */
+export const bluetooth = (near?: (device: string) => readonly string[] | undefined): Medium => {
   const air = virtualAir(517);
   const pipe = createPipe(34_000, 0);
   const devices: string[] = [];
@@ -58,6 +63,7 @@ export const bluetooth = (): Medium => {
     for (const device of devices) air.setReach(device, []);
   };
   return {
+    name: "bluetooth",
     harm: (how) => {
       if (how === "worse") return pipe.worsen();
       if (how === "cut") for (const hangUp of hangUps) hangUp();
@@ -65,7 +71,7 @@ export const bluetooth = (): Medium => {
     },
     transport: (device) => {
       devices.push(device);
-      const radio = air.createRadio(device);
+      const radio = air.createRadio(device, near?.(device));
       const pass = pipe.lane();
       return bleTransport({
         characteristicUuid: "c",
@@ -108,6 +114,7 @@ export const wifi = (): Medium => {
     };
   };
   return {
+    name: "wifi",
     harm: (how) => {
       if (how === "worse") return pipe.worsen();
       isOver = true;
@@ -135,6 +142,7 @@ export const internet = (url: string): Medium => {
   const open = new Set<RelayDial>();
   let isOver = false;
   return {
+    name: "relay",
     harm: (how) => {
       if (how === "worse") return pipe.worsen();
       isOver = true;

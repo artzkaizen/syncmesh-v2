@@ -47,12 +47,13 @@ const known = (): Line[] => {
 
 describe("what is counted from the records", () => {
   test("a delay, a late change, a missing one, a switch and the bytes, all known before", () => {
-    expect(measure(known(), 4500)).toEqual({
+    expect(measure(known(), { at: 4500, link: "ble" })).toEqual({
       due: 4,
       delivered: 0.75,
       inTime: 0.5,
       median: 200,
       p95: 40_000,
+      slowest: 40_000,
       switched: [500],
       bytesEach: 300,
       measuringEach: 30,

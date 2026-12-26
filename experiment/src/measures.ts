@@ -12,6 +12,7 @@ export interface Measures {
   /** From written to applied, in milliseconds, of what was delivered. */
   readonly median: number | undefined;
   readonly p95: number | undefined;
+  readonly slowest: number | undefined;
   /** From when a link was taken away until changes went over another one, on each device that did. */
   readonly switched: readonly number[];
   /** Bytes sent for each delivery, and how many of them only measured. */
@@ -28,9 +29,12 @@ const quantile = (sorted: readonly number[], share: number): number | undefined 
 /**
  * Counts one run from the records of all its devices.
  *
- * @param taken When the link was taken away or began to get worse, on the same clock.
+ * @param harmed Which medium was taken away or began to get worse, and when, on the same clock.
  */
-export const measure = (lines: readonly Line[], taken?: number): Measures => {
+export const measure = (
+  lines: readonly Line[],
+  harmed?: { readonly at: number; readonly link: string },
+): Measures => {
   const devices = new Set(lines.map(({ device }) => device));
   const written = new Map<string, { readonly at: number; readonly device: string }>();
   for (const line of lines) if (line.kind === "written") written.set(line.change, line);
@@ -47,15 +51,21 @@ export const measure = (lines: readonly Line[], taken?: number): Measures => {
   }
   delays.sort((one, other) => one - other);
   const due = written.size * (devices.size - 1);
-  const sent = lines.filter((line) => line.kind === "sent");
+  // what it took them to meet is no part of what a change costs
+  const first = Math.min(...[...written.values()].map(({ at }) => at));
+  const sent = lines.filter((line) => line.kind === "sent").filter(({ at }) => at > first);
   const switched =
-    taken === undefined
+    harmed === undefined
       ? []
       : [...devices].flatMap((device) => {
           const next = lines.find(
-            (line) => line.kind === "route" && line.device === device && line.at >= taken,
+            (line) =>
+              line.kind === "route" &&
+              line.device === device &&
+              line.at >= harmed.at &&
+              line.over !== harmed.link,
           );
-          return next === undefined ? [] : [next.at - taken];
+          return next === undefined ? [] : [next.at - harmed.at];
         });
   const each = (total: number): number => (delays.length === 0 ? 0 : total / delays.length);
   return {
@@ -64,6 +74,7 @@ export const measure = (lines: readonly Line[], taken?: number): Measures => {
     inTime: due === 0 ? 1 : delays.filter((delay) => delay <= DEADLINE_MS).length / due,
     median: quantile(delays, 0.5),
     p95: quantile(delays, 0.95),
+    slowest: delays.at(-1),
     switched,
     bytesEach: each(sent.reduce((sum, { bytes }) => sum + bytes, 0)),
     measuringEach: each(sent.reduce((sum, { measuring }) => sum + measuring, 0)),
