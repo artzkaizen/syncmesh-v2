@@ -274,9 +274,11 @@ question is only how a note reaches everybody with few messages.
    simulation. With it, none.
 6. **Who comes and goes.** A link that is silent is closed and its place is free. A phone that leaves says
    so. One that comes back says how far it was, and gets what is after that and nothing else.
-7. **Access records are asked for too.** Two phones that meet mention whose records they have, and send
+7. **Whose turn it is ends after 10 seconds.** Of two phones one is to dial, so that they do not both. One
+   that has had nobody for that long dials anyway: the other may not be able to.
+8. **Access records are asked for too.** Two phones that meet mention whose records they have, and send
    only those the other one lacks.
-8. **There is no leader**, no server and no list of who is linked to whom.
+9. **There is no leader**, no server and no list of who is linked to whom.
 
 **How many belong to a partition?** Nothing sets a limit. What grows: every phone keeps one access record of
 some 420 bytes for each member, and one position of 38 bytes for each who ever wrote.
@@ -287,15 +289,17 @@ Whole clients in one process, real encryption and databases, simulated radios
 | | Before | Now |
 | --- | --- | --- |
 | 20 phones in a room, 5 s with nothing to do | 2,858 dials, 58 MB | 0 dials, 5 KB |
-| 50 phones, a note from each | 40 MB | 1 MB |
-| 100 phones, a note from each | 26 MB, 35 s | 3.6 MB, 7 s |
-| 100 phones, one note reaches all | not tried | 0.2 s, 62 KB in all |
-| 100 phones meet for the first time | 17 MB | 4.5 MB in all, 45 KB for each phone |
+| 50 phones, a note from each | 40 MB | 0.75 MB |
+| 100 phones, a note from each | 26 MB, 35 s | 2.6 MB, 7 s |
+| 100 phones, one note reaches all | not tried | 0.2 s, 53 KB in all |
+| 100 phones meet for the first time | 17 MB | 2.9 MB in all, 29 KB for each phone |
 | 100 devices on one Wi-Fi, one note | about 9,900 messages, each linked to 99 | 922 messages, each linked to 8 |
 
-Of the 3.6 MB, 1.8 are the notes: 100 of them, each sent once to each of 100 phones. Of the 45 KB, 41 are
-the access records of 99 others. One laptop core does the work of all, so times from 100 up say more about
-it than about phones.
+Of the 2.6 MB, 1.8 are the notes: 100 of them, each sent once to each of 100 phones. Access records that
+go together are packed, which takes 43% off them, and a device both ends know goes by the first 6 bytes of
+its name. Notes are not packed: beside a text that somebody else chooses, the length of a packed one tells
+something of what it says. One laptop core does the work of all, so times from 100 up say more about it
+than about phones.
 
 **What grows with the crowd.** `plan/tool/crowd-laws.ts` moves people about and lets links form and break.
 At the same density a larger crowd costs a phone nearly the same, and only the way gets longer:
@@ -473,8 +477,12 @@ each note; notes that come together are confirmed together; an access record the
 not sent back; "did that arrive?" is asked only where nothing else said so.
 
 **Left:** encryption is 41 bytes on each message, 24 of them a random number where a counter would do.
-Three phones that all see each other send three times as much for one note. For files, a third of the
-CPU is the checksum and a third the encryption, both in JavaScript.
+Three phones that all see each other send three times as much for one note.
+
+**Files on a phone.** Checksum and encryption were JavaScript, which the engine of a phone does not compile:
+3.3 and 4.8 MB a second in the emulator. They are the system's own OpenSSL now, over 1,000 MB a second, and
+the bytes are the same. One whose answers differ from ours at the start is not used. The file does not come
+faster over Bluetooth, whose radio is the limit: 39 s for 3 MB before and after.
 
 ## What a note takes on the disk
 
@@ -485,15 +493,18 @@ CPU is the checksum and a third the encryption, both in JavaScript.
 | The text itself | 99 |
 | A SQLite table | 161 |
 | A Postgres table | 211 |
-| `syncmesh`: the app's own table | 163 |
-| the signed history, which is what other phones are sent | 503 |
-| the values with who wrote each last, to merge by | 262 |
-| whose version of the row stands | 140 |
-| the record of the write, to say whether it arrived | 282 |
-| **`syncmesh`, all of it** | **1,373** |
+| `syncmesh`: the app's own table | 160 |
+| the signed history, which is what other phones are sent | 312 |
+| the values with who wrote each last, to merge by | 263 |
+| whose version of the row stands | 63 |
+| the record of the write, to say whether it arrived | 139 |
+| **`syncmesh`, all of it** | **961** |
 
-Old history can be cut away (`compaction`), the rest stays. About 300 of these bytes are one device's name
-written five times as 64 letters, where a small number would do. That is not done.
+It was 1,373. A device's name is 64 letters and was written five times for each note. It is kept once now,
+and a number stands for it (`named-once.ts`). The tables are still read and written by their old names,
+which are views; an older database is converted as it is opened, 20,000 events in 30 ms. "What is new
+since this position" reads only that, 0.65 ms where it was 40. Old history can be cut away (`compaction`).
+Postgres keeps the names as they were.
 
 **The mistake was beside that.** The record of who holds a write was one row for each write *and each
 device*: 729 bytes more for every device in reach, so 37 KB for one note with fifty of them. It is one row
@@ -710,6 +721,9 @@ the perfect one, and I have no answer to that yet.
 
 ## Not known
 
+- With three emulated phones on one simulated radio, some file transfers stall: a phone hangs up on another
+  that "went quiet" and they link again. It is older than the work above, and was not seen with two. Whether
+  real phones do it is not known.
 - Real speeds, delays, range and battery use. No radio code here has run on a real phone.
 - The iPhone: its Bluetooth, `awdl`, joining a hotspot and being woken are written and compiled, and
   nothing of it has run.
