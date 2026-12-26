@@ -12,6 +12,7 @@
       "crates/*",
       "examples",
       "chaos",
+      "experiment",
       "bench"
     ],
     "catalog": {

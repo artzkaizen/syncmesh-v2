@@ -1,0 +1,72 @@
+import type { Line } from "./change-log.js";
+
+/** After this a change is late, in milliseconds. */
+export const DEADLINE_MS = 30_000;
+
+export interface Measures {
+  /** Changes times the devices each was to reach. */
+  readonly due: number;
+  /** The share of those that was applied, and that was within the deadline. */
+  readonly delivered: number;
+  readonly inTime: number;
+  /** From written to applied, in milliseconds, of what was delivered. */
+  readonly median: number | undefined;
+  readonly p95: number | undefined;
+  /** From when a link was taken away until changes went over another one, on each device that did. */
+  readonly switched: readonly number[];
+  /** Bytes sent for each delivery, and how many of them only measured. */
+  readonly bytesEach: number;
+  readonly measuringEach: number;
+  /** Whether every device ended with the same changes. */
+  readonly same: boolean;
+}
+
+/** The value below which this share of them lies: one of the values, and no mean of two. */
+const quantile = (sorted: readonly number[], share: number): number | undefined =>
+  sorted[Math.max(0, Math.ceil(share * sorted.length) - 1)];
+
+/**
+ * Counts one run from the records of all its devices.
+ *
+ * @param taken When the link was taken away or began to get worse, on the same clock.
+ */
+export const measure = (lines: readonly Line[], taken?: number): Measures => {
+  const devices = new Set(lines.map(({ device }) => device));
+  const written = new Map<string, { readonly at: number; readonly device: string }>();
+  for (const line of lines) if (line.kind === "written") written.set(line.change, line);
+  const delays: number[] = [];
+  const held = new Map([...devices].map((device) => [device, new Set<string>()]));
+  for (const [change, { device }] of written) held.get(device)?.add(change);
+  for (const line of lines) {
+    const from = line.kind === "applied" ? written.get(line.change) : undefined;
+    const has = held.get(line.device);
+    // applied again after a restart is applied once
+    if (line.kind !== "applied" || from === undefined || has?.has(line.change) !== false) continue;
+    has.add(line.change);
+    delays.push(line.at - from.at);
+  }
+  delays.sort((one, other) => one - other);
+  const due = written.size * (devices.size - 1);
+  const sent = lines.filter((line) => line.kind === "sent");
+  const switched =
+    taken === undefined
+      ? []
+      : [...devices].flatMap((device) => {
+          const next = lines.find(
+            (line) => line.kind === "route" && line.device === device && line.at >= taken,
+          );
+          return next === undefined ? [] : [next.at - taken];
+        });
+  const each = (total: number): number => (delays.length === 0 ? 0 : total / delays.length);
+  return {
+    due,
+    delivered: due === 0 ? 1 : delays.length / due,
+    inTime: due === 0 ? 1 : delays.filter((delay) => delay <= DEADLINE_MS).length / due,
+    median: quantile(delays, 0.5),
+    p95: quantile(delays, 0.95),
+    switched,
+    bytesEach: each(sent.reduce((sum, { bytes }) => sum + bytes, 0)),
+    measuringEach: each(sent.reduce((sum, { measuring }) => sum + measuring, 0)),
+    same: [...held.values()].every((has) => has.size === written.size),
+  };
+};
