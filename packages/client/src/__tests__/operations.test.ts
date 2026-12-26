@@ -9,8 +9,10 @@ import {
   type SeqNum,
   type TableName,
 } from "@syncmesh/kernel";
+import { Result } from "@syncmesh/result";
 import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver, defaultStore } from "@syncmesh/sqlite-bun";
+import { operationStore } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
 import { linkTransport, loopbackPair, type LoopbackControl } from "@syncmesh/transport";
 import { createIdentity, issueGrant } from "@syncmesh/wire";
@@ -24,6 +26,7 @@ import { join } from "node:path";
 import type { MeshGrants } from "../grants.js";
 
 import { createMesh } from "../mesh.js";
+import { openOperations } from "../operations.js";
 import { sqlite } from "../options.js";
 
 const notes = sqliteTable("notes", { id: text().primaryKey(), body: text().notNull() });
@@ -146,6 +149,33 @@ describe("the write ledger", () => {
     link.close();
     await a.stop();
     await b.stop();
+  });
+
+  test("what a holder is known to have is written down once, however often anybody says so", async () => {
+    const mesh = await soloMesh();
+    const acknowledged: number[] = [];
+    const operations = openOperations({
+      engine: mesh.engine,
+      now: () => T0,
+      self: deviceA.peerId,
+      store: {
+        ...(await operationStore(bunSqliteDriver(":memory:"))).unwrap(),
+        acknowledge: async (_holder, _author, through) => {
+          acknowledged.push(through);
+          return Result.ok(undefined);
+        },
+      },
+    });
+    // SAFETY: a position is a count, supplied literally here
+    const through = (seq: number) => new Map([[deviceA.peerId, seq as SeqNum]]);
+    let heard = 0;
+    operations.view.onChange(() => (heard += 1));
+    for (const seq of [1, 1, 2, 2, 1]) mesh.engine.acknowledge(deviceB.peerId, through(seq), T0);
+    await Bun.sleep(1);
+    expect(acknowledged).toEqual([1, 2]);
+    expect(heard).toBe(2);
+    operations.stop();
+    await mesh.stop();
   });
 
   test("an in-process link acknowledges and signs nothing: settled, still sole custody", async () => {

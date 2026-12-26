@@ -177,14 +177,18 @@ export function openOperations(deps: {
     changed();
   };
 
+  /** How far each holder is written down already: in a crowd most of what is said is said again. */
+  const recorded = new Map<PeerId, SeqNum>();
   const settle = (): void => {
     for (const [holder, cursors] of engine.acks()) {
       const through = cursors.get(self);
-      if (through === undefined) continue;
+      if (through === undefined || through <= (recorded.get(holder) ?? 0)) continue;
+      recorded.set(holder, through);
       void store.acknowledge(holder, self, through, now().epochMilliseconds).then((written) => {
-        // a failed receipt is evidence, not silence: the next acknowledgement retries it anyway
-        if (written.isErr()) unrecorded(`a receipt for ${holder} was not recorded`, written.error);
-        else changed();
+        if (written.isOk()) return changed();
+        // evidence, not silence: the next acknowledgement tries it again
+        recorded.delete(holder);
+        unrecorded(`a receipt for ${holder} was not recorded`, written.error);
       });
     }
   };
