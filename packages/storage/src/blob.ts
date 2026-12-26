@@ -1,8 +1,7 @@
 import type { Brand, PartitionKey } from "@syncmesh/kernel";
 
-import { sha256 } from "@noble/hashes/sha2.js";
 import { Result, TaggedError } from "@syncmesh/result";
-import { bytesToHex, type LocalProtection } from "@syncmesh/wire";
+import { bytesToHex, sha256, type LocalProtection } from "@syncmesh/wire";
 
 import type { SqlDriver } from "./driver.js";
 

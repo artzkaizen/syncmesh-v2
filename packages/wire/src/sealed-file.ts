@@ -1,10 +1,10 @@
 import type { PartitionKey } from "@syncmesh/kernel";
 
-import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { Result } from "@syncmesh/result";
 
+import { xchacha } from "./bulk.js";
 import { bytesToHex } from "./hex.js";
 import { CONTENT_KEY_BYTES, SealFailed, type ContentKey } from "./sealing.js";
 
@@ -38,7 +38,7 @@ export function sealFile(key: ContentKey, partition: PartitionKey, hash: string)
   const cipher = (index: number) => {
     const nonce = new Uint8Array(NONCE_BYTES);
     new DataView(nonce.buffer).setBigUint64(NONCE_BYTES - 8, BigInt(index));
-    return xchacha20poly1305(own, nonce, encoder.encode(partition));
+    return xchacha(own, nonce, encoder.encode(partition));
   };
   return {
     name: bytesToHex(made("name")),

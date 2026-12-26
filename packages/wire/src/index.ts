@@ -224,4 +224,4 @@ export {
   type EpochStore,
   type LocalProtection,
 } from "./local-protection.js";
-export { sha256 } from "@noble/hashes/sha2.js";
+export { sha256, supplyBulkCrypto, xchacha, type BulkCrypto, type Hasher } from "./bulk.js";
