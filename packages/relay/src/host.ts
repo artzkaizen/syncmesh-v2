@@ -49,6 +49,7 @@ export type RoomTuning = Partial<
     | "authorize"
     | "admission"
     | "custody"
+    | "now"
   >
 >;
 
@@ -226,6 +227,7 @@ export function createRelayHost(options: RelayHostOptions): RelayHost {
     trust: options.posture?.trust,
     authorize: options.authorize,
     admission: options.admission,
+    now: options.now,
     identity,
   });
 
@@ -294,8 +296,7 @@ export function createRelayHost(options: RelayHostOptions): RelayHost {
   let live = 0;
   const atCapacity = (room: string): boolean => {
     if (live >= limits.maxConnections) return true;
-    const name = roomName(room);
-    const sockets = table.sockets(name);
+    const sockets = table.sockets(roomName(room));
     if (sockets !== undefined) return sockets >= limits.maxRoomConnections;
     // a room nobody is on is not counted: `accept` closes one to seat the new name
     return table.occupied() >= limits.maxRooms;

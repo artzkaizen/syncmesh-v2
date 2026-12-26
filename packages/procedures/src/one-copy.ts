@@ -160,10 +160,10 @@ export async function openOneCopy(deps: OneCopyDeps): Promise<OneCopy> {
   };
 }
 
-/** `custody` with the server's own `limits` and `retention` over what it says of them. */
+/** `custody` with the server's own `limits`, `retention` and clock over what it says of them. */
 export const withRoomOptions = (
   custody: Custody | undefined,
-  rooms: Pick<Custody, "limits" | "retention">,
+  rooms: Pick<Custody, "limits" | "retention" | "now">,
 ): Custody | undefined => {
   const given = omitUndefined(rooms);
   return Object.keys(given).length === 0 ? custody : { ...custody, ...given };

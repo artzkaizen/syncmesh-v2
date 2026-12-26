@@ -280,7 +280,10 @@ export async function createServer<
     join: (room) => rooms.join(room),
     hangUp,
   });
-  const tuned = withRoomOptions(given.custody, omitUndefined({ limits, retention }));
+  const tuned = withRoomOptions(
+    given.custody,
+    omitUndefined({ limits, now: options.now, retention }),
+  );
   const custody = signing.custody(tuned);
 
   // a server whose database is its only store: its rooms keep no log, and what it remembers of

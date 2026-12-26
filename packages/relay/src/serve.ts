@@ -39,6 +39,8 @@ export interface StartRelayOptions {
   readonly identity?: Identity;
   /** Per-socket frame-size and rate ceilings; see `DEFAULT_LIMITS` for what each one costs. */
   readonly limits?: Partial<RelayLimits>;
+  /** The clock access and age are judged by. Absent, this machine's. */
+  readonly now?: () => Temporal.Instant;
   /** What every room here stops keeping: log age and blob bytes. Absent, nothing is ever dropped. */
   readonly retention?: RelayRetention;
   /**
@@ -133,6 +135,7 @@ export const hostTuning = (
     fanout: options.fanout,
     authorize: options.authorize,
     admission: options.admission,
+    now: options.now,
   });
 /**
  * Whether a request is asking to become a socket at all. A plain `GET` on a room's path is
