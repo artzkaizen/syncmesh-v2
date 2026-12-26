@@ -39,7 +39,7 @@ export const createSilence = (
       return said !== undefined;
     },
     lost: () => false,
-    useless: () => false,
+    use: () => "some",
     failing: () => 0,
     arrives: () => undefined,
     bandwidth: () => undefined,

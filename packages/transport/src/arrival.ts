@@ -29,12 +29,13 @@ export const createArrival = (usualMs: number) => {
   };
 };
 
-/** Says each time it is called and something is so that was not the last time, or the other way round. */
-export const createTurn = (isSo: () => boolean, turned: (() => void) | undefined) => {
-  let was = isSo();
+/** Says each time it is called and what is read is not what it was the last time. */
+export const createTurn = (read: () => string, turned: (() => void) | undefined) => {
+  let was = read();
   return (): void => {
-    if (isSo() === was) return;
-    was = !was;
+    const now = read();
+    if (now === was) return;
+    was = now;
     turned?.();
   };
 };

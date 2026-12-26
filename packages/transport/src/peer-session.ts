@@ -13,6 +13,7 @@ import type { RouteCandidate, RouteProfile } from "./route-scorer.js";
 import { fileFrame, readFileFrame } from "./file-frame.js";
 import { frameClass, KIND } from "./frame-parts.js";
 import { arrivedFrame, createLinkHealth, deadFrame, upFrame } from "./link-health.js";
+import { createUse } from "./link-use.js";
 import { ORDINARY_LINK, pickRoutes } from "./route-scorer.js";
 import { createSilence } from "./silence.js";
 
@@ -145,17 +146,10 @@ const fastest = (peer: PeerId, { health, members }: Pick<Held, "health" | "membe
   Math.max(
     0,
     ...[...members.keys()]
-      .filter((member) => health.get(member)?.useless() !== true)
+      .filter((member) => health.get(member)?.use() !== "none")
       .map((member) => candidateFor(member, peer, health.get(member)))
       .filter(({ online }) => online)
       .map(({ bandwidthBps }) => bandwidthBps),
-  );
-
-const silentOver = (sessions: ReadonlyMap<PeerId, Held>, link: string): ReadonlySet<PeerId> =>
-  new Set(
-    [...sessions].flatMap(([peer, { health }]) =>
-      [...health].some(([{ id }, state]) => id === link && state.useless()) ? [peer] : [],
-    ),
   );
 
 /**
@@ -171,6 +165,7 @@ export function createPeerSessions(
   { ranking = "measured", watch, onSilent }: PeerSessionOptions = {},
 ): PeerSessions {
   const sessions = new Map<PeerId, Held>();
+  const uses = createUse(sessions);
 
   const open = (peer: PeerId, build: (link: FrameLink) => Bridge): Held => {
     const members = new Map<SessionLink, Unsubscribe>();
@@ -275,7 +270,10 @@ export function createPeerSessions(
         said: () => (member.route?.() ?? ORDINARY_LINK).bandwidthBps,
         delay: member.route?.().delayMs,
         hasRival: () => held.members.size > 1,
-        onUse: () => onSilent?.(),
+        onUse: () => {
+          uses.seen(member.id, health.use());
+          onSilent?.();
+        },
         onLost: () => {
           const working = [...held.members.keys()].filter(
             (each) => held.health.get(each)?.lost() === false,
@@ -321,7 +319,7 @@ export function createPeerSessions(
     },
     get: (peer) => sessions.get(peer)?.session,
     peers: () => [...sessions.keys()],
-    silent: (link) => silentOver(sessions, link),
+    silent: uses.none,
     flush: async () => {
       await Promise.all([...sessions.values()].map((held) => held.session.bridge.flush()));
     },

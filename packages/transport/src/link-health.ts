@@ -86,8 +86,11 @@ export interface LinkHealth {
   readonly heard: (frame: Uint8Array) => boolean;
   /** It owes an answer that is long overdue. */
   readonly lost: () => boolean;
-  /** It is lost, or so slow that whoever is reached over it alone is as good as not reached. */
-  readonly useless: () => boolean;
+  /**
+   * Whether whoever is reached over it alone is reached at all: not where it is lost, or so slow that
+   * nothing arrives in time; `unknown` until it answered for the first time.
+   */
+  readonly use: () => "some" | "none" | "unknown";
   /** The share of what went over it lately that did not arrive, or not in time: 0 to 1. */
   readonly failing: () => number;
   /**
@@ -118,7 +121,7 @@ export interface LinkHealthDeps {
   /** Whether the peer can be reached another way: how fast this link is matters only then. */
   readonly hasRival?: () => boolean;
   readonly onLost: () => void;
-  /** It is of no use any more, or is again ({@link LinkHealth.useless}). */
+  /** It is of no use any more, or is ({@link LinkHealth.use}). */
   readonly onUse?: () => void;
   /** Nothing comes back at all: whoever holds the link may let go of it. */
   readonly onGone: () => void;
@@ -178,8 +181,9 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
       // the link said so itself, which whoever holds it hears
     }
   };
-  const useless = (): boolean => lost || arrival.crawls(asked?.at);
-  const judge = createTurn(useless, deps.onUse);
+  const use = (): ReturnType<LinkHealth["use"]> =>
+    lost || arrival.crawls(asked?.at) ? "none" : answered ? "some" : "unknown";
+  const judge = createTurn(use, deps.onUse);
   const later = (ms: number): void => {
     clearTimeout(next);
     if (!closed) next = setTimeout(ask, ms);
@@ -295,7 +299,7 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
       judge();
       ask();
     },
-    useless,
+    use,
     failing: tally.failing,
     arrives: () => arrival.expected(asked?.at),
     bandwidth: () =>
