@@ -315,6 +315,42 @@ At the same density a larger crowd costs a phone nearly the same, and only the w
 4 MB on each phone before the first note. The Rust peer still says its whole position each time. What a
 crowded air does to real Bluetooth, where the packets of a hundred phones collide, is in no number here.
 
+## A phone with much to hand over
+
+One with 5,000 notes meets one with none, over Bluetooth at 34 KB a second:
+
+| | Before | Now |
+| --- | --- | --- |
+| The first notes are there after | 2 s | 0.5 s, the 30 newest first |
+| All of them | 80 s, 35 of them waiting for a timer | 41 s |
+| A note written meanwhile arrives after | 72 s | under 1 s |
+| Out of reach for 4 s in the middle | 42 s until it goes on | 5 s |
+| Wi-Fi comes up in the middle | nothing for 85 s | done 3 s later |
+| Wi-Fi ends in the middle and says nothing | not tried | Bluetooth goes on after 1 to 2 s |
+| Three neighbours that all have them | three times the traffic | 1.7 times |
+
+It gave the radio everything at once. What was written meanwhile, a link that was lost and a better one that
+came up then waited for all of it.
+
+1. **A part at a time.** As much is under way as the links were just seen to confirm in 0.8 seconds, and the
+   next part leaves as it is confirmed. Each part takes the best link there is at that moment.
+2. **What is new goes ahead.** A note may come before the ones it follows. It is shown at once, and the gap
+   closes as the others come.
+3. **The newest first.** Of a long run its last 30 lead, and then it comes from the start.
+4. **A long run is asked for by its author, of one neighbour.** Another one is asked where nothing came for a
+   second.
+5. **A new link starts small.** After a change no more than 16 KB are under way, and then it grows.
+6. **Many notes switch a fast radio on**, as a big file does, by the same rule: where waiting takes twice as
+   long as that radio takes to come up, or six times with the battery spared.
+
+**So how long does somebody wait?** For what they look at, about a second. For the rest, some 100 bytes a
+note as it is sent: 10,000 notes take about a minute and a half over Bluetooth and a few seconds over Wi-Fi.
+A file goes on from the byte where it was, over whatever link there is.
+
+**Open.** Each note crosses the air with its history: a row that was changed fifty times is sent as fifty
+changes, where its state would do. The way to a server has its own code and was not measured for this. The
+Rust peer reads none of it and is sent things as before.
+
 ## Found on one, moved to another
 
 How the others do it:
