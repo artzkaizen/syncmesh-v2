@@ -51,6 +51,8 @@ export const createOwing = (deps: {
   /** Whether the far side asks by name for what is long, and takes in what comes ahead. */
   readonly namesWhom: () => boolean;
   readonly report: (error: BridgeError) => void;
+  /** Says that this device is further, without what it is. */
+  readonly mention: () => void;
 }) => {
   const { engine, offered } = deps;
   let round: Round | undefined;
@@ -187,15 +189,17 @@ export const createOwing = (deps: {
      * Sends an event of this device's own, just written: in its turn, ahead of the ones before it
      * that are still to go, or with them once they do.
      *
-     * @param offer Sends it, and answers how many bytes left.
+     * @param offer Sends it, and answers how many bytes left; `undefined`, another link carries it.
      */
-    own: (event: SyncEvent, offer: (ahead: boolean) => number): void => {
+    own: (event: SyncEvent, offer: (ahead: boolean) => number | undefined): void => {
       const { peerId: author, seqNum: seq } = event;
       const isNext = round === undefined || at(round, author) >= seq - 1;
-      if (isNext) round?.at.set(author, seq);
       const past = round?.far.ahead?.get(author)?.length ?? 0;
       if (!isNext && (!deps.namesWhom() || past >= MOST_AHEAD)) return;
       const bytes = offer(!isNext);
+      // what the other link does not bring after all is asked for here
+      if (bytes === undefined) return deps.mention();
+      if (isNext) round?.at.set(author, seq);
       if (bytes > 0) offered.sent(event, bytes);
     },
   };

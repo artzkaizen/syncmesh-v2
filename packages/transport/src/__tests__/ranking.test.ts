@@ -1,0 +1,91 @@
+import type { PeerId } from "@syncmesh/kernel";
+
+import { describe, expect, jest, test } from "bun:test";
+
+import type { FrameLink } from "../link.js";
+import type { LinkRanking } from "../ranking.js";
+
+import { KIND } from "../frame-parts.js";
+import { eventFrame } from "../frame.js";
+import { readAlive } from "../link-health.js";
+import { createPeerSessions } from "../peer-session.js";
+
+/* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- test fixtures */
+const PEER = "ab".repeat(32) as PeerId;
+const NO_BRIDGE = { close: () => undefined, resync: () => undefined } as never;
+/* oxlint-enable anti-slop/require-safety-comment-for-type-assertion */
+
+/** Two links to one peer, the first stated to be the faster one, and what went over each. */
+const twoLinks = (ranking: LinkRanking) => {
+  const counted = new Map<string, { bytes: number; measuring: number }>();
+  const sessions = createPeerSessions(undefined, undefined, undefined, {
+    ranking,
+    watch: {
+      sent: (_peer, link, bytes, measuring) => {
+        const held = counted.get(link) ?? { bytes: 0, measuring: 0 };
+        counted.set(link, {
+          bytes: held.bytes + bytes,
+          measuring: held.measuring + (measuring ? bytes : 0),
+        });
+      },
+    },
+  });
+  const went: string[] = [];
+  const gone: string[] = [];
+  let mux: FrameLink | undefined;
+  for (const [id, bandwidthBps] of [
+    ["fast", 10_000_000],
+    ["slow", 100_000],
+  ] as const)
+    sessions.join(
+      PEER,
+      {
+        id,
+        link: {
+          onFrame: () => () => undefined,
+          send: (frame) => void (readAlive(frame) === undefined && went.push(id)),
+        },
+        onGone: () => void gone.push(id),
+        route: () => ({ bandwidthBps, direct: true }),
+      },
+      (link) => {
+        mux = link;
+        return NO_BRIDGE;
+      },
+    );
+  return {
+    counted,
+    gone,
+    went,
+    send: () => mux?.send(eventFrame(new Uint8Array(200).fill(KIND.event))),
+    close: () => sessions.closeAll(),
+  };
+};
+
+describe("the two ways to rank links", () => {
+  test("fixed goes by what a medium states, however silent it is, for 12.5 seconds", () => {
+    jest.useFakeTimers();
+    const { send, went, gone, counted, close } = twoLinks("fixed");
+    for (let second = 0; second < 12; second += 1) {
+      send();
+      jest.advanceTimersByTime(1000);
+    }
+    expect(new Set(went)).toEqual(new Set(["fast"]));
+    expect(gone).toEqual([]);
+    jest.advanceTimersByTime(3000);
+    expect(gone).toContain("fast");
+    // a prod now and then to tell quiet from dead, and nothing that measures
+    expect(counted.get("fast")?.measuring).toBeLessThan(50);
+    close();
+    jest.useRealTimers();
+  });
+
+  test("the one it states to be best is chosen in both, until something is known", () => {
+    for (const ranking of ["fixed", "measured"] as const) {
+      const { send, went, close } = twoLinks(ranking);
+      send();
+      expect(went).toEqual(["fast"]);
+      close();
+    }
+  });
+});

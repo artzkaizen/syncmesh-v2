@@ -3,6 +3,7 @@ import type { Log } from "@syncmesh/engine";
 import type { ColumnsMap, PresenceMap } from "@syncmesh/schema";
 import type { FileStore } from "@syncmesh/storage";
 import type { Temporal } from "@syncmesh/temporal";
+import type { LinkRanking } from "@syncmesh/transport";
 
 import type { ClientOptions as MeshClientOptions } from "../options.js";
 import type { Router } from "../procedures.js";
@@ -78,6 +79,11 @@ export interface ClientOptions<R extends Router, C extends ColumnsMap, PC extend
   readonly limits?: ClientLimits;
   readonly log?: Log;
   readonly clock?: () => Temporal.Instant;
+  /**
+   * How this device ranks its links to a neighbour, for measuring syncmesh itself
+   * (`experiment/`). Not for application code.
+   */
+  readonly "~ranking"?: LinkRanking;
 }
 
 /**

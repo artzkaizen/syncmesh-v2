@@ -54,6 +54,9 @@ export type LogEventName =
   | "mesh.correction.failed"
   | "mesh.store.empty"
   | "mesh.link"
+  // which link a neighbour's changes go over, and how much goes over each
+  | "mesh.route"
+  | "mesh.sent"
   | "mesh.notice"
   | "storage.notice";
 

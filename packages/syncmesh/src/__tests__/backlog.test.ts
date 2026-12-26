@@ -76,6 +76,38 @@ const full = async (notes: number): Promise<Client> => {
   return one;
 };
 
+describe("a second link to a phone that is linked already", () => {
+  test.concurrent("carries what is written from then on", async () => {
+    const air = slowAir();
+    const wifi = virtualLan();
+    const [one, two] = [phone(), phone()];
+    await Promise.all([air.join(one, "one"), air.join(two, "two")]);
+    (await one.api.add({ ...crew, id: "before" })).unwrap();
+    await until(async () => (await held(two)).has("before"));
+    for (const [id, client] of [
+      ["one", one],
+      ["two", two],
+    ] as const)
+      await (
+        await client["~mesh"].opened
+      ).transports.add(lan({ id: "crew", network: wifi.createNetwork(id) }));
+    // both phones have both links
+    await until(async () =>
+      [one, two].every((each) => each.devices.get().some(({ over }) => over.length === 2)),
+    );
+    for (const [from, to, id] of [
+      [one, two, "there"],
+      [two, one, "back"],
+    ] as const) {
+      (await from.api.add({ ...crew, id })).unwrap();
+      // it was sent over neither: the session went by the name of the link that had begun it
+      expect(await until(async () => (await held(to)).has(id))).toBeLessThan(2000);
+    }
+    air.close();
+    await Promise.all([one.close(), two.close()]);
+  }, 20_000);
+});
+
 describe("a phone with much to hand over meets one that has nothing", () => {
   test.concurrent("a note written meanwhile does not wait for the rest", async () => {
     const air = slowAir();

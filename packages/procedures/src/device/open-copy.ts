@@ -40,6 +40,8 @@ export const meshOptions = <R extends Router, C extends ColumnsMap, PC extends P
   if (options.log !== undefined) Object.assign(given, { log: options.log });
   if (options.clock !== undefined) Object.assign(given, { now: options.clock });
   if (session !== undefined) Object.assign(given, { auth: session });
+  if (options["~ranking"] !== undefined)
+    Object.assign(given, { mesh: { ranking: options["~ranking"] } });
   // SAFETY: the mesh's own options, each field from one of the two typed sources above
   return given as MeshClientOptions<Record<never, never>, C, PC>;
 };

@@ -127,7 +127,14 @@ export { DEFAULT_MAX_PENDING, secureLink } from "./session.js";
 export type { Unsubscribe } from "@syncmesh/engine";
 export type { ByteStream, FramingOptions } from "./framing.js";
 export { DEFAULT_MAX_FRAME_BYTES, LENGTH_BYTES, framed } from "./framing.js";
-export type { PeerSession, PeerSessions, SessionLink } from "./peer-session.js";
+export type {
+  PeerSession,
+  PeerSessions,
+  PeerSessionOptions,
+  SessionLink,
+  SessionWatch,
+} from "./peer-session.js";
+export type { LinkRanking } from "./ranking.js";
 export { createPeerSessions } from "./peer-session.js";
 export type { AdmissionStage } from "./gate.js";
 export type { LinkSays, Upgraded, Upgrader, UpgradeOptions, UpgraderDeps } from "./upgrade.js";

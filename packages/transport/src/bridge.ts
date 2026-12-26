@@ -185,8 +185,7 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
   const custody = createBridgeCustody(options, { now, send: sendControl, errors: errors.emit });
   const showed = (wire: Uint8Array): void => access.knows(wire);
   const control = controlFrames(options, { custody, errors: errors.emit, showed });
-  let queue: Promise<unknown> = Promise.resolve();
-  let closed = false;
+  let [queue, closed]: [Promise<unknown>, boolean] = [Promise.resolve(), false];
   /** Whose link this is, learned from the cursors they send; `undefined` until they speak. */
   let farSide: PeerId | undefined;
   /**
@@ -250,6 +249,7 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
     gates: () => ({ ...access, encodeEnvelope, gate, peer: reader(), send, withheld }),
     offered,
     namesWhom,
+    mention: confirming.progressed,
     report: errors.emit,
   });
   /** `moved`: it says how far it came, and lacks nothing it did not ask for. */

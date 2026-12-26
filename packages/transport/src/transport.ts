@@ -28,6 +28,7 @@ import type { TransportVisibility } from "./visibility.js";
 import { bridgeFramedLink } from "./bridge.js";
 import { reportingUpgrader } from "./link-events.js";
 import { createMediumCondition } from "./medium-condition.js";
+import { sessionCarries } from "./session-carries.js";
 import { createUpgrader } from "./upgrade.js";
 
 /**
@@ -461,9 +462,8 @@ export function createFrameTransport(options: FrameTransportOptions): Transport 
          * sends, which is divergence rather than routing.
          */
         if (ctx.carries !== undefined && peer !== undefined) {
-          const carries = ctx.carries;
           Object.assign(bridgeOptions, {
-            carries: (message: RouteMessage) => carries(name, { ...message, to: peer }),
+            carries: (message: RouteMessage) => sessionCarries(ctx, name, peer, message),
           });
         }
         // one table, every link: a route learned here is one every other link may advertise

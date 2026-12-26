@@ -1,6 +1,7 @@
 import type { PeerId } from "@syncmesh/kernel";
 import type { Result as ResultType } from "@syncmesh/result";
 import type {
+  PeerSessionOptions,
   AdmissionHandler,
   LinkEvent,
   RouteMessage,
@@ -33,7 +34,7 @@ import { scoreRoutes } from "./scoring.js";
  * `maxLinks` is deliberately absent: it is a property of the radio, declared by the medium, and
  * an app handed a way to raise it has been handed a way to break the links it already has.
  */
-export interface MeshShaping {
+export interface MeshShaping extends Pick<PeerSessionOptions, "ranking"> {
   /** Periodic random re-peering; `false` turns it off for a fleet that would rather not. */
   readonly churn?: ChurnOptions | false;
   /**

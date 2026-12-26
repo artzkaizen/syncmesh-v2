@@ -1,5 +1,6 @@
 import type { Unsubscribe } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
+import type { PeerSessionOptions } from "@syncmesh/transport";
 
 import { createHub } from "@syncmesh/engine";
 import { omitUndefined } from "@syncmesh/result";
@@ -62,7 +63,7 @@ export interface Direct {
 }
 
 /** A mesh's peer sessions, and the direct channel over them. */
-export function openDirect() {
+export function openDirect(options: PeerSessionOptions = {}) {
   const messages = createHub<DirectMessage>();
   const rerouted = createHub<PeerId>();
   const raises = createHub<RaiseRequest>();
@@ -77,6 +78,7 @@ export function openDirect() {
           ? { from, name, declined: true }
           : { from, name, ...omitUndefined({ invitation }) },
       ),
+    options,
   );
   const direct: Direct = {
     peers: sessions.peers,

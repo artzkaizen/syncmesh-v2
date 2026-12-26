@@ -5,14 +5,16 @@ import { createHub } from "@syncmesh/engine";
 import { Result, omitUndefined } from "@syncmesh/result";
 
 import type { Bridge } from "./bridge.js";
-import type { LinkHealth } from "./link-health.js";
+import type { LinkHealth, LinkHealthDeps } from "./link-health.js";
 import type { FrameLink } from "./link.js";
+import type { LinkRanking } from "./ranking.js";
 import type { RouteCandidate, RouteProfile } from "./route-scorer.js";
 
 import { fileFrame, readFileFrame } from "./file-frame.js";
 import { frameClass, KIND } from "./frame-parts.js";
-import { createLinkHealth, deadFrame, upFrame } from "./link-health.js";
+import { arrivedFrame, createLinkHealth, deadFrame, upFrame } from "./link-health.js";
 import { ORDINARY_LINK, pickRoutes } from "./route-scorer.js";
+import { createSilence } from "./silence.js";
 
 /**
  * One session per peer, not one per link (book ch. 16).
@@ -86,6 +88,21 @@ export interface PeerSessions {
   readonly closeAll: () => void;
 }
 
+/** Hears what goes over which link, for whoever counts it. */
+export interface SessionWatch {
+  /** A frame left; one that only measures a link, or keeps it, is `measuring`. */
+  readonly sent: (peer: PeerId, link: string, bytes: number, measuring: boolean) => void;
+}
+
+export interface PeerSessionOptions {
+  /**
+   * How this device ranks the links it has to one neighbour. Default `"measured"`; `"fixed"` is
+   * what syncmesh did before, kept so that the two can be compared.
+   */
+  readonly ranking?: LinkRanking | undefined;
+  readonly watch?: SessionWatch | undefined;
+}
+
 /** What the scorer needs to know about one member, assembled per frame. */
 const candidateFor = (member: SessionLink, peer: PeerId, health?: LinkHealth): RouteCandidate => ({
   id: member.id,
@@ -113,6 +130,7 @@ export function createPeerSessions(
   onLost?: (peer: PeerId) => void,
   /** A peer asked for one of this device's radios, by name. */
   onRaise?: (peer: PeerId, name: string, invitation?: Uint8Array) => void,
+  { ranking = "measured", watch }: PeerSessionOptions = {},
 ): PeerSessions {
   const sessions = new Map<PeerId, Held>();
 
@@ -160,6 +178,7 @@ export function createPeerSessions(
           if (slot !== undefined && sendLatest !== undefined) sendLatest(slot, frame);
           else member.link.send(frame);
           health.get(member)?.sent(frame);
+          watch?.sent(peer, member.id, frame.length, false);
           return;
         } catch (cause) {
           failure = cause;
@@ -214,8 +233,12 @@ export function createPeerSessions(
     join: (peer, member, build) => {
       const held = sessions.get(peer) ?? open(peer, build);
       // one hub for every link: which one a frame arrived on is not a fact the bridge needs
-      const health = createLinkHealth({
-        send: (frame) => member.link.send(frame),
+      const tell = (frame: Uint8Array): void => {
+        member.link.send(frame);
+        watch?.sent(peer, member.id, frame.length, true);
+      };
+      const told = {
+        send: tell,
         said: () => (member.route?.() ?? ORDINARY_LINK).bandwidthBps,
         delay: member.route?.().delayMs,
         onLost: () => {
@@ -235,7 +258,11 @@ export function createPeerSessions(
         onDead: (name) => {
           for (const [each, state] of held.health) if (each.id === name) state.distrust();
         },
-      });
+      } satisfies LinkHealthDeps;
+      const health =
+        ranking === "measured"
+          ? createLinkHealth(told)
+          : createSilence(told, (about) => void Result.try(() => tell(arrivedFrame(about))));
       const off = member.link.onFrame((frame) => {
         if (!health.heard(frame)) held.frames.emit(frame);
       });

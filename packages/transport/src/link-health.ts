@@ -30,6 +30,31 @@ export const arrivedFrame = (id: number, frames?: number): Uint8Array =>
 export const upFrame = (name: string, invitation?: Uint8Array): Uint8Array =>
   encodeCbor(invitation === undefined ? [TAG, UP, name] : [TAG, UP, name, invitation]);
 
+type Alive =
+  | { readonly kind: "ask"; readonly about: number }
+  | { readonly kind: "answer"; readonly about: number; readonly frames: number | undefined }
+  | { readonly kind: "dead"; readonly name: string }
+  | { readonly kind: "up"; readonly name: string; readonly invitation?: Uint8Array };
+
+/** Reads one of these frames; nothing where it is any other. */
+export const readAlive = (frame: Uint8Array): Alive | undefined => {
+  if (frame[1] !== TAG || frame.length > LONGEST) return undefined;
+  const parts = decodeCbor(frame).unwrapOr(undefined);
+  if (!Array.isArray(parts)) return undefined;
+  const [, kind, about, extra] = parts;
+  if (kind === ASK) return { kind: "ask", about: Number(about) };
+  if (kind === ANSWER)
+    return {
+      kind: "answer",
+      about: Number(about),
+      frames: isSafeNonNegative(extra) ? extra : undefined,
+    };
+  if (kind === DEAD) return { kind: "dead", name: String(about) };
+  if (kind !== UP) return undefined;
+  const up = { kind: "up", name: String(about) } as const;
+  return extra instanceof Uint8Array ? { ...up, invitation: extra } : up;
+};
+
 /** Never sooner than this: a phone's radio and its process both pause for a moment. */
 const LEAST_MS = 400;
 /** An answer is overdue at this many times what one usually takes. */
@@ -57,7 +82,12 @@ export interface LinkHealth {
   readonly heard: (frame: Uint8Array) => boolean;
   /** It owes an answer that is long overdue. */
   readonly lost: () => boolean;
-  /** What it was measured to carry, in bits a second; nothing until enough went over it. */
+  /** The share of what went over it lately that did not arrive, or not in time: 0 to 1. */
+  readonly failing: () => number;
+  /**
+   * What it was measured to carry, in bits a second, less what fails; nothing until enough went
+   * over it to tell.
+   */
   readonly bandwidth: () => number | undefined;
   /** Its speed is not known, or not any more, and a frame of this size would soon tell. */
   readonly untried: (bytes: number) => boolean;
@@ -113,8 +143,10 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
   const first = deps.quietMs ?? FIRST_QUIET_MS;
   let delay = deps.delay ?? 100;
   let speed: number | undefined;
-  let measuredAt = -Infinity;
   let [answered, lost, closed] = [false, false, false];
+  let [measuredAt, failing] = [-Infinity, 0];
+  /** Counts what became of one question, or of what was sent before it: the last few tell most. */
+  const judged = (failed: number): void => void (failing = 0.8 * failing + 0.2 * failed);
   /** Bytes handed over since the last question left. */
   let since = 0;
   let asked: Question | undefined;
@@ -169,6 +201,7 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
     )
       return deps.onGone();
     turns += 1;
+    judged(1);
     // one that never answered is a build that knows no such question, or is not there: the
     // silence tells them apart, and until then it is not judged
     if (answered && !lost) {
@@ -185,14 +218,17 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
   };
   /** Whether as many came in over there as were sent here, since the last time both agreed. */
   const compare = (sent: number | undefined, came: number): void => {
-    const missed =
-      sent !== undefined && agreed !== undefined && came - agreed.came < sent - agreed.sent;
+    const handed = sent === undefined || agreed === undefined ? 0 : sent - agreed.sent;
+    const arrived = agreed === undefined ? 0 : came - agreed.came;
+    const missed = arrived < handed;
+    judged(missed ? (handed - arrived) / handed : 0);
     agreed = sent === undefined ? undefined : { sent, came };
     if (missed) deps.onMissed();
   };
   const answer = (about: number, came: number | undefined): void => {
     if (asked === undefined || about !== asked.id) return;
-    if (came !== undefined) compare(asked.sent, came);
+    if (came === undefined) judged(0);
+    else compare(asked.sent, came);
     const took = performance.now() - asked.at;
     if (asked.bytes >= TELLS_SPEED) {
       const seen = (asked.bytes * 8000) / Math.max(1, took - delay, took / 4);
@@ -240,18 +276,13 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
     },
     heard: (frame) => {
       silentSince = asked === undefined ? undefined : performance.now();
-      if (frame[1] !== TAG || frame.length > LONGEST) {
-        traffic(kinds(frame));
-        return false;
-      }
-      const parts = decodeCbor(frame).unwrapOr(undefined);
-      if (!Array.isArray(parts)) return false;
-      const [, kind, about, extra] = parts;
-      if (kind === ASK) wasAsked(Number(about));
-      if (kind === DEAD) deps.onDead(String(about));
-      if (kind === UP) deps.onUp(String(about), extra instanceof Uint8Array ? extra : undefined);
-      if (kind === ANSWER) answer(Number(about), isSafeNonNegative(extra) ? extra : undefined);
-      return true;
+      const said = readAlive(frame);
+      if (said === undefined) traffic(kinds(frame));
+      else if (said.kind === "ask") wasAsked(said.about);
+      else if (said.kind === "answer") answer(said.about, said.frames);
+      else if (said.kind === "dead") deps.onDead(said.name);
+      else deps.onUp(said.name, said.invitation);
+      return said !== undefined;
     },
     lost: () => lost,
     distrust: () => {
@@ -259,7 +290,9 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
       lost = true;
       ask();
     },
-    bandwidth: () => speed,
+    failing: () => failing,
+    bandwidth: () =>
+      speed === undefined && failing === 0 ? undefined : (speed ?? deps.said()) * (1 - failing),
     untried: (bytes) =>
       !lost &&
       bytes >= TELLS_SPEED &&

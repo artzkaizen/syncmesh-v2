@@ -24,6 +24,7 @@ import type { Direct } from "./direct.js";
 import type { MeshShaping } from "./transports.js";
 
 import { openDirect } from "./direct.js";
+import { logTraffic } from "./traffic.js";
 
 /**
  * The sealed partitions a device can read (book ch. 14). Keys arrive the one way they can —
@@ -129,7 +130,10 @@ export function createTransportContext(base: {
     asking: () => base.asks?.() !== undefined,
     ...omitUndefined({ group: base.shaping?.group, handler: base.shaping?.admit }),
   });
-  const { sessions, direct } = openDirect();
+  const { sessions, direct } = openDirect({
+    ranking: base.shaping?.ranking,
+    watch: logTraffic(base.engine.log),
+  });
   const revoked = (peer: PeerId, partition: PartitionKey) =>
     isWithdrawn(base.engine, base.grants.get(peer), partition, peer);
   const context = {

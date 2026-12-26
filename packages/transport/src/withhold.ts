@@ -77,7 +77,8 @@ export type Beside = (events: readonly SyncEvent[], options: { readonly again: b
  * writes a table only the authority's gate may hand out (D24).
  *
  * The size weighed is the **frame's**, not the event's: what occupies a medium is what goes on it.
- * Answers how many bytes left on this link, and none where it did not. An absent `carries` emits — a link with no routing behind it carries everything, which is what
+ * Answers how many bytes left on this link: none where the peer may not have it, and `undefined`
+ * where another link carries it. An absent `carries` emits — a link with no routing behind it carries everything, which is what
  * every link did before link admission and what one whose peer is unknown must keep doing.
  */
 export const offerEvent = (
@@ -87,7 +88,7 @@ export const offerEvent = (
   emit: Emit,
   beside: Beside,
   ahead = false,
-): number => {
+): number | undefined => {
   const { identity, carries, crypto, readGate } = options;
   if (withholds(options.withheld, event)) return 0;
   // what the far peer may not read is named instead of sent (D40), on every link alike: routing
@@ -100,7 +101,7 @@ export const offerEvent = (
   const wire = outgoingEvent(event, identity, crypto);
   if (!wire) return 0;
   const frame = eventFrame(wire, ahead);
-  if (carries?.({ cls: KIND.event, bytes: frame.length }) === false) return 0;
+  if (carries?.({ cls: KIND.event, bytes: frame.length }) === false) return undefined;
   beside([event], { again: false });
   emit(KIND.event, "event", frame);
   return frame.length;
