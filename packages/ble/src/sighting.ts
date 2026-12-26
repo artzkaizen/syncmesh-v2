@@ -133,6 +133,8 @@ interface Judging {
   readonly most: number;
   /** Whether it looks for links at all. */
   readonly looks: () => boolean;
+  /** Whether it has had no link for so long that whose turn it is no longer matters. */
+  readonly lonely: () => boolean;
 }
 
 /** One advertisement judged, with the key its link is known by. */
@@ -171,7 +173,9 @@ export const judgeAdvert = (advert: BleAdvertisement, on: Judging) => {
       !on.looks() ||
       !isWorthDialling(on.links(), on.most, hint === undefined ? "room" : needIn(hint)),
     // where only one of the two looks for a link, it is the one that dials
-    mine: () => hint !== undefined && (needIn(hint) !== "wants" || shouldDial(on.hint(), hint)),
+    mine: () =>
+      hint !== undefined &&
+      (needIn(hint) !== "wants" || shouldDial(on.hint(), hint) || on.lonely()),
     ready: () => on.backoff.ready(key),
   });
   /**
@@ -185,6 +189,8 @@ export const judgeAdvert = (advert: BleAdvertisement, on: Judging) => {
 };
 
 const TICK_MS = 5000;
+/** The one whose turn it is may not be able to: a phone alone for so many ticks dials as well. */
+const LONELY_AFTER = 2;
 /** One link too many goes each minute. */
 const SPARES_EVERY = 12;
 
@@ -217,10 +223,29 @@ export const createJudge = (
     return alone === "wants" && hood?.networked(radio) === true ? "room" : alone;
   };
   const looks = (): boolean => need() === "wants";
-  const judging: Judging = { ...on, group, hint: name.hint, looks, self, serviceUuid };
+  let isLonely = false;
+  let waiting: ReturnType<typeof setTimeout> | undefined;
+  const lonely = (): boolean => isLonely;
+  /** Counts how long it is alone, and has everybody judged again once that is too long. */
+  const alone = (): void => {
+    if (links() > 0) {
+      clearTimeout(waiting);
+      [isLonely, waiting] = [false, undefined];
+    } else
+      waiting ??= setTimeout(
+        () => {
+          isLonely = true;
+          seen.forgetAll();
+        },
+        LONELY_AFTER * (options.tickMs ?? TICK_MS),
+      );
+  };
+  alone();
+  const judging: Judging = { ...on, group, hint: name.hint, lonely, looks, self, serviceUuid };
   /** A link was made or ended, over this radio or another. */
   const counted = (): void => {
     name.stands(need());
+    alone();
     // alone, even a device that is full is worth asking
     if (links() === 0) seen.forgetAll();
   };
@@ -259,6 +284,7 @@ export const createJudge = (
       name.stop();
       islands?.stop();
       clearInterval(sparing);
+      clearTimeout(waiting);
       offLinks?.();
     },
   };

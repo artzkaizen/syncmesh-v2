@@ -131,6 +131,7 @@ describe("a peer turned away for its backoff", () => {
       linked,
       links,
       looks,
+      lonely: () => false,
       most: 4,
       seen,
       backoff,

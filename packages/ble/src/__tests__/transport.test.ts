@@ -151,6 +151,28 @@ describe("the BLE transport", () => {
     expect(higher.connected).toEqual([]);
   });
 
+  test("alone for long, it dials though it is the other's turn: that one may not be able to", async () => {
+    const higher = fake();
+    const transport = bleTransport({
+      spreadMs: 0,
+      tickMs: 20,
+      radio: higher.radio,
+      serviceUuid: SERVICE,
+      characteristicUuid: CHAR,
+      salt,
+    });
+    await transport.start(large.context);
+    const saw = () => higher.saw({ peripheralId: "phone-a", localName: airName(small) });
+    saw();
+    await settle();
+    expect(higher.connected).toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    saw();
+    await settle();
+    expect(higher.connected).toEqual(["phone-a"]);
+    await transport.stop();
+  });
+
   test("listens once, though it is woken or restarted while it still opens", async () => {
     const radio = fake();
     const publishing = Promise.withResolvers<void>();
