@@ -119,6 +119,10 @@ export const namespaceDdl = (dialect: SqlDialect): readonly string[] =>
  */
 export const LOG_TABLES = [
   "events",
+  // on SQLite `events` and `operations` are views over these
+  "entries",
+  "ledger",
+  "names",
   "compaction",
   "gaps",
   "scope",
@@ -135,6 +139,8 @@ export const STATE_TABLES = [
   "state_rows",
   "cursors",
   "row_sync",
+  "row_sync_rows",
+  "row_sync_names",
   "acked",
   "changes",
   "capture",

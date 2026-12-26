@@ -1,6 +1,6 @@
 import type { CaptureSql, Dialect } from "./dialect.js";
 import type { LogPlacement } from "./driver.js";
-import type { Rung } from "./ladder.js";
+import type { Rung, Step } from "./ladder.js";
 
 import { SQLITE_DOCS, SQLITE_DOC_SNAPSHOTS, SQLITE_DOC_TABLES } from "./dialect-docs.js";
 import { sqliteGapTables, sqliteGaps } from "./dialect-gaps.js";
@@ -17,6 +17,7 @@ import {
 } from "./identifiers.js";
 import { JOURNAL_DDL } from "./journal.js";
 import { ladder } from "./ladder.js";
+import { numberEvents, numberRowSync, wholeReads } from "./named-once.js";
 import { logTable, sqliteLogIndex } from "./namespace.js";
 import { partitionPlace, placedImage } from "./partition-place.js";
 import { rowKeySql } from "./row-key.js";
@@ -162,7 +163,7 @@ const sqliteDialect = (log: LogPlacement): Dialect => {
    * had shipped, and a ladder whose earlier rungs nobody has ever stood on is a museum. The second
    * is a real rung, because logs written by the first exist.
    */
-  const logSteps: readonly (readonly string[])[] = [
+  const logSteps: readonly Step[] = [
     [
       `CREATE TABLE IF NOT EXISTS ${t("events")} (
         peer TEXT NOT NULL,
@@ -193,10 +194,12 @@ const sqliteDialect = (log: LogPlacement): Dialect => {
     ],
     // the holes the log was written with (D39): `dialect-gaps.ts`
     sqliteGapTables(log),
+    // each device's and partition's name once, and a number for it in every event
+    numberEvents(log),
   ];
 
   /** The derived half's, in `main`, beside the app's own tables. Rebuilt by folding the log. */
-  const stateSteps: readonly (readonly string[])[] = [
+  const stateSteps: readonly Step[] = [
     [
       `CREATE TABLE IF NOT EXISTS syncmesh_state_rows (
         tbl TEXT NOT NULL,
@@ -219,6 +222,7 @@ const sqliteDialect = (log: LogPlacement): Dialect => {
     // land apart from this one's, and created on every placement, so a rung after it sits at the
     // same position whichever way the log is placed
     [JOURNAL_DDL],
+    numberRowSync,
   ];
 
   return {
@@ -227,16 +231,10 @@ const sqliteDialect = (log: LogPlacement): Dialect => {
       insert: `INSERT OR IGNORE INTO ${t("events")}
         (peer, seq, local, hlc_ms, hlc_logical, partition, core, sig)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      selectAll: `SELECT core, local, sig FROM ${t("events")} ORDER BY hlc_ms, hlc_logical, peer, seq`,
+      ...wholeReads(log),
       selectRecent: `SELECT peer, seq, local, hlc_ms, hlc_logical, partition, length(core) FROM ${t("events")}
         WHERE hlc_ms < ?1 OR (hlc_ms = ?1 AND hlc_logical < ?2)
         ORDER BY hlc_ms DESC, hlc_logical DESC LIMIT ?3`,
-      selectSince: `SELECT core, local, sig, peer, seq, partition FROM ${t("events")}
-        WHERE local = ?
-          AND seq > COALESCE((SELECT value FROM json_each(?) WHERE key = ${t("events")}.peer), 0)
-        ORDER BY peer, seq`,
-      selectStranded: `SELECT core, local, sig FROM ${t("events")}
-        WHERE sig IS NULL AND local = 0 AND peer <> ? ORDER BY peer, seq`,
       selectHas: `SELECT 1 FROM ${t("events")} WHERE peer = ? AND seq = ? AND local = ? LIMIT 1`,
       selectHeld: `SELECT e.peer, e.seq, e.local FROM json_each(?) AS h
         JOIN ${t("events")} AS e ON e.peer = json_extract(h.value, '$.peer')

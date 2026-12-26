@@ -35,6 +35,10 @@ export const ackedTableName = (dialect: SqlDialect = "sqlite"): string =>
  */
 export const ROW_SYNC_NOUN = "row_sync";
 
+/**
+ * The tables as they are asked for. The text is also a part of what an installed schema is known
+ * by, so it does not change: on SQLite a view already has the first one's name (`numberRowSync`).
+ */
 export const rowSyncDdl = (dialect: SqlDialect = "sqlite"): readonly string[] => [
   ...namespaceDdl(dialect),
   `CREATE TABLE IF NOT EXISTS ${rowSyncTableName(dialect)} (
@@ -44,7 +48,7 @@ export const rowSyncDdl = (dialect: SqlDialect = "sqlite"): readonly string[] =>
     hlc_ms BIGINT NOT NULL,
     hlc_logical INTEGER NOT NULL,
     PRIMARY KEY (tbl, key)
-  )${dialect === "sqlite" ? " WITHOUT ROWID" : ""}`,
+  )`,
   /**
    * One row, or none: the highest stamp of this device's own writes any peer has acknowledged.
    *
@@ -83,8 +87,12 @@ export function rowSyncTable(driver: SqlDriver): RowSync {
   const ROW_SYNC = rowSyncTableName(dialect);
   const ACKED = ackedTableName(dialect);
   const marks = (n: number) => Array.from({ length: n }, (_, i) => mark(i + 1)).join(", ");
-  const upsert = `INSERT INTO ${ROW_SYNC} (tbl, key, peer, hlc_ms, hlc_logical) VALUES (${marks(5)})
-    ON CONFLICT(tbl, key) DO UPDATE SET peer = excluded.peer, hlc_ms = excluded.hlc_ms, hlc_logical = excluded.hlc_logical`;
+  const row = `INTO ${ROW_SYNC} (tbl, key, peer, hlc_ms, hlc_logical) VALUES (${marks(5)})`;
+  const upsert =
+    dialect === "postgres"
+      ? `INSERT ${row}
+    ON CONFLICT(tbl, key) DO UPDATE SET peer = excluded.peer, hlc_ms = excluded.hlc_ms, hlc_logical = excluded.hlc_logical`
+      : `INSERT OR REPLACE ${row}`;
   const remove = `DELETE FROM ${ROW_SYNC} WHERE tbl = ${mark(1)} AND key = ${mark(2)}`;
   const watermark = `INSERT INTO ${ACKED} (id, hlc_ms, hlc_logical) VALUES (0, ${mark(1)}, ${mark(2)})
     ON CONFLICT(id) DO UPDATE SET hlc_ms = excluded.hlc_ms, hlc_logical = excluded.hlc_logical`;

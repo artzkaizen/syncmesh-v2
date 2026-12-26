@@ -1,7 +1,8 @@
 import type { OperationSql } from "./dialect.js";
 import type { LogPlacement } from "./driver.js";
 
-import { ATTACHED_LOG, logTable, sqliteLogIndex } from "./namespace.js";
+import { isStillTable, numberOperations, operationsDdl } from "./named-once.js";
+import { logTable } from "./namespace.js";
 
 /*
  * The write ledger's statements, one set per dialect (book ch. 10).
@@ -26,40 +27,21 @@ const joinRows = (t: (name: string) => string): readonly string[] => [
 
 export const sqliteOperations = (log: LogPlacement): OperationSql => {
   const t = (name: string) => logTable(name, log);
-  const indexDdl = sqliteLogIndex(log);
-  const catalogue = log === "inline" ? "sqlite_master" : `${ATTACHED_LOG}.sqlite_master`;
-  const former = log === "inline" ? t("receipts") : "receipts";
-  return {
-    hasRowPerWrite: `SELECT 1 FROM ${catalogue} WHERE type = 'table' AND name = '${former}'`,
-    joinRows: joinRows(t),
-    ddl: [
-      `CREATE TABLE IF NOT EXISTS ${t("operations")} (
-      id TEXT PRIMARY KEY,
-      peer TEXT NOT NULL,
-      seq INTEGER NOT NULL,
-      label TEXT NOT NULL,
-      at_ms INTEGER NOT NULL,
-      hlc_ms INTEGER NOT NULL DEFAULT 0,
-      hlc_logical INTEGER NOT NULL DEFAULT 0,
-      status TEXT NOT NULL,
-      corrected_by TEXT,
-      corrected_reason TEXT
-    )`,
-      indexDdl("operations_event", "operations", "(peer, seq)", { unique: true }),
-      // one row for each device that holds something of an author: how far it says it is. A row for
-      // each write and holder would say the same thing, and grow by hundreds of bytes a write for
-      // every device in the room
-      `CREATE TABLE IF NOT EXISTS ${t("acknowledged")} (
+  const holders = [
+    // one row for each device that holds something of an author: how far it says it is. A row for
+    // each write and holder would say the same thing, and grow by hundreds of bytes a write for
+    // every device in the room
+    `CREATE TABLE IF NOT EXISTS ${t("acknowledged")} (
       peer TEXT NOT NULL,
       holder TEXT NOT NULL,
       seq INTEGER NOT NULL,
       at_ms INTEGER NOT NULL,
       PRIMARY KEY (peer, holder)
     ) WITHOUT ROWID`,
-      // signed custody, beside the claims rather than a column on them (D28): a cursor and a
-      // signature are different facts with different provenance, and the only way to keep them
-      // from being read as one is to keep them from being stored as one
-      `CREATE TABLE IF NOT EXISTS ${t("vouched")} (
+    // signed custody, beside the claims rather than a column on them (D28): a cursor and a
+    // signature are different facts with different provenance, and the only way to keep them
+    // from being read as one is to keep them from being stored as one
+    `CREATE TABLE IF NOT EXISTS ${t("vouched")} (
       peer TEXT NOT NULL,
       holder TEXT NOT NULL,
       seq INTEGER NOT NULL,
@@ -67,6 +49,15 @@ export const sqliteOperations = (log: LogPlacement): OperationSql => {
       at_ms INTEGER NOT NULL,
       PRIMARY KEY (peer, holder)
     ) WITHOUT ROWID`,
+  ];
+  return {
+    upgrades: [
+      { earlier: isStillTable(log, "operations"), steps: numberOperations(log) },
+      { earlier: isStillTable(log, "receipts"), steps: [...holders, ...joinRows(t)] },
+    ],
+    ddl: [
+      ...operationsDdl(log),
+      ...holders,
       // a peer's signed refusal, its own table for the same reason vouches are (D32 §4): the
       // strongest negative fact must not be a footnote on the weakest positive one
       `CREATE TABLE IF NOT EXISTS ${t("refusals")} (
@@ -125,9 +116,31 @@ export const sqliteOperations = (log: LogPlacement): OperationSql => {
   };
 };
 
+const POSTGRES_HOLDERS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS syncmesh.acknowledged (
+      peer TEXT NOT NULL,
+      holder TEXT NOT NULL,
+      seq BIGINT NOT NULL,
+      at_ms BIGINT NOT NULL,
+      PRIMARY KEY (peer, holder)
+    )`,
+  `CREATE TABLE IF NOT EXISTS syncmesh.vouched (
+      peer TEXT NOT NULL,
+      holder TEXT NOT NULL,
+      seq BIGINT NOT NULL,
+      incarnation TEXT NOT NULL,
+      at_ms BIGINT NOT NULL,
+      PRIMARY KEY (peer, holder)
+    )`,
+];
+
 export const POSTGRES_OPERATIONS: OperationSql = {
-  hasRowPerWrite: `SELECT 1 WHERE to_regclass('syncmesh.receipts') IS NOT NULL`,
-  joinRows: joinRows((name) => logTable(name)),
+  upgrades: [
+    {
+      earlier: `SELECT 1 WHERE to_regclass('syncmesh.receipts') IS NOT NULL`,
+      steps: [...POSTGRES_HOLDERS, ...joinRows((name) => logTable(name))],
+    },
+  ],
   ddl: [
     `CREATE TABLE IF NOT EXISTS syncmesh.operations (
       id TEXT PRIMARY KEY,
@@ -142,21 +155,7 @@ export const POSTGRES_OPERATIONS: OperationSql = {
       corrected_reason TEXT
     )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS operations_event ON syncmesh.operations (peer, seq)`,
-    `CREATE TABLE IF NOT EXISTS syncmesh.acknowledged (
-      peer TEXT NOT NULL,
-      holder TEXT NOT NULL,
-      seq BIGINT NOT NULL,
-      at_ms BIGINT NOT NULL,
-      PRIMARY KEY (peer, holder)
-    )`,
-    `CREATE TABLE IF NOT EXISTS syncmesh.vouched (
-      peer TEXT NOT NULL,
-      holder TEXT NOT NULL,
-      seq BIGINT NOT NULL,
-      incarnation TEXT NOT NULL,
-      at_ms BIGINT NOT NULL,
-      PRIMARY KEY (peer, holder)
-    )`,
+    ...POSTGRES_HOLDERS,
     `CREATE TABLE IF NOT EXISTS syncmesh.refusals (
       peer TEXT NOT NULL,
       seq BIGINT NOT NULL,

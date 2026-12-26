@@ -31,7 +31,7 @@ describe("a database past the top of the ladder", () => {
     expect(opened.isErr() && opened.error._tag).toBe("StoreFailure");
     // the number it is at and the number there are, because "your database is too new" without
     // either of them is a message you cannot act on
-    expect(opened.isErr() && String(opened.error.cause)).toMatch(/step 4 of a schema that has 2/);
+    expect(opened.isErr() && String(opened.error.cause)).toMatch(/step 4 of a schema that has 3/);
     await driver.close?.();
   });
 

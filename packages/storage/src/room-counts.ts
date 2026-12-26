@@ -1,5 +1,6 @@
 import type { SqlDriver } from "./driver.js";
 
+import { roomCounter } from "./named-once.js";
 import { logPlacement, logTable } from "./namespace.js";
 import { attempt, inTransaction } from "./sql.js";
 
@@ -13,7 +14,6 @@ export function roomCounts(driver: SqlDriver) {
   const totals = log("room_totals");
   const events = log("events");
   const meta = log("meta");
-  const sqlite = (name: string) => (driver.log === "inline" ? log(name) : name);
   return attempt("room positions could not be opened", () =>
     inTransaction(driver, async () => {
       const installed = await driver.all(`SELECT value FROM ${meta} WHERE key = 'room-totals'`);
@@ -37,11 +37,7 @@ export function roomCounts(driver: SqlDriver) {
             REFERENCING NEW TABLE AS added FOR EACH STATEMENT
             EXECUTE FUNCTION syncmesh.count_room_events()`);
         } else {
-          await driver.run(`CREATE TRIGGER IF NOT EXISTS ${log("count_room_events")}
-            AFTER INSERT ON ${sqlite("events")} WHEN NEW.local = 0 BEGIN
-            INSERT INTO ${sqlite("room_totals")} (room, total) VALUES (NEW.room, 1)
-            ON CONFLICT (room) DO UPDATE SET total = total + 1;
-            END`);
+          await driver.run(roomCounter(logPlacement(driver)));
         }
         await driver.run(`INSERT INTO ${meta} (key, value) VALUES ('room-totals', '1')`);
       }

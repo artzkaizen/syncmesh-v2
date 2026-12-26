@@ -242,11 +242,12 @@ export function operationStore(
       attempt("operation tables failed to open", async () => {
         for (const statement of namespaceDdl(driver.dialect ?? "sqlite"))
           await driver.run(statement);
+        for (const { earlier, steps } of sql.upgrades)
+          if ((await driver.all(earlier)).length > 0)
+            await inTransaction(driver, async () => {
+              for (const statement of steps) await driver.run(statement);
+            });
         for (const statement of [...sql.ddl, inputs.ddl]) await driver.run(statement);
-        if ((await driver.all(sql.hasRowPerWrite)).length > 0)
-          await inTransaction(driver, async () => {
-            for (const statement of sql.joinRows) await driver.run(statement);
-          });
       }),
     );
     // every statement but `record`'s, which is made inside the write's own transaction

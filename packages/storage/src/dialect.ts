@@ -287,10 +287,12 @@ export interface CaptureSql {
 export interface OperationSql {
   /** Every table and index of the ledger; idempotent, run on open. */
   readonly ddl: readonly string[];
-  /** One row where an earlier build kept a row for each write and holder. */
-  readonly hasRowPerWrite: string;
-  /** Joins those into one row for each holder, and drops them. */
-  readonly joinRows: readonly string[];
+  /** What brings a ledger an earlier build made to this one, before `ddl` runs. */
+  readonly upgrades: readonly {
+    /** One row where the ledger is still as it was. */
+    readonly earlier: string;
+    readonly steps: readonly string[];
+  }[];
   /** `id, peer, seq, label, at_ms, status`. */
   readonly insertOp: string;
   /** The full row by op id. */

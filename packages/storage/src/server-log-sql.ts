@@ -1,6 +1,7 @@
 import type { SqlDriver } from "./driver.js";
 
-import { logPlacement, logTable, sqliteLogIndex, stateTable } from "./namespace.js";
+import { eventsView, placedIndexes } from "./named-once.js";
+import { logPlacement, logTable, stateTable } from "./namespace.js";
 
 /**
  * The statements of a server's one log (plan/api-redesign.md, 15.1): the event table with the
@@ -149,7 +150,6 @@ const postgres = (): ServerLogSql => {
 const sqlite = (driver: SqlDriver): ServerLogSql => {
   const placement = logPlacement(driver);
   const log = (name: string) => logTable(name, placement);
-  const index = sqliteLogIndex(placement);
   const events = log("events");
   const authors = log("room_authors");
   const floors = log("room_floors");
@@ -168,12 +168,10 @@ const sqlite = (driver: SqlDriver): ServerLogSql => {
     hasRoom: `SELECT 1 FROM ${info} WHERE name = 'room'`,
     anything: `SELECT 1 FROM ${events} UNION ALL SELECT 1 FROM ${rows} LIMIT 1`,
     layout: [
-      `ALTER TABLE ${events} ADD COLUMN room TEXT NOT NULL DEFAULT ''`,
-      `ALTER TABLE ${events} ADD COLUMN arrival INTEGER`,
-      index("events_room", "events", "(room, peer, seq) WHERE local = 0"),
-      index("events_arrival", "events", "(arrival)", { unique: true }),
-      index("events_local", "events", "(peer, seq) WHERE local = 1"),
-      index("events_unsigned", "events", "(peer) WHERE sig IS NULL AND local = 0"),
+      `ALTER TABLE ${log("entries")} ADD COLUMN room TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE ${log("entries")} ADD COLUMN arrival INTEGER`,
+      ...eventsView(placement, true),
+      ...placedIndexes(placement),
       `ALTER TABLE ${rows} ADD COLUMN partition TEXT`,
       `CREATE INDEX IF NOT EXISTS syncmesh_state_rows_partition ON ${rows} (partition, tbl, key)`,
       `CREATE TABLE IF NOT EXISTS ${authors} (

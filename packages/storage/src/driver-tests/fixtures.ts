@@ -165,6 +165,7 @@ export const driverSql = (driver: Pick<SqlDriver, "dialect" | "log">) => {
   return driver.dialect === "postgres"
     ? {
         events: log("events"),
+        entries: log("events"),
         changes: "syncmesh.changes",
         rows: "syncmesh.state_rows",
         compaction: log("compaction"),
@@ -172,6 +173,7 @@ export const driverSql = (driver: Pick<SqlDriver, "dialect" | "log">) => {
       }
     : {
         events: log("events"),
+        entries: log("entries"),
         changes: "syncmesh_changes",
         rows: "syncmesh_state_rows",
         compaction: log("compaction"),

@@ -267,10 +267,10 @@ export const eventCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
       const store = await open(driver);
       (await store.append(entry(A, 1, 1))).unwrap();
       const names = driverSql(driver);
-      await driver.run(`UPDATE ${names.events} SET core = ${names.junk}`);
+      await driver.run(`UPDATE ${names.entries} SET core = ${names.junk}`);
       const all = await store.all();
       equal(all.isErr() ? all.error._tag : "ok", "StoreFailure", "corrupt core");
-      await driver.run(`DROP TABLE ${names.events}`);
+      await driver.run(`DROP TABLE ${names.entries}`);
       const last = await store.lastSeq(A, "synced");
       equal(last.isErr() ? last.error._tag : "ok", "StoreFailure", "missing table");
       const refused = {
