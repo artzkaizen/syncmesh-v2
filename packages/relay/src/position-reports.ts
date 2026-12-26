@@ -20,8 +20,10 @@ const joined = (before: Report | undefined, now: Report): Report =>
     ? now
     : { ...before, cursors: new Map([...before.cursors, ...now.cursors]) };
 
-/** How long a device's next report waits after the last one was handed on. */
+/** How long a device's next report waits after the last one was handed on, at least. */
 const REPORT_EVERY = Temporal.Duration.from({ milliseconds: 50 });
+/** So much longer for each device there is: what they all tell each other grows with their square. */
+const FOR_EACH = Temporal.Duration.from({ milliseconds: 25 });
 /** How many times longer the room rests than handing a round of reports on took it. */
 const REST_FOR = 9;
 
@@ -66,8 +68,10 @@ export function createPositionReports(
     }
     room.enqueue(async () => rest());
   };
+  const waits = (): number =>
+    Math.max(durationMs(REPORT_EVERY), room.clients.size * durationMs(FOR_EACH), spent * REST_FOR);
   const rest = (): void => {
-    timer ??= setTimeout(round, Math.max(durationMs(REPORT_EVERY), spent * REST_FOR));
+    timer ??= setTimeout(round, waits());
   };
   return {
     hand: (report, bytes) => {
