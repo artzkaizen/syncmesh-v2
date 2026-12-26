@@ -4,7 +4,7 @@ import type { LinkHealth } from "./link-health.js";
 
 /** The links to one peer, each by the name of its medium. */
 interface Links {
-  readonly health: ReadonlyMap<{ readonly id: string }, Pick<LinkHealth, "use">>;
+  readonly health: ReadonlyMap<{ readonly id: string }, Pick<LinkHealth, "use" | "check">>;
 }
 
 /**
@@ -14,11 +14,19 @@ interface Links {
 export const createUse = (sessions: ReadonlyMap<PeerId, Links>) => {
   const bad = new Set<string>();
   return {
-    /** A link over this medium is of use, or is not. Answers whether it is there and too slow. */
+    /**
+     * A link over this medium is of use, or is not. Answers whether it is there and too slow. The
+     * others over the medium are asked at once where it is not: one that nothing was sent on lately
+     * would look well for minutes.
+     */
     seen: (link: string, health: Pick<LinkHealth, "use" | "lost">): boolean => {
       const use = health.use();
-      if (use === "none") bad.add(link);
-      else if (use === "some") bad.delete(link);
+      if (use === "some") bad.delete(link);
+      if (use === "none" && !bad.has(link)) {
+        bad.add(link);
+        for (const { health: all } of sessions.values())
+          for (const [{ id }, each] of all) if (id === link && each !== health) each.check();
+      }
       return use === "none" && !health.lost();
     },
     none: (link: string): ReadonlySet<PeerId> =>

@@ -65,9 +65,12 @@ export const createNeighbourhood = (
     const silent = direct.silent(each.name);
     return [...(each.reaches?.() ?? [])].filter((peer) => !silent.has(peer));
   };
-  /** On a network, and with a link there: a network that lets nobody through reaches nobody. */
+  /**
+   * On a network, and with more links there that answer than not. One that still does is no sign that
+   * the others on it are reached: a network that gets slow is not equally slow for everybody.
+   */
   const isNetwork = (each: Transport): boolean =>
-    each.hears !== undefined && answers(each).length > 0;
+    each.hears !== undefined && answers(each).length * 2 > (each.reaches?.().size ?? 0);
   const hood: Neighbourhood = {
     networked: (besides) => others(besides).some(isNetwork),
     elsewhere: (besides) =>
