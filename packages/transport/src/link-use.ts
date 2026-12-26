@@ -14,10 +14,12 @@ interface Links {
 export const createUse = (sessions: ReadonlyMap<PeerId, Links>) => {
   const bad = new Set<string>();
   return {
-    /** A link over this medium is of use, or is not. */
-    seen: (link: string, use: ReturnType<LinkHealth["use"]>): void => {
+    /** A link over this medium is of use, or is not. Answers whether it is there and too slow. */
+    seen: (link: string, health: Pick<LinkHealth, "use" | "lost">): boolean => {
+      const use = health.use();
       if (use === "none") bad.add(link);
       else if (use === "some") bad.delete(link);
+      return use === "none" && !health.lost();
     },
     none: (link: string): ReadonlySet<PeerId> =>
       new Set(

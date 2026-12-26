@@ -270,8 +270,10 @@ export function createPeerSessions(
         said: () => (member.route?.() ?? ORDINARY_LINK).bandwidthBps,
         delay: member.route?.().delayMs,
         hasRival: () => held.members.size > 1,
+        knows: () => [...held.health.values()].some(({ answered }) => answered()),
         onUse: () => {
-          uses.seen(member.id, health.use());
+          // too slow to wait for: what is under way on it is asked for again, over another one
+          if (uses.seen(member.id, health) && held.members.size > 1) held.session.bridge.resync();
           onSilent?.();
         },
         onLost: () => {

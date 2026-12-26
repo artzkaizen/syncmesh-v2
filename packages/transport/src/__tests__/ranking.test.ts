@@ -142,3 +142,49 @@ describe("a link that takes longer and longer", () => {
     sessions.closeAll();
   }, 15_000);
 });
+
+test("a new link whose first answer never comes is left, though something trickles in over it", async () => {
+  const went: string[] = [];
+  let resynced = 0;
+  const readers = new Map<string, (frame: Uint8Array) => void>();
+  const sessions = createPeerSessions();
+  let mux: FrameLink | undefined;
+  for (const [id, bandwidthBps] of [
+    ["works", 1_000_000],
+    ["crawls", 10_000_000],
+  ] as const)
+    sessions.join(
+      PEER,
+      {
+        id,
+        link: {
+          onFrame: (reader) => {
+            readers.set(id, reader);
+            return () => undefined;
+          },
+          send: (frame) => {
+            const said = readAlive(frame);
+            if (said === undefined) went.push(id);
+            else if (said.kind === "ask" && id === "works")
+              setTimeout(() => readers.get(id)?.(arrivedFrame(said.about)), 5);
+          },
+        },
+        route: () => ({ bandwidthBps, direct: true }),
+      },
+      (link) => {
+        mux = link;
+        // SAFETY: a fixture; a session of peers asks no more of its bridge here
+        return { close: () => undefined, resync: () => void (resynced += 1) } as never;
+      },
+    );
+  const drip = setInterval(() => readers.get("crawls")?.(eventFrame(new Uint8Array(50))), 100);
+  for (let time = 0; time < 45; time += 1) {
+    mux?.send(eventFrame(new Uint8Array(200)));
+    await Bun.sleep(100);
+  }
+  clearInterval(drip);
+  sessions.closeAll();
+  expect(went[0]).toBe("crawls");
+  expect(new Set(went.slice(20))).toEqual(new Set(["works"]));
+  expect(resynced).toBeGreaterThan(0);
+}, 10_000);

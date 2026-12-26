@@ -20,7 +20,7 @@ test("on a network that got useless a new link has to answer before it counts", 
   expect(uses.none("wifi").size).toBe(0);
 
   use = "none";
-  uses.seen("wifi", use);
+  uses.seen("wifi", { lost: () => false, use: () => use });
   expect([...uses.none("wifi")]).toEqual([ada]);
   // that link ended, and there is another one
   use = "unknown";
@@ -28,7 +28,7 @@ test("on a network that got useless a new link has to answer before it counts", 
   expect(uses.none("bluetooth").size).toBe(0);
 
   use = "some";
-  uses.seen("wifi", use);
+  uses.seen("wifi", { lost: () => false, use: () => use });
   expect(uses.none("wifi").size).toBe(0);
   use = "unknown";
   expect(uses.none("wifi").size).toBe(0);

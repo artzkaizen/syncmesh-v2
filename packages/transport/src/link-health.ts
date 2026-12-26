@@ -91,6 +91,8 @@ export interface LinkHealth {
    * nothing arrives in time; `unknown` until it answered for the first time.
    */
   readonly use: () => "some" | "none" | "unknown";
+  /** Whether the far side ever answered on it. */
+  readonly answered: () => boolean;
   /** The share of what went over it lately that did not arrive, or not in time: 0 to 1. */
   readonly failing: () => number;
   /**
@@ -120,6 +122,8 @@ export interface LinkHealthDeps {
   readonly delay?: number | undefined;
   /** Whether the peer can be reached another way: how fast this link is matters only then. */
   readonly hasRival?: () => boolean;
+  /** Whether the peer answered such a question on another link, and so knows it. */
+  readonly knows?: () => boolean;
   readonly onLost: () => void;
   /** It is of no use any more, or is ({@link LinkHealth.use}). */
   readonly onUse?: () => void;
@@ -159,7 +163,7 @@ interface Question {
 
 export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
   const first = deps.quietMs ?? FIRST_QUIET_MS;
-  const arrival = createArrival(deps.delay ?? 100);
+  const arrival = createArrival(deps.delay ?? 100, () => deps.knows?.() === true);
   let speed: number | undefined;
   let [answered, lost, closed] = [false, false, false];
   let [measuredAt, checkedAt] = [-Infinity, -Infinity];
@@ -218,8 +222,9 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
     turns += 1;
     tally.judged(1);
     // one that never answered is a build that knows no such question, or is not there: the
-    // silence tells them apart, and until then it is not judged
-    if (answered && !lost) {
+    // silence tells them apart, or that the same peer answered on another link. A new one that
+    // is only slow at first is asked a second time before it is left
+    if (!lost && (answered || (turns > 1 && deps.knows?.() === true))) {
       lost = true;
       judge();
       deps.onLost();
@@ -300,6 +305,7 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
       ask();
     },
     use,
+    answered: () => answered,
     failing: tally.failing,
     arrives: () => arrival.expected(asked?.at),
     bandwidth: () =>

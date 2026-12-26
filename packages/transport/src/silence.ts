@@ -40,6 +40,7 @@ export const createSilence = (
     },
     lost: () => false,
     use: () => "some",
+    answered: () => false,
     failing: () => 0,
     arrives: () => undefined,
     bandwidth: () => undefined,
