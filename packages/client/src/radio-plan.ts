@@ -161,6 +161,10 @@ export function createRadioPlan(deps: RadioPlanDeps) {
   const offs = [
     direct.onWanted(weigh),
     direct.onRaise(asked),
+    // nobody answers over anything: somebody may be there over another radio
+    direct.onSilent(() => {
+      if (direct.peers().every((peer) => !direct.bandwidth(peer))) look();
+    }),
     deps.engine.onOutbound(() => {
       if (direct.peers().length === 0) look();
     }),

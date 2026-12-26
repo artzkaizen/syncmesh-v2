@@ -1,7 +1,9 @@
 import { decodeCbor, encodeCbor, isSafeNonNegative } from "@syncmesh/wire";
 
+import { createArrival, createTurn } from "./arrival.js";
 import { unbundled } from "./bundle.js";
 import { KIND, frameClass } from "./frame-parts.js";
+import { createTally } from "./tally.js";
 
 /**
  * Whether one link still answers, and how fast it really is, from the traffic it carries.
@@ -67,6 +69,8 @@ const SMALL = 4096;
 const TELLS_SPEED = 16_000;
 /** What was measured is measured again after this long, and only while there is something big to send. */
 const STALE_MS = 10_000;
+/** A link that is used, and is not the only one, is asked this often how long it takes. */
+const CHECK_MS = 1000;
 /** A frame that would take longer than this at the speed the medium states is not risked on finding out. */
 const TRY_MS = 3000;
 /** A quiet link is asked after this long, then after twice as long each time, at most the last. */
@@ -82,6 +86,8 @@ export interface LinkHealth {
   readonly heard: (frame: Uint8Array) => boolean;
   /** It owes an answer that is long overdue. */
   readonly lost: () => boolean;
+  /** It is lost, or so slow that whoever is reached over it alone is as good as not reached. */
+  readonly useless: () => boolean;
   /** The share of what went over it lately that did not arrive, or not in time: 0 to 1. */
   readonly failing: () => number;
   /**
@@ -89,6 +95,11 @@ export interface LinkHealth {
    * over it to tell.
    */
   readonly bandwidth: () => number | undefined;
+  /**
+   * How long something small takes over it now, there and back, in milliseconds; nothing until a
+   * question was answered.
+   */
+  readonly arrives: () => number | undefined;
   /** Its speed is not known, or not any more, and a frame of this size would soon tell. */
   readonly untried: (bytes: number) => boolean;
   /** The far side hears nothing on it, and said so over another link. */
@@ -104,7 +115,11 @@ export interface LinkHealthDeps {
   readonly said: () => number;
   /** How long an answer takes, in milliseconds, where the medium says. */
   readonly delay?: number | undefined;
+  /** Whether the peer can be reached another way: how fast this link is matters only then. */
+  readonly hasRival?: () => boolean;
   readonly onLost: () => void;
+  /** It is of no use any more, or is again ({@link LinkHealth.useless}). */
+  readonly onUse?: () => void;
   /** Nothing comes back at all: whoever holds the link may let go of it. */
   readonly onGone: () => void;
   /** Fewer frames came in over there than were sent here: something was lost, and the link is well. */
@@ -141,21 +156,14 @@ interface Question {
 
 export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
   const first = deps.quietMs ?? FIRST_QUIET_MS;
-  let delay = deps.delay ?? 100;
+  const arrival = createArrival(deps.delay ?? 100);
   let speed: number | undefined;
   let [answered, lost, closed] = [false, false, false];
-  let [measuredAt, failing] = [-Infinity, 0];
-  /** Counts what became of one question, or of what was sent before it: the last few tell most. */
-  const judged = (failed: number): void => void (failing = 0.8 * failing + 0.2 * failed);
+  let [measuredAt, checkedAt] = [-Infinity, -Infinity];
+  const tally = createTally(deps.onMissed);
   /** Bytes handed over since the last question left. */
   let since = 0;
   let asked: Question | undefined;
-  /**
-   * Frames handed over and frames that came in; and both, as they were at the last answer. Without
-   * the grants, of which some are sent before a session counts anything.
-   */
-  const count = { sent: 0, came: 0, large: false };
-  let agreed: { readonly sent: number; readonly came: number } | undefined = { sent: 0, came: 0 };
   /** When the question left that nothing at all came back after. */
   let silentSince: number | undefined;
   let [id, turns, wait, quiet] = [0, 0, LEAST_MS, first];
@@ -170,10 +178,15 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
       // the link said so itself, which whoever holds it hears
     }
   };
+  const useless = (): boolean => lost || arrival.crawls(asked?.at);
+  const judge = createTurn(useless, deps.onUse);
   const later = (ms: number): void => {
     clearTimeout(next);
     if (!closed) next = setTimeout(ask, ms);
   };
+  /** How long it may be silent yet before it is over. */
+  const goneIn = (): number =>
+    (silentSince ?? performance.now()) + GONE_MS * (first / FIRST_QUIET_MS) - performance.now();
   const arm = (): void => {
     clearTimeout(timer);
     timer = setTimeout(overdue, wait);
@@ -182,32 +195,31 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
     if (closed) return;
     clearTimeout(next);
     id += 1;
-    const sent = count.large ? undefined : count.sent;
-    asked = { id, at: performance.now(), bytes: since, sent };
-    count.large = false;
+    checkedAt = performance.now();
+    asked = { id, at: checkedAt, bytes: since, sent: tally.mark() };
     silentSince ??= asked.at;
     since = 0;
-    const usual = delay + (asked.bytes * 8000) / (speed ?? deps.said());
+    const usual = arrival.usual() + (asked.bytes * 8000) / (speed ?? deps.said());
     // a link already taken for lost is asked again, less and less often
-    wait = lost ? Math.min(30_000, 1000 * 2 ** turns) : Math.max(LEAST_MS, OVERDUE * usual);
+    // and it is over on time, and not when the next question would be due
+    wait = lost
+      ? Math.min(30_000, 1000 * 2 ** turns, Math.max(1, goneIn()))
+      : Math.max(LEAST_MS, OVERDUE * usual);
     arm();
     say(askFrame(id));
   }
   function overdue(): void {
     if (closed) return;
-    if (
-      silentSince !== undefined &&
-      performance.now() - silentSince > GONE_MS * (first / FIRST_QUIET_MS)
-    )
-      return deps.onGone();
+    if (goneIn() <= 0) return deps.onGone();
     turns += 1;
-    judged(1);
+    tally.judged(1);
     // one that never answered is a build that knows no such question, or is not there: the
     // silence tells them apart, and until then it is not judged
     if (answered && !lost) {
       lost = true;
+      judge();
       deps.onLost();
-    }
+    } else judge();
     ask();
   }
   const settled = (): void => {
@@ -216,25 +228,16 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
     if (since > 0) return later(PAUSE_MS);
     later(quiet);
   };
-  /** Whether as many came in over there as were sent here, since the last time both agreed. */
-  const compare = (sent: number | undefined, came: number): void => {
-    const handed = sent === undefined || agreed === undefined ? 0 : sent - agreed.sent;
-    const arrived = agreed === undefined ? 0 : came - agreed.came;
-    const missed = arrived < handed;
-    judged(missed ? (handed - arrived) / handed : 0);
-    agreed = sent === undefined ? undefined : { sent, came };
-    if (missed) deps.onMissed();
-  };
   const answer = (about: number, came: number | undefined): void => {
     if (asked === undefined || about !== asked.id) return;
-    if (came === undefined) judged(0);
-    else compare(asked.sent, came);
+    if (came === undefined) tally.judged(0);
+    else tally.compare(asked.sent, came);
     const took = performance.now() - asked.at;
     if (asked.bytes >= TELLS_SPEED) {
-      const seen = (asked.bytes * 8000) / Math.max(1, took - delay, took / 4);
+      const seen = (asked.bytes * 8000) / Math.max(1, took - arrival.usual(), took / 4);
       measuredAt = performance.now();
       speed = speed === undefined ? seen : 0.7 * speed + 0.3 * seen;
-    } else delay = answered ? 0.8 * delay + 0.2 * took : took;
+    } else arrival.took(took);
     // nothing was sent and all is well: it is left alone for longer
     if (asked.bytes === 0) quiet = Math.min(MOST_QUIET_MS, quiet * 2);
     [answered, lost] = [true, false];
@@ -242,7 +245,7 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
   };
   /** A frame of the session came in. */
   const traffic = (all: readonly (number | undefined)[]): void => {
-    if (all[0] !== KIND.grant) count.came += 1;
+    if (all[0] !== KIND.grant) tally.heard();
     quiet = first;
     // an answer waits its turn behind whatever else the far side is sending: while that still
     // comes in, the link is busy and not dead
@@ -255,7 +258,7 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
     later(quiet);
   };
   const wasAsked = (about: number): void => {
-    say(arrivedFrame(about, count.came));
+    say(arrivedFrame(about, tally.came()));
     if (asked !== undefined || since > 0) return;
     // asked is as good as answered: one question in a while is enough for both ends
     quiet = Math.min(MOST_QUIET_MS, quiet * 2);
@@ -267,12 +270,12 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
     sent: (frame) => {
       const all = kinds(frame);
       since += frame.length;
-      if (all[0] !== KIND.grant) count.sent += 1;
-      count.large ||= frame.length > SMALL;
+      tally.sent(all[0] !== KIND.grant, frame.length > SMALL);
       quiet = first;
       if (asked !== undefined) return;
-      if (since >= TELLS_SPEED) return ask();
-      if (!all.every((kind) => UNASKED.has(kind))) later(Math.max(PAUSE_MS, 2 * delay));
+      const isDue = deps.hasRival?.() === true && performance.now() - checkedAt > CHECK_MS;
+      if (since >= TELLS_SPEED || isDue) return ask();
+      if (!all.every((kind) => UNASKED.has(kind))) later(Math.max(PAUSE_MS, 2 * arrival.usual()));
     },
     heard: (frame) => {
       silentSince = asked === undefined ? undefined : performance.now();
@@ -282,17 +285,23 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
       else if (said.kind === "answer") answer(said.about, said.frames);
       else if (said.kind === "dead") deps.onDead(said.name);
       else deps.onUp(said.name, said.invitation);
+      judge();
       return said !== undefined;
     },
     lost: () => lost,
     distrust: () => {
       if (lost || closed) return;
       lost = true;
+      judge();
       ask();
     },
-    failing: () => failing,
+    useless,
+    failing: tally.failing,
+    arrives: () => arrival.expected(asked?.at),
     bandwidth: () =>
-      speed === undefined && failing === 0 ? undefined : (speed ?? deps.said()) * (1 - failing),
+      speed === undefined && tally.failing() === 0
+        ? undefined
+        : (speed ?? deps.said()) * (1 - tally.failing()),
     untried: (bytes) =>
       !lost &&
       bytes >= TELLS_SPEED &&

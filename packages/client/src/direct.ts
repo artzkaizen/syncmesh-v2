@@ -47,6 +47,10 @@ export interface Direct {
   readonly onMessage: (listener: (message: DirectMessage) => void) => Unsubscribe;
   /** Told that a link to a device stopped answering while it has another: what was asked over it is asked again. */
   readonly onRerouted: (listener: (peer: PeerId) => void) => Unsubscribe;
+  /** The devices whose link over one medium does not answer, or so late that it is of no use. */
+  readonly silent: (medium: string) => ReadonlySet<PeerId>;
+  /** Told each time a link is of no use any more, or is again, whatever others there are. */
+  readonly onSilent: (listener: () => void) => Unsubscribe;
   /**
    * Says what waits to be brought from a device beside this one, by a name of the caller's; nothing
    * says that it does not wait any more. Whether a faster radio is worth switching on for it is
@@ -68,6 +72,7 @@ export function openDirect(options: PeerSessionOptions = {}) {
   const rerouted = createHub<PeerId>();
   const raises = createHub<RaiseRequest>();
   const wants = createHub<void>();
+  const silences = createHub<void>();
   const waiting = new Map<string, Want>();
   const sessions = createPeerSessions(
     (from, wire) => messages.emit({ from, wire }),
@@ -78,7 +83,7 @@ export function openDirect(options: PeerSessionOptions = {}) {
           ? { from, name, declined: true }
           : { from, name, ...omitUndefined({ invitation }) },
       ),
-    options,
+    { ...options, onSilent: silences.emit },
   );
   const direct: Direct = {
     peers: sessions.peers,
@@ -86,6 +91,8 @@ export function openDirect(options: PeerSessionOptions = {}) {
     send: (peer, wire) => sessions.get(peer)?.sendFile(wire) ?? false,
     onMessage: messages.subscribe,
     onRerouted: rerouted.subscribe,
+    silent: sessions.silent,
+    onSilent: silences.subscribe,
     wants: (name, want) => {
       if (want !== undefined) waiting.set(name, want);
       else if (!waiting.delete(name)) return;

@@ -83,6 +83,8 @@ export interface PeerSessions {
   ) => Unsubscribe;
   readonly get: (peer: PeerId) => PeerSession | undefined;
   readonly peers: () => readonly PeerId[];
+  /** The peers whose link over this medium does not answer, or too late to be of use. */
+  readonly silent: (link: string) => ReadonlySet<PeerId>;
   /** Everything every session has taken in is folded. */
   readonly flush: () => Promise<void>;
   readonly closeAll: () => void;
@@ -101,14 +103,32 @@ export interface PeerSessionOptions {
    */
   readonly ranking?: LinkRanking | undefined;
   readonly watch?: SessionWatch | undefined;
+  /** Told when a link is of no use any more, or is again, whatever other links there are. */
+  readonly onSilent?: (() => void) | undefined;
 }
 
+/** Two links that take about as long do not take turns: this many milliseconds make a difference. */
+const HOLD_MS = 50;
+const sooner = (health: LinkHealth | undefined, by: number): number | undefined => {
+  const arrives = health?.arrives();
+  return arrives === undefined ? undefined : Math.max(0, arrives - by);
+};
+
 /** What the scorer needs to know about one member, assembled per frame. */
-const candidateFor = (member: SessionLink, peer: PeerId, health?: LinkHealth): RouteCandidate => ({
+const candidateFor = (
+  member: SessionLink,
+  peer: PeerId,
+  health?: LinkHealth,
+  /** It is the one that is used, and is left for one that is better by {@link HOLD_MS}. */
+  isUsed = false,
+): RouteCandidate => ({
   id: member.id,
   online: health?.lost() !== true && member.route?.().suspended !== true,
   ...(member.route?.() ?? ORDINARY_LINK),
-  ...omitUndefined({ bandwidthBps: health?.bandwidth() }),
+  ...omitUndefined({
+    bandwidthBps: health?.bandwidth(),
+    arrivesMs: sooner(health, isUsed ? HOLD_MS : 0),
+  }),
   reaches: new Set([peer]),
 });
 
@@ -120,6 +140,24 @@ interface Held {
   readonly health: Map<SessionLink, LinkHealth>;
 }
 
+/** What the fastest of a peer's links carries, of the ones that are of use; 0 where none is. */
+const fastest = (peer: PeerId, { health, members }: Pick<Held, "health" | "members">): number =>
+  Math.max(
+    0,
+    ...[...members.keys()]
+      .filter((member) => health.get(member)?.useless() !== true)
+      .map((member) => candidateFor(member, peer, health.get(member)))
+      .filter(({ online }) => online)
+      .map(({ bandwidthBps }) => bandwidthBps),
+  );
+
+const silentOver = (sessions: ReadonlyMap<PeerId, Held>, link: string): ReadonlySet<PeerId> =>
+  new Set(
+    [...sessions].flatMap(([peer, { health }]) =>
+      [...health].some(([{ id }, state]) => id === link && state.useless()) ? [peer] : [],
+    ),
+  );
+
 /**
  * @param onFile Hears each message a proven peer sends about a file's bytes, which is the files
  *   layer's and no part of the sync session beside it.
@@ -130,7 +168,7 @@ export function createPeerSessions(
   onLost?: (peer: PeerId) => void,
   /** A peer asked for one of this device's radios, by name. */
   onRaise?: (peer: PeerId, name: string, invitation?: Uint8Array) => void,
-  { ranking = "measured", watch }: PeerSessionOptions = {},
+  { ranking = "measured", watch, onSilent }: PeerSessionOptions = {},
 ): PeerSessions {
   const sessions = new Map<PeerId, Held>();
 
@@ -138,6 +176,7 @@ export function createPeerSessions(
     const members = new Map<SessionLink, Unsubscribe>();
     const frames = createHub<Uint8Array>();
     const health = new Map<SessionLink, LinkHealth>();
+    let using: SessionLink | undefined;
 
     /**
      * The link this frame goes down, chosen for this frame.
@@ -157,7 +196,7 @@ export function createPeerSessions(
         to: peer,
       };
       const best = pickRoutes(
-        live.map((member) => candidateFor(member, peer, health.get(member))),
+        live.map((each) => candidateFor(each, peer, health.get(each), each === using)),
         message,
       );
       const order = best
@@ -178,6 +217,7 @@ export function createPeerSessions(
           if (slot !== undefined && sendLatest !== undefined) sendLatest(slot, frame);
           else member.link.send(frame);
           health.get(member)?.sent(frame);
+          using = member;
           watch?.sent(peer, member.id, frame.length, false);
           return;
         } catch (cause) {
@@ -208,14 +248,7 @@ export function createPeerSessions(
       carriers: () => [...members.keys()].map((member) => member.id),
       raise: (name, invitation) => Result.try(() => put(upFrame(name, invitation))).isOk(),
       sendFile: (wire) => Result.try(() => put(fileFrame(wire))).isOk(),
-      bandwidth: () =>
-        Math.max(
-          0,
-          ...[...members.keys()]
-            .map((member) => candidateFor(member, peer, health.get(member)))
-            .filter(({ online }) => online)
-            .map(({ bandwidthBps }) => bandwidthBps),
-        ),
+      bandwidth: () => fastest(peer, { health, members }),
       close: () => {
         for (const off of members.values()) off();
         for (const each of health.values()) each.close();
@@ -241,6 +274,8 @@ export function createPeerSessions(
         send: tell,
         said: () => (member.route?.() ?? ORDINARY_LINK).bandwidthBps,
         delay: member.route?.().delayMs,
+        hasRival: () => held.members.size > 1,
+        onUse: () => onSilent?.(),
         onLost: () => {
           const working = [...held.members.keys()].filter(
             (each) => held.health.get(each)?.lost() === false,
@@ -286,6 +321,7 @@ export function createPeerSessions(
     },
     get: (peer) => sessions.get(peer)?.session,
     peers: () => [...sessions.keys()],
+    silent: (link) => silentOver(sessions, link),
     flush: async () => {
       await Promise.all([...sessions.values()].map((held) => held.session.bridge.flush()));
     },

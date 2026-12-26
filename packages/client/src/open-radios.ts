@@ -29,7 +29,7 @@ export function openRadios(
   const battery = options.battery ?? createBattery();
   const self = identity.peerId;
   const plan = createRadioPlan({ direct, engine, self, battery, phone: options.phone });
-  const around = createNeighbourhood(engine);
+  const around = createNeighbourhood(engine, direct);
   const links = runTransports(
     options.transports ?? [],
     { ...context, neighbourhood: around.hood },

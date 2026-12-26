@@ -4,6 +4,8 @@ import type { Neighbourhood, Transport } from "@syncmesh/transport";
 
 import { createHub } from "@syncmesh/engine";
 
+import type { Direct } from "./direct.js";
+
 /** What came this lately may be on its way to the others still. */
 const SETTLES_MS = 8000;
 /** A mark in the air is some seconds old, and one of this device's own then. */
@@ -37,6 +39,7 @@ interface Running {
 
 export const createNeighbourhood = (
   engine: Pick<Engine, "coverage" | "onFoldBatch">,
+  direct: Pick<Direct, "silent" | "onSilent">,
   now: () => number = () => performance.now(),
 ) => {
   /** What this device held, and since when. The first is what it began with. */
@@ -57,15 +60,20 @@ export const createNeighbourhood = (
   let offLinks = (): void => undefined;
   const others = (besides: string): readonly Transport[] =>
     (running?.list() ?? []).filter(({ name }) => name !== besides);
+  /** Whom it reaches, without the ones that do not answer, or hardly: those are as good as gone. */
+  const answers = (each: Transport): readonly PeerId[] => {
+    const silent = direct.silent(each.name);
+    return [...(each.reaches?.() ?? [])].filter((peer) => !silent.has(peer));
+  };
   /** On a network, and with a link there: a network that lets nobody through reaches nobody. */
-  const isNetwork = ({ hears, reaches }: Transport): boolean =>
-    hears !== undefined && (reaches?.().size ?? 0) > 0;
+  const isNetwork = (each: Transport): boolean =>
+    each.hears !== undefined && answers(each).length > 0;
   const hood: Neighbourhood = {
     networked: (besides) => others(besides).some(isNetwork),
     elsewhere: (besides) =>
       new Set(
         others(besides).flatMap((each) => [
-          ...(each.reaches?.() ?? []),
+          ...answers(each),
           ...(isNetwork(each) ? (each.hears?.() ?? []) : []),
         ]),
       ),
@@ -78,7 +86,8 @@ export const createNeighbourhood = (
     /** The set runs: from here on it is known what is in it, and what becomes of its links. */
     follow: (radios: Running): void => {
       running = radios;
-      offLinks = radios.onLinkEvent(() => links.emit());
+      const offs = [radios.onLinkEvent(() => links.emit()), direct.onSilent(links.emit)];
+      offLinks = () => offs.forEach((each) => each());
     },
     stop: (): void => {
       off();

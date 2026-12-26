@@ -91,6 +91,8 @@ export interface RouteCandidate {
   readonly metered?: boolean;
   /** How long an answer takes, in milliseconds, where the medium says: only where measuring begins. */
   readonly delayMs?: number;
+  /** How long something small takes over it now, in milliseconds, as measured. */
+  readonly arrivesMs?: number;
   /** It carries nothing for now, and says so: like a link that stopped answering, without the wait. */
   readonly suspended?: boolean;
   /** The radio is down. Small traffic must not be what wakes it. */
@@ -212,7 +214,9 @@ export function scoreRoute(candidate: RouteCandidate, message: RouteMessage): nu
   const worth = message.bytes >= WORTH_THE_POWER;
   const waking = candidate.dormant === true && !worth;
   if (waking && message.cls === KIND.presence) return UNROUTABLE;
-  const seconds = (message.bytes * BITS_PER_BYTE) / Math.max(candidate.bandwidthBps, 1);
+  const seconds =
+    (message.bytes * BITS_PER_BYTE) / Math.max(candidate.bandwidthBps, 1) +
+    (candidate.arrivesMs ?? 0) / 1000;
   const energy = candidate.costly === true && !worth ? energyOf(message.cls) : 0;
   const score = BASE + (candidate.direct ? DIRECT : 0) - seconds * PER_SECOND - energy;
   const paid = candidate.metered === true ? METERED : 0;

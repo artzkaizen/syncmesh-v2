@@ -7,7 +7,7 @@ import type { LinkRanking } from "../ranking.js";
 
 import { KIND } from "../frame-parts.js";
 import { eventFrame } from "../frame.js";
-import { readAlive } from "../link-health.js";
+import { arrivedFrame, readAlive } from "../link-health.js";
 import { createPeerSessions } from "../peer-session.js";
 
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- test fixtures */
@@ -88,4 +88,57 @@ describe("the two ways to rank links", () => {
       close();
     }
   });
+});
+
+describe("a link that takes longer and longer", () => {
+  test("is left while it still answers, and not taken again for one answer", async () => {
+    const lag = { fast: 1, slow: 30 };
+    const went: string[] = [];
+    const sessions = createPeerSessions();
+    let mux: FrameLink | undefined;
+    for (const [id, bandwidthBps] of [
+      ["fast", 10_000_000],
+      ["slow", 1_000_000],
+    ] as const) {
+      const readers = new Set<(frame: Uint8Array) => void>();
+      sessions.join(
+        PEER,
+        {
+          id,
+          link: {
+            onFrame: (reader) => {
+              readers.add(reader);
+              return () => void readers.delete(reader);
+            },
+            send: (frame) => {
+              const said = readAlive(frame);
+              if (said === undefined) return void went.push(id);
+              if (said.kind !== "ask") return;
+              const back = arrivedFrame(said.about);
+              setTimeout(() => readers.forEach((reader) => reader(back)), lag[id]);
+            },
+          },
+          route: () => ({ bandwidthBps, direct: true }),
+        },
+        (link) => {
+          mux = link;
+          return NO_BRIDGE;
+        },
+      );
+    }
+    const send = async (times: number): Promise<ReadonlySet<string>> => {
+      went.length = 0;
+      for (let time = 0; time < times; time += 1) {
+        mux?.send(eventFrame(new Uint8Array(200)));
+        await Bun.sleep(100);
+      }
+      return new Set(went.slice(-5));
+    };
+    expect(await send(15)).toEqual(new Set(["fast"]));
+    lag.fast = 350;
+    // it answers every question well before that is overdue
+    expect(await send(25)).toEqual(new Set(["slow"]));
+    expect(await send(15)).toEqual(new Set(["slow"]));
+    sessions.closeAll();
+  }, 15_000);
 });
