@@ -68,6 +68,13 @@ describe("holding a radio to its budget", () => {
     expect(digits(cut)).not.toContain("b");
   });
 
+  test("over budget, the one that has only just come stays, though nothing speaks for it", () => {
+    for (let turn = 0; turn < 20; turn += 1) {
+      const { transport } = radio(["a", "b", "c", "d"], 3);
+      expect(digits(enforceBudget(transport, facts({ a: 5 })))).not.toContain("d");
+    }
+  });
+
   test("it drops exactly down to the budget and no further", () => {
     const { transport, dropped } = radio(["a", "b", "c", "d", "e"], 2);
     const held = facts({ a: 5, b: 4, c: 3, d: 2, e: 1 });

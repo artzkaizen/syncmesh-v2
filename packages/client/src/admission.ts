@@ -89,7 +89,10 @@ export function enforceBudget(transport: Transport, facts: AdmissionFacts): read
   if (reached === undefined || budget === undefined || transport.drop === undefined) return [];
   if (reached.size <= budget) return [];
 
-  const keeping = new Set(admit(neighbours(facts, reached), { maxLinks: budget }));
+  // in the order they came, and this runs each time one does
+  const last = [...reached].at(-1);
+  const all = neighbours(facts, reached).map((each) => ({ ...each, fresh: each.peer === last }));
+  const keeping = new Set(admit(all, { maxLinks: budget }));
   const dropped = [...reached].filter((peer) => !keeping.has(peer));
   for (const peer of dropped) transport.drop(peer);
   return dropped;

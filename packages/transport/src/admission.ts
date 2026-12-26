@@ -20,6 +20,8 @@ export interface Neighbour {
   readonly quality: number;
   /** A session is already open. What hysteresis protects. */
   readonly live?: boolean;
+  /** Its session has only just opened: what it holds is not known yet, so nothing speaks for it. */
+  readonly fresh?: boolean;
 }
 
 /**
@@ -81,6 +83,9 @@ const byPeer = (x: Neighbour, y: Neighbour): number =>
  * The slot is spent only when it costs something: with room to spare every neighbour is kept, so
  * rotation is what happens under pressure and not a link permanently withheld.
  *
+ * It goes to who has only just come, where there is one: a device that asks one that is full may have
+ * no other way to anybody, and turning it away again is no answer.
+ *
  * @example
  * const keep = admit(discovered, { maxLinks: 6 });
  */
@@ -100,7 +105,10 @@ export function admit(
   const greedy = budget === 1 ? 1 : budget - 1;
   const kept = ranked.slice(0, greedy);
   const cut = ranked.slice(greedy);
-  const wildcard = greedy === budget ? undefined : (options.rotate ?? randomly)(cut);
+  const wildcard =
+    greedy === budget
+      ? undefined
+      : (cut.find(({ fresh }) => fresh) ?? (options.rotate ?? randomly)(cut));
   return [...kept, ...(wildcard === undefined ? [] : [wildcard])].map((n) => n.peer);
 }
 

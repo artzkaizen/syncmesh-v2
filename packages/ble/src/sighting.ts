@@ -10,6 +10,7 @@ import type { BleAdvertisement } from "./radio.js";
 import { hintFrom, hintNames, inFleet, markIn, needIn } from "./advert.js";
 import { createAirName } from "./air-name.js";
 import { shouldDial } from "./dial.js";
+import { createPassedOver } from "./passed-over.js";
 
 /**
  * What this radio decided about one advertisement, and which rung decided it.
@@ -253,6 +254,7 @@ export const createJudge = (
     [...linked(), ...(hood?.elsewhere(radio) ?? [])].some((peer) => hintNames(key, peer));
   const islands =
     hood && createIslands({ ask: on.ask, hood, isReached, looks, tickMs: options.tickMs });
+  const passedOver = createPassedOver({ ask: on.ask, isReached, looks, tickMs: options.tickMs });
   const offLinks = hood?.onLinks(counted);
   // on a network with others already, it does not begin by looking for somebody here
   name.stands(need());
@@ -276,6 +278,7 @@ export const createJudge = (
       const isOurs = judged.verdict !== "self" && judged.verdict !== "another-fleet";
       if (judged.hint !== undefined && mark !== undefined && isOurs)
         islands?.heard(judged.hint, mark);
+      if (judged.hint !== undefined && isOurs) passedOver.heard(judged.hint, needIn(judged.hint));
       return judged;
     },
     /** Whether it still looks for a link by the time it is about to make one. */
