@@ -70,7 +70,11 @@ export interface OfferDeps {
 }
 
 /** Sends what goes with events about to leave: the records of authors the peer cannot judge without. */
-export type Beside = (events: readonly SyncEvent[], options: { readonly again: boolean }) => void;
+export type Beside = (
+  events: readonly SyncEvent[],
+  /** Whether these answer what the far side says it lacks: a record sent before may be lost too. */
+  options: { readonly again: boolean },
+) => void;
 
 /**
  * Signs the event and offers it to this link, unless routing put it on another one (E28) or it

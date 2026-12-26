@@ -6,6 +6,7 @@ import { heldGrantWire, readGrantOrigin } from "@syncmesh/wire";
 import type { FrameClass } from "./frame-parts.js";
 import type { ReadGate } from "./read-gate.js";
 import type { RecordsSaid } from "./records.js";
+import type { Beside } from "./withhold.js";
 
 import { READS_RECORDS, READS_SHORT } from "./bundle.js";
 import { KIND } from "./frame-parts.js";
@@ -58,6 +59,9 @@ export function createGrantExchange(
   const met = new Set<PeerId>();
   /** Mentioned and not asked for yet, by name. */
   const offered = new Map<string, Uint8Array>();
+  /** What each mention named that is not answered yet, by a number no other link begins with. */
+  const mentions = new Map<number, readonly string[]>();
+  let mentioned = Math.floor(Math.random() * 2 ** 30);
   let gathering: ReturnType<typeof setTimeout> | undefined;
 
   const cut = (device: PeerId | undefined, wire: Uint8Array): Uint8Array | undefined =>
@@ -76,7 +80,11 @@ export function createGrantExchange(
   const say = (said: RecordsSaid): void => send(KIND.records, "records", recordsFrame(said));
   const mention = (): void => {
     gathering = undefined;
-    if (offered.size > 0) say({ kind: "mention", names: [...offered.keys()] });
+    if (offered.size === 0) return;
+    const names = [...offered.keys()];
+    mentioned += 1;
+    mentions.set(mentioned, names);
+    say({ id: mentioned, kind: "mention", names });
   };
   const offer = (device: PeerId | undefined, wire: Uint8Array): void => {
     const own = cut(device, wire);
@@ -109,14 +117,32 @@ export function createGrantExchange(
     }
     return found;
   };
+  /** Every record held, as the far side would be handed it, by name. */
+  const named = (): ReadonlyMap<string, Uint8Array> =>
+    new Map(
+      grants.allWires().flatMap((wire) => {
+        const own = cut(readGrantOrigin(wire).unwrapOr(undefined)?.device, wire);
+        return own === undefined ? [] : [[nameRecord(own), own] as const];
+      }),
+    );
+  /** Hands over what is asked for, once more where it did not get there the first time. */
+  const answer = (names: readonly string[]): void => {
+    const isLost = names.some((name) => !offered.has(name) && known.has(name));
+    const lost = isLost ? named() : undefined;
+    hand(...names.flatMap((name) => offered.get(name) ?? lost?.get(name) ?? []));
+  };
+  /** The far side has what a mention named, but for what it says it lacks still. */
+  const answered = (to: number | undefined, later: ReadonlySet<string>): void => {
+    // what was learned since that mention it cannot have answered for
+    const names = to === undefined ? [...mentions.values()].flat() : (mentions.get(to) ?? []);
+    for (const name of names) {
+      const wire = offered.get(name);
+      if (wire !== undefined && !later.has(name)) knows(wire);
+    }
+    for (const id of mentions.keys()) if (to !== undefined && id < to) mentions.delete(id);
+  };
   const asking = createRecordAsking({
-    holds: () =>
-      new Set(
-        grants.allWires().flatMap((wire) => {
-          const own = cut(readGrantOrigin(wire).unwrapOr(undefined)?.device, wire);
-          return [nameRecord(wire), ...(own === undefined ? [] : [nameRecord(own)])];
-        }),
-      ),
+    holds: () => new Set([...named().keys(), ...grants.allWires().map(nameRecord)]),
     of: grants,
     say,
   });
@@ -126,27 +152,27 @@ export function createGrantExchange(
   });
   return {
     open,
-    beside: (
-      events: readonly SyncEvent[],
-      /** Whether these answer what the far side says it lacks: a record sent before may be lost too. */
-      { again }: { readonly again: boolean },
-    ): void => {
+    beside: (...[events, { again }]: Parameters<Beside>): void => {
       for (const [author, how] of authors(events, again)) {
         const wire = heldGrantWire(grants, author);
         const own = wire && cut(author, wire);
         if (own !== undefined && (how.again || !known.has(nameRecord(own)))) hand(own);
       }
     },
+    /** The far side does not know a device whose writes it was sent: what it was handed was lost. */
+    introduce: (device: PeerId): void => {
+      const wire = heldGrantWire(grants, device);
+      const own = wire && cut(device, wire);
+      if (own !== undefined) hand(own);
+    },
     /** The far side handed this over, or was shown it before the session began. */
     knows,
     /** Whether the far side holds a record of this device. */
     knowsOf: (device: PeerId): boolean => met.has(device),
     heard: (said: RecordsSaid): void => {
-      if (said.kind === "mention") return asking.mentioned(said.names);
-      const asked = said.names.flatMap((name) => offered.get(name) ?? []);
-      hand(...asked);
-      const later = new Set(said.later);
-      for (const [name, wire] of offered) if (!later.has(name)) knows(wire);
+      if (said.kind === "mention") return asking.mentioned(said.names, said.id);
+      answer(said.names);
+      answered(said.to, new Set(said.later));
     },
     close: (): void => {
       off();

@@ -1,6 +1,14 @@
 import type { CborValue } from "@syncmesh/wire";
 
-import { bytesToHex, decodeCbor, encodeCbor, hexToBytes, sha256 } from "@syncmesh/wire";
+import { omitUndefined } from "@syncmesh/result";
+import {
+  bytesToHex,
+  decodeCbor,
+  encodeCbor,
+  hexToBytes,
+  isSafeNonNegative,
+  sha256,
+} from "@syncmesh/wire";
 
 import { KIND, frameClass } from "./frame-parts.js";
 
@@ -11,16 +19,17 @@ const ANSWER = 1;
 
 /** What two devices say of the access records they hold, by name. */
 export type RecordsSaid =
-  /** The sender has these. */
-  | { readonly kind: "mention"; readonly names: readonly string[] }
+  /** The sender has these. `id` is what an answer goes by; a peer of before gives none. */
+  | { readonly kind: "mention"; readonly names: readonly string[]; readonly id?: number }
   /**
    * Of the ones mentioned, the sender lacks these and wants them from this device; and lacks `later`
-   * too, which it asked somebody else for. The rest it has.
+   * too, which it asked somebody else for. The rest of what the mention `to` named it has.
    */
   | {
       readonly kind: "answer";
       readonly names: readonly string[];
       readonly later: readonly string[];
+      readonly to?: number;
     };
 
 const joined = (names: readonly string[]): Uint8Array => hexToBytes(names.join("")).unwrap();
@@ -29,21 +38,30 @@ const split = (value: CborValue | undefined): readonly string[] | undefined => {
   return bytesToHex(value).match(new RegExp(`.{${String(2 * NAME_BYTES)}}`, "g")) ?? [];
 };
 
+const numbered = (value: number | undefined): readonly number[] =>
+  value === undefined ? [] : [value];
+const number = (value: CborValue | undefined): number | undefined =>
+  isSafeNonNegative(value) ? value : undefined;
+
 export const recordsFrame = (said: RecordsSaid): Uint8Array =>
   encodeCbor(
     said.kind === "mention"
-      ? [KIND.records, MENTION, joined(said.names)]
-      : [KIND.records, ANSWER, joined(said.names), joined(said.later)],
+      ? [KIND.records, MENTION, joined(said.names), ...numbered(said.id)]
+      : [KIND.records, ANSWER, joined(said.names), joined(said.later), ...numbered(said.to)],
   );
 
 export const readRecordsFrame = (frame: Uint8Array): RecordsSaid | undefined => {
   if (frameClass(frame) !== KIND.records) return undefined;
   const parts = decodeCbor(frame).unwrapOr(undefined);
   if (!Array.isArray(parts)) return undefined;
-  const [names, later] = [split(parts[2]), split(parts[3])];
+  const [, kind, named, ...rest] = parts;
+  const names = split(named);
   if (names === undefined) return undefined;
-  if (parts[1] === MENTION) return { kind: "mention", names };
-  return parts[1] === ANSWER && later !== undefined ? { kind: "answer", later, names } : undefined;
+  if (kind === MENTION)
+    return { kind: "mention", names, ...omitUndefined({ id: number(rest[0]) }) };
+  const later = split(rest[0]);
+  if (kind !== ANSWER || later === undefined) return undefined;
+  return { kind: "answer", later, names, ...omitUndefined({ to: number(rest[1]) }) };
 };
 
 const names = new WeakMap<Uint8Array, string>();

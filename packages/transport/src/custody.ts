@@ -69,6 +69,8 @@ export interface CustodyDeps {
   readonly incarnation?: string;
   readonly onReceipt?: (receipt: CustodyReceipt) => void;
   readonly onRefusal?: (refusal: RefusalReceipt) => void;
+  /** The far side holds back somebody else's write, because it has no access record of them. */
+  readonly onUnknown?: (author: PeerId) => void;
   /**
    * How a signed refusal is framed on this link. Default the session frame, kind 9; a relay socket
    * carries it under a control tag of its own, because 9 is the relay's `hello` (D32).
@@ -144,8 +146,10 @@ export function createCustody(deps: CustodyDeps): Custody {
         errors(verified.error);
         return;
       }
+      const { author, verdict } = verified.value;
       // the same rule as a receipt: a refusal of somebody else's write is not ours to keep
-      if (verified.value.author === identity.peerId) onRefusal?.(verified.value);
+      if (author === identity.peerId) onRefusal?.(verified.value);
+      else if (verdict === "NoGrant") deps.onUnknown?.(author);
     },
   };
 }
@@ -195,7 +199,7 @@ export function controlFrames(
 /** The custody signer this bridge runs, with the optional halves assigned rather than spread. */
 export function createBridgeCustody(
   options: BridgeOptions,
-  wiring: Pick<CustodyDeps, "now" | "send" | "errors">,
+  wiring: Pick<CustodyDeps, "now" | "send" | "errors" | "onUnknown">,
 ): Custody {
   const deps = { engine: options.engine, identity: options.identity, ...wiring };
   if (options.incarnation !== undefined) Object.assign(deps, { incarnation: options.incarnation });

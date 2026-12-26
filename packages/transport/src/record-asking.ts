@@ -1,8 +1,11 @@
+import { omitUndefined } from "@syncmesh/result";
+
 import type { RecordsSaid } from "./records.js";
 
 /** One asked for comes within this, or the next device that has it is asked. */
 const COMES_WITHIN_MS = 2000;
-const TIMES = 3;
+/** So often it is asked again while nothing comes, after twice as long each time. */
+const TIMES = 6;
 
 /** What each device asked for, over all of its links, and when. */
 const asking = new WeakMap<object, Map<string, number>>();
@@ -20,24 +23,40 @@ export const createRecordAsking = (deps: {
   const asked = asking.get(deps.of) ?? new Map<string, number>();
   asking.set(deps.of, asked);
   let lacked: readonly string[] = [];
+  /** The last mention that was heard, which an answer goes by. */
+  let to: number | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const answer = (mentioned: readonly string[], left: number): void => {
-    clearTimeout(timer);
-    const [held, now] = [deps.holds(), performance.now()];
-    lacked = mentioned.filter((name) => !held.has(name));
+  const stillLacked = (mentioned: readonly string[]): readonly string[] => {
+    const held = deps.holds();
+    return mentioned.filter((name) => !held.has(name));
+  };
+  const answer = (mentioned: readonly string[], tries: number): void => {
+    const now = performance.now();
+    lacked = stillLacked(mentioned);
     const names = lacked.filter((name) => now - (asked.get(name) ?? -Infinity) > COMES_WITHIN_MS);
     const taken = new Set(names);
     for (const name of names) asked.set(name, now);
-    deps.say({ kind: "answer", later: lacked.filter((name) => !taken.has(name)), names });
-    if (lacked.length === 0 || left === 0) return;
+    const later = lacked.filter((name) => !taken.has(name));
+    deps.say({ kind: "answer", later, names, ...omitUndefined({ to }) });
+    watch(tries);
+  };
+  /** Asks again once nothing came for a while. Many records on a slow link take longer than that. */
+  const watch = (tries: number): void => {
+    clearTimeout(timer);
+    if (lacked.length === 0 || tries === TIMES) return;
+    const waits = COMES_WITHIN_MS * 2 ** tries + 100;
     timer = setTimeout(() => {
-      const still = deps.holds();
-      if (lacked.some((name) => !still.has(name))) answer(lacked, left - 1);
-    }, COMES_WITHIN_MS + 100);
+      const still = stillLacked(lacked);
+      if (still.length === lacked.length) return answer(still, tries + 1);
+      lacked = still;
+      watch(0);
+    }, waits);
   };
   return {
-    mentioned: (names: readonly string[]): void =>
-      answer([...new Set([...lacked, ...names])], TIMES),
+    mentioned: (names: readonly string[], id?: number): void => {
+      to = id;
+      answer([...new Set([...lacked, ...names])], 0);
+    },
     close: (): void => clearTimeout(timer),
   };
 };

@@ -181,8 +181,8 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
   const scope = interestKey(interest ?? {});
   const now = options.now ?? (() => Temporal.Now.instant());
   const errors = createHub<BridgeError>();
-  const sendControl: CustodyDeps["send"] = (cls, what, frame) => send(cls, what, frame);
-  const custody = createBridgeCustody(options, { now, send: sendControl, errors: errors.emit });
+  const told = { errors: errors.emit, onUnknown: (who: PeerId): void => access.introduce(who) };
+  const custody = createBridgeCustody(options, { ...told, now, send: (...said) => send(...said) });
   const showed = (wire: Uint8Array): void => access.knows(wire);
   const control = controlFrames(options, { custody, errors: errors.emit, showed });
   let [queue, closed]: [Promise<unknown>, boolean] = [Promise.resolve(), false];
