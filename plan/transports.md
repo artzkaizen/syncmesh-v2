@@ -382,11 +382,30 @@ the worst in brackets:
 The measuring is 1 to 8 bytes of 470 to 1500 for each change. Measuring also sends less, because less has to go
 twice: 1467 bytes instead of 1943 where the network dies, 1002 instead of 1854 where it gets slow.
 
-**These ten situations are used up.** The faults below were found and fixed with them, so what counts for the
-thesis has to be played with others (`--seed 11` and up), and on phones.
+**The situations 1 to 20 are used up.** Faults were found and fixed with them, so what counts for the thesis has to be
+played with others (`--seed 21` and up), and on phones.
 
-**With Bluetooth and the relay there is no difference**, whatever is done to Bluetooth: every change goes to
-the relay in any case, and arrives over it 50 ms later.
+**With all three links, Bluetooth, a network and the relay**, which is what the thesis measures, thirty devices in
+ten other situations (`--setting event --seed 11`). One of the network and the internet covers for the other, so
+the ranking matters where both are lost at once, as when the access point fails that both go through:
+
+| Lost | How | Ranking | 95% of the changes within | The slowest change | All hold the same at the end |
+| --- | --- | --- | --- | --- | --- |
+| network and internet | cut | fixed | 0.19 s (0.57) | 1.2 s (3.1) | 10 of 10 |
+| | | measured | 0.23 s (0.60) | 1.2 s (2.6) | 10 of 10 |
+| | silent | fixed | 0.58 s (11.0) | 14 s (18) | 10 of 10 |
+| | | measured | 0.20 s (0.77) | 2.2 s (5.0) | 10 of 10 |
+| | ever slower | fixed | 0.41 s (0.86) | 14 s (26) | 6 of 10 |
+| | | measured | 0.43 s (0.83) | 2.2 s (18) | 10 of 10 |
+| the network alone | any | both | 0.20 to 0.30 s (0.64) | 0.3 to 0.6 s (1.3) | 60 of 60 |
+| the internet alone | any | both | 0.11 to 0.13 s (0.69) | 0.3 to 0.5 s (2.0) | 60 of 60 |
+
+Two devices with all three are as in the first table where both are lost: 11.8 s against 0.01 s where the links die
+silently, and 32 s against 0.07 s where they get slower. Where one is left, 95% are there within 0.09 s in either ranking.
+
+**The relay costs more than the links between phones.** With it a change is 1500 to 4400 bytes for each delivery in the
+crowd, and 750 to 1400 without. Every change goes there and comes back beside the way over the neighbours, with a
+receipt from each device that holds it.
 
 **What it found on the way:**
 
@@ -398,6 +417,10 @@ the relay in any case, and arrives over it 50 ms later.
   Bluetooth links a phone can keep. Now they ask one of those, which takes them in and lets go of another.
 - A network on which nothing arrives in time went on counting as a network, so nobody looked over Bluetooth.
   Links that ended there came back at once, and each counted again until it was found out.
+- A change went to the relay three times, and each device told the relay its whole position after each change. Both are
+  said once now, and only what moved.
+- What the others had confirmed was written to the database again at each word from anybody: 1.17 million times for
+  174 changes among thirty.
 
 ## Found on one, moved to another
 

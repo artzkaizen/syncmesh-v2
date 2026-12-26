@@ -37,7 +37,8 @@ each delivery, and how many of them only measured; and whether all ended with th
 
 - Phones have to be set to one time first. A delay is the difference between two clocks.
 - Bytes are counted as they are handed to a link, before it encrypts and packs them.
-- Bytes to a relay are not counted yet: `sent` has the links to neighbours.
+- What a relay is sent and what it sends count both, because both go through the air. `createCounted`
+  goes around the way the app dials its relay.
 
 ## A trial
 
@@ -47,19 +48,24 @@ bun run --cwd experiment trial -- --setting venue --runs 10     # thirty, ten si
 bun run --cwd experiment trial -- --setting venue --harm silent --ranking measured --seed 6
 ```
 
-| `--setting` | Who, and what they have                                                                    |
-| ----------- | ------------------------------------------------------------------------------------------ |
-| `wifi`      | two devices beside each other, Bluetooth and a local network, a change each twice a second |
-| `relay`     | the same with the internet instead of the network                                          |
-| `venue`     | thirty on 60 by 40 metres, on one network; Bluetooth reaches 18 metres, a change every 5 s |
+| `--setting` | Who, and what they have                                                                             |
+| ----------- | --------------------------------------------------------------------------------------------------- |
+| `all`       | two devices beside each other with Bluetooth, a network and the relay, a change each twice a second |
+| `event`     | thirty on 60 by 40 metres with all three; Bluetooth reaches 18 metres, a change every 5 s           |
+| `wifi`      | two without the relay                                                                               |
+| `relay`     | two without the network                                                                             |
+| `venue`     | thirty without the relay                                                                            |
 
-They write for 28 seconds. After 8, the link they use is harmed: `cut` ends it, `silent` lets everything
-on it vanish, `worse` halves its speed every second. The media are simulated, the rest is the real client.
+They write for 28 seconds. After 8, a link is harmed: `cut` ends it, `silent` lets everything on it vanish,
+`worse` halves its speed every second. Whoever has all three `--loses` the `wifi`, the `internet`, or
+`both` at once, as when the access point fails that both go through. The media are simulated, the rest is
+the real client and, in a process of its own, the real relay.
 
 A `--seed` is one situation: who stands where, and who writes when. Each is played in both rankings at the
 same time, so they can be compared one by one. The records are in `experiment/.runs/`. `--jobs` is how many
 run at once; a run of thirty needs about a processor core.
 
-A busy computer makes all delays longer. So each run measures how late the computer is with what is due,
-and one that was more than 150 ms late at the worst twentieth of the time is played again, three times at
-most, and then left out. That is decided by the lateness alone, and never by what the run came to.
+A busy computer makes all delays longer. So each run measures how late the computer is with what is due and
+how much of its processor core it needs. One that was 150 ms late at the worst twentieth of the time, or
+needed more than 85% of the core, is played again, three times at most, and then left out. That is decided
+by the load alone, and never by what the run came to.
