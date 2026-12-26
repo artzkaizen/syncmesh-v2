@@ -1,5 +1,6 @@
 /** Why a socket this file hung up hung up, said once here and read by the close that follows. */
 export const MUTE = "the relay stopped answering: no frame within 2.5 times its keepalive";
+export const UNANSWERED = "the relay did not answer what was sent, and not when it was asked";
 export const REFUSED = "the relay speaks none of the protocol versions this build offers";
 export const OUTDATED =
   "the server speaks only protocol versions newer than this build's: update the app to sync again";

@@ -219,7 +219,7 @@ const CONTROL = new Map<number, ControlDecoder>([
   [KIND.join, decodeJoin],
   [KIND.hello, decodeHello],
   [KIND.error, decodeError],
-  [KIND.ka, () => Result.ok({ kind: "ka" } as const)],
+  [KIND.ka, (a) => Result.ok({ kind: "ka", about: isSafeNonNegative(a) ? a : undefined } as const)],
   [KIND.ack, decodeAck],
   [KIND.page, decodePage],
   [KIND.relayed, decodeRelayed],

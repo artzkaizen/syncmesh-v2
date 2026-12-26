@@ -8,6 +8,7 @@ import type { Sender } from "./sender.js";
 import type { RoomState } from "./state.js";
 
 import { forwardCursors } from "./access-view.js";
+import { kaFrame } from "./frames.js";
 
 /** What a device says of its position: all of it, or what moved since it last said it. */
 export type Report =
@@ -93,15 +94,20 @@ export function createPositionReports(
 }
 
 /**
- * What moved of a position arrived. Whoever says it reads it from others, and says that with one
+ * What moved of a position arrived, or the question whether the room is there. Whoever says it reads it from others, and says that with one
  * that names nobody. Only the key that joined speaks for itself.
  */
-export const takeMoved = (
+export const hearClient = (
   room: Pick<RoomState, "clients" | "reports">,
   sender: Sender,
-  report: Extract<RelayFrame, { readonly kind: "moved" }>,
+  report: Extract<RelayFrame, { readonly kind: "moved" | "ka" }>,
   bytes: Uint8Array,
 ): void => {
+  if (report.kind === "ka") {
+    // at once, and not behind the room's work: a busy room is there
+    if (report.about !== undefined) sender.send(kaFrame(report.about));
+    return;
+  }
   const client = room.clients.get(report.from);
   if (client?.sender !== sender) return;
   client.readsMoved = true;

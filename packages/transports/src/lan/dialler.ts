@@ -5,11 +5,31 @@ import { Result } from "@syncmesh/result";
 
 import type { LanAddress, LanStream } from "./network.js";
 
+/** A dial that nobody answers is given up: the platform may go on for two minutes. */
+const PATIENCE_MS = 10_000;
+
+/** Its stream, or a failure where that takes too long; a stream that comes later is closed. */
+const within = async (dialled: Promise<LanStream>, ms: number): Promise<LanStream> => {
+  const over = Promise.withResolvers<never>();
+  let isOver = false;
+  const timer = setTimeout(() => {
+    isOver = true;
+    over.reject(new Error("nobody answered the dial"));
+  }, ms);
+  void dialled.then(
+    (stream) => (isOver ? stream.close() : undefined),
+    () => undefined,
+  );
+  return Promise.race([dialled, over.promise]).finally(() => clearTimeout(timer));
+};
+
 /** Connects to a device that announced itself, once at a time for each. */
 export function createDialler(deps: {
   readonly mayDial: (peer: PeerId) => Promise<boolean>;
   readonly backoff: Backoff;
   readonly connect: (address: LanAddress) => Promise<LanStream>;
+  /** {@link PATIENCE_MS} but in a test. */
+  readonly patienceMs?: number;
   readonly opened: (stream: LanStream, peer: PeerId) => void;
   /** With why, where it was tried; without, where this device's own door would not have it. */
   readonly failed: (peer: PeerId, why?: string) => void;
@@ -35,7 +55,7 @@ export function createDialler(deps: {
         return deps.failed(peer);
       }
       const stream = await Result.tryPromise({
-        try: () => deps.connect(address),
+        try: () => within(deps.connect(address), deps.patienceMs ?? PATIENCE_MS),
         catch: String,
       });
       dialing.delete(peer);

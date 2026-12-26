@@ -25,7 +25,7 @@ import {
 import { eventIntake, isBlobFrame, serveBlob } from "./ingest.js";
 import { createBudget } from "./limits.js";
 import { createViewer } from "./passover.js";
-import { takeMoved } from "./position-reports.js";
+import { hearClient } from "./position-reports.js";
 import { proofFailure } from "./proof-failure.js";
 import { newChallenge } from "./proof.js";
 import { belowFloor, handsOver } from "./retention.js";
@@ -280,7 +280,8 @@ export function createConnection(
   };
 
   const onSession = (bytes: Uint8Array, frame: RelayFrame): void => {
-    if (frame.kind === "moved") return takeMoved(room, sender, frame, bytes);
+    if (frame.kind === "moved" || frame.kind === "ka")
+      return hearClient(room, sender, frame, bytes);
     if (frame.kind === "refusal") return forwardCustody(room, bytes, frame, me);
     // anything else control-shaped is one the relay did not ask for, and ignores
     if (frame.kind !== "session") return;

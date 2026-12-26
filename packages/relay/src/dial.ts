@@ -43,6 +43,12 @@ export const webSocketDial =
       const closes = new Set<(reason?: string) => void>();
       const early: Uint8Array[] = [];
       let opened = false;
+      let ended = false;
+      const end = (reason?: string): void => {
+        if (ended) return;
+        ended = true;
+        for (const cb of closes) cb(reason);
+      };
       ws.onopen = () => {
         opened = true;
         resolve({
@@ -64,7 +70,12 @@ export const webSocketDial =
             closes.add(cb);
             return () => void closes.delete(cb);
           },
-          close: () => ws.close(),
+          // whoever closes it is told now: over a network that is gone, the platform says so only
+          // after it waited for the far side, on Android for a minute
+          close: () => {
+            ws.close();
+            queueMicrotask(end);
+          },
           buffered: () => ws.bufferedAmount,
         });
       };
@@ -78,9 +89,7 @@ export const webSocketDial =
           else for (const cb of frames) cb(bytes);
         }
       };
-      ws.onclose = (event) => {
-        for (const cb of closes) cb(event.reason);
-      };
+      ws.onclose = (event) => end(event.reason);
     });
 
 /**

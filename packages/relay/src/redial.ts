@@ -35,7 +35,12 @@ export interface Redial {
   readonly cancel: () => void;
 }
 
+/** A dial that nobody answered for so long is given up: a platform may wait for minutes. */
+const PATIENCE_MS = 20_000;
+
 export interface RedialOptions {
+  /** {@link PATIENCE_MS} but in a test. */
+  readonly patienceMs?: number;
   readonly dial: () => Promise<RelayDial> | RelayDial;
   /** First reconnect delay; doubles per failure up to `maxReconnectMs`. Default 500. */
   readonly reconnectMs?: number;
@@ -67,15 +72,34 @@ export function createRedial(options: RedialOptions): Redial {
     backoff = Math.min(backoff * 2, maxMs);
   };
 
+  /** Which attempt counts: a socket of one that was given up is closed as soon as it opens. */
+  let current = 0;
+  let patience: ReturnType<typeof setTimeout> | undefined;
+
   const attempt = (): void => {
     if (options.done()) return;
+    current += 1;
+    const mine = current;
+    const failed = (cause: unknown): void => {
+      if (mine !== current) return;
+      current += 1;
+      clearTimeout(patience);
+      options.onFailed(cause);
+      again();
+    };
+    clearTimeout(patience);
+    patience = setTimeout(
+      () => failed(new Error("the relay did not answer the dial")),
+      options.patienceMs ?? PATIENCE_MS,
+    );
     Promise.resolve()
       .then(() => options.dial())
-      .then((dialed) => (options.done() ? dialed.close() : options.onDialed(dialed)))
-      .catch((cause: unknown) => {
-        options.onFailed(cause);
-        again();
-      });
+      .then((dialed) => {
+        if (options.done() || mine !== current) return dialed.close();
+        clearTimeout(patience);
+        options.onDialed(dialed);
+      })
+      .catch(failed);
   };
 
   return {
@@ -86,7 +110,10 @@ export function createRedial(options: RedialOptions): Redial {
       backoff = baseMs;
     },
     refused: () => void (backoff = Math.max(backoff, unsettled)),
-    cancel: () => clearTimeout(timer),
+    cancel: () => {
+      clearTimeout(timer);
+      clearTimeout(patience);
+    },
   };
 }
 

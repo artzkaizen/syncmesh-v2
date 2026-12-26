@@ -76,7 +76,7 @@ export class RelayLink {
    * (D33) when it challenges instead. A join is sent once either has arrived, never before.
    */
   private readonly sealing: LinkSeal;
-  private readonly liveness = createLiveness(() => this.hangUp(said.MUTE));
+  private readonly liveness = createLiveness(this.hangUp.bind(this), this.sendSafe.bind(this));
   private unsubscribe: Unsubscribe[] = [];
   /** Whether the relay has said hello, and whether a catch-up has reached its last page. */
   private readonly readiness = createLinkReady();
@@ -124,6 +124,7 @@ export class RelayLink {
       this.report.dropped(said.UNSECURED);
       return false;
     }
+    this.liveness.sent(frame);
     return this.sendRaw(out);
   }
 
@@ -205,6 +206,8 @@ export class RelayLink {
     this.liveness.forget();
     this.sealing.reset();
     const hooks: SessionHooks = {
+      // what a scoped coverage on the last page has to match before this device adopts it
+      repaging: () => this.repaging,
       sendSafe: (frame) => this.sendSafe(frame),
       rearm: this.liveness.rearm,
       rejoin: () => this.join(),
@@ -221,13 +224,13 @@ export class RelayLink {
         this.join();
       },
       answering: this.durability.answering,
-      onHello: ({ keepaliveMs: announcedMs, epoch, durable, cursors, answers }) => {
+      onHello: ({ keepaliveMs, epoch, durable, cursors, answers, moves }) => {
         this.visibility.lineage(epoch);
         this.durability.hello(epoch, durable, cursors, answers);
         const relay = this.sealing.relay();
         if (relay !== undefined) this.ctx?.onLineage?.(relay, epoch, cursors);
         this.report.proven();
-        this.liveness.announce(Temporal.Duration.from({ milliseconds: announcedMs }));
+        this.liveness.announce(keepaliveMs, moves);
         this.redial.settled();
         this.online = true;
         this.status.emit(true);
@@ -250,14 +253,12 @@ export class RelayLink {
         this.readiness.lastPage();
       },
       onPosition: (offset) => this.visibility.reached(offset),
-      onAck: (id) => this.durability.acked(id),
+      onAck: this.durability.acked,
       onReentitled: () => {
         this.reentitled = true;
         this.hangUp(said.REENTITLED);
       },
     };
-    // what a scoped coverage on the last page has to match before this device adopts it
-    Object.assign(hooks, { repaging: () => this.repaging });
     const offs = wireSession(
       this.ctx,
       openedDial(dialed, this.sealing, () => this.ctx?.identity),
@@ -274,8 +275,7 @@ export class RelayLink {
       this.report.closed();
       this.liveness.clear();
       this.blobChannel.unseated();
-      for (const off of this.unsubscribe) off();
-      this.unsubscribe = [];
+      for (const off of this.unsubscribe.splice(0)) off();
       this.live = undefined;
       if (this.online) {
         this.online = false;

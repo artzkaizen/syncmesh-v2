@@ -168,7 +168,7 @@ export type RelayFrame =
       /** On a `version` refusal, the versions the room speaks. */
       readonly versions?: readonly number[];
     }
-  | { readonly kind: "ka" }
+  | { readonly kind: "ka"; readonly about: number | undefined }
   | { readonly kind: "ack"; readonly id: string; readonly offset: number }
   | {
       readonly kind: "page";
@@ -339,7 +339,12 @@ export const errorFrame = (
 export const movedPositionFrame = (from: PeerId, cursors: Cursors): Uint8Array =>
   encodeCbor([KIND.moved, hexToBytes(from).unwrap(), cursorPairs(cursors)]);
 
-export const kaFrame = (): Uint8Array => encodeCbor([KIND.ka]);
+/**
+ * That the room is there. With a number it is a question of a device that waits for an answer, or
+ * the room's answer to it: asked only of a room whose hello says that it reads what moved.
+ */
+export const kaFrame = (about?: number): Uint8Array =>
+  encodeCbor(about === undefined ? [KIND.ka] : [KIND.ka, about]);
 
 export const ackFrame = (id: string, offset: number): Uint8Array =>
   encodeCbor([KIND.ack, id, offset]);

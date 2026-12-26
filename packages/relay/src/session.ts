@@ -47,7 +47,7 @@ const passOn =
 export interface SessionHooks {
   readonly sendSafe: (frame: Uint8Array) => void;
   /** Any frame re-arms the liveness deadline. */
-  readonly rearm: () => void;
+  readonly rearm: (frame?: RelayFrame, bytes?: number) => void;
   /** Holdback overflow: a fresh join re-pages from our contiguous position. */
   readonly rejoin: () => void;
   /** A challenging room's first frame: what a v2 join has to sign (D33). A sealed link never sends one (D36). */
@@ -329,8 +329,8 @@ export function wireSession(
 
   const offFrame = dialed.onFrame((bytes) => {
     if (fate.abandoned()) return;
-    hooks.rearm();
     const decoded = decodeRelayFrame(bytes);
+    hooks.rearm(decoded.unwrapOr(undefined), bytes.length);
     if (decoded.isErr()) {
       hooks.onDropped(decoded.error.message);
       return;
@@ -362,7 +362,7 @@ export function wireSession(
       frame.kind === "session"
     )
       onSession(frame.frame);
-    // ka and unknown: the rearm above was the whole point
+    // unknown: the rearm above was the whole point
   });
 
   // pre-catch-up writes are already in the store; the push after the last page covers them.
