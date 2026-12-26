@@ -7,6 +7,7 @@ import { createGrantRegistry, createIdentity, issueGrant } from "@syncmesh/wire"
 import { describe, expect, test } from "bun:test";
 
 import type { Bridge } from "../bridge.js";
+import type { UpgraderDeps } from "../upgrade.js";
 
 import { createAdmissionGate } from "../gate.js";
 import { loopbackPair } from "../link.js";
@@ -32,7 +33,13 @@ const grantOf = (device: PeerId, by = ISSUER) =>
  * One device: its identity, the grants it knows, and a door that admits only peers whose grant
  * it holds — the grant-derived default every mesh starts with.
  */
-const device = (n: number, issuer = ISSUER) => {
+const device = (
+  n: number,
+  issuer = ISSUER,
+  says: Partial<Pick<UpgraderDeps, "admits" | "asks">> & {
+    readonly heard?: (string | undefined)[];
+  } = {},
+) => {
   const identity = createIdentity(seed(n)).unwrap();
   const grants = createGrantRegistry({ issuer: issuer.peerId, now: () => T0 });
   grants.register(grantOf(identity.peerId, issuer)).unwrap();
@@ -43,7 +50,9 @@ const device = (n: number, issuer = ISSUER) => {
     identity,
     transport: "test",
     grants,
-    admits: async (ask) => (await gate.admit(ask)) === "allow",
+    admits: says.admits ?? (async (ask) => (await gate.admit(ask)) === "allow"),
+    asks: says.asks,
+    onGrantRequest: ({ invite }) => void says.heard?.push(invite),
     attach: (_link, peer) => {
       attached.push(peer);
       return {
@@ -95,5 +104,52 @@ describe("a peer presents its own grant at the door", () => {
     expect(x.attached).toEqual([]);
     expect(x.refused).toEqual([y.identity.peerId]);
     expect(x.grants.get(y.identity.peerId)).toBeUndefined();
+  });
+
+  test("one whose access is known and no longer enough is heard before it is refused", async () => {
+    const heard: (string | undefined)[] = [];
+    const [x, y] = [
+      device(44, ISSUER, { admits: async () => false, heard }),
+      device(45, ISSUER, { asks: () => "let me in again" }),
+    ];
+    x.grants.register(grantOf(y.identity.peerId)).unwrap();
+    const { a, b, control } = loopbackPair();
+    // as over a radio: what one says arrives a moment after the other has made up its mind
+    const late = {
+      ...b,
+      send: (frame: Uint8Array) => void setTimeout(() => b.send(frame), 20),
+    };
+    x.upgrader.frames(a, { onRefused: (peer) => void x.refused.push(peer) });
+    y.upgrader.frames(late);
+    for (let round = 0; round < 20; round += 1) {
+      await control.flush();
+      await Bun.sleep(5);
+    }
+    expect(heard).toEqual(["let me in again"]);
+    expect(x.refused).toEqual([y.identity.peerId]);
+    expect(x.attached).toEqual([]);
+  });
+
+  test("whoever is refused still gets what was presented to it, though that is slow to arrive", async () => {
+    const [x, y] = [device(46, ISSUER, { admits: async () => false }), device(47)];
+    const { a, b, control } = loopbackPair();
+    let isOpen = true;
+    // a radio: what is under way when it hangs up is gone
+    const radio = {
+      ...a,
+      close: () => {
+        isOpen = false;
+        a.close?.();
+      },
+      send: (frame: Uint8Array) => void setTimeout(() => isOpen && a.send(frame), 20),
+    };
+    x.upgrader.frames(radio);
+    y.upgrader.frames(b);
+    for (let round = 0; round < 50; round += 1) {
+      await control.flush();
+      await Bun.sleep(5);
+    }
+    expect(y.grants.get(x.identity.peerId)?.device).toBe(x.identity.peerId);
+    expect(isOpen).toBe(false);
   });
 });

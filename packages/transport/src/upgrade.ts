@@ -136,6 +136,12 @@ export interface UpgraderDeps {
  * door would not; a stranger's grant does not verify and is refused at once.
  */
 export const PRESENTATION_WAIT = Temporal.Duration.from({ seconds: 1 });
+/**
+ * How long a link stays after its peer was refused, beside what a grant takes on it. What this device
+ * presented may still be under way, and says why where the key that signs access was replaced. A radio
+ * drops what is under way when it hangs up.
+ */
+const PARTING = Temporal.Duration.from({ milliseconds: 100 });
 /** What a grant and the hellos before it come to, generously. */
 const GRANT_BYTES = 4096;
 
@@ -327,13 +333,16 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
     /** The held end, so nothing the far side says between the handshake and the door is lost. */
     const buffered = heldUntilRead(versions.link, heard);
 
+    /** How long a grant takes on a radio that says it is slow, in milliseconds. */
+    const travels = (): number => {
+      const bits = options.says?.route?.().bandwidthBps;
+      return bits === undefined ? 0 : (GRANT_BYTES * 8000) / bits;
+    };
+
     /** Whether the peer presented a grant that verifies, before {@link PRESENTATION_WAIT} ran out. */
     const presentation = (): Promise<boolean> =>
       new Promise((resolve) => {
-        const bits = options.says?.route?.().bandwidthBps;
-        // a radio that says it is slow is given the time a grant takes on it
-        const more = bits === undefined ? 0 : (GRANT_BYTES * 8000) / bits;
-        const timer = setTimeout(() => settle(false), durationMs(PRESENTATION_WAIT) + more);
+        const timer = setTimeout(() => settle(false), durationMs(PRESENTATION_WAIT) + travels());
         const settle = (registered: boolean): void => {
           clearTimeout(timer);
           presented = undefined;
@@ -356,10 +365,9 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
 
     const admitted = async (proven: PeerId): Promise<void> => {
       let allowed = await deps.admits?.(ask(proven));
-      // a peer whose grant this device holds was refused for what the grant says, not for
-      // lacking one: only a stranger to the registry is waited on
-      const grants = deps.grants;
-      if (allowed === false && !closed && grants !== undefined && grants.wire(proven) === undefined)
+      // whoever is refused is heard first, also where this device holds a grant for it: it may bring
+      // a newer one, or ask to be let in again, and hanging up at once would be before that arrives
+      if (allowed === false && !closed && deps.grants !== undefined)
         allowed = (await presentation()) && ((await deps.admits?.(ask(proven))) ?? true);
       // a far side whose door refused us has hung up, and may have said why in what it presented:
       // that the key which signed our access was replaced
@@ -370,7 +378,9 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
       // grant or a policy that lands a moment later heals the mesh with no rendezvous
       if (allowed === false) {
         options.onRefused?.(proven);
-        return close(`${proven.slice(0, 8)} was not admitted here`);
+        const why = `${proven.slice(0, 8)} was not admitted here`;
+        setTimeout(() => close(why), durationMs(PARTING) + travels());
+        return;
       }
       bridge = deps.attach(buffered, proven, {
         ...options.says,
