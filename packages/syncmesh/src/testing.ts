@@ -44,6 +44,8 @@ export type { TestMember, TestServer, TestServerOptions } from "./test-device.js
 
 /** How long `settled()` waits for every device and the server to agree before it says they did not. */
 const SETTLE_WITHIN = Temporal.Duration.from({ seconds: 10 });
+/** The turn a frame between a room and a device takes. */
+const AT_ONCE = Temporal.Duration.from({ milliseconds: 0 });
 const SETTLE_EVERY = Temporal.Duration.from({ milliseconds: 5 });
 
 const pause = (wait: Temporal.Duration): Promise<void> =>
@@ -152,18 +154,24 @@ export async function createTestServer<
     secret: wiring.secret ?? bytesToHex(randomBytes(32)),
   };
   let server = await start(running.driver, running.secret);
-  /** Every device has nothing only it holds, and the server has sent what it had. */
+  /** The server and its rooms have sent what they had, and each device has taken that in. */
   const settled = async (): Promise<void> => {
     const deadline = Date.now() + durationMs(SETTLE_WITHIN);
+    let quiet = false;
     for (;;) {
       await server.$flush();
+      await server.custody?.flush();
+      await pause(AT_ONCE);
       const waiting = await Promise.all(
         [...devices].map(async (device) => {
           await (await device["~mesh"].opened).flush();
           return (await device.writes.unsent()).unwrapOr([]).length;
         }),
       );
-      if (waiting.every((unsent) => unsent === 0)) return;
+      // once more after the last write was taken: the others are still to be handed it
+      const taken = waiting.every((unsent) => unsent === 0);
+      if (taken && quiet) return;
+      quiet = taken;
       if (Date.now() > deadline)
         throw new Error(
           "the test server and its devices did not settle: some writes were never taken",

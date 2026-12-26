@@ -163,6 +163,8 @@ export interface RelayHost {
    * a socket on them. Below that, `accept` closes the room longest without a socket to seat it.
    */
   readonly atCapacity: (room: string) => boolean;
+  /** Every open room has handed its sockets what it took in before the call. */
+  readonly flush: () => Promise<void>;
   readonly close: () => Promise<void>;
 }
 
@@ -365,6 +367,7 @@ export function createRelayHost(options: RelayHostOptions): RelayHost {
     acquire: (path) => table.acquire(roomName(path)),
     live: () => live,
     atCapacity,
+    flush: table.flush,
     close: () => table.close(),
   };
 }

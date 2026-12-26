@@ -49,6 +49,7 @@ const servedRooms = (deps: DoorDeps): RelayHost => {
     acquire: (room) => rooms("custody.acquire").acquire(room),
     live: () => turn.now()?.built?.custody?.live() ?? 0,
     atCapacity: (room) => turn.now()?.built?.custody?.atCapacity(room) ?? false,
+    flush: () => turn.now()?.built?.custody?.flush() ?? Promise.resolve(),
     close: () => turn.now()?.built?.custody?.close() ?? Promise.resolve(),
   };
 };

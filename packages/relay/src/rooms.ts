@@ -81,6 +81,8 @@ export interface RoomTable {
    * open — or `undefined` when the table does not hold it open at all.
    */
   readonly sockets: (name: string) => number | undefined;
+  /** Every open room has handed its sockets what it took in before the call. */
+  readonly flush: () => Promise<void>;
   readonly close: () => Promise<void>;
 }
 
@@ -196,6 +198,11 @@ export function createRoomTable(options: RoomTableOptions): RoomTable {
       return true;
     },
     sockets: (name) => entries.get(name)?.sockets,
+    flush: async () => {
+      // one that did not open has nobody to hand anything to, and said so where it was opened
+      const each = [...entries.values()].map(async ({ opened }) => (await opened).room.flush());
+      await Promise.allSettled(each);
+    },
     close: async () => {
       if (timer !== undefined) clearInterval(timer);
       for (const [name, entry] of entries) evict(name, entry);

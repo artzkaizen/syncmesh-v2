@@ -1,15 +1,14 @@
 import type {
+  Unsubscribe,
   Cursors,
   Log,
   RoomEventLog,
   StoreFailure,
-  TelemetryEvent,
   TelemetryListener,
 } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 import type { BlobHomes, BlobLedger, BlobStore } from "@syncmesh/storage";
 
-import { createHub, type Unsubscribe } from "@syncmesh/engine";
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 import { createPresenceStore } from "@syncmesh/transport";
@@ -40,6 +39,7 @@ import { createRoomLog, reportUnbounded, watchedConnection } from "./room-log.js
 import { readRoomPosition } from "./room-position.js";
 import { assertTruthfulCustody, createRoomReceipts } from "./room-receipts.js";
 import { hearSharedLog } from "./shared-log.js";
+import { roomTelemetry } from "./telemetry.js";
 
 export type { ConnectionOptions, RelayConnection } from "./connection.js";
 
@@ -208,6 +208,8 @@ export interface RelayRoom {
    * entitlement's name moved re-pages from nothing, so nothing it was refused before stays skipped.
    */
   readonly reentitle: (peers: readonly PeerId[]) => void;
+  /** Everything this room took in before the call has been handed to its sockets. */
+  readonly flush: () => Promise<void>;
   readonly close: () => void;
 }
 
@@ -366,9 +368,9 @@ export async function openRelayRoom(
     floor: retention.floor,
     sweep: retention.sweep,
     onTelemetry: telemetry.subscribe,
-    reentitle: (peers) => {
-      for (const peer of peers) clients.get(peer)?.socket.close("entitlement changed");
-    },
+    reentitle: (peers) =>
+      peers.forEach((peer) => clients.get(peer)?.socket.close("entitlement changed")),
+    flush: async () => void (await queue),
     close: () => {
       clearInterval(keepalive);
       receipts?.close();
@@ -395,17 +397,6 @@ function roomVersions(listed: readonly number[] | undefined): readonly number[] 
       `a relay room lists ${HANDSHAKE_VERSION} alone for ordinary events or ${HANDSHAKE_VERSION + 1} alone for sealed events (got ${versions.join(", ")})`,
     );
   return versions;
-}
-
-/**
- * The room's telemetry hub, with the host's listener on it from the first event. A listener that
- * throws is dropped here and nowhere else: an observer must never be able to stop a relay
- * forwarding bytes, and the relay has no error channel to report it down.
- */
-function roomTelemetry(listener: TelemetryListener | undefined) {
-  const telemetry = createHub<TelemetryEvent>(() => undefined);
-  if (listener !== undefined) telemetry.subscribe(listener);
-  return telemetry;
 }
 
 /** The room's identity: the one it was given, or a fresh one. Throws when one cannot be made. */
