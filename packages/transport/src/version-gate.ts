@@ -4,7 +4,7 @@ import { Result } from "@syncmesh/result";
 
 import type { FrameLink } from "./link.js";
 
-import { READS_SHORT } from "./bundle.js";
+import { READS_AHEAD } from "./bundle.js";
 import { KIND, frameClass } from "./frame-parts.js";
 import { decodeFrame, versionFrame } from "./frame.js";
 
@@ -127,7 +127,7 @@ export function createVersionGate(session: FrameLink, options: VersionGateOption
     link,
     announce: () =>
       Result.try({
-        try: () => session.send(versionFrame(ours, READS_SHORT)),
+        try: () => session.send(versionFrame(ours, READS_AHEAD)),
         catch: (cause) => cause,
       }).isOk(),
     barred: () => barred,

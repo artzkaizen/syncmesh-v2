@@ -77,7 +77,7 @@ export type Beside = (events: readonly SyncEvent[], options: { readonly again: b
  * writes a table only the authority's gate may hand out (D24).
  *
  * The size weighed is the **frame's**, not the event's: what occupies a medium is what goes on it.
- * Answers whether it left on this link. An absent `carries` emits — a link with no routing behind it carries everything, which is what
+ * Answers how many bytes left on this link, and none where it did not. An absent `carries` emits — a link with no routing behind it carries everything, which is what
  * every link did before link admission and what one whose peer is unknown must keep doing.
  */
 export const offerEvent = (
@@ -86,23 +86,24 @@ export const offerEvent = (
   peer: PeerId | undefined,
   emit: Emit,
   beside: Beside,
-): boolean => {
+  ahead = false,
+): number => {
   const { identity, carries, crypto, readGate } = options;
-  if (withholds(options.withheld, event)) return false;
+  if (withholds(options.withheld, event)) return 0;
   // what the far peer may not read is named instead of sent (D40), on every link alike: routing
   // decides which link carries a frame, never whether a peer may read it
   if (readGate?.withholds(peer, event) === true) {
     const named = createWithheldNotice(readGate, peer, new Map([[event.peerId, [event.seqNum]]]));
     if (named !== undefined) emit(KIND.withheld, "withheld", named);
-    return false;
+    return 0;
   }
   const wire = outgoingEvent(event, identity, crypto);
-  if (!wire) return false;
-  const frame = eventFrame(wire);
-  if (carries?.({ cls: KIND.event, bytes: frame.length }) === false) return false;
+  if (!wire) return 0;
+  const frame = eventFrame(wire, ahead);
+  if (carries?.({ cls: KIND.event, bytes: frame.length }) === false) return 0;
   beside([event], { again: false });
   emit(KIND.event, "event", frame);
-  return true;
+  return frame.length;
 };
 
 /**
@@ -119,6 +120,8 @@ export function sendOwed(
     readonly encodeEnvelope: (entry: StoredEvent) => Uint8Array | undefined;
     readonly send: Emit;
     readonly beside: Beside;
+    /** They come before others of their authors that are still to be sent. */
+    readonly ahead?: boolean;
   },
   /** The blanks at or below the peer's positions it was not offered yet ({@link sendBlanks}). */
   blanks: readonly StoredEvent[] = [],
@@ -133,7 +136,7 @@ export function sendOwed(
   );
   for (const entry of split.send) {
     const wire = encodeEnvelope(entry);
-    if (wire !== undefined) send(KIND.event, "event", eventFrame(wire));
+    if (wire !== undefined) send(KIND.event, "event", eventFrame(wire, deps.ahead));
   }
   const named = gate === undefined ? undefined : createWithheldNotice(gate, peer, split.withheld);
   if (named !== undefined) send(KIND.withheld, "withheld", named);

@@ -18,6 +18,8 @@ export const READS_MOVES = 2;
 export const READS_RECORDS = 3;
 /** Records packed together (`packed.ts`), and authors by the short of their name (`short-names.ts`). */
 export const READS_SHORT = 4;
+/** An event that comes before the ones it follows, to be taken in as it is (`owing.ts`). */
+export const READS_AHEAD = 5;
 
 /** Under what counts as small on a packet link, so a bundle still goes ahead of a file. */
 export const MOST_BUNDLED_BYTES = 3800;

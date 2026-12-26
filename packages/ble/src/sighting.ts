@@ -254,6 +254,8 @@ export const createJudge = (
   const islands =
     hood && createIslands({ ask: on.ask, hood, isReached, looks, tickMs: options.tickMs });
   const offLinks = hood?.onLinks(counted);
+  // on a network with others already, it does not begin by looking for somebody here
+  name.stands(need());
   /**
    * Lets go of who is reached on the network as well, but for one: that one goes on at once when the
    * network is gone, and the others are found again then.

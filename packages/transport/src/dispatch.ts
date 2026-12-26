@@ -22,7 +22,7 @@ export interface FrameHandlers {
   readonly queued: (run: () => Promise<void> | void) => void;
   readonly onCursors: (frame: CursorsFrame) => void;
   readonly onMoved: (frame: MovedFrame) => void;
-  readonly onEvent: (wire: Uint8Array) => void;
+  readonly onEvent: (wire: Uint8Array, ahead: boolean) => void;
   readonly onPresence?: (wire: Uint8Array) => void;
   readonly onDigest: (
     scope: string,
@@ -53,7 +53,7 @@ export function createDispatch(handlers: FrameHandlers): (frame: Frame) => void 
       case "moved":
         return handlers.onMoved(frame);
       case "event":
-        return handlers.onEvent(frame.wire);
+        return handlers.onEvent(frame.wire, frame.ahead === true);
       case "presence":
         return handlers.onPresence?.(frame.wire);
       case "digest":

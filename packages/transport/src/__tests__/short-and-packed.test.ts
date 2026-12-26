@@ -30,8 +30,8 @@ describe("who a position is of, said shortly", () => {
   const above = new Map([[ADA, [seq(9)]]]);
 
   test("somebody both ends know goes by the start of their name, and is read in full", () => {
-    const whole = movedFrame(moved, above, true);
-    const short = movedFrame(moved, above, true, () => true);
+    const whole = movedFrame(moved, above, "all");
+    const short = movedFrame(moved, above, "all", () => true);
     expect(whole.length - short.length).toBe(2 * 27);
     expect(decodeFrame(short, namesOf([ADA])).unwrap()).toEqual(decodeFrame(whole).unwrap());
     // a peer that was only ever named on this link is known by that
@@ -39,12 +39,26 @@ describe("who a position is of, said shortly", () => {
   });
 
   test("one this device never heard of, or that two begin with, is left out and said to be", () => {
-    const short = movedFrame(new Map([...moved, [BOB, seq(3)]]), new Map(), false, () => true);
+    const short = movedFrame(new Map([...moved, [BOB, seq(3)]]), new Map(), undefined, () => true);
     for (const held of [[], [ADA, EVE]])
       expect(decodeFrame(short, namesOf(held)).unwrap()).toMatchObject({
         cursors: new Map([[BOB, seq(3)]]),
         unknown: true,
       });
+  });
+
+  test("whom it asks for is said the same way", () => {
+    const asks = new Set([ADA, BOB]);
+    const short = movedFrame(new Map(), undefined, asks, () => true);
+    expect(decodeFrame(short, namesOf([ADA])).unwrap()).toEqual({
+      kind: "moved",
+      cursors: new Map(),
+      asks,
+    });
+    expect(decodeFrame(short, namesOf([])).unwrap()).toMatchObject({
+      asks: new Set([BOB]),
+      unknown: true,
+    });
   });
 
   test("somebody learned of later is known then", () => {

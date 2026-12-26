@@ -143,6 +143,15 @@ export interface EventStore {
     scope?: SeqScope,
     partitions?: readonly PartitionKey[],
   ) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
+  /**
+   * One author's synced events above a position, in order and at most so many: what a long run is
+   * handed over by, a part at a time. A store without it is read whole for each part.
+   */
+  readonly after?: (
+    author: PeerId,
+    above: number,
+    most: number,
+  ) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
   /** Highest sequence number this peer has appended in the scope, if any. */
   readonly lastSeq: (
     peer: PeerId,

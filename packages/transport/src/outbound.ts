@@ -1,4 +1,12 @@
-import type { Cursors, Engine, Hub, Interest, StoredEvent, Unsubscribe } from "@syncmesh/engine";
+import type {
+  Ahead,
+  Cursors,
+  Engine,
+  Hub,
+  Interest,
+  StoredEvent,
+  Unsubscribe,
+} from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 import type { EventCrypto, Identity } from "@syncmesh/wire";
 
@@ -9,9 +17,10 @@ import { relayEnvelope, outgoingEvent } from "@syncmesh/wire";
 import type { BridgeOptions } from "./bridge.js";
 import type { FrameClass } from "./frame-parts.js";
 import type { FrameLink } from "./link.js";
+import type { Asks } from "./moved.js";
 import type { Withheld } from "./withheld.js";
 
-import { READS_BUNDLES, READS_MOVES, READS_SHORT } from "./bundle.js";
+import { READS_AHEAD, READS_BUNDLES, READS_MOVES, READS_SHORT } from "./bundle.js";
 import { tableNames } from "./divergence.js";
 import { KIND } from "./frame-parts.js";
 import { cursorsFrame, digestFrame } from "./frame.js";
@@ -86,7 +95,7 @@ const sameCursors = (one: Cursors, other: Cursors): boolean =>
 export function createOutbound(deps: OutboundDeps) {
   const { link, engine, identity, interest, scope, errors, reads = () => 0 } = deps;
   /** Where the far side was last told that this device stands, and whether that was in parts. */
-  let told: { readonly at: Cursors; readonly floor: Cursors } | undefined;
+  let told: { readonly at: Cursors; readonly floor: Cursors; readonly ahead: string } | undefined;
   let inPart = false;
 
   /** The one place a failed send becomes a value — and presence, the one class allowed to vanish. */
@@ -143,6 +152,33 @@ export function createOutbound(deps: OutboundDeps) {
       ),
     );
 
+  /** What changed since the far side was last told, and no more than that. */
+  const moved = (
+    before: NonNullable<typeof told>,
+    now: { readonly at: Cursors; readonly ahead: Ahead; readonly said: string },
+    asks: Asks | undefined,
+  ): Uint8Array => {
+    const isSame = reads() >= READS_AHEAD && now.said === before.ahead;
+    const ahead = isSame ? undefined : now.ahead;
+    return movedFrame(changedSince(before.at, now.at), ahead, asks, isKnown(before.at));
+  };
+
+  /** The frame that says where this device stands; from nothing, where `cursors` is left out. */
+  const position = (cursors: Cursors | undefined, how: "moved" | Asks | undefined): Uint8Array => {
+    const at = cursors ?? new Map();
+    const [floor, ahead] = [engine.floor(), engine.ahead()];
+    const said = JSON.stringify([...ahead]);
+    const isPart = cursors !== undefined && how !== undefined && reads() >= READS_MOVES;
+    const before = isPart ? told : undefined;
+    inPart = before !== undefined && sameCursors(before.floor, floor);
+    told = cursors && { ahead: said, at, floor };
+    // a list of everybody who ever wrote, after each note, would grow with the group
+    if (before !== undefined && inPart)
+      return moved(before, { ahead, at, said }, how === "moved" ? undefined : how);
+    const below = floor.size === 0 ? undefined : floor;
+    return cursorsFrame(identity.peerId, at, ahead, below, engine.schemaVersion);
+  };
+
   /**
    * Our position — the contiguous cursors, and what we hold above them — sent once whatever the
    * caller is already doing has finished. The second half only narrows what the far side bothers
@@ -159,35 +195,20 @@ export function createOutbound(deps: OutboundDeps) {
      * This device moved on, and the far side knows from where: only what changed is said, and
      * whether it asks for what comes after.
      */
-    how?: "moved" | "asks",
+    how?: "moved" | Asks,
+    /** Asked from nothing, everything is wanted, however long: this says so, once it does. */
+    all?: () => void,
   ): Promise<void> =>
     queue.then(async () => {
       const cursors = await engine.cursors();
       if (cursors.isErr()) return;
       const whole = fromNothing?.() !== true;
-      const at = whole ? cursors.value : new Map();
-      const floor = engine.floor();
-      const before = whole && how !== undefined && reads() >= READS_MOVES ? told : undefined;
-      inPart = before !== undefined && sameCursors(before.floor, floor);
-      // a list of everybody who ever wrote, after each note, would grow with the group
-      const frame =
-        before !== undefined && inPart
-          ? movedFrame(
-              changedSince(before.at, at),
-              engine.ahead(),
-              how === "asks",
-              isKnown(before.at),
-            )
-          : cursorsFrame(
-              identity.peerId,
-              at,
-              engine.ahead(),
-              floor.size === 0 ? undefined : floor,
-              engine.schemaVersion,
-            );
-      told = whole ? { at, floor } : undefined;
+      const frame = position(whole ? cursors.value : undefined, how);
       beside?.();
       send(inPart ? KIND.moved : KIND.cursors, "cursors", frame);
+      if (whole || reads() < READS_AHEAD) return;
+      send(KIND.moved, "cursors", movedFrame(new Map(), undefined, "all"));
+      all?.();
     });
 
   return { send, drain, encodeEnvelope, sendDigest, cursorsAfter, saidInPart: () => inPart };

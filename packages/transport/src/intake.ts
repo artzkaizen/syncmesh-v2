@@ -23,10 +23,10 @@ export interface IntakeDeps {
   readonly queued: (take: () => Promise<void>) => void;
 }
 
-/** Takes in one event as it arrives: verified, put in its author's order, folded and confirmed. */
-export function createIntake(deps: IntakeDeps): (wire: Uint8Array) => void {
+/** Takes in one event as it arrives, `ahead` of the ones it follows or in its turn: verified, put in its author's order, folded and confirmed. */
+export function createIntake(deps: IntakeDeps): (wire: Uint8Array, ahead: boolean) => void {
   const { crypto, errors, repage, holdback, custody, confirming, fold, ask, queued } = deps;
-  return (wire: Uint8Array): void => {
+  return (wire, ahead): void => {
     const verified = decodeAndVerify(wire, crypto);
     if (verified.isErr()) {
       errors(verified.error);
@@ -34,7 +34,10 @@ export function createIntake(deps: IntakeDeps): (wire: Uint8Array) => void {
     }
     // a re-page's answer below the cursor: the holdback would drop it as already held (D40).
     // So it would a blank of a write this device holds, which stands at an id it has passed
-    const direct = repage.direct(verified.value.event) || verified.value.event.blank !== undefined;
+    const { event } = verified.value;
+    // one that comes ahead is taken in past the gap: the ones before it are on their way
+    const early = ahead && !holdback.held(event);
+    const direct = early || repage.direct(event) || event.blank !== undefined;
     if (!direct && holdback.put(verified.value)) {
       ask();
       return;

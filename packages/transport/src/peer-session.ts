@@ -253,6 +253,8 @@ export function createPeerSessions(
         // the last link out ends the conversation; the next one rebuilds it from the cursors,
         // which is the same recovery a single link's reconnect has always used
         if (held.members.size === 0) held.session.close();
+        // what was under way on this one goes again over the others
+        else held.session.bridge.resync();
       };
     },
     get: (peer) => sessions.get(peer)?.session,

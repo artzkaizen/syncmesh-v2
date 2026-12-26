@@ -28,6 +28,8 @@ export interface Repage {
   readonly stale: () => boolean;
   /** Called as each cursors frame leaves: whether this one asks from nothing. */
   readonly asks: () => boolean;
+  /** Said once more, right behind it, that everything is wanted: the answer to that one counts. */
+  readonly all: () => void;
   /** Whether an arriving event is folded straight: it is below the cursor of a link re-paging. */
   readonly direct: (event: SyncEvent) => boolean;
   /** A digest arrived: the far side's answer to one cursors frame is complete. */
@@ -71,6 +73,10 @@ export function createRepage(deps: RepageDeps): Repage {
       askedUnder = under;
       askedAt = sent;
       return true;
+    },
+    all: () => {
+      sent += 1;
+      askedAt = sent;
     },
     direct: (event) =>
       askedUnder !== undefined &&

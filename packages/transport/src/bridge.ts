@@ -15,13 +15,14 @@ import type { CursorsFrame } from "./frame.js";
 import type { SnapshotDocs } from "./join-docs.js";
 import type { SnapshotInstalled } from "./join.js";
 import type { FrameLink } from "./link.js";
-import type { MovedFrame } from "./moved.js";
+import type { Asks, MovedFrame } from "./moved.js";
 import type { BridgeError } from "./outbound.js";
 import type { ReadGate } from "./read-gate.js";
 import type { Rejoins } from "./rejoin.js";
 import type { RouteTable } from "./routes.js";
 import type { SnapshotFrame } from "./snap-frame.js";
 
+import { READS_AHEAD } from "./bundle.js";
 import { controlFrames, createBridgeCustody } from "./custody.js";
 import { createDispatch, createReader } from "./dispatch.js";
 import { answerDigest } from "./divergence.js";
@@ -193,8 +194,16 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
    * which anyone on the link can write. A link with no handshake has none, and is carried whole.
    */
   const reader = (): PeerId | undefined => options.peer;
-  const missing = createMissing(engine, identity.peerId, (how) => say(how));
-  const repage = createRepage({ engine, gate: options.readGate, interest, peer: reader });
+  const gate = options.readGate;
+  /** Whether the far side asks for the events of whom it names, and is asked so. */
+  const namesWhom = (): boolean => (options.reads?.() ?? 0) >= READS_AHEAD;
+  const missing = createMissing({
+    ask: (asks) => say(asks),
+    engine,
+    namesWhom,
+    self: identity.peerId,
+  });
+  const repage = createRepage({ engine, gate, interest, peer: reader });
 
   const out = createOutbound({
     ...outboundDeps(link, options, scope, errors),
@@ -208,9 +217,10 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
     routes,
     send: (frame) => send(KIND.routes, "routes", frame),
   });
-  const say = (how?: "moved" | "asks", beside?: () => void): void =>
-    void (queue = cursorsAfter(queue, repage.asks, beside, how));
-  const offered = createOffered((frame) => closed || onCursors(frame));
+  const say = (how?: "moved" | Asks, beside?: () => void): void =>
+    void (queue = cursorsAfter(queue, repage.asks, beside, how, repage.all));
+  // it is told as well where this device stands: what it said last may be what was lost
+  const offered = createOffered((frame) => closed || (say(), onCursors(frame)));
   const confirming = createConfirming({
     sendCursors: (beside) => say("moved", beside),
     // a receipt is for whoever wrote it: anybody else would check the signature and throw it away
@@ -235,32 +245,26 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
     queued: (take) => void (queue = queue.then(take)),
   });
 
-  const owe = createOwing({
+  const owing = createOwing({
     engine,
-    gates: () => ({
-      beside: access.beside,
-      encodeEnvelope,
-      gate: options.readGate,
-      peer: reader(),
-      send,
-      withheld,
-    }),
+    gates: () => ({ ...access, encodeEnvelope, gate, peer: reader(), send, withheld }),
     offered,
+    namesWhom,
     report: errors.emit,
   });
   /** `moved`: it says how far it came, and lacks nothing it did not ask for. */
-  const onCursors = (frame: CursorsFrame, moved = false, asks = true): void => {
+  const onCursors = (frame: CursorsFrame, moved = false, asks?: Asks): void => {
     const { from, cursors: theirs, floor, schemaVersion } = frame;
     // the far side names itself in its cursors; that is how this link learns whose it is
     farSide = from;
-    const answers = offered.heard(frame, moved);
+    const { again, answers } = offered.heard(frame, moved);
     // it asks, and may have begun again since it was last told everything
     if (answers !== undefined && out.saidInPart()) say();
     engine.acknowledge(from, theirs, now(), schemaVersion);
+    const compare = answers === undefined ? undefined : () => sendDigest(answers);
     queue = queue.then(async () => {
-      if (!asks) offered.arrived(frame);
-      else if (!(await owe(frame))) return;
-      if (answers !== undefined) sendDigest(answers);
+      offered.arrived(frame);
+      await (moved && !asks ? owing.arrived(frame) : owing.asked(frame, again, asks, compare));
       // still parked, said again: a peer told we hold it above our cursor never re-offers it,
       // so the cursor exchange is the only moment left to repeat the refusal to its author
       custody.repeat(from);
@@ -285,7 +289,9 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
     onCursors,
     onMoved: (frame: MovedFrame) => {
       const now = offered.moved(frame);
-      return now === undefined || frame.unknown ? resync() : onCursors(now, true, frame.asks);
+      // everything, whatever it lacks: as good as where it stands said whole
+      if (now === undefined || frame.unknown) resync();
+      else onCursors(now, frame.asks !== "all" || !namesWhom(), frame.asks);
     },
     onEvent: receiveEvent,
     onDigest: (...[there, at, digests, ahead, answers]: Parameters<FrameHandlers["onDigest"]>) => {
@@ -293,14 +299,14 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
       queue = queue.then(() => repage.answered(answers));
     },
     onSnapshot: (frame: SnapshotFrame) => join.dispatch(frame),
-    onWithheld: (scope: string, named: Ahead) => {
-      const intake = { engine, gate: options.readGate, from: reader(), drain: holdback.drain };
-      queue = queue.then(() => takeWithheld(intake, scope, named));
+    onWithheld: (...named: [scope: string, withheld: Ahead]) => {
+      const intake = { engine, gate, from: reader(), drain: holdback.drain };
+      queue = queue.then(() => takeWithheld(intake, ...named));
     },
     routing,
     control,
+    ...omitUndefined({ onPresence }),
   };
-  if (onPresence !== undefined) Object.assign(dispatchHandlers, { onPresence });
   const full = createShortNames(grants, engine, offered.named);
   const read = createReader(createDispatch(dispatchHandlers), access.heard, errors.emit, full);
 
@@ -308,9 +314,9 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
     // our own grant widened past what our cursors describe: ask this link again, from nothing
     if (grant.device === identity.peerId && repage.stale()) resync();
   });
-  const offOutbound = engine.onOutbound((event: SyncEvent) => {
-    if (offerEvent(event, options, reader(), send, access.beside)) offered.sent(event);
-  });
+  const offOutbound = engine.onOutbound((event: SyncEvent) =>
+    owing.own(event, (ahead) => offerEvent(event, options, reader(), send, access.beside, ahead)),
+  );
   const offProgress = announceProgress(engine, confirming.progressed);
 
   /**
@@ -318,8 +324,10 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
    * is what makes it the last frame of the exchange rather than merely the last one sent.
    */
   const resync = (): void => {
-    offered.forget();
+    offered.startOver();
     say();
+    // what was under way may be lost with the link it was on
+    queue = queue.then(owing.again);
   };
 
   /**
@@ -327,15 +335,12 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
    * queue — they read the log first — so a synchronous advertisement would overtake them and
    * arrive at a peer that has not yet learned whose link this is, which drops it.
    */
-  const scheduleRoutes = (): void =>
-    void (queue = queue.then(() => (closed ? undefined : routing.advertise())));
+  const advertise = (): void => (closed ? undefined : routing.advertise());
+  const scheduleRoutes = (): void => void (queue = queue.then(advertise));
 
   // a link may hand over what came before it was asked for, there and then: everything a frame
   // can reach is made by now
-  const offFrame = link.onFrame((bytes) => {
-    if (closed) return;
-    read(bytes);
-  });
+  const offFrame = link.onFrame((bytes) => (closed ? undefined : read(bytes)));
 
   // session open: grants first, always; then our cursors, which is how the far side learns
   // whose link this is; then our routes, which are meaningless until it does — an ad that

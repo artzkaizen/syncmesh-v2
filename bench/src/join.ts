@@ -134,7 +134,7 @@ const timed = async (fn: () => Promise<void>): Promise<number> => {
 /** Every event, signed and framed: what replaying the log actually puts on the wire. */
 const replay = async (events: readonly SyncEvent[]): Promise<Measured> => {
   const wires = events.map((e) => signEvent(e, author).wire);
-  const frames = wires.map(eventFrame);
+  const frames = wires.map((wire) => eventFrame(wire));
   const receiver = fresh();
   const applyMs = await timed(async () => {
     // verification is the cost, and it is per event: this is the number the chain exists to kill

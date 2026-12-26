@@ -175,6 +175,9 @@ export const wholeReads = (log: LogPlacement) => {
           AND e.seq > COALESCE((SELECT value FROM json_each(?2) WHERE key = a.name), 0)
         LEFT JOIN ${t("names")} AS p ON p.n = e.placed
         ORDER BY a.name, e.seq`,
+    selectAfter: `SELECT e.core, e.local, e.sig FROM ${t("names")} AS a
+      CROSS JOIN ${t("entries")} AS e ON e.author = a.n AND e.local = 0 AND e.seq > ?2
+      WHERE a.name = ?1 ORDER BY e.seq LIMIT ?3`,
     selectStranded: `SELECT e.core, e.local, e.sig FROM ${t("names")} AS a
         CROSS JOIN ${t("entries")} AS e ON e.author = a.n
         WHERE e.sig IS NULL AND e.local = 0 AND a.name <> ? ORDER BY a.name, e.seq`,

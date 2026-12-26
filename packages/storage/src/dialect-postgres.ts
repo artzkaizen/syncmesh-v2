@@ -190,6 +190,8 @@ export const POSTGRES: Dialect = {
       WHERE e.local = $1
         AND e.seq > COALESCE((SELECT f.value::bigint FROM jsonb_each_text($2::text::jsonb) AS f WHERE f.key = e.peer), 0)
       ORDER BY e.peer, e.seq`,
+    selectAfter: `SELECT core, local, sig FROM syncmesh.events
+      WHERE peer = $1 AND local = 0 AND seq > $2 ORDER BY seq LIMIT $3`,
     selectStranded: `SELECT core, local, sig FROM syncmesh.events
       WHERE sig IS NULL AND local = 0 AND peer <> $1 ORDER BY peer, seq`,
     selectHas: `SELECT 1 FROM syncmesh.events WHERE peer = $1 AND seq = $2 AND local = $3 LIMIT 1`,

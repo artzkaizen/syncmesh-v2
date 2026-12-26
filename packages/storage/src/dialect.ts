@@ -39,6 +39,8 @@ export interface EventSql {
   readonly selectRecent: string;
   /** `core, local, sig, peer, seq, partition` above per-author cursors, by author and sequence. */
   readonly selectSince: string;
+  /** `core, local, sig` of one author's synced events in order. Binds `(peer, above, most)`. */
+  readonly selectAfter: string;
   /**
    * The rows with no signature whose author is not the bound peer — what a device can never send.
    *

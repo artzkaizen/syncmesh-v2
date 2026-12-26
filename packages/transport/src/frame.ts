@@ -20,6 +20,7 @@ import {
   malformedFrame,
 } from "./frame-parts.js";
 import { decodeMoved } from "./moved.js";
+import { decodeSigned } from "./signed-frame.js";
 import { decodeSnapshotFrame } from "./snap-frame.js";
 
 export { MalformedFrame } from "./frame-parts.js";
@@ -47,7 +48,7 @@ export type Frame =
       readonly schemaVersion?: SchemaVersion;
     }
   | MovedFrame
-  | { readonly kind: "event"; readonly wire: Uint8Array }
+  | { readonly kind: "event"; readonly wire: Uint8Array; readonly ahead?: true }
   /** The ephemeral tier (D16): signed, never stored, dropped rather than queued. */
   | { readonly kind: "presence"; readonly wire: Uint8Array }
   /**
@@ -156,7 +157,9 @@ export const cursorsFrame = (
   return encodeCbor(ahead === undefined ? base : [...base, aheadPairs(ahead)]);
 };
 
-export const eventFrame = (wire: Uint8Array): Uint8Array => encodeCbor([KIND.event, wire]);
+/** `ahead`: the ones before it are still to come, and this one is not to wait for them. */
+export const eventFrame = (wire: Uint8Array, ahead = false): Uint8Array =>
+  encodeCbor(ahead ? [KIND.event, wire, 1] : [KIND.event, wire]);
 
 /** What the sender may not send this peer, per author by sequence, under the entitlement `scope` (D40). */
 export const withheldFrame = (scope: string, withheld: Ahead): Uint8Array =>
@@ -197,22 +200,8 @@ export function decodeFrame(frame: Uint8Array, full?: FullName): Result<Frame, M
     );
     if (!Array.isArray(outer) || outer.length < 2) return malformedFrame("expected [kind, …]");
     const [kind, payload, extra] = outer;
-    if (
-      kind === KIND.grant ||
-      kind === KIND.event ||
-      kind === KIND.presence ||
-      kind === KIND.receipt ||
-      kind === KIND.refusal ||
-      kind === KIND.answer
-    ) {
-      if (!(payload instanceof Uint8Array)) return malformedFrame("payload is not bytes");
-      if (kind === KIND.grant) return Result.ok({ kind: "grant", wire: payload } as const);
-      if (kind === KIND.event) return Result.ok({ kind: "event", wire: payload } as const);
-      if (kind === KIND.receipt) return Result.ok({ kind: "receipt", wire: payload } as const);
-      if (kind === KIND.refusal) return Result.ok({ kind: "refusal", wire: payload } as const);
-      if (kind === KIND.answer) return Result.ok({ kind: "answer", wire: payload } as const);
-      return Result.ok({ kind: "presence", wire: payload } as const);
-    }
+    const signed = decodeSigned(kind, payload, extra);
+    if (signed !== undefined) return signed;
     return decodeTagged(kind, payload, extra, outer, full);
   });
 }

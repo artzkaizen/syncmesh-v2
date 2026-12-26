@@ -244,6 +244,11 @@ export function sqlEventStore(
         ),
       );
     },
+    after: (...run) =>
+      whole(
+        () => query("after failed", SQL.selectAfter, run).then((rows) => rows.andThen(decodeRows)),
+        () => run[1],
+      ),
     lastSeq: (peer, scope) =>
       Result.gen(async function* () {
         const local = scope === "local" ? 1 : 0;
