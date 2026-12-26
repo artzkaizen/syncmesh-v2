@@ -353,28 +353,51 @@ Rust peer reads none of it and is sent things as before.
 
 ## Measured against fixed
 
-Both ways to rank links are in the same build, to be compared (`experiment/`). Two devices with Bluetooth
-and a local network, simulated, write a change each twice a second. After 8 seconds the network is harmed.
-Three runs of each, which agree to 0.3 seconds:
+Both ways to rank links are in the same build, to be compared (`experiment/`). The media are simulated. After
+8 seconds the network is harmed, and what is left is Bluetooth.
+
+**Two devices beside each other**, a change each twice a second, five runs:
 
 | The network | Ranking | In 30 s | 95% of the changes within | Goes over Bluetooth after |
 | --- | --- | --- | --- | --- |
 | is cut and says so | fixed | 100% | 0.01 s | at once |
 | | measured | 100% | 0.01 s | at once |
-| dies and says nothing | fixed | 100% | 11.5 to 11.7 s | 12.4 to 12.6 s |
-| | measured | 100% | 0.01 s | 0.7 s |
-| halves its speed every second | fixed | 86% | 35 s | never |
-| | measured | 100% | 7.7 s | 11.5 s |
+| dies and says nothing | fixed | 100% | 11.7 s | 12.6 s |
+| | measured | 100% | 0.01 s | 0.5 s |
+| halves its speed every second | fixed | 87.5% | 32 s | 48 s |
+| | measured | 100% | 0.07 s | 10.5 s |
 
-The measuring is 1 to 2 bytes of some 500 for each change. The last row can be better: small changes never
-tell how fast a link is, so it is left only once an answer is overdue.
+**Thirty on 60 by 40 metres**, Bluetooth reaches 18, ten situations, each in both rankings. The middle run, and
+the worst in brackets:
+
+| The network | Ranking | 95% of the changes within | The slowest change | All hold the same at the end |
+| --- | --- | --- | --- | --- |
+| is cut and says so | fixed | 0.27 s (0.40) | 1.4 s (3.4) | 10 of 10 |
+| | measured | 0.28 s (0.73) | 1.3 s (2.7) | 10 of 10 |
+| dies and says nothing | fixed | 2.7 s (8.9) | 15 s (21) | 10 of 10 |
+| | measured | 0.34 s (0.97) | 2.2 s (8.6) | 10 of 10 |
+| halves its speed every second | fixed | 0.52 s (4.0) | 23 s (49) | 4 of 10 |
+| | measured | 0.43 s (0.90) | 2.8 s (11) | 10 of 10 |
+
+The measuring is 1 to 8 bytes of 470 to 1500 for each change. Measuring also sends less, because less has to go
+twice: 1467 bytes instead of 1943 where the network dies, 1002 instead of 1854 where it gets slow.
+
+**These ten situations are used up.** The faults below were found and fixed with them, so what counts for the
+thesis has to be played with others (`--seed 11` and up), and on phones.
 
 **With Bluetooth and the relay there is no difference**, whatever is done to Bluetooth: every change goes to
 the relay in any case, and arrives over it 50 ms later.
 
-**What it found on the way.** When a second link to a phone came up, nothing that was written after went
-over either. The session asked for itself under the name of the link that had begun it, and was told that
-the other one is to carry it. It was so before the redesign.
+**What it found on the way:**
+
+- When a second link to a phone came up, nothing that was written after went over either. The session asked
+  for itself under the name of the link that had begun it, and was told that the other one is to carry it.
+- In 2 of 60 runs one phone took in nothing of one person for up to 74 seconds. Its neighbours wrongly believed
+  that it had that person's access record, and never sent it.
+- Three phones that only had each other were cut off for 25 seconds, because everybody around them had all the
+  Bluetooth links a phone can keep. Now they ask one of those, which takes them in and lets go of another.
+- A network on which nothing arrives in time went on counting as a network, so nobody looked over Bluetooth.
+  Links that ended there came back at once, and each counted again until it was found out.
 
 ## Found on one, moved to another
 
