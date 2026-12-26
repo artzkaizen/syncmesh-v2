@@ -8,8 +8,11 @@ export interface Load {
   /** The share of one processor core that was used, which is all a run has. */
   readonly busy: number;
 }
-/** Beyond this what a device does waits for what the others do. */
-const [MOST_LATE_MS, MOST_BUSY] = [150, 0.85];
+/**
+ * Beyond this what a device does waits for what the others do. A quiet computer is 1 to 10 ms late; at
+ * 100 ms the slowest changes took ten times as long as they do there.
+ */
+const [MOST_LATE_MS, MOST_BUSY] = [40, 0.85];
 export const isTooMuch = ({ late, busy }: Load): boolean => late > MOST_LATE_MS || busy > MOST_BUSY;
 
 /**

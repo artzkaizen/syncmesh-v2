@@ -16,8 +16,8 @@ const spread = (values: readonly number[], say: (value: number) => string): stri
 };
 
 export const HEAD = [
-  "| Setting | The link | Ranking | Runs | Delivered | In 30 s | Median | 95% within | Slowest | Switched after | Bytes each | Measuring | All the same |",
-  "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+  "| Setting | The link | Ranking | Runs | Delivered | In 30 s | Median | 95% within | Slowest | Switched after | Bytes each | Measuring | Caught up after | All the same | Show the same |",
+  "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
 ].join("\n");
 
 /** One line for the runs of one case in one ranking. */
@@ -62,7 +62,13 @@ export const row = (names: readonly string[], runs: readonly Measures[]): string
       of(({ measuringEach }) => measuringEach),
       (bytes) => bytes.toFixed(0),
     ),
+    // of those that came back the last one
+    spread(
+      of(({ caughtUp }) => (caughtUp.length === 0 ? undefined : Math.max(...caughtUp))),
+      seconds,
+    ),
     `${String(runs.filter(({ same }) => same).length)} of ${String(runs.length)}`,
+    `${String(runs.filter(({ alike }) => alike).length)} of ${String(runs.length)}`,
   ];
   return `| ${cells.join(" | ")} |`;
 };

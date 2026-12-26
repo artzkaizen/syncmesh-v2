@@ -7,6 +7,8 @@ import type { Line } from "../change-log.js";
 import { createChangeLog } from "../change-log.js";
 import { measure } from "../measures.js";
 
+type Said = Line extends infer L ? (L extends Line ? Omit<L, "at" | "device"> : never) : never;
+
 const entry = (event: LogEntry["event"], fields: LogEntry["fields"]): LogEntry => ({
   event,
   fields,
@@ -57,7 +59,9 @@ describe("what is counted from the records", () => {
       switched: [500],
       bytesEach: 300,
       measuringEach: 30,
+      caughtUp: [],
       same: false,
+      alike: true,
     });
   });
 
@@ -66,5 +70,24 @@ describe("what is counted from the records", () => {
     const again = lines.filter(({ kind }) => kind === "applied");
     const stray: Line = { at: 1, change: "z-1", device: "b", kind: "applied" };
     expect(measure([...lines, ...again, stray]).delivered).toBe(0.75);
+  });
+
+  test("who was away has caught up with the last of what was written before it came back", () => {
+    const at = (line: Said, ms: number, device: string): Line => ({ at: ms, device, ...line });
+    const lines = [
+      at({ change: "a-1", kind: "written" }, 1000, "a"),
+      at({ change: "a-2", kind: "written" }, 2000, "a"),
+      at({ kind: "act", what: "back" }, 5000, "b"),
+      at({ change: "a-1", kind: "applied" }, 5200, "b"),
+      at({ change: "a-2", kind: "applied" }, 5700, "b"),
+      at({ change: "a-3", kind: "written" }, 6000, "a"),
+      at({ change: "a-3", kind: "applied" }, 9000, "b"),
+      at({ kind: "shows", sum: "x" }, 9100, "a"),
+      at({ kind: "shows", sum: "y" }, 9100, "b"),
+    ];
+    const found = measure(lines);
+    expect(found.caughtUp).toEqual([700]);
+    expect(found.same).toBe(true);
+    expect(found.alike).toBe(false);
   });
 });

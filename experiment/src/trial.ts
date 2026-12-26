@@ -4,8 +4,10 @@ import { parseArgs } from "node:util";
 import type { Measures } from "./measures.js";
 
 import { isTooMuch, type Load } from "./load.js";
-import { HARMS, LOSSES, RANKINGS, SETTINGS, hasAll, run } from "./run.js";
+import { HARMS } from "./pipe.js";
+import { LOSSES, RANKINGS, SETTINGS, hasAll, run } from "./run.js";
 import { usePlatformSigner } from "./signer.js";
+import { SITUATIONS } from "./situation.js";
 import { HEAD, row } from "./table.js";
 
 /**
@@ -18,9 +20,12 @@ import { HEAD, row } from "./table.js";
 const { values } = parseArgs({
   options: {
     setting: { type: "string", multiple: true, default: ["wifi"] },
-    harm: { type: "string", multiple: true, default: [...HARMS] },
+    harm: { type: "string", multiple: true, default: ["cut", "silent", "worse"] },
     /** What is harmed, where a device has Bluetooth, a network and the relay. */
-    loses: { type: "string", multiple: true, default: [...LOSSES] },
+    loses: { type: "string", multiple: true, default: ["wifi", "internet", "both"] },
+    situation: { type: "string", multiple: true, default: ["calm"] },
+    /** How many a crowd is. */
+    size: { type: "string", default: "30" },
     ranking: { type: "string", multiple: true, default: [...RANKINGS] },
     runs: { type: "string", default: "1" },
     seed: { type: "string", default: "1" },
@@ -34,13 +39,22 @@ const setting = SETTINGS.filter((each) => values.setting.includes(each));
 const harm = HARMS.filter((each) => values.harm.includes(each));
 const loses = LOSSES.filter((each) => values.loses.includes(each));
 const ranking = RANKINGS.filter((each) => values.ranking.includes(each));
+const situation = SITUATIONS.filter((each) => values.situation.includes(each));
 const directory = new URL("../.runs/", import.meta.url).pathname;
 mkdirSync(directory, { recursive: true });
 
 const cases = setting.flatMap((where) =>
   (hasAll(where) ? loses : (["wifi"] as const)).flatMap((lost) =>
     harm.flatMap((what) =>
-      ranking.map((how) => ({ harm: what, loses: lost, ranking: how, setting: where })),
+      situation.flatMap((beside) =>
+        ranking.map((how) => ({
+          harm: what,
+          loses: lost,
+          ranking: how,
+          setting: where,
+          situation: beside,
+        })),
+      ),
     ),
   ),
 );
@@ -48,7 +62,7 @@ type Case = (typeof cases)[number];
 /** What it is called: whoever has all three links says as well which of them it loses. */
 const titles = (each: Case): readonly string[] => [
   hasAll(each.setting) ? `${each.setting}, loses ${each.loses}` : each.setting,
-  each.harm,
+  each.situation === "calm" ? each.harm : `${each.harm}, ${each.situation}`,
   each.ranking,
 ];
 
@@ -56,12 +70,17 @@ if (values.one) {
   const [only] = cases;
   if (only === undefined) throw new Error("no such case");
   usePlatformSigner();
-  const { lines, found, load } = await run({ ...only, seed: Number(values.seed) });
-  const name = [...titles(only), values.seed].join("-").replace(", loses ", "-");
+  const { lines, found, load } = await run({
+    ...only,
+    seed: Number(values.seed),
+    size: Number(values.size),
+  });
+  const name = [...titles(only), values.seed].join("-").replace(", loses ", "-").replace(", ", "-");
   writeFileSync(
     `${directory}${name}.jsonl`,
     `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`,
   );
+  writeFileSync(`${directory}${name}.json`, JSON.stringify({ found, load }));
   console.log(JSON.stringify({ found, load }));
   process.exit(0);
 }
@@ -88,6 +107,10 @@ const play = async (each: Case, seed: number) => {
       each.loses,
       "--harm",
       each.harm,
+      "--situation",
+      each.situation,
+      "--size",
+      values.size,
       "--ranking",
       each.ranking,
     ],

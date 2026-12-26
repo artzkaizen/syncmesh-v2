@@ -56,16 +56,46 @@ bun run --cwd experiment trial -- --setting venue --harm silent --ranking measur
 | `relay`     | two without the network                                                                             |
 | `venue`     | thirty without the relay                                                                            |
 
-They write for 28 seconds. After 8, a link is harmed: `cut` ends it, `silent` lets everything on it vanish,
-`worse` halves its speed every second. Whoever has all three `--loses` the `wifi`, the `internet`, or
-`both` at once, as when the access point fails that both go through. The media are simulated, the rest is
-the real client and, in a process of its own, the real relay.
+`apart` are two with nothing but the relay, and `beside` two with nothing but Bluetooth. A crowd is as many as
+`--size` says.
+
+They write for 28 seconds. After 8, a link is harmed. Whoever has all three `--loses` the `wifi`, the
+`internet`, `both` at once, as when the access point fails that both go through, `bluetooth`, or `every` one.
+The media are simulated, the rest is the real client and, in a process of its own, the real relay.
+
+| `--harm`  | What becomes of the link                                                     |
+| --------- | ---------------------------------------------------------------------------- |
+| `cut`     | it ends, and says so                                                         |
+| `silent`  | everything on it vanishes                                                    |
+| `worse`   | half as fast every second                                                    |
+| `slow`    | 4 KB a second, and stays so                                                  |
+| `oneway`  | what half of them send on it is lost; a new connection works                 |
+| `stalls`  | one in twenty of what is sent waits for up to 1.5 seconds                    |
+| `flaps`   | nothing for three seconds, then all that waited, for three more, and so on   |
+| `returns` | gone for 15 seconds; what was open is dead after, and a new connection works |
+| `none`    | nothing                                                                      |
+
+| `--situation` | What they do meanwhile                                          |
+| ------------- | --------------------------------------------------------------- |
+| `calm`        | write                                                           |
+| `away`        | a third is out of reach of everybody for 14 seconds, and writes |
+| `late`        | a third joins after 19 seconds, with nothing                    |
+| `restart`     | a third closes the app and starts it again                      |
+| `burst`       | everybody writes 20 changes at once                             |
+| `large`       | every fourth change is 10 KB                                    |
+| `edits`       | all change the same five rows                                   |
+| `clocks`      | their clocks differ by up to four minutes                       |
+| `pauses`      | the system stops the apps for 1.5 of every 4 seconds            |
+| `walk`        | they walk, and Bluetooth reaches others all the time            |
+
+A run says as well how long whoever was away took to catch up, and whether all apps show the same rows at the
+end, which is more than having the same changes.
 
 A `--seed` is one situation: who stands where, and who writes when. Each is played in both rankings at the
 same time, so they can be compared one by one. The records are in `experiment/.runs/`. `--jobs` is how many
 run at once; a run of thirty needs about a processor core.
 
 A busy computer makes all delays longer. So each run measures how late the computer is with what is due and
-how much of its processor core it needs. One that was 150 ms late at the worst twentieth of the time, or
+how much of its processor core it needs. One that was 40 ms late at the worst twentieth of the time, or
 needed more than 85% of the core, is played again, three times at most, and then left out. That is decided
 by the load alone, and never by what the run came to.

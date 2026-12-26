@@ -18,13 +18,36 @@ export interface Measures {
   /** Bytes sent for each delivery, and how many of them only measured. */
   readonly bytesEach: number;
   readonly measuringEach: number;
-  /** Whether every device ended with the same changes. */
+  /** Of each device that was away or new: from when it was back until it had what was written before. */
+  readonly caughtUp: readonly number[];
+  /** Whether every device ended with the same changes, and whether their apps show the same. */
   readonly same: boolean;
+  readonly alike: boolean;
 }
 
 /** The value below which this share of them lies: one of the values, and no mean of two. */
 const quantile = (sorted: readonly number[], share: number): number | undefined =>
   sorted[Math.max(0, Math.ceil(share * sorted.length) - 1)];
+
+type Written = ReadonlyMap<string, { readonly at: number; readonly device: string }>;
+
+/** How long each device that came back took for what the others had written by then. */
+const catchUps = (lines: readonly Line[], written: Written): readonly number[] =>
+  lines.flatMap((line) => {
+    if (line.kind !== "act" || line.what !== "back") return [];
+    const waits = new Set(
+      [...written]
+        .filter(([, each]) => each.at < line.at && each.device !== line.device)
+        .map(([id]) => id),
+    );
+    let last = line.at;
+    for (const each of lines) {
+      if (each.device !== line.device || each.kind !== "applied") continue;
+      if (waits.delete(each.change) && each.at > last) last = each.at;
+    }
+    // one that still lacks some is told by `same`
+    return waits.size > 0 ? [] : [last - line.at];
+  });
 
 /**
  * Counts one run from the records of all its devices.
@@ -80,6 +103,8 @@ export const measure = (
     switched,
     bytesEach: each(over),
     measuringEach: each(sent.reduce((sum, { measuring }) => sum + measuring, 0)),
+    caughtUp: catchUps(lines, written),
+    alike: new Set(lines.flatMap((line) => (line.kind === "shows" ? [line.sum] : []))).size <= 1,
     same: [...held.values()].every((has) => has.size === written.size),
   };
 };

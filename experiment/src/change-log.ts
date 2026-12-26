@@ -36,6 +36,8 @@ export type Line = { readonly at: number; readonly device: string } & (
     }
   /** What the experiment did to the links, on the clock of whoever did it. */
   | { readonly kind: "act"; readonly what: string }
+  /** All that an app shows on this device, as a short sum of it. */
+  | { readonly kind: "shows"; readonly sum: string }
 );
 /** A line without when and where, which are the log's own. */
 type Said<L = Line> = L extends Line ? Omit<L, "at" | "device"> : never;
@@ -106,6 +108,7 @@ export const createChangeLog = (options: ChangeLogOptions) => {
   return {
     log,
     act: (what: string): void => say({ kind: "act", what }),
+    shows: (sum: string): void => say({ kind: "shows", sum }),
     /** What went to a relay and came from it, which is nobody's neighbour and in no session. */
     relayed: (sent: Pick<Said & { kind: "sent" }, "bytes" | "frames" | "received">): void =>
       say({ kind: "sent", measuring: 0, over: "relay", peer: "relay", ...sent }),

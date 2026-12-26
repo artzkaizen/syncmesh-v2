@@ -1,5 +1,5 @@
 import { startRelay } from "@syncmesh/relay";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,7 +21,10 @@ export const startOwnRelay = async (): Promise<{
 };
 
 if (import.meta.main && Bun.argv.includes(IS_RELAY)) {
-  const { port } = await startRelay(0, { dataDir: mkdtempSync(join(tmpdir(), "relay-")) });
+  const dataDir = mkdtempSync(join(tmpdir(), "relay-"));
+  process.on("exit", () => rmSync(dataDir, { force: true, recursive: true }));
+  process.on("SIGTERM", () => process.exit(0));
+  const { port } = await startRelay(0, { dataDir });
   console.log(port);
   // whoever started it was stopped, and nobody is left to stop this one
   const parent = process.ppid;

@@ -4,6 +4,12 @@ export interface Member {
   /** Whom their Bluetooth reaches. */
   readonly near: readonly string[];
   readonly writes: readonly number[];
+  readonly place: Place;
+}
+/** Where somebody stands, in metres. */
+export interface Place {
+  readonly x: number;
+  readonly y: number;
 }
 
 /** A venue of so many metres, and how far Bluetooth reaches between two phones in it. */
@@ -18,6 +24,9 @@ const seeded = (seed: number) => {
     return (state >>> 0) / 2 ** 32;
   };
 };
+
+const isNear = (one: Place, other: Place): boolean =>
+  Math.hypot(other.x - one.x, other.y - one.y) <= REACH;
 
 const isWhole = (staff: readonly Pick<Member, "name" | "near">[]): boolean => {
   const [first] = staff;
@@ -47,8 +56,9 @@ export const createStaff = (
     }));
     const staff = places.map(({ name, x, y }) => ({
       name,
+      place: { x, y },
       near: places
-        .filter((other) => other.name !== name && Math.hypot(other.x - x, other.y - y) <= REACH)
+        .filter((other) => other.name !== name && isNear(other, { x, y }))
         .map((other) => other.name),
     }));
     if (!isWhole(staff)) continue;
@@ -59,4 +69,34 @@ export const createStaff = (
       return { ...each, writes };
     });
   }
+};
+
+/** How far somebody who walks gets in a second, in metres: briskly. */
+const PACE = 2;
+
+/**
+ * Everybody walks to one corner after the other of the venue, and is out of reach of some and in
+ * reach of others all the time.
+ */
+export const createWalk = (staff: readonly Pick<Member, "name" | "place">[], seed: number) => {
+  const random = seeded(seed + 0.5);
+  const somewhere = (): Place => ({ x: random() * WIDE, y: random() * DEEP });
+  const walkers = staff.map(({ name, place }) => ({ name, at: place, to: somewhere() }));
+  return {
+    /** So many seconds went by. */
+    step: (seconds: number): void => {
+      for (const each of walkers) {
+        const [x, y] = [each.to.x - each.at.x, each.to.y - each.at.y];
+        const share = Math.min(1, (PACE * seconds) / Math.max(0.01, Math.hypot(x, y)));
+        each.at = { x: each.at.x + share * x, y: each.at.y + share * y };
+        if (share === 1) each.to = somewhere();
+      }
+    },
+    near: (name: string): readonly string[] => {
+      const self = walkers.find((each) => each.name === name);
+      return walkers
+        .filter((each) => self !== undefined && each !== self && isNear(each.at, self.at))
+        .map((each) => each.name);
+    },
+  };
 };
