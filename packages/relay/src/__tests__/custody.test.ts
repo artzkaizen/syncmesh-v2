@@ -76,6 +76,25 @@ describe("custody over a relay (D32, U17)", () => {
     room.close();
   });
 
+  test("a run is signed once to an author who is there, whatever that author says of itself", async () => {
+    const room = await openRoom();
+    const [author, holder] = [peer(40, "acct_a"), peer(80, "acct_b")];
+    const kept: CustodyReceipt[] = [];
+    const { dial } = dialTo(room);
+    await attach({ ...author.context, onReceipt: (r) => void kept.push(r) }, dial);
+    await attach({ ...holder.context, incarnation: "holder-store-1" }, dial);
+    for (let n = 1; n <= 3; n += 1) {
+      await write(author, `a${String(n)}`, "one");
+      expect(await until(() => kept.at(-1)?.throughSeq === n)).toBe(true);
+      // the author folds something, and says to the room where it stands
+      await write(holder, `h${String(n)}`, "two");
+      await tick(100);
+    }
+    // the first may be signed again: the holder had not heard yet that the author is there
+    expect(kept.filter(({ throughSeq }) => throughSeq > 1)).toHaveLength(2);
+    room.close();
+  });
+
   test("an author away while a holder caught up hears the receipt once it is back", async () => {
     const room = await openRoom();
     const author = peer(40, "acct_a");

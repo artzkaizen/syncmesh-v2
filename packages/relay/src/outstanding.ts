@@ -1,8 +1,11 @@
 import type { Cursors, StoredEvent } from "@syncmesh/engine";
+import type { SyncEvent } from "@syncmesh/kernel";
 import type { TransportContext } from "@syncmesh/transport";
 
 import { eventFrame } from "@syncmesh/transport";
 import { relayEnvelope, outgoingEvent, decodeEventCore } from "@syncmesh/wire";
+
+import type { createRoomHas } from "./room-has.js";
 
 /** A stored event as bytes to send: this device signs its own, and relays another's verbatim. */
 const outgoingEnvelope = (entry: StoredEvent, ctx: TransportContext): Uint8Array | undefined => {
@@ -61,3 +64,19 @@ export async function sendUnanswered(
     if (wire !== undefined) send(eventFrame(wire));
   }
 }
+
+/** Sends the room a write of this device's own, just made, where it is told of them now. */
+export const sendWritten =
+  (
+    { identity, crypto }: TransportContext,
+    hooks: { readonly sendSafe: (frame: Uint8Array) => void },
+    room: Pick<ReturnType<typeof createRoomHas>, "has">,
+    isTold: () => boolean,
+  ) =>
+  (event: SyncEvent): void => {
+    if (!isTold()) return;
+    const wire = outgoingEvent(event, identity, crypto);
+    if (!wire) return;
+    hooks.sendSafe(eventFrame(wire));
+    room.has(event);
+  };

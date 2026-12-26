@@ -340,7 +340,7 @@ export async function openRelayRoom(
       if (position.note(entry)) receipts?.appended(entry.event.peerId);
     },
     enqueue,
-    reports: createPositionReports({ ...options, clients, toClients, enqueue }),
+    reports: createPositionReports({ ...options, clients, enqueue }),
     now,
     report: said.report,
     said,

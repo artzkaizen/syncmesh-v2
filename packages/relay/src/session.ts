@@ -4,9 +4,10 @@ import type { BlobRefusal, TransportContext } from "@syncmesh/transport";
 import type { Grant } from "@syncmesh/wire";
 
 import { ownPositionWarning } from "@syncmesh/engine";
+import { omitUndefined } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
-import { createHoldback, eventFrame, grantFrame } from "@syncmesh/transport";
-import { decodeAndVerify, outgoingEvent } from "@syncmesh/wire";
+import { createHoldback, grantFrame } from "@syncmesh/transport";
+import { decodeAndVerify } from "@syncmesh/wire";
 
 import type { RelayFrame } from "./frames.js";
 import type { SessionRefusals } from "./refused.js";
@@ -17,16 +18,17 @@ import { uploadRefusal } from "./blob-channel.js";
 import { decodeRelayFrame } from "./frame-decode.js";
 import { RELAY_GAP_LIMIT } from "./gap-limit.js";
 import { heldPosition } from "./held-position.js";
-import { sendOutstanding, sendUnanswered } from "./outstanding.js";
+import { sendOutstanding, sendUnanswered, sendWritten } from "./outstanding.js";
 import { createRelayedFloors } from "./relayed-floors.js";
 import { createRoomCustody } from "./room-custody.js";
+import { createRoomHas } from "./room-has.js";
 import { scopedCoverage } from "./scoped.js";
 import {
-  caughtUpAnnounced,
   createFate,
   heldLog,
   ownCursorsFrame,
-  positionFrame,
+  createPositions,
+  hearPeer,
 } from "./session-position.js";
 import { takingAnswers } from "./standing.js";
 
@@ -194,7 +196,8 @@ export function wireSession(
   const custody = takingAnswers(createRoomCustody(context, hooks, now, holds), context, answering);
   let chain: Promise<unknown> = Promise.resolve();
   let caughtUp = false;
-  let relayCursors: Cursors = new Map();
+  const room = createRoomHas();
+  const places = createPositions(context, hooks);
 
   const release = (authors: Iterable<PeerId>) => releaseHeld(holdback, custody, authors);
 
@@ -222,6 +225,7 @@ export function wireSession(
           if (hooks.repaging?.() === true) hooks.refusals.unverified(wire);
           continue;
         }
+        room.has(verified.value.event);
         if (hooks.repaging?.() === true) hooks.refusals.delivered(verified.value.event.id);
         if (direct || custody.sawBlank(verified.value.event)) {
           straight.push(verified.value);
@@ -265,15 +269,11 @@ export function wireSession(
     repaged: hooks.refusals.repaged,
   });
 
-  /**
-   * Everything this device holds that the relay does not, whoever wrote it. `relayCursors` moves
-   * with what is sent — the relay says where it is on `hello`, and between two of those this is
-   * what we know it has.
-   */
+  /** Everything this device holds that the relay does not, whoever wrote it. */
   const pushOutstanding = (then?: Uint8Array): void => {
     chain = chain.then(async () => {
       // the room's log is this device's own: there is nothing the room lacks
-      if (!holds) relayCursors = await sendOutstanding(context, relayCursors, hooks);
+      if (!holds) room.reached(await sendOutstanding(context, room.cursors(), hooks));
       if (then !== undefined) hooks.sendSafe(then);
     });
   };
@@ -288,9 +288,8 @@ export function wireSession(
       // a peer's floor the room passed on: it carries no state to answer it, so say so (gaps U52)
       floors.heard(frame.from, frame.cursors, frame.floor);
     } else if (frame.kind === "grant-request") {
-      const request = { peerId: frame.peerId };
-      if (frame.invite !== undefined) Object.assign(request, { invite: frame.invite });
-      context.onGrantRequest?.(request);
+      const { peerId, invite } = frame;
+      context.onGrantRequest?.(omitUndefined({ invite, peerId }));
     } else if (frame.kind === "event") fold([frame.wire]);
   };
 
@@ -312,14 +311,15 @@ export function wireSession(
       // announcing here would announce a pass that has not folded a single event of its last
       // page. What the hook means is "nothing more to hand over right now", and the moment that
       // becomes true is the moment this chain drains
-      after(() => caughtUpAnnounced(engine, identity.peerId, hooks));
+      after(places.begin);
     }
   };
 
   const onHello: SessionHooks["onHello"] = (frame) => {
-    relayCursors = frame.cursors;
+    room.began(frame.cursors);
     const own = frame.cursors.get(identity.peerId);
     if (own !== undefined) after(() => adoptOwnRun(engine, own, hooks.onDropped));
+    places.greeted(frame);
     hooks.onHello(frame);
     // Ask while we still hold the original bytes. A missed blank can replace them
     // before the last page, and only the original write can earn a signed refusal.
@@ -354,22 +354,20 @@ export function wireSession(
       // then its position, whose floor tells a device below it that only state will do (U52)
       if (frame.code === "retention") pushOutstanding(ownCursorsFrame(engine, identity.peerId));
       // closed whatever the push did: the room no longer closes a refused socket itself
-      chain = chain.then(
-        () => dialed.close(),
-        () => dialed.close(),
-      );
-    } else if (frame.kind === "seated") custody.seated(frame.peer);
-    else if (!custody.take(frame, after) && frame.kind === "session") onSession(frame.frame);
+      const hangUp = (): void => dialed.close();
+      chain = chain.then(hangUp, hangUp);
+    } else if (
+      !hearPeer(frame, places, custody) &&
+      !custody.take(frame, after) &&
+      frame.kind === "session"
+    )
+      onSession(frame.frame);
     // ka and unknown: the rearm above was the whole point
   });
 
-  const offSent = engine.onOutbound((event) => {
-    // pre-catch-up writes are already in the store; the push after the last page covers them.
-    // A held log's room hears of a write from the log itself
-    if (!caughtUp || holds) return;
-    const wire = outgoingEvent(event, identity, context.crypto);
-    if (wire) hooks.sendSafe(eventFrame(wire));
-  });
+  // pre-catch-up writes are already in the store; the push after the last page covers them.
+  // A held log's room hears of a write from the log itself
+  const offSent = engine.onOutbound(sendWritten(context, hooks, room, () => caughtUp && !holds));
   /**
    * A fold of peers' events moved our position: say so, and hand over what moved it.
    *
@@ -387,8 +385,8 @@ export function wireSession(
     custody.moved();
     pushOutstanding();
     // our contiguous position, for every other peer's `delivered`; the relay passes it on
-    if (!holds) hooks.sendSafe(positionFrame(engine, identity.peerId, hooks));
+    if (!holds) places.say();
   });
-  const offLog = heldLog(engine, custody, hooks, () => caughtUp);
+  const offLog = heldLog(engine, custody, hooks, places, () => caughtUp);
   return [offFrame, offSent, grants.onRegistered(passOn(hooks, identity.peerId)), offFolds, offLog];
 }

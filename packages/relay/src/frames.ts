@@ -59,6 +59,13 @@ export const KIND = {
   heard: 26,
   /** Release buffered events of this partition only. No cursor is adopted. */
   partitionReady: 27,
+  /**
+   * How far a device came since it last said where it stands: only the authors that moved. It goes
+   * to whoever has sent one itself, which says that it reads them, with nobody in it at first. A
+   * device says it to a room whose `hello` reads them. Whoever does not is told the whole position
+   * once in a while instead. Additive.
+   */
+  moved: 28,
 } as const;
 
 /**
@@ -149,6 +156,8 @@ export type RelayFrame =
        * additive element after `durable`; absent reads as `false`.
        */
       readonly answers: boolean;
+      /** Whether the room reads what `moved` of a position. */
+      readonly moves: boolean;
     }
   | {
       readonly kind: "error";
@@ -242,6 +251,8 @@ export type RelayFrame =
       readonly partition: PartitionKey;
       readonly through: Cursors;
     }
+  /** What moved of a device's position since it last said it; the rest stands. */
+  | { readonly kind: "moved"; readonly from: PeerId; readonly cursors: Cursors }
   /** A tag this build does not know; ignored, never an error (D14's additive vector). */
   | { readonly kind: "unknown" };
 
@@ -296,8 +307,11 @@ export const helloFrame = (
   floor: Cursors = NO_CURSORS,
   durable = false,
   answers = false,
+  /** Whether the room reads what moved of a position, beside whole ones. */
+  moves = false,
 ): Uint8Array => {
   const parts = [KIND.hello, version, keepaliveMs, epoch, cursorPairs(cursors), cursorPairs(floor)];
+  if (moves) return encodeCbor([...parts, durable ? 1 : 0, answers ? 1 : 0, 1]);
   if (answers) return encodeCbor([...parts, durable ? 1 : 0, 1]);
   // absent rather than `0` for a log that dies with the process: the same bytes it always was
   return encodeCbor(durable ? [...parts, 1] : parts);
@@ -321,6 +335,9 @@ export const errorFrame = (
     floor instanceof Map ? cursorPairs(floor) : [...floor],
   ]);
 };
+
+export const movedPositionFrame = (from: PeerId, cursors: Cursors): Uint8Array =>
+  encodeCbor([KIND.moved, hexToBytes(from).unwrap(), cursorPairs(cursors)]);
 
 export const kaFrame = (): Uint8Array => encodeCbor([KIND.ka]);
 

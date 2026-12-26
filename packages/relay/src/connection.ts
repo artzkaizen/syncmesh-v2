@@ -25,6 +25,7 @@ import {
 import { eventIntake, isBlobFrame, serveBlob } from "./ingest.js";
 import { createBudget } from "./limits.js";
 import { createViewer } from "./passover.js";
+import { takeMoved } from "./position-reports.js";
 import { proofFailure } from "./proof-failure.js";
 import { newChallenge } from "./proof.js";
 import { belowFloor, handsOver } from "./retention.js";
@@ -229,10 +230,7 @@ export function createConnection(
       return;
     }
     const unproven = proofFailure(frame, selected, challenge, link, room);
-    if (unproven !== undefined) {
-      refuse("unproven", unproven, true);
-      return;
-    }
+    if (unproven !== undefined) return hangUp("unproven", unproven);
     /**
      * Told, rather than paged a run with its bottom missing. A hole would not corrupt this
      * client — its own coverage stops below a gap — but every event above the gap would sit in
@@ -281,7 +279,11 @@ export function createConnection(
     room.publish(bytes);
   };
 
-  const onSession = (bytes: Uint8Array, frame: Extract<RelayFrame, { kind: "session" }>): void => {
+  const onSession = (bytes: Uint8Array, frame: RelayFrame): void => {
+    if (frame.kind === "moved") return takeMoved(room, sender, frame, bytes);
+    if (frame.kind === "refusal") return forwardCustody(room, bytes, frame, me);
+    // anything else control-shaped is one the relay did not ask for, and ignores
+    if (frame.kind !== "session") return;
     if (frame.frame.kind === "event") ingest(frame.frame.wire);
     else if (frame.frame.kind === "grant") onGrant(bytes, frame.frame.wire);
     else if (frame.frame.kind === "presence") onPresence(bytes, frame.frame.wire);
@@ -356,9 +358,7 @@ export function createConnection(
       return;
     }
     if (isBlobFrame(frame)) serveBlob(conversation, frame, seat);
-    else if (frame.kind === "refusal") forwardCustody(room, bytes, frame, me);
-    // anything else control-shaped is one the relay did not ask for, and ignores
-    else if (frame.kind === "session") onSession(bytes, frame);
+    else onSession(bytes, frame);
   };
 
   return {

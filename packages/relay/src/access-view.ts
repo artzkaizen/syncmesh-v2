@@ -1,11 +1,14 @@
 import type { PeerId } from "@syncmesh/kernel";
-import type { Frame } from "@syncmesh/transport";
 import type { GrantReader } from "@syncmesh/wire";
 
+import { omitUndefined } from "@syncmesh/result";
 import { cursorsFrame } from "@syncmesh/transport";
 import { deviceRecord, sliceGrant } from "@syncmesh/wire";
 
+import type { Report } from "./position-reports.js";
 import type { RoomState } from "./state.js";
+
+import { movedPositionFrame } from "./frames.js";
 
 /**
  * Which access records one seat is handed, in a room that seats by them (plan/api-redesign.md,
@@ -24,6 +27,30 @@ export interface AccessView {
   /** What this seat is handed of a device's access that has just changed, if anything. */
   readonly takes: (device: PeerId, wire: Uint8Array) => Uint8Array | undefined;
 }
+
+const reportFrame = (report: Report): Uint8Array =>
+  report.kind === "moved"
+    ? movedPositionFrame(report.from, report.cursors)
+    : cursorsFrame(report.from, report.cursors, report.ahead, report.floor, report.schemaVersion);
+
+/** A report without the authors one recipient does not know; nothing where none is left that moved. */
+const cutReport = (report: Report, knows: (author: PeerId) => boolean): Report | undefined => {
+  const visible = <T>(entries: ReadonlyMap<PeerId, T>): ReadonlyMap<PeerId, T> =>
+    [...entries.keys()].every(knows)
+      ? entries
+      : new Map([...entries].filter(([author]) => knows(author)));
+  const cursors = visible(report.cursors);
+  if (report.kind === "moved") {
+    if (cursors.size === 0) return undefined;
+    return cursors === report.cursors ? report : { ...report, cursors };
+  }
+  const [ahead, floor] = [
+    report.ahead && visible(report.ahead),
+    report.floor && visible(report.floor),
+  ];
+  const isAll = cursors === report.cursors && ahead === report.ahead && floor === report.floor;
+  return isAll ? report : { ...report, cursors, ...omitUndefined({ ahead, floor }) };
+};
 
 /**
  * One seat's view of the room's access records.
@@ -66,46 +93,18 @@ export function createAccessView(
  * records it has received. A floor or a gap can name an author absent from the cursors.
  */
 export function forwardCursors(
-  room: Pick<RoomState, "store" | "trust" | "clients" | "toClients">,
-  frame: Extract<Frame, { kind: "cursors" }>,
-  bytes: Uint8Array = cursorsFrame(
-    frame.from,
-    frame.cursors,
-    frame.ahead,
-    frame.floor,
-    frame.schemaVersion,
-  ),
+  room: Pick<RoomState, "store" | "trust" | "clients">,
+  report: Report,
+  bytes: Uint8Array = reportFrame(report),
 ): void {
   const { shared } = room.store;
-  if (shared === undefined || room.trust === undefined) {
-    room.toClients(bytes, frame.from);
-    return;
-  }
-  const { from, cursors, ahead, floor, schemaVersion } = frame;
-  for (const { peer, access, sender } of room.clients.values()) {
-    if (peer === from) continue;
-    if (peer === shared.holder) {
-      sender.send(bytes);
-      continue;
-    }
-    const knows = (author: PeerId): boolean => author === peer || access?.knows(author) === true;
+  const isWhole = shared === undefined || room.trust === undefined;
+  for (const { peer, access, sender, readsMoved } of room.clients.values()) {
+    if (peer === report.from || (report.kind === "moved" && readsMoved !== true)) continue;
+    const knows = (author: PeerId): boolean =>
+      isWhole || peer === shared.holder || author === peer || access?.knows(author) === true;
+    const own = cutReport(report, knows);
     // most devices know every author in it, and are told in the bytes it came in
-    if (
-      [cursors, ahead, floor].every((each) => each === undefined || [...each.keys()].every(knows))
-    ) {
-      sender.send(bytes);
-      continue;
-    }
-    const visible = <T>(entries: ReadonlyMap<PeerId, T>) =>
-      new Map([...entries].filter(([author]) => knows(author)));
-    sender.send(
-      cursorsFrame(
-        from,
-        visible(cursors),
-        ahead === undefined ? undefined : visible(ahead),
-        floor === undefined ? undefined : visible(floor),
-        schemaVersion,
-      ),
-    );
+    if (own !== undefined) sender.send(own === report ? bytes : reportFrame(own));
   }
 }

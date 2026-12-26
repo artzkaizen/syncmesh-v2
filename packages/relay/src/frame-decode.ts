@@ -22,13 +22,7 @@ const asWires = (value: CborValue | undefined): Result<readonly Uint8Array[], Ma
 };
 
 type ControlDecoder = (
-  a: CborValue | undefined,
-  b: CborValue | undefined,
-  c: CborValue | undefined,
-  d: CborValue | undefined,
-  e: CborValue | undefined,
-  f: CborValue | undefined,
-  g: CborValue | undefined,
+  ...parts: readonly (CborValue | undefined)[]
 ) => Result<RelayFrame, MalformedFrame>;
 
 const decodeJoin: ControlDecoder = (a, b, c, d, e) =>
@@ -53,7 +47,7 @@ const decodeChallenge: ControlDecoder = (a) =>
     ? Result.ok({ kind: "challenge", nonce: a } as const)
     : malformedFrame(`challenge is not ${CHALLENGE_BYTES} bytes`);
 
-const decodeHello: ControlDecoder = (a, b, c, d, e, f, g) =>
+const decodeHello: ControlDecoder = (a, b, c, d, e, f, g, h) =>
   Result.gen(function* () {
     if (!isSafeNonNegative(a) || !isSafeNonNegative(b) || !isString(c))
       return malformedFrame("hello is not [version, keepalive, epoch, cursors]");
@@ -71,6 +65,7 @@ const decodeHello: ControlDecoder = (a, b, c, d, e, f, g) =>
       // only a room that says so is durable: absent is a relay built before D42, and not a claim
       durable: f === 1,
       answers: g === 1,
+      moves: h === 1,
     } as const);
   });
 
@@ -210,6 +205,12 @@ const decodeHeard: ControlDecoder = (a, b) =>
     ? Result.ok({ kind: "heard", epoch: a, offset: b } as const)
     : malformedFrame("heard is not [epoch, offset]");
 
+const decodeMoved: ControlDecoder = (a, b) =>
+  Result.gen(function* () {
+    const from = yield* asPeer(a);
+    return Result.ok({ kind: "moved", from, cursors: yield* decodeCursorPairs(b) } as const);
+  });
+
 const decodeSeated: ControlDecoder = (a) =>
   asPeer(a).map((peer) => ({ kind: "seated", peer }) as const);
 
@@ -235,6 +236,7 @@ const CONTROL = new Map<number, ControlDecoder>([
   [KIND.rows, decodeRows],
   [KIND.heard, decodeHeard],
   [KIND.partitionReady, decodePartitionReady],
+  [KIND.moved, decodeMoved],
 ]);
 
 /**
@@ -248,9 +250,9 @@ const CONTROL = new Map<number, ControlDecoder>([
 export function decodeRelayFrame(bytes: Uint8Array): Result<RelayFrame, MalformedFrame> {
   const outer = decodeCbor(bytes);
   const parts: readonly CborValue[] = outer.isOk() && Array.isArray(outer.value) ? outer.value : [];
-  const [kind, a, b, c, d, e, f, g] = parts;
+  const [kind, ...rest] = parts;
   const control = isSafeNonNegative(kind) ? CONTROL.get(kind) : undefined;
-  if (control !== undefined) return control(a, b, c, d, e, f, g);
+  if (control !== undefined) return control(...rest);
   // a bare tag is nobody's session frame — those all carry a payload — so an unrecognised one is
   // a tag some later version added and this build ignores (D14's additive vector), not junk
   if (parts.length === 1 && isSafeNonNegative(kind)) return Result.ok({ kind: "unknown" } as const);

@@ -3,11 +3,22 @@ import type { Frame } from "@syncmesh/transport";
 
 import { Temporal, durationMs } from "@syncmesh/temporal";
 
+import type { RelayFrame } from "./frames.js";
+import type { Sender } from "./sender.js";
 import type { RoomState } from "./state.js";
 
 import { forwardCursors } from "./access-view.js";
 
-type Report = Extract<Frame, { kind: "cursors" }>;
+/** What a device says of its position: all of it, or what moved since it last said it. */
+export type Report =
+  | Extract<Frame, { kind: "cursors" }>
+  | Extract<RelayFrame, { readonly kind: "moved" }>;
+
+/** The newest of two reports of one device: what moved is added to what waits already. */
+const joined = (before: Report | undefined, now: Report): Report =>
+  before === undefined || now.kind === "cursors"
+    ? now
+    : { ...before, cursors: new Map([...before.cursors, ...now.cursors]) };
 
 /** How long a device's next report waits after the last one was handed on. */
 const REPORT_EVERY = Temporal.Duration.from({ milliseconds: 50 });
@@ -27,8 +38,7 @@ export interface PositionReports {
  * newest of each device goes on, once a round, and a round waits longer the more the last one cost.
  */
 export function createPositionReports(
-  room: Pick<RoomState, "store" | "clients" | "toClients" | "enqueue"> &
-    Partial<Pick<RoomState, "trust">>,
+  room: Pick<RoomState, "store" | "clients" | "enqueue"> & Partial<Pick<RoomState, "trust">>,
 ): PositionReports {
   const newest = new Map<PeerId, readonly [report: Report, bytes: Uint8Array | undefined]>();
   /** Whose report went on in the round under way: their next one is the next round's. */
@@ -62,7 +72,9 @@ export function createPositionReports(
   return {
     hand: (report, bytes) => {
       if (said.has(report.from)) {
-        newest.set(report.from, [report, bytes]);
+        const before = newest.get(report.from)?.[0];
+        const both = joined(before, report);
+        newest.set(report.from, [both, both === report ? bytes : undefined]);
         return;
       }
       said.add(report.from);
@@ -75,3 +87,19 @@ export function createPositionReports(
     },
   };
 }
+
+/**
+ * What moved of a position arrived. Whoever says it reads it from others, and says that with one
+ * that names nobody. Only the key that joined speaks for itself.
+ */
+export const takeMoved = (
+  room: Pick<RoomState, "clients" | "reports">,
+  sender: Sender,
+  report: Extract<RelayFrame, { readonly kind: "moved" }>,
+  bytes: Uint8Array,
+): void => {
+  const client = room.clients.get(report.from);
+  if (client?.sender !== sender) return;
+  client.readsMoved = true;
+  if (report.cursors.size > 0) room.reports.hand(report, bytes);
+};

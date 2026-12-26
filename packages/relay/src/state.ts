@@ -39,6 +39,8 @@ export interface Client {
   readonly offer: (frame: Uint8Array, event: SyncEvent, repair?: Repair) => Offered;
   /** The grant this socket was seated under, in a grant-gated room (D40); absent in an open one. */
   readonly granted?: Grant;
+  /** It has said what moved of its own position, and so reads that of others. */
+  readsMoved?: boolean;
   /** Which access records this seat is handed, in a gated room; absent, every one. */
   readonly access?: AccessView | undefined;
   /** Hangs up on this socket with a typed reason — how a revocation reaches it from elsewhere. */

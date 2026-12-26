@@ -91,11 +91,13 @@ export function createRoomCustody(
   // receipt sent while its author is away reaches nobody, and the room keeps none to hand over
   const signed = new Map<PeerId, SeqNum>(heldRuns(engine.coverage()));
   const toSeated = new Map<PeerId, SeqNum>();
-  const sign = (author: PeerId, at: SeqNum): void => {
-    if (custody.vouch(author)) signed.set(author, at);
-  };
   /** The peers this room has said are here: seated, or heard through it. */
   const present = new Set<PeerId>();
+  const sign = (author: PeerId, at: SeqNum): void => {
+    if (!custody.vouch(author)) return;
+    signed.set(author, at);
+    if (present.has(author)) toSeated.set(author, at);
+  };
   const moved = (): void => {
     const runs = heldRuns(engine.coverage());
     if (seatedOnly) {

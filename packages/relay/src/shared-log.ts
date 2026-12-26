@@ -192,7 +192,9 @@ export function sharedSeat(room: RoomState, peer: PeerId, grant: Grant | undefin
      */
     greet: (sender: Sender, version: number): void => {
       const epoch = readerEpoch(room, sender, peer, grant);
-      sender.send(helloFrame(version, keepaliveMs, epoch, cursors, room.floor(), durable, answers));
+      sender.send(
+        helloFrame(version, keepaliveMs, epoch, cursors, room.floor(), durable, answers, true),
+      );
       if (shared?.holder !== peer) sayOwed(room, sender, peer);
     },
   };
