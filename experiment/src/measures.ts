@@ -67,6 +67,8 @@ export const measure = (
           );
           return next === undefined ? [] : [next.at - harmed.at];
         });
+  // what a relay sends on goes through the air a second time
+  const over = sent.reduce((sum, { bytes, received = 0 }) => sum + bytes + received, 0);
   const each = (total: number): number => (delays.length === 0 ? 0 : total / delays.length);
   return {
     due,
@@ -76,7 +78,7 @@ export const measure = (
     p95: quantile(delays, 0.95),
     slowest: delays.at(-1),
     switched,
-    bytesEach: each(sent.reduce((sum, { bytes }) => sum + bytes, 0)),
+    bytesEach: each(over),
     measuringEach: each(sent.reduce((sum, { measuring }) => sum + measuring, 0)),
     same: [...held.values()].every((has) => has.size === written.size),
   };

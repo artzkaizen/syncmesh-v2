@@ -8,13 +8,17 @@ import { relayTransport, webSocketDial } from "@syncmesh/relay";
 import { lan } from "@syncmesh/transports";
 import { virtualLan } from "@syncmesh/transports/testing";
 
+import type { createChangeLog } from "./change-log.js";
+
+import { createCounted } from "./counted.js";
+
 /** What is done to a link: it ends and says so, it ends and nobody is told, or it gets ever slower. */
 export type Harm = "cut" | "silent" | "worse";
 
 /** One medium as each device has it, and what can be done to it while they run. */
 export interface Medium {
   readonly name: string;
-  readonly transport: (device: string) => Transport;
+  readonly transport: (device: string, record: ReturnType<typeof createChangeLog>) => Transport;
   readonly harm: (how: Harm) => void;
 }
 
@@ -149,19 +153,23 @@ export const internet = (url: string): Medium => {
       pipe.silence();
       if (how === "cut") for (const dialled of open) dialled.close();
     },
-    transport: () =>
+    transport: (_device, record) =>
       relayTransport({
         name: "relay",
-        dial: async () => {
+        dial: createCounted(async () => {
           if (isOver) throw new Error("the relay is not in reach");
           const dialled = await webSocketDial(url)();
           open.add(dialled);
-          const pass = pipe.lane();
+          const [up, down] = [pipe.lane(), pipe.lane()];
           return {
             ...dialled,
-            send: (frame) => void pass(frame.length).then((there) => there && dialled.send(frame)),
+            onFrame: (listener) =>
+              dialled.onFrame(
+                (frame) => void down(frame.length).then((there) => there && listener(frame)),
+              ),
+            send: (frame) => void up(frame.length).then((there) => there && dialled.send(frame)),
           };
-        },
+        }, record.relayed),
       }),
   };
 };

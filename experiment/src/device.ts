@@ -38,7 +38,7 @@ export const openDevice = (options: {
   readonly name: string;
   readonly ranking: LinkRanking;
   readonly about: string;
-  readonly transports: readonly Transport[];
+  readonly transports: (record: ReturnType<typeof createChangeLog>) => readonly Transport[];
   readonly write: (line: string) => void;
 }) => {
   const { name, ranking, about, transports, write } = options;
@@ -52,7 +52,7 @@ export const openDevice = (options: {
       procedures,
       schema,
       storage: { dialect: "sqlite", driver: bunSqliteDriver(":memory:") },
-      transports,
+      transports: transports(record),
       "~ranking": ranking,
     },
     { vault: createPlaintextVault() },

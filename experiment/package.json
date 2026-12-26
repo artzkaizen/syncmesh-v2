@@ -19,6 +19,7 @@
     "@syncmesh/sqlite-bun": "workspace:*",
     "@syncmesh/transport": "workspace:*",
     "@syncmesh/transports": "workspace:*",
+    "@syncmesh/wire": "workspace:*",
     "@types/bun": "catalog:",
     "drizzle-orm": "catalog:",
     "syncmesh": "workspace:*",

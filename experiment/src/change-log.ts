@@ -24,6 +24,8 @@ export type Line = { readonly at: number; readonly device: string } & (
       readonly bytes: number;
       /** Of those bytes, what only asked whether the link works. */
       readonly measuring: number;
+      /** What came in over it. Said of a relay only: a neighbour says itself what it sent. */
+      readonly received?: number;
     }
   | {
       readonly kind: "link";
@@ -101,5 +103,11 @@ export const createChangeLog = (options: ChangeLogOptions) => {
     const said = read(entry);
     if (said !== undefined) say(said);
   };
-  return { log, act: (what: string): void => say({ kind: "act", what }) };
+  return {
+    log,
+    act: (what: string): void => say({ kind: "act", what }),
+    /** What went to a relay and came from it, which is nobody's neighbour and in no session. */
+    relayed: (sent: Pick<Said & { kind: "sent" }, "bytes" | "frames" | "received">): void =>
+      say({ kind: "sent", measuring: 0, over: "relay", peer: "relay", ...sent }),
+  };
 };
