@@ -11,6 +11,7 @@ import { createBattery } from "./battery.js";
 import { createNeighbourhood } from "./neighbourhood.js";
 import { createRadioPlan } from "./radio-plan.js";
 import { runTransports } from "./transports.js";
+import { followWaitingNotes } from "./waiting-notes.js";
 
 /** What of a mesh's options is about its radios. */
 type RadioOptions = Pick<
@@ -42,5 +43,11 @@ export function openRadios(
       fields: { kind, transport, ...omitUndefined({ peer, why }) },
     }),
   );
-  return { around, battery, plan, links: plan.follow(links) };
+  const followed = plan.follow(links);
+  const offNotes = followWaitingNotes({ direct, engine, onLinkEvent: links.onLinkEvent });
+  const stop = (): void => {
+    offNotes();
+    plan.stop();
+  };
+  return { around, battery, plan: { ...plan, stop }, links: followed };
 }

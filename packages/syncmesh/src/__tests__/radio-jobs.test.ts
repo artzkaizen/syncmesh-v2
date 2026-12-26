@@ -1,4 +1,4 @@
-import type { Phone, PhoneState } from "@syncmesh/client";
+import type { Battery, Phone, PhoneState } from "@syncmesh/client";
 import type { RadioCosts } from "@syncmesh/transport";
 
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
@@ -23,14 +23,17 @@ const has = (client: Client, id: string) => async () =>
   (await client.api.list(crew)).unwrap().data.some((note) => note.id === id);
 
 /** Two phones, each with a radio that waits cheaply and is slow, and one that is dear and fast. */
-const meet = (options: { readonly phone?: Phone } = {}) => {
+const meet = (
+  options: { readonly phone?: Phone; readonly battery?: Battery } = {},
+  had = bunSqliteDriver(":memory:"),
+) => {
   const [slow, fast] = [createAir(0, 400_000), createAir(0, 200_000_000)];
   const sides = [1, 2].map((me) => ({
     waits: airTransport(slow, me, { capacity: 400_000 }, { name: "waits", costs: CHEAP }),
     carries: airTransport(fast, me, {}, { name: "carries", onlyOnOrOff: true }),
   }));
-  const [one, two] = sides.map(({ waits, carries }) =>
-    phone([waits.transport, carries.transport], bunSqliteDriver(":memory:"), {
+  const [one, two] = sides.map(({ waits, carries }, at) =>
+    phone([waits.transport, carries.transport], at === 0 ? had : bunSqliteDriver(":memory:"), {
       battery: "save",
       ...options,
     }),
@@ -76,6 +79,20 @@ describe("each radio has its own job", () => {
     await until(() => fast.radios.size === 0);
     await close();
   }, 30_000);
+
+  test.concurrent("many notes have them switched on as well", async () => {
+    const had = { ...bunSqliteDriver(":memory:"), close: () => Promise.resolve() };
+    const before = phone([], had);
+    for (let at = 0; at < 5000; at += 1)
+      (await before.api.add({ ...crew, id: `n${String(at)}` })).unwrap();
+    await before.close();
+    const { two, sides, close } = meet({ battery: "balanced" }, had);
+    const count = async () => (await two.api.list(crew)).unwrap().data.length;
+    // over the slow one alone it is some twenty seconds
+    expect(await until(async () => (await count()) === 5000)).toBeLessThan(10_000);
+    expect(sides.map(({ carries }) => carries.opened())).toEqual([1, 1]);
+    await close();
+  }, 40_000);
 
   test.concurrent("in the background it keeps until the app is opened", async () => {
     let state: PhoneState = { charging: false, saver: false, inFront: false };
