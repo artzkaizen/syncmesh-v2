@@ -351,6 +351,31 @@ A file goes on from the byte where it was, over whatever link there is.
 changes, where its state would do. The way to a server has its own code and was not measured for this. The
 Rust peer reads none of it and is sent things as before.
 
+## Measured against fixed
+
+Both ways to rank links are in the same build, to be compared (`experiment/`). Two devices with Bluetooth
+and a local network, simulated, write a change each twice a second. After 8 seconds the network is harmed.
+Three runs of each, which agree to 0.3 seconds:
+
+| The network | Ranking | In 30 s | 95% of the changes within | Goes over Bluetooth after |
+| --- | --- | --- | --- | --- |
+| is cut and says so | fixed | 100% | 0.01 s | at once |
+| | measured | 100% | 0.01 s | at once |
+| dies and says nothing | fixed | 100% | 11.5 to 11.7 s | 12.4 to 12.6 s |
+| | measured | 100% | 0.01 s | 0.7 s |
+| halves its speed every second | fixed | 86% | 35 s | never |
+| | measured | 100% | 7.7 s | 11.5 s |
+
+The measuring is 1 to 2 bytes of some 500 for each change. The last row can be better: small changes never
+tell how fast a link is, so it is left only once an answer is overdue.
+
+**With Bluetooth and the relay there is no difference**, whatever is done to Bluetooth: every change goes to
+the relay in any case, and arrives over it 50 ms later.
+
+**What it found on the way.** When a second link to a phone came up, nothing that was written after went
+over either. The session asked for itself under the name of the link that had begun it, and was told that
+the other one is to carry it. It was so before the redesign.
+
 ## Found on one, moved to another
 
 How the others do it:
