@@ -7,9 +7,10 @@ import type { FrameClass } from "./frame-parts.js";
 import type { ReadGate } from "./read-gate.js";
 import type { RecordsSaid } from "./records.js";
 
-import { READS_RECORDS } from "./bundle.js";
+import { READS_RECORDS, READS_SHORT } from "./bundle.js";
 import { KIND } from "./frame-parts.js";
 import { grantFrame } from "./frame.js";
+import { packedGrants } from "./packed.js";
 import { createRecordAsking } from "./record-asking.js";
 import { nameRecord, recordsFrame } from "./records.js";
 
@@ -53,16 +54,24 @@ export function createGrantExchange(
   const carried = new Map<PeerId, Set<PartitionKey>>();
   /** What this side was sent on this link, handed over itself, or said that it has. */
   const known = new Set<string>();
+  /** Whose records those are: the far side knows these devices. */
+  const met = new Set<PeerId>();
   /** Mentioned and not asked for yet, by name. */
   const offered = new Map<string, Uint8Array>();
   let gathering: ReturnType<typeof setTimeout> | undefined;
 
   const cut = (device: PeerId | undefined, wire: Uint8Array): Uint8Array | undefined =>
     gate === undefined ? wire : gate.discloses(reader(), wire, device && carried.get(device));
-  const hand = (wire: Uint8Array): void => {
+  const knows = (wire: Uint8Array): void => {
     known.add(nameRecord(wire));
     offered.delete(nameRecord(wire));
-    send(KIND.grant, "grant", grantFrame(wire));
+    const device = readGrantOrigin(wire).unwrapOr(undefined)?.device;
+    if (device !== undefined) met.add(device);
+  };
+  const hand = (...wires: readonly Uint8Array[]): void => {
+    wires.forEach(knows);
+    const frames = reads() < READS_SHORT ? wires.map(grantFrame) : packedGrants(wires, grantFrame);
+    for (const frame of frames) send(KIND.grant, "grant", frame);
   };
   const say = (said: RecordsSaid): void => send(KIND.records, "records", recordsFrame(said));
   const mention = (): void => {
@@ -129,22 +138,15 @@ export function createGrantExchange(
       }
     },
     /** The far side handed this over, or was shown it before the session began. */
-    knows: (wire: Uint8Array): void => {
-      known.add(nameRecord(wire));
-      offered.delete(nameRecord(wire));
-    },
+    knows,
+    /** Whether the far side holds a record of this device. */
+    knowsOf: (device: PeerId): boolean => met.has(device),
     heard: (said: RecordsSaid): void => {
       if (said.kind === "mention") return asking.mentioned(said.names);
-      for (const name of said.names) {
-        const wire = offered.get(name);
-        if (wire !== undefined) hand(wire);
-      }
+      const asked = said.names.flatMap((name) => offered.get(name) ?? []);
+      hand(...asked);
       const later = new Set(said.later);
-      for (const name of offered.keys())
-        if (!later.has(name)) {
-          offered.delete(name);
-          known.add(name);
-        }
+      for (const [name, wire] of offered) if (!later.has(name)) knows(wire);
     },
     close: (): void => {
       off();

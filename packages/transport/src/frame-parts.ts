@@ -107,16 +107,16 @@ export const asPeer = (value: CborValue | undefined): Result<PeerId, MalformedFr
     : malformedFrame("peer id is not bytes");
 
 /** `[[peer, seq], …]` — the shape cursors take wherever a position travels. */
-export const cursorPairs = (cursors: Cursors): CborValue =>
-  [...cursors].map(([peer, seq]): CborValue => [peerBytes(peer), seq]);
+export const cursorPairs = (cursors: Cursors, name = peerBytes): CborValue =>
+  [...cursors].map(([peer, seq]): CborValue => [name(peer), seq]);
 
 /**
  * `[[peer, [seq, …]], …]` — the other half of D13's pair, wherever a position travels. Additive:
  * an older build reads the element before it and stops, which is how it goes on meaning "I did
  * not say" rather than "I hold nothing above my cursor".
  */
-export const aheadPairs = (ahead: Ahead): CborValue =>
-  [...ahead].map(([peer, seqs]): CborValue => [peerBytes(peer), [...seqs]]);
+export const aheadPairs = (ahead: Ahead, name = peerBytes): CborValue =>
+  [...ahead].map(([peer, seqs]): CborValue => [name(peer), [...seqs]]);
 
 export function decodeAheadPairs(value: CborValue | undefined): Result<Ahead, MalformedFrame> {
   return Result.gen(function* () {

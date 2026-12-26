@@ -2,12 +2,13 @@ import type { Ahead, Cursors } from "@syncmesh/engine";
 
 import type { MalformedFrame } from "./frame-parts.js";
 import type { CursorsFrame, Frame } from "./frame.js";
-import type { MovedFrame } from "./moved.js";
+import type { FullName, MovedFrame } from "./moved.js";
 import type { RouteExchange } from "./route-exchange.js";
 import type { SnapshotFrame } from "./snap-frame.js";
 
 import { unbundled } from "./bundle.js";
-import { decodeFrame } from "./frame.js";
+import { decodeFrame, grantFrame } from "./frame.js";
+import { unpackedGrants } from "./packed.js";
 import { readRecordsFrame, type RecordsSaid } from "./records.js";
 
 /**
@@ -73,15 +74,19 @@ export const createReader =
     dispatch: (frame: Frame) => void,
     records: (said: RecordsSaid) => void,
     unreadable: (error: MalformedFrame) => void,
+    full: FullName,
   ) =>
   (bytes: Uint8Array): void => {
-    for (const each of unbundled(bytes)) {
+    const frames = unbundled(bytes).flatMap(
+      (each) => unpackedGrants(each)?.map(grantFrame) ?? [each],
+    );
+    for (const each of frames) {
       const said = readRecordsFrame(each);
       if (said !== undefined) {
         records(said);
         continue;
       }
-      const frame = decodeFrame(each);
+      const frame = decodeFrame(each, full);
       if (frame.isErr()) unreadable(frame.error);
       else dispatch(frame.value);
     }

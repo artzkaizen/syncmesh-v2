@@ -26,18 +26,18 @@ import { controlFrames, createBridgeCustody } from "./custody.js";
 import { createDispatch, createReader } from "./dispatch.js";
 import { answerDigest } from "./divergence.js";
 import { KIND } from "./frame-parts.js";
-import { grantFrame, grantRequestFrame, presenceFrame } from "./frame.js";
 import { createGrantExchange } from "./grant-exchange.js";
+import { createHandouts } from "./handouts.js";
 import { createHoldback } from "./holdback.js";
 import { createIntake } from "./intake.js";
 import { createMissing } from "./missing-runs.js";
 import { createConfirming, createOffered } from "./offered.js";
 import { announceProgress, createOutbound, outboundDeps } from "./outbound.js";
 import { createOwing } from "./owing.js";
-import { presenceSlot } from "./presence.js";
 import { createRepage } from "./repage.js";
 import { createRouteExchange } from "./route-exchange.js";
 import { createSessionJoin } from "./session-join.js";
+import { createShortNames } from "./short-names.js";
 import { type Withheld } from "./withheld.js";
 import { offerEvent, takeWithheld } from "./withhold.js";
 
@@ -196,7 +196,10 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
   const missing = createMissing(engine, identity.peerId, (how) => say(how));
   const repage = createRepage({ engine, gate: options.readGate, interest, peer: reader });
 
-  const out = createOutbound(outboundDeps(link, options, scope, errors));
+  const out = createOutbound({
+    ...outboundDeps(link, options, scope, errors),
+    knows: (peer) => access.knowsOf(peer),
+  });
   const { send, drain, encodeEnvelope, sendDigest, cursorsAfter } = out;
   /** A newly learned grant propagates live — including the answer to a grant-request. */
   const access = createGrantExchange(options, reader, send);
@@ -282,7 +285,7 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
     onCursors,
     onMoved: (frame: MovedFrame) => {
       const now = offered.moved(frame);
-      return now === undefined ? resync() : onCursors(now, true, frame.asks);
+      return now === undefined || frame.unknown ? resync() : onCursors(now, true, frame.asks);
     },
     onEvent: receiveEvent,
     onDigest: (...[there, at, digests, ahead, answers]: Parameters<FrameHandlers["onDigest"]>) => {
@@ -298,7 +301,8 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
     control,
   };
   if (onPresence !== undefined) Object.assign(dispatchHandlers, { onPresence });
-  const read = createReader(createDispatch(dispatchHandlers), access.heard, errors.emit);
+  const full = createShortNames(grants, engine, offered.named);
+  const read = createReader(createDispatch(dispatchHandlers), access.heard, errors.emit, full);
 
   const offRegistered = grants.onRegistered((grant) => {
     // our own grant widened past what our cursors describe: ask this link again, from nothing
@@ -346,14 +350,7 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
   return {
     resync,
     requestSnapshot: join.request,
-    requestGrant: (invite) =>
-      send(KIND.grantRequest, "grant-request", grantRequestFrame(identity.peerId, invite)),
-    sendGrant: (wire) => send(KIND.grant, "grant", grantFrame(wire)),
-    // ordered after the events, and its failure swallowed rather than reported: on a full radio
-    // a dropped ephemeral is the correct outcome, not an error (D16)
-    // and slotted: a radio that backs up keeps this author's newest value per topic, not a queue
-    sendPresence: (wire) =>
-      send(KIND.presence, "presence", presenceFrame(wire), presenceSlot(wire)),
+    ...createHandouts(identity.peerId, send),
     onError: errors.subscribe,
     flush: async () => {
       drain();

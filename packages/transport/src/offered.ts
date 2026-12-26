@@ -68,6 +68,8 @@ export function createOffered(again: (said: CursorsFrame) => void) {
       comparedAt = now;
       return heard;
     },
+    /** Everybody the far side has named. */
+    named: (): Iterable<PeerId> => last?.frame.cursors.keys() ?? [],
     sent: (event: SyncEvent): void => {
       out.set(event.id, event);
       if (timer === undefined) arm();

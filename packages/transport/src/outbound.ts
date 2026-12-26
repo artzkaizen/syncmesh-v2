@@ -1,4 +1,5 @@
 import type { Cursors, Engine, Hub, Interest, StoredEvent, Unsubscribe } from "@syncmesh/engine";
+import type { PeerId } from "@syncmesh/kernel";
 import type { EventCrypto, Identity } from "@syncmesh/wire";
 
 import { belowFloor } from "@syncmesh/engine";
@@ -10,7 +11,7 @@ import type { FrameClass } from "./frame-parts.js";
 import type { FrameLink } from "./link.js";
 import type { Withheld } from "./withheld.js";
 
-import { READS_BUNDLES, READS_MOVES } from "./bundle.js";
+import { READS_BUNDLES, READS_MOVES, READS_SHORT } from "./bundle.js";
 import { tableNames } from "./divergence.js";
 import { KIND } from "./frame-parts.js";
 import { cursorsFrame, digestFrame } from "./frame.js";
@@ -44,6 +45,8 @@ export interface OutboundDeps {
   readonly errors: Hub<BridgeError>;
   /** What the far side said it can read (`bundle.ts`). */
   readonly reads?: () => number;
+  /** Whether the far side is sure to know this device: it named it, or holds its access. */
+  readonly knows?: (peer: PeerId) => boolean;
   /** What this device seals its own events with (book ch. 14); absent, they leave in the clear. */
   readonly crypto?: EventCrypto;
   /** The gated tables (D24), left out of the digest: devices admitted different rows agree. */
@@ -101,6 +104,8 @@ export function createOutbound(deps: OutboundDeps) {
         errors.emit(new SendFailed({ message: `${what} did not leave`, cause }));
     }
   };
+  const isKnown = (said: Cursors) => (peer: PeerId) =>
+    reads() >= READS_SHORT && (said.has(peer) || deps.knows?.(peer) === true);
   const { send, drain } = createOutbox(deliver, { together: () => reads() >= READS_BUNDLES });
 
   /**
@@ -167,7 +172,12 @@ export function createOutbound(deps: OutboundDeps) {
       // a list of everybody who ever wrote, after each note, would grow with the group
       const frame =
         before !== undefined && inPart
-          ? movedFrame(changedSince(before.at, at), engine.ahead(), how === "asks")
+          ? movedFrame(
+              changedSince(before.at, at),
+              engine.ahead(),
+              how === "asks",
+              isKnown(before.at),
+            )
           : cursorsFrame(
               identity.peerId,
               at,

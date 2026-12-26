@@ -6,7 +6,7 @@ import { parseSchemaVersion } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import { decodeCbor, encodeCbor, hexToBytes, isSafeNonNegative, isString } from "@syncmesh/wire";
 
-import type { MovedFrame } from "./moved.js";
+import type { FullName, MovedFrame } from "./moved.js";
 import type { SnapshotFrame } from "./snap-frame.js";
 
 import {
@@ -189,7 +189,8 @@ export const digestFrame = (
   return encodeCbor(ahead === undefined ? base : [...base, aheadPairs(ahead)]);
 };
 
-export function decodeFrame(frame: Uint8Array): Result<Frame, MalformedFrame> {
+/** @param full Whose device a short name is, where a frame may say one. */
+export function decodeFrame(frame: Uint8Array, full?: FullName): Result<Frame, MalformedFrame> {
   return Result.gen(function* () {
     const outer = yield* decodeCbor(frame).mapError(
       (e) => new MalformedFrame({ message: e.message }),
@@ -212,7 +213,7 @@ export function decodeFrame(frame: Uint8Array): Result<Frame, MalformedFrame> {
       if (kind === KIND.answer) return Result.ok({ kind: "answer", wire: payload } as const);
       return Result.ok({ kind: "presence", wire: payload } as const);
     }
-    return decodeTagged(kind, payload, extra, outer);
+    return decodeTagged(kind, payload, extra, outer, full);
   });
 }
 
@@ -239,6 +240,7 @@ function decodeTagged(
   payload: CborValue | undefined,
   extra: CborValue | undefined,
   outer: readonly CborValue[],
+  full: FullName | undefined,
 ): Result<Frame | { readonly kind: "unknown" }, MalformedFrame> {
   if (kind === KIND.grantRequest) return decodeRequest(payload, extra);
   if (kind === KIND.cursors) return decodeCursors(payload, extra, outer[3], outer[4], outer[5]);
@@ -249,7 +251,7 @@ function decodeTagged(
   if (kind === KIND.routes) return decodeRoutes(payload);
   if (kind === KIND.snapshot) return decodeSnapshotFrame(outer);
   if (kind === KIND.withheld) return decodeWithheld(payload, extra);
-  if (kind === KIND.moved) return decodeMoved(payload, extra, outer[3]);
+  if (kind === KIND.moved) return decodeMoved(payload, extra, outer[3], full);
   if (kind === KIND.version)
     return isSafeNonNegative(payload)
       ? Result.ok({
