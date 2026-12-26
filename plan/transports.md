@@ -453,6 +453,21 @@ Found with them:
 - A device that came back over a dying network stood behind it for 20 seconds with Bluetooth beside it, because a link
   that never gave its first answer was not judged.
 - A door that said yes to a claimed name handed that answer to a link that proved the name in the same moment.
+- Of thirty phones on a network that got slower, one was cut off for 14 and one for 25 seconds, because one link that
+  nothing had been asked on still looked well, and one was enough to call it a network. More than half have to answer
+  now. In eight situations, these two among them, the slowest change takes 2.3 seconds in the middle and 6.8 at worst.
+- After a stolen phone a member has to ask to be let in again. The owner's phone hung up before the question had
+  crossed the air, and before its own word that the key was replaced had.
+
+**Thirty devices under the stricter limit** for how busy the computer is, before those last two were fixed, four
+situations (`--seed 1301`), both networks lost:
+
+| How | Ranking | 95% of the changes within | The slowest change | All hold the same at the end |
+| --- | --- | --- | --- | --- |
+| silent | fixed | 0.28 s (6.5) | 2.4 s (17) | 4 of 4 |
+| | measured | 0.16 s (0.21) | 1.3 s (4.3) | 4 of 4 |
+| ever slower | fixed | 0.27 s (0.31) | 22 s (39) | 2 of 4 |
+| | measured | 0.22 s (0.28) | 1.9 s (25) | 4 of 4 |
 
 **What was wrong with the measuring itself:** a run counted when the computer was up to 150 ms late. At 100 ms the
 slowest changes took up to ten times as long as on a quiet one. The limit is 40 ms now, and the load is kept with the
