@@ -422,6 +422,43 @@ receipt from each device that holds it.
 - What the others had confirmed was written to the database again at each word from anybody: 1.17 million times for
   174 changes among thirty.
 
+**Harder cases**, twelve devices with all three links, network and internet harmed at once, five situations
+(`--size 12 --seed 1201`), the middle run and the worst in brackets:
+
+| What the links do | Ranking | 95% of the changes within | The slowest change |
+| --- | --- | --- | --- |
+| nothing, all is well | fixed | 0.03 s (0.03) | 0.06 s (0.09) |
+| | measured | 0.03 s (0.04) | 0.06 s (0.20) |
+| lose what half the devices send | fixed | 0.12 s (0.97) | 6.1 s (7.9) |
+| | measured | 0.06 s (0.08) | 0.12 s (0.82) |
+| stop for three seconds, work for three, and so on | fixed | 2.2 s (2.5) | 2.9 s (3.1) |
+| | measured | 0.09 s (0.11) | 1.2 s (1.4) |
+| are gone for 15 seconds and come back | fixed | 10.7 s (12.6) | 13.9 s (14.2) |
+| | measured | 0.10 s (0.14) | 0.95 s (1.6) |
+| stall now and then | either | 0.03 s (0.05) | 1.0 to 1.1 s (2.1) |
+| fall to 4 KB a second and stay there | either | 0.11 to 0.12 s (0.15) | 0.3 s (0.36) |
+
+All 60 runs end with the same on every device. So did every one of the 90 combinations of a harm with what the
+devices do meanwhile (a third away, new or started again, 20 changes at once, large changes, all in the same rows,
+clocks four minutes apart, apps that are stopped, everybody walking), and 90 more drawn at random.
+
+Played with two devices, those that did not end the same had one link only, which was gone for good, or fell to 60
+bytes a second.
+
+Found with them:
+
+- With the relay alone a dead connection was noticed after 37 seconds, and one that only lost what the device sent
+  never. A write that is not acknowledged is followed by one question now, and the link is over within ten seconds.
+- A relay that opened and never said hello, and a dial that nobody answered, had no time limit of ours.
+- A device that came back over a dying network stood behind it for 20 seconds with Bluetooth beside it, because a link
+  that never gave its first answer was not judged.
+- A door that said yes to a claimed name handed that answer to a link that proved the name in the same moment.
+
+**What was wrong with the measuring itself:** a run counted when the computer was up to 150 ms late. At 100 ms the
+slowest changes took up to ten times as long as on a quiet one. The limit is 40 ms now, and the load is kept with the
+run. The tables above this one were played with the old limit: both rankings at the same time, so they compare, but the
+seconds are to be taken from runs under the new one.
+
 ## Found on one, moved to another
 
 How the others do it:
