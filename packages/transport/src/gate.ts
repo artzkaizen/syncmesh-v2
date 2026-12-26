@@ -162,7 +162,11 @@ export function createAdmissionGate(options: GateOptions) {
  * answer contradict the one the mesh is already acting on. A peer whose ask is **still in
  * flight** is the race: a device reachable over the access point and over a radio finishes both
  * handshakes within a millisecond of each other, neither has a session yet, and without this
- * both spend a trip through whatever policy an operator wrote.
+ * both spend a trip through whatever policy an operator wrote. The answer holds until whoever was
+ * let in is in conversation, which is a moment later.
+ *
+ * What a peer that is only being dialled is answered goes for nobody who proved a name: anybody can
+ * claim one, and a door says yes to a claim that it may refuse the proof of.
  *
  * A peer with no conversation and no ask outstanding **is** asked again, deliberately: a denial
  * is retry-after-backoff and never a verdict, so the next sighting is a fresh attempt rather
@@ -172,13 +176,18 @@ export const oneSeatPerPeer = (
   admits: (ask: AdmissionAsk) => Promise<boolean>,
   inConversation: (peer: PeerId) => boolean,
 ): ((ask: AdmissionAsk) => Promise<boolean>) => {
-  const asking = new Map<PeerId, Promise<boolean>>();
+  const asking = new Map<AdmissionStage, Map<PeerId, Promise<boolean>>>();
   return async (ask) => {
     if (inConversation(ask.peer)) return true;
-    const held = asking.get(ask.peer);
+    const stage = ask.stage ?? "proven";
+    const all = asking.get(stage) ?? new Map<PeerId, Promise<boolean>>();
+    asking.set(stage, all);
+    const held = all.get(ask.peer);
     if (held !== undefined) return held;
-    const answer = admits(ask).finally(() => void asking.delete(ask.peer));
-    asking.set(ask.peer, answer);
+    const answer = admits(ask);
+    all.set(ask.peer, answer);
+    const over = (): void => void all.delete(ask.peer);
+    void answer.then((allowed) => (allowed ? setTimeout(over, 0) : over()), over);
     return answer;
   };
 };
