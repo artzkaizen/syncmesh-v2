@@ -495,14 +495,27 @@ Found by playing:
   long after each such end now.
 - A request to switch a radio on made the link it went over look as if it lost things.
 
-**Open, and the user's to decide:**
+**Large changes over slow links** (27 December, the user's word: raise the limit and fix both).
 
-- **A change larger than 128 KB does not cross Bluetooth**, and everything its author writes after it waits behind
-  it until another link is there. The receiver drops what is larger, which is a guard on its memory; a write may be
-  1 MB. Nobody tells the author.
-- **One change larger than a slow network carries in 37 seconds never comes down from the relay**, since no whole
-  frame arrives in that time: 150 KB below 4 KB a second. The relay would have to say first what is coming.
+- **Bluetooth carries a change of up to 1.5 MB**, where it dropped what was over 128 KB. All partial messages of a
+  link together may hold twice that, the oldest goes first. A frame that is still too large is refused where it is
+  sent, and said, and no longer dropped part by part at the far side.
+- **A link says when it is at work on a part of a frame** (`FrameLink.onBusy`): Bluetooth for each part that came in
+  or was taken, a network for each piece of a frame that is not whole yet. While it is, the link is not judged silent,
+  what is under way is not sent again, and what is waited for is not asked for again. Without that a change of 150 KB,
+  which takes Bluetooth four seconds, was sent again behind itself after two: five times the traffic, and 39 seconds
+  for what takes 10 now.
+- **The relay says a large frame before it sends it** (tag 29, from 16 KB on), and a device then waits as long as
+  that takes a network of 4 KB a second, and twice as long after each link that ended while one was coming.
+
+Two phones with only Bluetooth, of whose changes every eighth is 150 KB: all arrive, the slowest after 10 seconds,
+with 19 KB sent for each delivery, which is what they weigh.
+
+Left as it is:
+
 - A newcomer to 1500 rows with only Bluetooth left takes 21 seconds, which is what the radio carries.
+- An app that allows writes over 1 MB has to raise `maxMessageBytes` of its Bluetooth transport on every device.
+- The Rust client reads past the new frame and does not wait longer for what it says.
 
 ## Found on one, moved to another
 

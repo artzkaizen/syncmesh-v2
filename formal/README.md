@@ -50,4 +50,6 @@ the steps that lead there.
   code itself (`late-answers.test.ts`, `unanswered.test.ts`).
 - **Time is not in them.** A timer that may fire is a step that may happen. So they say that something
   happens in the end, and never how soon. How soon is what `experiment/` measures.
+- **Not modelled:** the way down from the relay, where it says a large frame before it sends it, and a link that
+  is at work on a part of a frame. Both have tests on the code.
 - **Only the rules written down are checked.** They are the functions at the end of each file.
