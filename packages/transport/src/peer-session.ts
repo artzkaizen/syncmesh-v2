@@ -44,6 +44,8 @@ export interface SessionLink {
   readonly route?: () => RouteProfile;
   /** Hears that the medium sees this link getting weak, before anything on it is lost. */
   readonly onWeak?: (listener: () => void) => Unsubscribe;
+  /** Hears that part of a frame came in or was taken before the whole of it ({@link FrameLink.onBusy}). */
+  readonly onBusy?: (listener: () => void) => Unsubscribe;
   /** Nothing comes back on it any more: the medium lets go of it, and may find the peer again. */
   readonly onGone?: () => void;
   /** The access records the two ends showed each other when the link was proven. */
@@ -138,6 +140,8 @@ interface Held {
   readonly session: PeerSession;
   readonly members: Map<SessionLink, Unsubscribe>;
   readonly frames: ReturnType<typeof createHub<Uint8Array>>;
+  /** Told when any of its links is at work on a part of a frame. */
+  readonly busy: ReturnType<typeof createHub<void>>;
   readonly health: Map<SessionLink, LinkHealth>;
 }
 
@@ -151,6 +155,17 @@ const fastest = (peer: PeerId, { health, members }: Pick<Held, "health" | "membe
       .filter(({ online }) => online)
       .map(({ bandwidthBps }) => bandwidthBps),
   );
+
+/**
+ * Says over each link of a peer that works that another one, by name, does not: the far side is
+ * still sending into that one, and would for as long as it takes to notice alone. Whether there was
+ * a link to say it over.
+ */
+const saysDead = ({ members, health }: Pick<Held, "health" | "members">, name: string): boolean => {
+  const working = [...members.keys()].filter((each) => health.get(each)?.lost() === false);
+  for (const each of working) Result.try(() => each.link.send(deadFrame(name)));
+  return working.length > 0;
+};
 
 /**
  * @param onFile Hears each message a proven peer sends about a file's bytes, which is the files
@@ -170,6 +185,7 @@ export function createPeerSessions(
   const open = (peer: PeerId, build: (link: FrameLink) => Bridge): Held => {
     const members = new Map<SessionLink, Unsubscribe>();
     const frames = createHub<Uint8Array>();
+    const busy = createHub<void>();
     const health = new Map<SessionLink, LinkHealth>();
     let using: SessionLink | undefined;
 
@@ -226,6 +242,7 @@ export function createPeerSessions(
       send: (frame) => put(frame),
       sendLatest: (slot, frame) => put(frame, slot),
       onFrame: (cb) => frames.subscribe(cb),
+      onBusy: (cb) => busy.subscribe(cb),
       close: () => {
         for (const member of members.keys()) member.link.close?.();
       },
@@ -252,7 +269,7 @@ export function createPeerSessions(
         sessions.delete(peer);
       },
     };
-    const held = { session, members, frames, health } satisfies Held;
+    const held = { session, members, frames, busy, health } satisfies Held;
     sessions.set(peer, held);
     return held;
   };
@@ -277,12 +294,7 @@ export function createPeerSessions(
           onSilent?.();
         },
         onLost: () => {
-          const working = [...held.members.keys()].filter(
-            (each) => held.health.get(each)?.lost() === false,
-          );
-          if (working.length === 0) return;
-          // it is still sending into this one, and would for as long as it takes to notice alone
-          for (const each of working) Result.try(() => each.link.send(deadFrame(member.id)));
+          if (!saysDead(held, member.id)) return;
           held.session.bridge.resync();
           onLost?.(peer);
         },
@@ -303,12 +315,13 @@ export function createPeerSessions(
       });
       held.members.set(member, off);
       held.health.set(member, health);
-      const offWeak = member.onWeak?.(health.check);
+      const { onWeak, onBusy } = member;
+      const offs = [onWeak?.(health.check), onBusy?.(health.busy), onBusy?.(held.busy.emit)];
       return () => {
         const leaving = held.members.get(member);
         if (leaving === undefined) return;
         leaving();
-        offWeak?.();
+        for (const each of offs) each?.();
         health.close();
         held.health.delete(member);
         held.members.delete(member);

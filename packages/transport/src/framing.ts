@@ -62,13 +62,9 @@ export function framed(stream: ByteStream, options: FramingOptions = {}): FrameL
     stream.close();
   };
 
-  stream.onData((bytes) => {
-    if (broken) return;
-    const joined = new Uint8Array(held.length + bytes.length);
-    joined.set(held, 0);
-    joined.set(bytes, held.length);
-    held = joined;
-
+  const busy = new Set<() => void>();
+  /** Hands on every whole frame that is held. */
+  const take = (): void => {
     for (;;) {
       if (held.length < LENGTH_BYTES) return;
       const length = new DataView(held.buffer, held.byteOffset, held.byteLength).getUint32(0);
@@ -80,6 +76,17 @@ export function framed(stream: ByteStream, options: FramingOptions = {}): FrameL
       held = held.slice(LENGTH_BYTES + length);
       for (const cb of listeners) cb(frame);
     }
+  };
+
+  stream.onData((bytes) => {
+    if (broken) return;
+    const joined = new Uint8Array(held.length + bytes.length);
+    joined.set(held, 0);
+    joined.set(bytes, held.length);
+    held = joined;
+    take();
+    // the rest of a frame is still to come
+    if (!broken && held.length > 0) for (const cb of busy) cb();
   });
 
   return {
@@ -94,6 +101,10 @@ export function framed(stream: ByteStream, options: FramingOptions = {}): FrameL
     onFrame: (cb) => {
       listeners.add(cb);
       return () => void listeners.delete(cb);
+    },
+    onBusy: (cb) => {
+      busy.add(cb);
+      return () => void busy.delete(cb);
     },
     close: () => stream.close(),
   };

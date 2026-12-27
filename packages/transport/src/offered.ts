@@ -123,6 +123,13 @@ export function createOffered(again: (said: CursorsFrame) => void) {
       out.set(event.id, { at: performance.now(), bytes, event });
       if (timer === undefined) arm();
     },
+    /**
+     * A link is at work on a part of a frame. What is under way is not overdue while it is: sent again
+     * now, it would wait behind itself, and a large frame over a slow link would never get there.
+     */
+    busy: (): void => {
+      if (out.size > 0) arm();
+    },
     /** Whether it is on its way there. */
     isUnderWay: (id: EventId): boolean => out.has(id),
     /** Whether there is room for more, and for a good part of what there may be at once. */

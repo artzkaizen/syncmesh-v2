@@ -16,6 +16,12 @@ export interface FrameLink {
    */
   readonly sendLatest?: (slot: string, frame: Uint8Array) => void;
   readonly onFrame: (cb: (frame: Uint8Array) => void) => Unsubscribe;
+  /**
+   * Hears that a part of a frame came in, or was taken by the far side, before the whole of it. A
+   * large frame over a slow medium takes seconds, and for all that time the link is busy and not
+   * silent. Absent on a link that only knows whole frames.
+   */
+  readonly onBusy?: (listener: () => void) => Unsubscribe;
   readonly close?: () => void;
 }
 

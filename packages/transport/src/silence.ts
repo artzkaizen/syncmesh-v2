@@ -47,6 +47,7 @@ export const createSilence = (
     untried: () => false,
     distrust: () => undefined,
     check: () => undefined,
+    busy: () => void (heardAt = performance.now()),
     close: () => clearInterval(beat),
   };
 };

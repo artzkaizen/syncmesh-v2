@@ -121,6 +121,12 @@ export const createMissing = (deps: {
       askSome(missing);
     },
     flush: asking.flush,
+    /** Part of a frame is coming in: what is waited for may be just that, so the wait starts again. */
+    busy: (): void => {
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      watch(standing(lacking()));
+    },
     close: (): void => {
       clearTimeout(timer);
       asking.close();

@@ -37,7 +37,7 @@ import { createVersionGate, type VersionGate, type VersionMismatch } from "./ver
 /** What a medium says of one link, as it is now. */
 export type LinkSays = Pick<
   SessionLink,
-  "route" | "onWeak" | "onGone" | "quietMs" | "reads" | "shown"
+  "route" | "onWeak" | "onBusy" | "onGone" | "quietMs" | "reads" | "shown"
 >;
 
 export interface Upgraded {
@@ -383,6 +383,7 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
         return;
       }
       bridge = deps.attach(buffered, proven, {
+        ...omitUndefined({ onBusy: link.onBusy }),
         ...options.says,
         shown: [...(shown === undefined ? [] : [shown]), ...grantsIn(buffered.held())],
         reads: () => versions.reads(),

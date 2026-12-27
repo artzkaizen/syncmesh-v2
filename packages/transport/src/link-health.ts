@@ -113,6 +113,11 @@ export interface LinkHealth {
   readonly distrust: () => void;
   /** Something says it may be ending: it is asked now, and not when the next thing is sent. */
   readonly check: () => void;
+  /**
+   * Part of a frame came in or was taken, and not the whole of it yet: the link is at work. An answer
+   * that waits behind such a frame is not overdue, and says nothing of how long a small one takes.
+   */
+  readonly busy: () => void;
   readonly close: () => void;
 }
 
@@ -155,6 +160,12 @@ const SAYS_ARRIVED = new Set<number | undefined>([
 const UNASKED = SAYS_ARRIVED;
 const kinds = (frame: Uint8Array) => unbundled(frame).map(frameClass);
 
+/** Whether a frame of this size would soon tell how fast a link is, whose speed was last measured then. */
+const tells = (bytes: number, measuredAt: number, bitsPerSecond: number): boolean =>
+  bytes >= TELLS_SPEED &&
+  performance.now() - measuredAt > STALE_MS &&
+  (bytes * 8000) / bitsPerSecond < TRY_MS;
+
 /** Puts a frame on a link that may refuse it: the link said so itself, which whoever holds it hears. */
 const saying =
   (send: (frame: Uint8Array) => void) =>
@@ -165,7 +176,8 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
   const first = deps.quietMs ?? FIRST_QUIET_MS;
   const arrival = createArrival(deps.delay ?? 100, () => deps.knows?.() === true);
   let speed: number | undefined;
-  let [answered, lost, closed] = [false, false, false];
+  /** `isBusy`: part of a frame came in while the open question waited. */
+  let [answered, lost, closed, isBusy] = [false, false, false, false];
   let [measuredAt, checkedAt] = [-Infinity, -Infinity];
   const tally = createTally(deps.onMissed);
   /** Bytes handed over since the last question left. */
@@ -197,7 +209,7 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
   function ask(): void {
     if (closed) return;
     clearTimeout(next);
-    checkedAt = performance.now();
+    [checkedAt, isBusy] = [performance.now(), false];
     asked = questions.ask(checkedAt, since, tally.mark());
     silentSince ??= asked.at;
     since = 0;
@@ -242,7 +254,7 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
       const seen = (to.bytes * 8000) / Math.max(1, took - arrival.usual(), took / 4);
       measuredAt = performance.now();
       speed = speed === undefined ? seen : 0.7 * speed + 0.3 * seen;
-    } else arrival.took(took);
+    } else if (!isBusy) arrival.took(took);
     // nothing was sent and all is well: it is left alone for longer
     if (to.bytes === 0) quiet = Math.min(MOST_QUIET_MS, quiet * 2);
     [answered, lost] = [true, false];
@@ -313,13 +325,14 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
         ? undefined
         : (speed ?? deps.said()) * (1 - tally.failing()),
     untried: (bytes) =>
-      !lost &&
-      bytes >= TELLS_SPEED &&
-      asked === undefined &&
-      performance.now() - measuredAt > STALE_MS &&
-      (bytes * 8000) / (speed ?? deps.said()) < TRY_MS,
+      !lost && asked === undefined && tells(bytes, measuredAt, speed ?? deps.said()),
     check: () => {
       if (asked === undefined) ask();
+    },
+    busy: () => {
+      if (asked === undefined || lost) return;
+      [isBusy, silentSince] = [true, performance.now()];
+      arm();
     },
     close: () => {
       closed = true;

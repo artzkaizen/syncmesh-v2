@@ -176,6 +176,19 @@ const foldInto =
     return folded.isOk();
   };
 
+/**
+ * Reads what comes over a link, and tells each of `waiting` when the link is at work on a part of a
+ * frame: nothing is overdue meanwhile.
+ */
+const hear = (
+  link: FrameLink,
+  read: (bytes: Uint8Array) => void,
+  waiting: readonly { readonly busy: () => void }[],
+): Unsubscribe => {
+  const offs = [link.onFrame(read), link.onBusy?.(() => waiting.forEach((each) => each.busy()))];
+  return () => offs.forEach((off) => off?.());
+};
+
 export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridge {
   const { engine, identity, grants, onPresence, routes, interest, withheld } = options;
   const scope = interestKey(interest ?? {});
@@ -340,7 +353,7 @@ export function bridgeFramedLink(link: FrameLink, options: BridgeOptions): Bridg
 
   // a link may hand over what came before it was asked for, there and then: everything a frame
   // can reach is made by now
-  const offFrame = link.onFrame((bytes) => (closed ? undefined : read(bytes)));
+  const offFrame = hear(link, (bytes) => (closed ? undefined : read(bytes)), [offered, missing]);
 
   // session open: grants first, always; then our cursors, which is how the far side learns
   // whose link this is; then our routes, which are meaningless until it does — an ad that

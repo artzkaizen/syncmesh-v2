@@ -67,3 +67,36 @@ test("asking the far side for a radio is not counted as something that got lost"
   expect(missed).toBe(0);
   expect(health.failing()).toBe(0);
 });
+
+test("a link on which a large frame is still coming in is busy, and neither lost nor let go of", async () => {
+  const said: string[] = [];
+  const answers: (() => void)[] = [];
+  const health = createLinkHealth({
+    onDead: () => undefined,
+    onGone: () => void said.push("gone"),
+    onLost: () => void said.push("lost"),
+    onMissed: () => undefined,
+    onUp: () => undefined,
+    // a tenth of the usual patience, so that the test is over in a second
+    quietMs: 500,
+    said: () => 1_000_000,
+    send: (frame) => {
+      const asked = readAlive(frame);
+      if (asked?.kind === "ask") answers.push(() => health.heard(arrivedFrame(asked.about)));
+    },
+  });
+  // it is known to answer, and fast
+  await Bun.sleep(300);
+  answers.shift()?.();
+  // the next answer waits behind a frame that takes 1.5 seconds to come in
+  health.check();
+  const coming = setInterval(() => health.busy(), 50);
+  await Bun.sleep(1500);
+  clearInterval(coming);
+  expect(said).toEqual([]);
+  expect(health.lost()).toBe(false);
+  answers.at(-1)?.();
+  // and that answer says nothing of how long a small frame takes
+  expect(health.arrives()).toBeLessThan(200);
+  health.close();
+});
