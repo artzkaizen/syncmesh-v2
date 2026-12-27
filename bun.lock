@@ -581,7 +581,9 @@
       "name": "@syncmesh/radio-bench",
       "version": "0.0.0",
       "dependencies": {
+        "@syncmesh/experiment": "workspace:*",
         "@syncmesh/react-native": "workspace:*",
+        "@syncmesh/relay": "workspace:*",
         "@syncmesh/rn-ble": "^0.2.0",
         "@syncmesh/rn-phone": "workspace:*",
         "drizzle-orm": "^1.0.0-rc.4",

@@ -66,6 +66,12 @@ const takenIn = (lines: readonly Line[], written: Written, began: number) => {
   return { delays: delays.sort((one, other) => one - other), held };
 };
 
+/** What each device said last that its app shows: a phone says it more than once, as more comes in. */
+const lastShown = (lines: readonly Line[]): ReadonlyMap<string, string> =>
+  new Map(
+    lines.flatMap((line) => (line.kind === "shows" ? [[line.device, line.sum] as const] : [])),
+  );
+
 /** On each device that did, how long after a link was harmed its changes went over another one. */
 const switches = (
   lines: readonly Line[],
@@ -96,9 +102,14 @@ export const measure = (
   const written = new Map<string, { readonly at: number; readonly device: string }>();
   for (const line of lines) if (line.kind === "written") written.set(line.change, line);
   // what was there before they began is no part of what is measured
-  const began = lines.find((line) => line.kind === "act" && line.what === "begin")?.at ?? -Infinity;
-  const counted = [...written.values()].filter(({ at }) => at >= began);
-  const { delays, held } = takenIn(lines, written, began);
+  // the first of them to begin: on phones each says so for itself
+  const began = Math.min(
+    Infinity,
+    ...lines.flatMap((line) => (line.kind === "act" && line.what === "begin" ? [line.at] : [])),
+  );
+  const counts = (at: number): boolean => began === Infinity || at >= began;
+  const counted = [...written.values()].filter(({ at }) => counts(at));
+  const { delays, held } = takenIn(lines, written, began === Infinity ? -Infinity : began);
   const due = counted.length * (devices.size - 1);
   // what it took them to meet is no part of what a change costs
   const first = Math.min(...counted.map(({ at }) => at));
@@ -117,7 +128,7 @@ export const measure = (
     bytesEach: each(over),
     measuringEach: each(sent.reduce((sum, { measuring }) => sum + measuring, 0)),
     caughtUp: catchUps(lines, written),
-    alike: new Set(lines.flatMap((line) => (line.kind === "shows" ? [line.sum] : []))).size <= 1,
+    alike: new Set(lastShown(lines).values()).size <= 1,
     same: [...held.values()].every((has) => has.size === written.size),
   };
 };

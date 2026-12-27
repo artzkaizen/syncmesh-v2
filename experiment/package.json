@@ -4,7 +4,13 @@
   "private": true,
   "description": "Measured against fixed ranking of links: what is recorded of each change, and what is counted from it",
   "type": "module",
+  "exports": {
+    "./change-log": "./src/change-log.ts",
+    "./counted": "./src/counted.ts",
+    "./trial-link": "./src/trial-link.ts"
+  },
   "scripts": {
+    "phones": "bun run src/phones.ts",
     "test": "bun test --timeout 30000",
     "trial": "bun run src/trial.ts"
   },

@@ -21,3 +21,13 @@ Everything it says begins with `BENCH`: `adb logcat | grep BENCH`.
 
 Two Android emulators reach each other over Bluetooth, and not over Wi-Fi: start both on one machine,
 from different AVDs.
+
+## A run the computer asked for
+
+Opened with a link (`syncmesh-radio-bench://trial?…`), the app plays its part of an experiment by itself:
+it has Bluetooth, the network and a relay, writes a note twice a second, and records every change, link and
+byte in lines that begin with `TRIAL`. The computer's side is `experiment/src/phones.ts`, which also says
+what is in the link.
+
+The app allows connections without TLS, so that it reaches a relay on the computer beside it. It is a test
+app, and no app for people.

@@ -107,3 +107,30 @@ A busy computer makes all delays longer. So each run measures how late the compu
 how much of its processor core it needs. One that was 40 ms late at the worst twentieth of the time, or
 needed more than 85% of the core, is played again, three times at most, and then left out. That is decided
 by the load alone, and never by what the run came to.
+
+## On phones
+
+The same run on real phones on cables, or on emulators: the app is `apps/radio-bench`, and this is the
+computer's side.
+
+```sh
+bun run --cwd experiment phones -- --harm silent --runs 3
+bun run --cwd experiment phones -- --phone R58N… --phone R3CT… --host 192.168.1.20 --harm cut
+```
+
+For each run it starts a relay on this computer, clears the app on every phone, reads how far each
+phone's clock is from this computer's, and opens the app with a link that says what to do: its name, the
+ranking, where the relay is, and when to begin. Each phone writes a note twice a second for 28 seconds and
+records as a simulated device does, on this computer's clock. After 8 seconds a link is harmed: `silent`
+freezes the relay, `cut` ends it, `bluetooth` switches the first phone's off. What the phones recorded is
+read from their logs and counted by the same `measure`.
+
+**What to know:**
+
+- A phone's clock is read over the cable several times, and the fastest answer is kept. On emulators that is
+  within a millisecond or two, which the run says.
+- Two emulators reach each other over Bluetooth and reach the relay, and not each other over a network. So a
+  run on emulators has two links, and says nothing about the two rankings: those differ where a phone has two
+  links to another phone.
+- The first run after the app was installed is slow, while the phone still compiles it.
+- Real phones reach the relay at this computer's address on their network, given as `--host`.

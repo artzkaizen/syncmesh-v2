@@ -1,9 +1,12 @@
 import { benchRadio } from "@syncmesh/react-native/bench";
 
-import type { client as made } from "./pair";
+import type { Bench } from "./pair";
 
 /** Measures each radio of this phone, one after the other, with the others off. */
-export const measure = async (client: typeof made, say: (line: string) => void): Promise<void> => {
+export const measure = async (
+  client: Bench["client"],
+  say: (line: string) => void,
+): Promise<void> => {
   const { transports } = await client["~mesh"].opened;
   const radios = transports.list().filter(({ search }) => search !== undefined);
   for (const radio of radios) {

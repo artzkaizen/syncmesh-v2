@@ -1,13 +1,18 @@
 import type { ReactNode } from "react";
 import type { FileRef } from "syncmesh";
 
+import { readTrialLink } from "@syncmesh/experiment/trial-link";
 import { batteryGauge } from "@syncmesh/react-native/phone";
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { Button, SafeAreaView, ScrollView, StyleSheet, Text } from "react-native";
+import { Suspense, use, useEffect, useState, useSyncExternalStore } from "react";
+import { Button, Linking, SafeAreaView, ScrollView, StyleSheet, Text } from "react-native";
 import { useDevices, useFile, useQuery } from "syncmesh/react";
 
 import { measure } from "./measure";
-import { api, client } from "./pair";
+import { openBench, type Bench } from "./pair";
+import { runTrial } from "./trial";
+
+/** What the app was opened with says whether this is a run the computer asked for. */
+const opening = Linking.getInitialURL().then((link) => openBench(readTrialLink(link)));
 
 const me = Math.random().toString(36).slice(2, 6);
 const FILE_BYTES = 3_000_000;
@@ -31,8 +36,19 @@ function Coming({
   return <Text style={styles.line}>{`${status} ${String(share)}%`}</Text>;
 }
 
-/** Two phones with this app open side by side: whom each reaches, over what, and what came. */
 export function App(): ReactNode {
+  return (
+    <Suspense fallback={null}>
+      <Phone />
+    </Suspense>
+  );
+}
+
+/** Two phones with this app open side by side: whom each reaches, over what, and what came. */
+function Phone(): ReactNode {
+  const bench: Bench = use(opening);
+  const { client } = bench;
+  const { api } = client;
   const radios = useSyncExternalStore(
     client.transports.status.subscribe,
     client.transports.status.get,
@@ -46,6 +62,8 @@ export function App(): ReactNode {
     console.log(`BENCH ${line}`);
     setSaid((before) => [...before, line].slice(-30));
   };
+  // once, when the app opens: a run the computer asked for plays by itself
+  useEffect(() => runTrial(bench, say), []);
   useEffect(() => {
     if (radios.state === "no-permission") void client.transports.request();
     say(`radios ${radios.state}: ${radios.message}`);
