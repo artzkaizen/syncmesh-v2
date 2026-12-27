@@ -100,6 +100,27 @@ describe("a relay that does not answer", () => {
     expect(said).toContain("over");
   });
 
+  test("after a link that was ended for no answer the next one waits twice as long, until one comes", () => {
+    const said: string[] = [];
+    const liveness = createLiveness(
+      () => void said.push("over"),
+      () => void said.push("ask"),
+    );
+    /** One link on a network whose answers take 12 seconds: whether it was ended. */
+    const tried = (): boolean => {
+      said.length = 0;
+      liveness.forget();
+      liveness.announce(KEEPALIVE_MS, true);
+      liveness.sent(EVENT, "a");
+      jest.advanceTimersByTime(3100);
+      jest.advanceTimersByTime(12_000);
+      return said.includes("over");
+    };
+    // 5 seconds, then 10, then 20
+    expect([tried(), tried(), tried()]).toEqual([true, true, false]);
+    liveness.clear();
+  });
+
   test("a room built before it is never asked", () => {
     const { sent, said } = link(false);
     sent(EVENT, "a");

@@ -15,6 +15,8 @@ const ANSWERED = Temporal.Duration.from({ seconds: 5 });
 const SLOWEST = 4000;
 /** So many times longer where at least so many bytes come in meanwhile: the answer is behind them. */
 const [BUSY, MUCH] = [4, 16_000];
+/** After a link that was ended for no answer, an answer may take so many times longer, at most. */
+const MOST_PATIENCE = 32;
 /** A timer that is later than this says that the app was stopped, and nothing of the room. */
 const LATE_MS = 1000;
 
@@ -32,12 +34,28 @@ export interface Liveness {
   readonly clear: () => void;
 }
 
+/** One question to the room: what waited when it was asked, and how long its answer may take. */
+interface Asked {
+  readonly owed: ReadonlySet<string>;
+  readonly at: number;
+  /** How long an answer may take on a network of the usual speed, and on this one. */
+  readonly usual: number;
+  readonly allowed: number;
+  heard: number;
+  waited: number;
+}
+
 /**
  * Watches one relay link, and ends it with `hangUp` when it is over.
  *
  * Nothing came for 2.5 times the keepalive the room announced: the relay is gone. That alone takes
  * 37 seconds, and never ends where only what this device sends is lost. So a write that is not
  * acknowledged is followed by one question, `ask`, which a room that works answers at once.
+ *
+ * How slow a network is nobody knows: a question waits behind a large write. So each link that was
+ * ended for no answer doubles how long the next one waits, until an answer comes in the usual time.
+ * Without that, a slow network would be hung up on in the middle of each try, for good
+ * (`formal/relay-liveness.tla.ts`, `WAITS_LONGER`).
  */
 export function createLiveness(
   hangUp: (why: string) => void,
@@ -48,14 +66,9 @@ export function createLiveness(
   /** The writes nobody acknowledged, and the bytes sent since the room last answered. */
   const owed = createOwed();
   let [bytes, about, answers] = [0, 0, false];
-  let asked:
-    | {
-        readonly owed: ReadonlySet<string>;
-        readonly allowed: number;
-        heard: number;
-        waited: number;
-      }
-    | undefined;
+  /** Kept from one link to the next. */
+  let patience = 1;
+  let asked: Asked | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   /** Runs it after so long; asks instead, where the app was stopped meanwhile. */
@@ -66,10 +79,13 @@ export function createLiveness(
   };
   function question(): void {
     about += 1;
+    const usual = durationMs(ANSWERED) + (bytes * 1000) / SLOWEST;
     asked = {
-      allowed: durationMs(ANSWERED) + (bytes * 1000) / SLOWEST,
+      allowed: usual * patience,
+      at: performance.now(),
       heard: 0,
       owed: owed.mark(),
+      usual,
       waited: 0,
     };
     after(asked.allowed, overdue);
@@ -78,7 +94,10 @@ export function createLiveness(
   function overdue(): void {
     if (asked === undefined) return;
     asked.waited += 1;
-    if (asked.waited === BUSY || asked.heard < MUCH) return hangUp(UNANSWERED);
+    if (asked.waited === BUSY || asked.heard < MUCH) {
+      patience = Math.min(MOST_PATIENCE, patience * 2);
+      return hangUp(UNANSWERED);
+    }
     asked.heard = 0;
     after(asked.allowed, overdue);
   }
@@ -94,8 +113,9 @@ export function createLiveness(
     if (asked === undefined) waitForAck();
   };
   /** The question was answered: what was sent before it arrived, and one that is refused is never acknowledged. */
-  const answered = (question: { readonly owed: ReadonlySet<string> }): void => {
+  const answered = (question: Asked): void => {
     owed.answered(question.owed);
+    if (performance.now() - question.at <= question.usual) patience = 1;
     [asked, bytes] = [undefined, 0];
     waitForAck();
   };
