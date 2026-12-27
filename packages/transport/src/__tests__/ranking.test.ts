@@ -188,3 +188,50 @@ test("a new link whose first answer never comes is left, though something trickl
   expect(new Set(went.slice(20))).toEqual(new Set(["works"]));
   expect(resynced).toBeGreaterThan(0);
 }, 10_000);
+
+test("two links over one medium that get slow send nothing again: neither is a better way", async () => {
+  let resynced = 0;
+  const readers = new Map<string, (frame: Uint8Array) => void>();
+  const answered = new Set<string>();
+  const sessions = createPeerSessions();
+  let mux: FrameLink | undefined;
+  // both over one medium, as two radios that dialled each other at once
+  for (const id of ["one", "two"])
+    sessions.join(
+      PEER,
+      {
+        id: "radio",
+        link: {
+          onFrame: (reader) => {
+            readers.set(id, reader);
+            return () => undefined;
+          },
+          // each answers its first question, and then no more
+          send: (frame) => {
+            const said = readAlive(frame);
+            if (said?.kind !== "ask" || answered.has(id)) return;
+            answered.add(id);
+            setTimeout(() => readers.get(id)?.(arrivedFrame(said.about)), 5);
+          },
+        },
+        route: () => ({ bandwidthBps: 1_000_000, direct: true }),
+      },
+      (link) => {
+        mux = link;
+        // SAFETY: a fixture; a session of peers asks no more of its bridge here
+        return { close: () => undefined, resync: () => void (resynced += 1) } as never;
+      },
+    );
+  // something still comes in over both, so neither is lost: they are slow
+  const drip = setInterval(() => {
+    for (const reader of readers.values()) reader(eventFrame(new Uint8Array(50)));
+  }, 100);
+  for (let time = 0; time < 50; time += 1) {
+    mux?.send(eventFrame(new Uint8Array(200)));
+    await Bun.sleep(100);
+  }
+  clearInterval(drip);
+  expect(sessions.silent("radio").size).toBe(1);
+  expect(resynced).toBe(0);
+  sessions.closeAll();
+}, 10_000);

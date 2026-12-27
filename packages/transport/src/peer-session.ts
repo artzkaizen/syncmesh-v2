@@ -157,6 +157,14 @@ const fastest = (peer: PeerId, { health, members }: Pick<Held, "health" | "membe
   );
 
 /**
+ * Whether a peer has a link over another medium that is known to be of use. Only then is sending again
+ * what is under way worth it: two links over one medium get slow together, and what was sent again
+ * each time one of them did waited behind itself.
+ */
+const hasBetter = ({ health }: Pick<Held, "health">, than: SessionLink): boolean =>
+  [...health].some(([other, state]) => other.id !== than.id && state.use() === "some");
+
+/**
  * Says over each link of a peer that works that another one, by name, does not: the far side is
  * still sending into that one, and would for as long as it takes to notice alone. Whether there was
  * a link to say it over.
@@ -290,7 +298,7 @@ export function createPeerSessions(
         knows: () => [...held.health.values()].some(({ answered }) => answered()),
         onUse: () => {
           // too slow to wait for: what is under way on it is asked for again, over another one
-          if (uses.seen(member.id, health) && held.members.size > 1) held.session.bridge.resync();
+          if (uses.seen(member.id, health) && hasBetter(held, member)) held.session.bridge.resync();
           onSilent?.();
         },
         onLost: () => {
