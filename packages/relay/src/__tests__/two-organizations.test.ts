@@ -307,12 +307,11 @@ describe("two organizations on one server (15.1 T3)", () => {
     const probe = await seated(room, other);
     expect(await until(() => probe.ofKind("page").at(-1)?.more === false)).toBe(true);
     const frames = probe.frames.filter((f) => f.kind === "partition-ready" || f.kind === "page");
-    expect(frames.map((frame) => frame.kind)).toEqual([
-      "page",
-      "partition-ready",
-      "page",
-      "partition-ready",
-    ]);
+    // more than one page, of no more than the buffer holds or a slow network carries in time, and
+    // after each the partition it filled is released
+    const kinds = frames.map((frame) => frame.kind);
+    expect(probe.ofKind("page").length).toBeGreaterThan(1);
+    expect(kinds).toEqual(probe.ofKind("page").flatMap(() => ["page", "partition-ready"]));
     expect(probe.ofKind("page")[0]?.more).toBe(true);
     expect(probe.ofKind("partition-ready")[0]?.partition).toBe(ACME);
     const reader = relayTransport({ dial: dialTo(room).dial, reconnectMs: 10 });

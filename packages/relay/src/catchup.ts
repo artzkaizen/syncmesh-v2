@@ -85,12 +85,41 @@ export interface CatchUpViewer {
  */
 export interface Paged {
   readonly pages: readonly Uint8Array[];
+  /** How many events each page carries. */
+  readonly counts: readonly number[];
   /** Entries that can never leave this relay: no signature was stored, and nobody here can make one. */
   readonly unsendable: number;
 }
 
 /**
- * A joiner's history as frames: `pageSize` events each, grants on the first, and always at least
+ * A page is no larger than this, where its events are more than one. A device counts a relay as gone
+ * when no whole frame came for 2.5 keepalives, and a keepalive waits behind the page before it. On a
+ * slow network a page of megabytes never arrived in that time: the device hung up, joined again from
+ * where it stood, which was nowhere, and was sent the same page.
+ */
+const PAGE_BYTES = 32 * 1024;
+/** A history is no more pages than this, so that they fit what a socket may have waiting. */
+const MOST_PAGES = 256;
+
+/** How many events from `index` on make one page: at least one, `pageSize` at most, and `most` bytes. */
+const fitting = (
+  wires: readonly Uint8Array[],
+  index: number,
+  pageSize: number,
+  most: number,
+): number => {
+  let [count, bytes] = [0, 0];
+  for (let at = index; at < wires.length && count < pageSize; at += 1) {
+    bytes += wires[at]?.length ?? 0;
+    if (count > 0 && bytes > most) break;
+    count += 1;
+  }
+  return Math.max(count, 1);
+};
+
+/**
+ * A joiner's history as frames: `pageSize` events each and no more than {@link PAGE_BYTES} where
+ * that is fewer, grants on the first, and always at least
  * one page — its `more: false` is what releases the client's push-outstanding, so a client that
  * is already caught up still gets told so. One frame is not a transfer, it is a cliff (RFC-0010).
  *
@@ -111,15 +140,20 @@ export function paged(
 ): Paged {
   const wires = entries.map(relayEnvelope).filter((w): w is Uint8Array => w !== undefined);
   const pages: Uint8Array[] = [];
+  const counts: number[] = [];
+  const total = wires.reduce((sum, wire) => sum + wire.length, 0);
+  const most = Math.max(PAGE_BYTES, Math.ceil(total / MOST_PAGES));
   let index = 0;
   do {
-    const slice = wires.slice(index, index + pageSize);
-    index += pageSize;
-    const grantsForPage = index <= pageSize ? [...grantWires] : [];
+    const count = fitting(wires, index, pageSize, most);
+    const slice = wires.slice(index, index + count);
+    const grantsForPage = index === 0 ? [...grantWires] : [];
+    index += count;
     const more = index < wires.length;
     pages.push(pageFrame(grantsForPage, slice, more, offset, more ? undefined : scoped));
+    counts.push(slice.length);
   } while (index < wires.length);
-  return { pages, unsendable: entries.length - wires.length };
+  return { counts, pages, unsendable: entries.length - wires.length };
 }
 
 /**
@@ -154,14 +188,15 @@ function sendPages(
   for (const [index, page] of history.pages.entries()) {
     sender.send(page);
     if (!chunked || index === history.pages.length - 1) continue;
-    const behind = sent.slice(start, start + size).filter(({ event }) => {
+    const count = history.counts[index] ?? size;
+    const behind = sent.slice(start, start + count).filter(({ event }) => {
       const { peerId, seqNum } = event;
       if (seqNum > (contiguous.get(peerId) ?? from.get(peerId) ?? 0) + 1) return true;
       contiguous.set(peerId, seqNum);
       return false;
     });
     if (behind.length > 0) viewer.buffered?.(behind);
-    start += size;
+    start += count;
   }
   readerCaughtUp(sender);
   viewer.paged(scoped, start === 0 ? sent : sent.slice(start));
