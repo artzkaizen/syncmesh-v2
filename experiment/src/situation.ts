@@ -10,7 +10,8 @@ import type { Member } from "./venue.js";
  *
  * Or they are `mixed`: a third has nothing but Bluetooth, a third no internet. Or they write seldom
  * (`sparse`), so that a link dies while nothing goes over it. Or a third joins late where there are
- * 1500 rows already (`heavy`).
+ * 1500 rows already (`heavy`). Or every eighth change is 150 KB (`huge`), which takes Bluetooth four
+ * seconds.
  */
 export const SITUATIONS = [
   "calm",
@@ -26,6 +27,7 @@ export const SITUATIONS = [
   "mixed",
   "sparse",
   "heavy",
+  "huge",
 ] as const;
 export type Situation = (typeof SITUATIONS)[number];
 
@@ -33,6 +35,7 @@ export type Situation = (typeof SITUATIONS)[number];
 export const [FROM_MS, TO_MS] = [5000, 19_000];
 const [BURST_MS, BURST] = [10_000, 20];
 const LARGE = "x".repeat(10_000);
+const HUGE = "x".repeat(150_000);
 const CLOCK_MS = 120_000;
 /** How often an app is stopped by its system, and for how long. */
 export const [PAUSE_EVERY_MS, PAUSE_MS] = [4000, 1500];
@@ -69,6 +72,7 @@ export const change = (situation: Situation, name: string, count: number): Chang
       renames: true,
     };
   const id = `${name}-${String(count)}`;
+  if (situation === "huge" && count % 8 === 0) return { id, more: HUGE };
   return situation === "large" && count % 4 === 0 ? { id, more: LARGE } : { id };
 };
 

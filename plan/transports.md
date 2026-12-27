@@ -474,6 +474,36 @@ slowest changes took up to ten times as long as on a quiet one. The limit is 40 
 run. The tables above this one were played with the old limit: both rankings at the same time, so they compare, but the
 seconds are to be taken from runs under the new one.
 
+**Checked in every order, and six more things played** (27 December). Three models of the rules that must hold
+whatever happens first are checked by tla-ts (`formal/`). Played for the first time: phones of which a third has only
+Bluetooth and a third no internet, a crowd split over two networks, a relay that starts again with and without its log,
+every link half a second slower, a newcomer to 1500 rows, one medium after the other gone. All end with the same on
+every device, in 160 more combinations drawn at random too.
+
+Found by the models:
+
+- A write could be lost unseen behind a late acknowledgement of the one before it.
+- A link whose answers take longer than 0.4 seconds was never known to work, and was asked for good.
+- A question that was lost while the peer kept sending stayed open, and a link that got good again was avoided.
+
+Found by playing:
+
+- Over a slow network a newcomer never got a long history from the relay: it came as one frame, no whole frame came
+  in 37 seconds, and the device hung up and began again. At 4 KB a second and 1500 rows it got none; now they come
+  in pages of 32 KB and a link that ends goes on from where it was.
+- The check of the day before hung up on a slow network in the middle of a large write, each time. It waits twice as
+  long after each such end now.
+- A request to switch a radio on made the link it went over look as if it lost things.
+
+**Open, and the user's to decide:**
+
+- **A change larger than 128 KB does not cross Bluetooth**, and everything its author writes after it waits behind
+  it until another link is there. The receiver drops what is larger, which is a guard on its memory; a write may be
+  1 MB. Nobody tells the author.
+- **One change larger than a slow network carries in 37 seconds never comes down from the relay**, since no whole
+  frame arrives in that time: 150 KB below 4 KB a second. The relay would have to say first what is coming.
+- A newcomer to 1500 rows with only Bluetooth left takes 21 seconds, which is what the radio carries.
+
 ## Found on one, moved to another
 
 How the others do it:

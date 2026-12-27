@@ -57,23 +57,27 @@ bun run --cwd experiment trial -- --setting venue --harm silent --ranking measur
 | `venue`     | thirty without the relay                                                                            |
 
 `apart` are two with nothing but the relay, and `beside` two with nothing but Bluetooth. A crowd is as many as
-`--size` says.
+`--size` says. `split` is a crowd of which each half is on a network of its own, with no relay.
+
+`--loses storm` takes one medium after the other away for 15 seconds, five seconds apart.
 
 They write for 28 seconds. After 8, a link is harmed. Whoever has all three `--loses` the `wifi`, the
 `internet`, `both` at once, as when the access point fails that both go through, `bluetooth`, or `every` one.
 The media are simulated, the rest is the real client and, in a process of its own, the real relay.
 
-| `--harm`  | What becomes of the link                                                     |
-| --------- | ---------------------------------------------------------------------------- |
-| `cut`     | it ends, and says so                                                         |
-| `silent`  | everything on it vanishes                                                    |
-| `worse`   | half as fast every second                                                    |
-| `slow`    | 4 KB a second, and stays so                                                  |
-| `oneway`  | what half of them send on it is lost; a new connection works                 |
-| `stalls`  | one in twenty of what is sent waits for up to 1.5 seconds                    |
-| `flaps`   | nothing for three seconds, then all that waited, for three more, and so on   |
-| `returns` | gone for 15 seconds; what was open is dead after, and a new connection works |
-| `none`    | nothing                                                                      |
+| `--harm`   | What becomes of the link                                                        |
+| ---------- | ------------------------------------------------------------------------------- |
+| `cut`      | it ends, and says so                                                            |
+| `silent`   | everything on it vanishes                                                       |
+| `worse`    | half as fast every second                                                       |
+| `slow`     | 4 KB a second, and stays so                                                     |
+| `oneway`   | what half of them send on it is lost; a new connection works                    |
+| `stalls`   | one in twenty of what is sent waits for up to 1.5 seconds                       |
+| `flaps`    | nothing for three seconds, then all that waited, for three more, and so on      |
+| `returns`  | gone for 15 seconds; what was open is dead after, and a new connection works    |
+| `lags`     | everything takes half a second longer                                           |
+| `restarts` | the relay ends and starts again after 3 seconds, with its log; `wiped`, without |
+| `none`     | nothing                                                                         |
 
 | `--situation` | What they do meanwhile                                          |
 | ------------- | --------------------------------------------------------------- |
@@ -87,6 +91,10 @@ The media are simulated, the rest is the real client and, in a process of its ow
 | `clocks`      | their clocks differ by up to four minutes                       |
 | `pauses`      | the system stops the apps for 1.5 of every 4 seconds            |
 | `walk`        | they walk, and Bluetooth reaches others all the time            |
+| `mixed`       | a third has only Bluetooth, a third no internet                 |
+| `sparse`      | they write seldom, so a link dies while nothing goes over it    |
+| `heavy`       | a third joins late where there are 1500 rows already            |
+| `huge`        | every eighth change is 150 KB                                   |
 
 A run says as well how long whoever was away took to catch up, and whether all apps show the same rows at the
 end, which is more than having the same changes.
