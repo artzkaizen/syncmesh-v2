@@ -1,0 +1,45 @@
+import { expect, test } from "bun:test";
+
+import { arrivedFrame, createLinkHealth, readAlive } from "../link-health.js";
+
+/** A link's health, on a link whose answers take `lagMs`, and how often it asked. */
+const slowLink = (lagMs: number, loses = 0) => {
+  let asks = 0;
+  const health = createLinkHealth({
+    onDead: () => undefined,
+    onGone: () => undefined,
+    onLost: () => undefined,
+    onMissed: () => undefined,
+    onUp: () => undefined,
+    said: () => 1_000_000,
+    send: (frame) => {
+      const said = readAlive(frame);
+      if (said?.kind !== "ask") return;
+      asks += 1;
+      if (asks <= loses) return;
+      setTimeout(() => health.heard(arrivedFrame(said.about)), lagMs);
+    },
+  });
+  return { asks: () => asks, health };
+};
+
+test("a link that answers later than it is first given is known to work, and is not asked without end", async () => {
+  const { asks, health } = slowLink(700);
+  await Bun.sleep(4000);
+  health.close();
+  expect(health.use()).toBe("some");
+  expect(health.arrives()).toBeGreaterThan(500);
+  // once it is known how long an answer takes, it is waited for
+  expect(asks()).toBeLessThan(5);
+}, 10_000);
+
+test("a question that was lost is asked again, though what comes in holds up the wait for it", async () => {
+  const { asks, health } = slowLink(5, 1);
+  // SAFETY: a frame of the session as far as its tag tells, which is all a link's health reads
+  const traffic = setInterval(() => health.heard(Uint8Array.of(0x82, 3, 1)), 100);
+  await Bun.sleep(3000);
+  clearInterval(traffic);
+  health.close();
+  expect(asks()).toBe(2);
+  expect(health.use()).toBe("some");
+}, 10_000);

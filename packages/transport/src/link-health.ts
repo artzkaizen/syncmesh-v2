@@ -1,8 +1,10 @@
+import { Result } from "@syncmesh/result";
 import { decodeCbor, encodeCbor, isSafeNonNegative } from "@syncmesh/wire";
 
 import { createArrival, createTurn } from "./arrival.js";
 import { unbundled } from "./bundle.js";
 import { KIND, frameClass } from "./frame-parts.js";
+import { createQuestions, type Question } from "./questions.js";
 import { createTally } from "./tally.js";
 
 /**
@@ -153,13 +155,11 @@ const SAYS_ARRIVED = new Set<number | undefined>([
 const UNASKED = SAYS_ARRIVED;
 const kinds = (frame: Uint8Array) => unbundled(frame).map(frameClass);
 
-interface Question {
-  readonly id: number;
-  readonly at: number;
-  readonly bytes: number;
-  /** How many frames had been handed over, where all of them were small. */
-  readonly sent: number | undefined;
-}
+/** Puts a frame on a link that may refuse it: the link said so itself, which whoever holds it hears. */
+const saying =
+  (send: (frame: Uint8Array) => void) =>
+  (frame: Uint8Array): void =>
+    void Result.try(() => send(frame));
 
 export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
   const first = deps.quietMs ?? FIRST_QUIET_MS;
@@ -173,18 +173,13 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
   let asked: Question | undefined;
   /** When the question left that nothing at all came back after. */
   let silentSince: number | undefined;
-  let [id, turns, wait, quiet] = [0, 0, LEAST_MS, first];
+  const questions = createQuestions();
+  let [turns, wait, quiet] = [0, LEAST_MS, first];
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** What asks next: a moment after something was sent, or long after nothing was. */
   let next: ReturnType<typeof setTimeout> | undefined;
 
-  const say = (frame: Uint8Array): void => {
-    try {
-      deps.send(frame);
-    } catch {
-      // the link said so itself, which whoever holds it hears
-    }
-  };
+  const say = saying(deps.send);
   const use = (): ReturnType<LinkHealth["use"]> =>
     lost || arrival.crawls(asked?.at) ? "none" : answered ? "some" : "unknown";
   const judge = createTurn(use, deps.onUse);
@@ -202,9 +197,8 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
   function ask(): void {
     if (closed) return;
     clearTimeout(next);
-    id += 1;
     checkedAt = performance.now();
-    asked = { id, at: checkedAt, bytes: since, sent: tally.mark() };
+    asked = questions.ask(checkedAt, since, tally.mark());
     silentSince ??= asked.at;
     since = 0;
     const usual = arrival.usual() + (asked.bytes * 8000) / (speed ?? deps.said());
@@ -214,7 +208,7 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
       ? Math.min(30_000, 1000 * 2 ** turns, Math.max(1, goneIn()))
       : Math.max(LEAST_MS, OVERDUE * usual);
     arm();
-    say(askFrame(id));
+    say(askFrame(asked.id));
   }
   function overdue(): void {
     if (closed) return;
@@ -238,17 +232,19 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
     later(quiet);
   };
   const answer = (about: number, came: number | undefined): void => {
-    if (asked === undefined || about !== asked.id) return;
+    // to any question of this wait: on a link that takes longer, the newest was not answered yet
+    const to = asked === undefined ? undefined : questions.answered(about);
+    if (to === undefined) return;
     if (came === undefined) tally.judged(0);
-    else tally.compare(asked.sent, came);
-    const took = performance.now() - asked.at;
-    if (asked.bytes >= TELLS_SPEED) {
-      const seen = (asked.bytes * 8000) / Math.max(1, took - arrival.usual(), took / 4);
+    else tally.compare(to.sent, came);
+    const took = performance.now() - to.at;
+    if (to.bytes >= TELLS_SPEED) {
+      const seen = (to.bytes * 8000) / Math.max(1, took - arrival.usual(), took / 4);
       measuredAt = performance.now();
       speed = speed === undefined ? seen : 0.7 * speed + 0.3 * seen;
     } else arrival.took(took);
     // nothing was sent and all is well: it is left alone for longer
-    if (asked.bytes === 0) quiet = Math.min(MOST_QUIET_MS, quiet * 2);
+    if (to.bytes === 0) quiet = Math.min(MOST_QUIET_MS, quiet * 2);
     [answered, lost] = [true, false];
     settled();
   };
@@ -259,7 +255,10 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
     // an answer waits its turn behind whatever else the far side is sending: while that still
     // comes in, the link is busy and not dead
     if (asked !== undefined) {
-      if (!lost) arm();
+      if (lost) return;
+      arm();
+      // the wait starts again each time, so a question that was lost is said again by itself
+      if (questions.isDueAgain(performance.now())) say(askFrame(asked.id));
       return;
     }
     if (since >= TELLS_SPEED || !all.some((kind) => SAYS_ARRIVED.has(kind))) return;
