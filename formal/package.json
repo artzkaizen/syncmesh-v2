@@ -1,0 +1,15 @@
+{
+  "name": "@syncmesh/formal",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Models of the logic that has to be right in every order of events, checked by tla-ts against the code where it can run it",
+  "type": "module",
+  "scripts": {
+    "check": "tla \"*.tla.ts\""
+  },
+  "devDependencies": {
+    "@syncmesh/config": "workspace:*",
+    "tla": "0.0.30",
+    "typescript": "catalog:"
+  }
+}
