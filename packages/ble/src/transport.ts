@@ -50,6 +50,11 @@ export interface BleOptions {
    * switched on. Recovering the adapter that cycled does not reach the one that did not.
    */
   readonly keepaliveMs?: number;
+  /**
+   * The largest frame a link takes in and sends, in bytes. Default 1.5 MB, which carries a write of
+   * 1 MB; an app that allows larger writes says so here on every device.
+   */
+  readonly maxMessageBytes?: number;
   /** What to ask for; the platform answers with what it got, which is what sizing uses. */
   readonly mtu?: number;
   readonly name?: string;

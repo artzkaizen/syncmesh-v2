@@ -6,7 +6,12 @@ import { randomBytes } from "@syncmesh/wire";
 import type { BleRadio } from "./radio.js";
 
 import { base64ToBytes, bytesToBase64 } from "./base64.js";
-import { fragment, reassembler, type ReassemblyOptions } from "./fragment.js";
+import {
+  DEFAULT_MAX_MESSAGE_BYTES,
+  fragment,
+  reassembler,
+  type ReassemblyOptions,
+} from "./fragment.js";
 import { createPace } from "./pace.js";
 
 /**
@@ -141,6 +146,8 @@ export function bleLink(options: LinkOptions): FrameLink & {
 } {
   const { radio, serviceUuid, characteristicUuid, peer, connectionId } = options;
   const listeners = new Set<(frame: Uint8Array) => void>();
+  const busy = new Set<() => void>();
+  const mostBytes = options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES;
   const bounds: ReassemblyOptions = {
     onAbandoned: (id, held, why) => options.onDropped?.(`message ${id} (${held} bytes) ${why}`),
   };
@@ -200,7 +207,11 @@ export function bleLink(options: LinkOptions): FrameLink & {
   const pump = async (under: number): Promise<void> => {
     try {
       for (let packets = next(); packets !== undefined; packets = next())
-        for (const packet of packets) await put(packet, tag ?? under);
+        for (const [index, packet] of packets.entries()) {
+          await put(packet, tag ?? under);
+          // the radio took a part, and more of the frame follows: at work, and not silent
+          if (index < packets.length - 1) for (const cb of busy) cb();
+        }
     } catch (cause) {
       fail(cause);
     } finally {
@@ -222,6 +233,13 @@ export function bleLink(options: LinkOptions): FrameLink & {
     // rebuilt, and saying so here is what stops the bridge queueing onto a dead radio
     if (failure !== undefined)
       throw new SendFailed({ peer, message: `the link to ${peer} is down`, cause: failure });
+    // the far side would drop it part by part, and nobody here would ever hear of it
+    if (frame.length > mostBytes)
+      throw new SendFailed({
+        peer,
+        message: `a frame of ${String(frame.length)} bytes is more than Bluetooth carries (${String(mostBytes)})`,
+        cause: new RangeError("the frame is too large for this medium"),
+      });
     const packets = fragment(
       frame,
       options.limit() - LINK_TAG_BYTES,
@@ -248,8 +266,13 @@ export function bleLink(options: LinkOptions): FrameLink & {
       listeners.add(cb);
       return () => void listeners.delete(cb);
     },
+    onBusy: (cb) => {
+      busy.add(cb);
+      return () => void busy.delete(cb);
+    },
     close: () => {
       listeners.clear();
+      busy.clear();
       pace?.stop();
       // whichever end lets go, the other one hears of it, and does not talk on to nobody
       if (connectionId !== undefined) void radio.disconnect(connectionId).catch(() => undefined);
@@ -290,6 +313,7 @@ export function bleLink(options: LinkOptions): FrameLink & {
       pace?.packet();
       const frame = rx.accept(decoded.value.subarray(LINK_TAG_BYTES));
       if (frame !== undefined) for (const listener of listeners) listener(frame);
+      else for (const cb of busy) cb();
       return true;
     },
   };

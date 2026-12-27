@@ -1,6 +1,8 @@
 import type { PeerId } from "@syncmesh/kernel";
 import type { Upgrader } from "@syncmesh/transport";
 
+import { omitUndefined } from "@syncmesh/result";
+
 import type { createChecks, Held } from "./held.js";
 import type { BleConnected } from "./radio.js";
 import type { BleOptions } from "./transport.js";
@@ -35,7 +37,7 @@ export interface LinkFates {
 export const openLink = (
   hint: string,
   { connectionId, mtu, central }: LinkEnds,
-  { radio, serviceUuid, characteristicUuid, keepaliveMs }: BleOptions,
+  { radio, serviceUuid, characteristicUuid, keepaliveMs, maxMessageBytes }: BleOptions,
   fates: LinkFates,
 ): Held => {
   const end = (why: string): void => fates.end(hint, why);
@@ -50,6 +52,7 @@ export const openLink = (
     // read per send, not captured: a notification's size is renegotiated as subscribers change
     limit: () => (connectionId === undefined ? fates.notifySize() : writeLimit(mtu)),
     onDropped: fates.drop,
+    ...omitUndefined({ maxMessageBytes }),
     // a write that did not leave ends the link; the next advertisement rebuilds it, and
     // the bridge resyncs from its cursors, which is the recovery every loud failure uses
     onFailed: (cause) => {

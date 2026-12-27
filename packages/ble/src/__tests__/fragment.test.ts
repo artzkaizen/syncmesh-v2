@@ -144,3 +144,28 @@ describe("reassembling", () => {
     expect(rx.pending()).toBe(0);
   });
 });
+
+describe("large messages", () => {
+  test("a message of a megabyte is put together, which a write may be", () => {
+    const frame = Uint8Array.from({ length: 1_100_000 }, (_, at) => at % 251);
+    const rx = reassembler();
+    const packets = fragment(frame, 509, 1).unwrap();
+    const out = packets.map((packet) => rx.accept(packet)).at(-1);
+    expect(out).toEqual(frame);
+    expect(rx.pending()).toBe(0);
+  });
+
+  test("partial messages are held up to twice the largest one together, the oldest goes first", () => {
+    const dropped: string[] = [];
+    const rx = reassembler({
+      maxMessageBytes: 1000,
+      onAbandoned: (message, _held, why) => void dropped.push(`${String(message)} ${why}`),
+    });
+    // three messages of 900 bytes, each one part short of whole
+    for (const message of [1, 2, 3])
+      for (const packet of fragment(new Uint8Array(900), 108, message).unwrap().slice(0, -1))
+        rx.accept(packet);
+    expect(dropped).toEqual(["1 evicted"]);
+    expect(rx.pending()).toBe(2);
+  });
+});
