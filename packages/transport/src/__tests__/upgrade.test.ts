@@ -152,4 +152,38 @@ describe("a peer presents its own grant at the door", () => {
     expect(y.grants.get(x.identity.peerId)?.device).toBe(x.identity.peerId);
     expect(isOpen).toBe(false);
   });
+
+  test("a grant that is still coming in over a slow radio is waited for", async () => {
+    const [x, y] = [device(48), device(49)];
+    const { a, b, control } = loopbackPair();
+    const busy = new Set<() => void>();
+    // a radio that takes a second and a half for a frame, and says while parts of it come in
+    const coming = setInterval(() => busy.forEach((each) => each()), 200);
+    const slow = {
+      ...a,
+      onBusy: (listener: () => void) => {
+        busy.add(listener);
+        return () => void busy.delete(listener);
+      },
+    };
+    // the hello at once, and all after it a second and a half later, in the order it was sent
+    let sent = 0;
+    const late = {
+      ...b,
+      send: (frame: Uint8Array) => {
+        sent += 1;
+        if (sent === 1) return b.send(frame);
+        setTimeout(() => b.send(frame), 1500);
+      },
+    };
+    x.upgrader.frames(slow, { onRefused: (peer) => void x.refused.push(peer) });
+    y.upgrader.frames(late);
+    for (let round = 0; round < 60; round += 1) {
+      await control.flush();
+      await Bun.sleep(50);
+    }
+    clearInterval(coming);
+    expect(x.refused).toEqual([]);
+    expect(x.attached).toEqual([y.identity.peerId]);
+  });
 });
