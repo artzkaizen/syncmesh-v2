@@ -49,6 +49,40 @@ const catchUps = (lines: readonly Line[], written: Written): readonly number[] =
     return waits.size > 0 ? [] : [last - line.at];
   });
 
+/** What each device ended up holding, and how long each change written since `began` took to it. */
+const takenIn = (lines: readonly Line[], written: Written, began: number) => {
+  const delays: number[] = [];
+  const devices = new Set(lines.map(({ device }) => device));
+  const held = new Map([...devices].map((device) => [device, new Set<string>()]));
+  for (const [change, { device }] of written) held.get(device)?.add(change);
+  for (const line of lines) {
+    const from = line.kind === "applied" ? written.get(line.change) : undefined;
+    const has = held.get(line.device);
+    // applied again after a restart is applied once
+    if (line.kind !== "applied" || from === undefined || has?.has(line.change) !== false) continue;
+    has.add(line.change);
+    if (from.at >= began) delays.push(line.at - from.at);
+  }
+  return { delays: delays.sort((one, other) => one - other), held };
+};
+
+/** On each device that did, how long after a link was harmed its changes went over another one. */
+const switches = (
+  lines: readonly Line[],
+  devices: ReadonlySet<string>,
+  harmed: { readonly at: number; readonly link: string },
+): readonly number[] =>
+  [...devices].flatMap((device) => {
+    const next = lines.find(
+      (line) =>
+        line.kind === "route" &&
+        line.device === device &&
+        line.at >= harmed.at &&
+        line.over !== harmed.link,
+    );
+    return next === undefined ? [] : [next.at - harmed.at];
+  });
+
 /**
  * Counts one run from the records of all its devices.
  *
@@ -61,35 +95,14 @@ export const measure = (
   const devices = new Set(lines.map(({ device }) => device));
   const written = new Map<string, { readonly at: number; readonly device: string }>();
   for (const line of lines) if (line.kind === "written") written.set(line.change, line);
-  const delays: number[] = [];
-  const held = new Map([...devices].map((device) => [device, new Set<string>()]));
-  for (const [change, { device }] of written) held.get(device)?.add(change);
-  for (const line of lines) {
-    const from = line.kind === "applied" ? written.get(line.change) : undefined;
-    const has = held.get(line.device);
-    // applied again after a restart is applied once
-    if (line.kind !== "applied" || from === undefined || has?.has(line.change) !== false) continue;
-    has.add(line.change);
-    delays.push(line.at - from.at);
-  }
-  delays.sort((one, other) => one - other);
-  const due = written.size * (devices.size - 1);
+  // what was there before they began is no part of what is measured
+  const began = lines.find((line) => line.kind === "act" && line.what === "begin")?.at ?? -Infinity;
+  const counted = [...written.values()].filter(({ at }) => at >= began);
+  const { delays, held } = takenIn(lines, written, began);
+  const due = counted.length * (devices.size - 1);
   // what it took them to meet is no part of what a change costs
-  const first = Math.min(...[...written.values()].map(({ at }) => at));
+  const first = Math.min(...counted.map(({ at }) => at));
   const sent = lines.filter((line) => line.kind === "sent").filter(({ at }) => at > first);
-  const switched =
-    harmed === undefined
-      ? []
-      : [...devices].flatMap((device) => {
-          const next = lines.find(
-            (line) =>
-              line.kind === "route" &&
-              line.device === device &&
-              line.at >= harmed.at &&
-              line.over !== harmed.link,
-          );
-          return next === undefined ? [] : [next.at - harmed.at];
-        });
   // what a relay sends on goes through the air a second time
   const over = sent.reduce((sum, { bytes, received = 0 }) => sum + bytes + received, 0);
   const each = (total: number): number => (delays.length === 0 ? 0 : total / delays.length);
@@ -100,7 +113,7 @@ export const measure = (
     median: quantile(delays, 0.5),
     p95: quantile(delays, 0.95),
     slowest: delays.at(-1),
-    switched,
+    switched: harmed === undefined ? [] : switches(lines, devices, harmed),
     bytesEach: each(over),
     measuringEach: each(sent.reduce((sum, { measuring }) => sum + measuring, 0)),
     caughtUp: catchUps(lines, written),

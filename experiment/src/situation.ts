@@ -7,6 +7,10 @@ import type { Member } from "./venue.js";
  * change the same five rows (`edits`); their clocks differ by up to four minutes (`clocks`); the
  * system stops them all for a second and a half every four seconds (`pauses`); or they
  * `walk` about, so that Bluetooth reaches others all the time.
+ *
+ * Or they are `mixed`: a third has nothing but Bluetooth, a third no internet. Or they write seldom
+ * (`sparse`), so that a link dies while nothing goes over it. Or a third joins late where there are
+ * 1500 rows already (`heavy`).
  */
 export const SITUATIONS = [
   "calm",
@@ -19,6 +23,9 @@ export const SITUATIONS = [
   "clocks",
   "pauses",
   "walk",
+  "mixed",
+  "sparse",
+  "heavy",
 ] as const;
 export type Situation = (typeof SITUATIONS)[number];
 
@@ -31,6 +38,17 @@ const CLOCK_MS = 120_000;
 export const [PAUSE_EVERY_MS, PAUSE_MS] = [4000, 1500];
 /** The rows that all change where they change the same ones. */
 export const SHARED = Array.from({ length: 5 }, (_, at) => `shared-${String(at)}`);
+
+/** How many rows there are before anybody writes, where a newcomer has much to fetch. */
+export const HEAVY_ROWS = 1500;
+/** Whether a third of them joins late. */
+export const joinsLate = (situation: Situation): boolean =>
+  situation === "late" || situation === "heavy";
+/** Whether somebody has a medium, by its name. */
+export const hasMedium = (situation: Situation, member: number, medium: string): boolean => {
+  if (situation !== "mixed" || medium === "bluetooth") return true;
+  return member % 3 === 0 || (member % 3 === 2 && medium !== "relay");
+};
 
 /** Whether a situation that is about a third of them is about this one. */
 export const isAbout = (member: number): boolean => member % 3 === 1;
@@ -61,7 +79,7 @@ export const writeTimes = (
   member: number,
 ): readonly number[] => {
   if (situation === "burst") return [...writes, ...Array.from({ length: BURST }, () => BURST_MS)];
-  if (situation === "late" && isAbout(member)) return writes.filter((at) => at > TO_MS + 1000);
+  if (joinsLate(situation) && isAbout(member)) return writes.filter((at) => at > TO_MS + 1000);
   if (situation === "restart" && isAbout(member))
     return writes.filter((at) => at < FROM_MS - 500 || at > FROM_MS + 3000);
   return writes;

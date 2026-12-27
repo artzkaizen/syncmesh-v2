@@ -10,6 +10,7 @@ import { virtualLan } from "@syncmesh/transports/testing";
 
 import type { createChangeLog } from "./change-log.js";
 import type { Harm } from "./pipe.js";
+import type { OwnRelay } from "./relay.js";
 
 import { createCounted } from "./counted.js";
 import { GONE_MS, createPipe, type Lane } from "./pipe.js";
@@ -196,12 +197,14 @@ export const wifi = (): Medium => {
   };
 };
 /** The relay on the internet: as fast, and further away. */
-export const internet = (url: string): Medium => {
+export const internet = (relay: OwnRelay): Medium => {
+  const { url } = relay;
   const pipe = createPipe(1_000_000, 40);
   const open = createOpen();
   return {
     name: "relay",
     harm: (how, half) => {
+      if (how === "restarts" || how === "wiped") return void relay.restart(how === "restarts");
       pipe.harm(how, half);
       if (how === "cut") open.end();
     },

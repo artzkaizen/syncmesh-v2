@@ -5,6 +5,9 @@
  * while all the rest arrives (`oneway`), or it stops for a moment again and again (`stalls`). For a time: it does
  * nothing for 15 seconds and what was open is dead after (`returns`), or it holds everything back
  * for three seconds and hands it over in the next three, and so on (`flaps`). Or `none` of it.
+ *
+ * It may also take half a second longer for everything (`lags`). And a relay may start again, with
+ * what it held (`restarts`) or with nothing (`wiped`), which is done to no other medium.
  */
 export const HARMS = [
   "cut",
@@ -16,10 +19,15 @@ export const HARMS = [
   "stalls",
   "flaps",
   "returns",
+  "lags",
+  "restarts",
+  "wiped",
 ] as const;
 export type Harm = (typeof HARMS)[number];
 
 const SLOWEST = 60;
+/** How much longer everything takes on a medium that lags. */
+const LAG_MS = 500;
 /** What a phone at the edge of its network is left with, in bytes a second. */
 const SLOW = 4000;
 /** How long it is gone where it comes back, and how long each half of a flap is. */
@@ -48,6 +56,7 @@ export interface Pipe {
 export const createPipe = (bytesPerSecond: number, delayMs: number): Pipe => {
   let speed = bytesPerSecond;
   let stalls = false;
+  let lag = 0;
   let isCut = false;
   /** Whether nothing gets through, and whether what was open before is dead for good. */
   let isDead = false;
@@ -81,7 +90,7 @@ export const createPipe = (bytesPerSecond: number, delayMs: number): Pipe => {
         const now = performance.now();
         const stall = stalls && Math.random() < STALLS ? Math.random() * STALL_MS : 0;
         free = Math.max(free, now) + (bytes * 1000) / speed + stall;
-        const arrived = Bun.sleep(free - now + delayMs);
+        const arrived = Bun.sleep(free - now + delayMs + lag);
         // in the order it was sent, whatever the timers do
         before = Promise.all([before, arrived]).then(async () => {
           while (held !== undefined) await held;
@@ -112,6 +121,7 @@ export const createPipe = (bytesPerSecond: number, delayMs: number): Pipe => {
       if (how === "worse") worsen();
       if (how === "slow") speed = Math.min(speed, SLOW);
       if (how === "stalls") stalls = true;
+      if (how === "lags") lag = LAG_MS;
       if (how === "oneway") [mute, muteUntil] = [half, performance.now()];
       if (how === "flaps") flap();
       if (how === "cut") isCut = true;
