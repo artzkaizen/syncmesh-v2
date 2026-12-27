@@ -1,13 +1,9 @@
-import type { Handle } from "@syncmesh/client";
+import type { InferInsertModel, Table as DrizzleTable } from "drizzle-orm";
 
-import { Temporal } from "@syncmesh/temporal";
-
-import { REMARKS } from "./seed-data.js";
 import {
   commentRows,
   draftWith,
   feedRows,
-  generator,
   issueRows,
   labelRows,
   memberRows,
@@ -27,25 +23,10 @@ import {
   reaction,
   team,
 } from "./tables.js";
-import { at } from "./time.js";
 
 /**
- * A workspace with enough in it to be worth looking at: three teams, twelve people, six
- * projects, a hundred and twenty issues with comments, labels, reactions and a history feed.
- *
- * **Deterministic.** Every id, title, assignee and timestamp comes out of one seeded generator,
- * so two runs produce byte-identical rows. That is not tidiness: a devtool showing the event log
- * is only readable if the log is the same every time, a screenshot diff is only meaningful if
- * the board is, and a convergence test that seeds two devices from the same number can compare
- * them row for row. `crypto.randomUUID()` would have cost all three.
- *
- * **Writes through the handle, never around it.** Every statement here goes through `db`,
- * so every row becomes an event exactly as a person's would. A seed that reached for raw SQL
- * would fill the tables and leave the log empty — which looks fine until the second device joins
- * and receives nothing.
- *
- * The handle must be granted `admin`: teams and labels are an admin's to create, and seeding is
- * an admin act.
+ * A workspace worth looking at: three teams, twelve people, six projects, and issues with labels,
+ * comments, reactions and a history. The same options give the same rows, every time.
  */
 export interface SeedOptions {
   /** Fixes the generator. The same number is the same workspace, every time. */
@@ -53,12 +34,8 @@ export interface SeedOptions {
   /** How many issues to make. 120 is enough for a board that scrolls and a list that virtualises. */
   readonly issues?: number;
   /** The instant the workspace is seeded "now"; everything else is dated backwards from it. */
-  readonly now?: Temporal.Instant;
-  /**
-   * The account this handle's grant names. Every comment and every reaction is attributed to it,
-   * because the manifest will not let a device write either one as somebody else — and a fixture
-   * is not an exception to that. {@link seedConversation} is how a demo gets more than one voice.
-   */
+  readonly now?: Date;
+  /** Whom every seeded comment and reaction is by. */
   readonly as?: string;
 }
 
@@ -71,20 +48,21 @@ export interface SeededWorkspace {
   readonly issueIds: readonly string[];
 }
 
-const DEFAULT_NOW = Temporal.Instant.from("2026-09-01T09:00:00Z");
+/** The one member of a server this uses: a server in a process of its own and a test's have it. */
+interface Importing {
+  readonly import: ImportRows;
+}
+type ImportRows = <T extends DrizzleTable>(
+  table: T,
+  rows: Iterable<InferInsertModel<T>>,
+) => Promise<{ readonly unwrap: () => object }>;
+
+const DEFAULT_NOW = new Date("2026-09-01T09:00:00Z");
 const DEFAULT_SEED = 20_260_901;
-const BATCH = 40;
 
-/** Inserts in batches: one statement per row would be a hundred and twenty events for a fixture. */
-const insertAll = async <T>(
-  run: (rows: T[]) => Promise<void>,
-  rows: readonly T[],
-): Promise<void> => {
-  for (let from = 0; from < rows.length; from += BATCH) await run(rows.slice(from, from + BATCH));
-};
-
+/** Writes the workspace as the server's own rows, which is how rows that already exist come in. */
 export async function seedWorkspace(
-  db: Handle["db"],
+  server: Importing,
   options: SeedOptions = {},
 ): Promise<SeededWorkspace> {
   const now = options.now ?? DEFAULT_NOW;
@@ -100,19 +78,17 @@ export async function seedWorkspace(
   const tags = tagRows(draft, issues, labels);
   const comments = commentRows(draft, issues);
   const reactions = reactionRows(draft, comments);
-  const feed = feedRows(issues);
 
-  // in dependency order, so a device receiving the events mid-stream never holds a row pointing
-  // at one it has not folded yet for longer than a single batch
-  await db.insert(team).values(teams);
-  await db.insert(member).values(members);
-  await db.insert(label).values(labels);
-  await db.insert(project).values(projects);
-  await insertAll(async (rows) => void (await db.insert(issue).values(rows)), issues);
-  await insertAll(async (rows) => void (await db.insert(issueLabel).values(rows)), tags);
-  await insertAll(async (rows) => void (await db.insert(comment).values(rows)), comments);
-  await insertAll(async (rows) => void (await db.insert(reaction).values(rows)), reactions);
-  await insertAll(async (rows) => void (await db.insert(activity).values(rows)), feed);
+  // what a row names goes in before it, so no device is sent a comment on an issue it lacks
+  (await server.import(team, teams)).unwrap();
+  (await server.import(member, members)).unwrap();
+  (await server.import(label, labels)).unwrap();
+  (await server.import(project, projects)).unwrap();
+  (await server.import(issue, issues)).unwrap();
+  (await server.import(issueLabel, tags)).unwrap();
+  (await server.import(comment, comments)).unwrap();
+  (await server.import(reaction, reactions)).unwrap();
+  (await server.import(activity, feedRows(issues))).unwrap();
 
   return {
     teamIds,
@@ -121,40 +97,4 @@ export async function seedWorkspace(
     projectIds: projects.map((row) => row.id),
     issueIds: issues.map((row) => row.id),
   };
-}
-
-/**
- * A conversation in more than one voice.
- *
- * Every speaker is a real device with a real grant, because `comment.insert` is
- * `owner("authorId")` and there is no way around that — which is the rule working, not the rule
- * being awkward. The cost is visible here (a demo that wants twelve voices opens twelve meshes)
- * and it is the right cost: the alternative is a tracker where anyone may post as anyone.
- */
-export async function seedConversation(
-  speakers: readonly { readonly account: string; readonly mesh: Handle }[],
-  issueIds: readonly string[],
-  options: SeedOptions = {},
-): Promise<number> {
-  const random = generator(options.seed ?? 7_311);
-  const now = options.now ?? DEFAULT_NOW;
-  let written = 0;
-  for (const [turn, speaker] of speakers.entries()) {
-    const mine = issueIds.filter((_, index) => index % speakers.length === turn);
-    const rows = mine.map((issueId, index) => ({
-      id: `${issueId}:v${turn}`,
-      issueId,
-      authorId: speaker.account,
-      body: REMARKS[Math.floor(random() * REMARKS.length)] ?? "",
-      replyTo: null,
-      createdAt: at(now.subtract({ minutes: index * 11 + turn })),
-      editedAt: null,
-    }));
-    await insertAll(
-      async (batch) => void (await speaker.mesh.db.insert(comment).values(batch)),
-      rows,
-    );
-    written += rows.length;
-  }
-  return written;
 }

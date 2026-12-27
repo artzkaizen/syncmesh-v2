@@ -1,16 +1,17 @@
 import { LegendList } from "@legendapp/list/react-native";
-import { WORKSPACE_ID } from "@syncmesh/issues";
-import { useLiveQuery } from "@syncmesh/react";
+import { Role } from "@syncmesh/issues";
 import { useRouter } from "expo-router";
 import { Spinner } from "heroui-native";
 import { useCallback, useLayoutEffect, useMemo } from "react";
 import { Alert, Pressable, Text, View } from "react-native";
+import { useQuery } from "syncmesh/react";
 
 import type { PersonRow } from "../src/people";
 
-import { mesh, useActor, useDevice } from "../src/device";
 import { sawCommit, sawRender } from "../src/nav-timing";
 import { Avatar, PERSON_HEIGHT } from "../src/people";
+import { enterAs, useMe } from "../src/session";
+import { api } from "../src/sync";
 
 /**
  * Who is in this workspace, and how much open work each of them is carrying.
@@ -24,13 +25,12 @@ import { Avatar, PERSON_HEIGHT } from "../src/people";
  * screen over a real workspace would ask hundreds.
  */
 export default function PeopleScreen() {
-  const actor = useActor();
-  const device = useDevice();
+  const actor = useMe();
   sawRender();
   useLayoutEffect(sawCommit, []);
   const router = useRouter();
-  const people = useLiveQuery(mesh.api.members.list({ workspaceId: WORKSPACE_ID }));
-  const workload = useLiveQuery(mesh.api.members.workload({ workspaceId: WORKSPACE_ID }));
+  const people = useQuery(api.members.list());
+  const workload = useQuery(api.members.workload());
 
   const openBy = useMemo(
     () =>
@@ -65,9 +65,12 @@ export default function PeopleScreen() {
           : [
               {
                 onPress: () =>
-                  void device
-                    .signInAs({ account: person.id, role: actor.role })
-                    .then(() => router.back()),
+                  void enterAs({
+                    account: person.id,
+                    role: Role.catch("member").parse(actor.role),
+                  }).then((refused) =>
+                    refused === undefined ? router.back() : Alert.alert("Not signed in", refused),
+                  ),
                 // the role is carried over rather than reset: somebody switching from the roster
                 // is changing who, not what they may do — the picker is where that is chosen
                 text: `Sign in as ${person.name.split(" ")[0] ?? person.name}`,
@@ -75,7 +78,7 @@ export default function PeopleScreen() {
             ]),
       ]);
     },
-    [device, router],
+    [actor, router],
   );
 
   const renderItem = useCallback(

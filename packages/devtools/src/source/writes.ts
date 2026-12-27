@@ -4,7 +4,12 @@ import type { Result as ResultType } from "@syncmesh/result";
 
 import { Temporal } from "@syncmesh/temporal";
 
-import type { DevtoolsStranded, DevtoolsWrites } from "../contract.js";
+import type {
+  DevtoolsCorrection,
+  DevtoolsSource,
+  DevtoolsStranded,
+  DevtoolsWrites,
+} from "../contract.js";
 
 /**
  * The write ledger, bounded by the caller.
@@ -42,6 +47,21 @@ export function createWritesReader(ledger: NonNullable<Mesh["operations"]>): Wri
     }));
   };
 }
+
+/** Who holds one write, as the ledger's receipts say it. */
+export const createReceiptsReader =
+  (ledger: NonNullable<Mesh["operations"]>): NonNullable<DevtoolsSource["receipts"]> =>
+  async ({ peer, seq }) =>
+    (await ledger.receipts(peer, seq)).map((rows) =>
+      rows.map(({ holder, atMs }) => ({
+        holder,
+        at: Temporal.Instant.fromEpochMilliseconds(atMs),
+      })),
+    );
+
+/** What was overruled of this device's own writes, the fields a panel draws and no more. */
+export const correctionRows = (mesh: Pick<Mesh, "corrections">): readonly DevtoolsCorrection[] =>
+  mesh.corrections.mine().map(({ event, table, key, reason }) => ({ event, table, key, reason }));
 
 /**
  * The engine's stranded reports as rows.

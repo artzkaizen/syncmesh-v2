@@ -26,8 +26,9 @@ import {
 
 import type { Engine, MutateOptions } from "./engine.js";
 import type { LinkRung, MutateError, ValidationError } from "./errors.js";
+import type { Author } from "./principal.js";
 import type { Tx } from "./tx.js";
-import type { Author, ProbeEvent, StateLookup } from "./validate.js";
+import type { ProbeEvent, StateLookup } from "./validate.js";
 
 import { column, moment, text } from "./authority.js";
 import { LinkRefused } from "./errors.js";
@@ -226,13 +227,13 @@ export interface Dispute {
  */
 export function disputes(
   engine: Engine,
-  grantFor: (peer: PeerId) => Grant | undefined,
+  getGrant: (peer: PeerId) => Grant | undefined,
 ): readonly Dispute[] {
   const found: Dispute[] = [];
   for (const row of links(engine)) {
     if (!row.linked) continue;
     const device = parsePeerId(row.device).unwrapOr(undefined);
-    const grant = device === undefined ? undefined : grantFor(device);
+    const grant = device === undefined ? undefined : getGrant(device);
     if (grant === undefined || grant.account === row.account) continue;
     if (parseAccountId(grant.account).isErr()) continue;
     found.push({

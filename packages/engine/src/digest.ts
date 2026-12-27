@@ -9,12 +9,13 @@ import type {
 } from "@syncmesh/kernel";
 
 import { sha256 } from "@noble/hashes/sha2.js";
-import { parseLineageCells } from "@syncmesh/kernel";
+import { isVisible, parseLineageCells } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import { encodeRecord } from "@syncmesh/wire";
 
 import type { FoldBatch } from "./engine.js";
 import type { Interest } from "./interest.js";
+import type { StoreFailure } from "./store.js";
 
 import { rowsIn } from "./interest.js";
 import { lineageMoves } from "./lineage-moves.js";
@@ -34,26 +35,31 @@ const MOD = 1n << 64n;
 /**
  * A row's contribution: the first 8 bytes of the hash of its record encoding. `encodeRecord` writes
  * cells in column order, so two peers holding the identical row agree whatever order their events
- * built its cells in.
+ * built its cells in. A visible row is hashed without its delete stamp: the delete lost to a later
+ * write, and a peer that collected the tombstone before that write holds no such stamp.
  */
 export function rowDigest(record: RowRecord): bigint {
-  const hash = sha256(encodeRecord(record));
+  const { deleteStamp: _dominated, ...shown } = record;
+  const hash = sha256(encodeRecord(isVisible(record) ? shown : record));
   let value = 0n;
   for (let i = 0; i < 8; i += 1) value = (value << 8n) | BigInt(hash[i] ?? 0);
   return value;
 }
 
-const sum = (values: Iterable<bigint>): bigint => {
-  let total = 0n;
-  for (const value of values) total = (total + value) % MOD;
-  return total;
-};
+/**
+ * Whether a digest counts the row: in the slice, and visible. A tombstone is left out: compaction
+ * collects it on each peer's own schedule (gaps O1), so two peers that agree on every row they
+ * show can differ on which deletes they still hold, and that is not divergence.
+ */
+const counted = (record: RowRecord, interest: Interest | undefined): boolean =>
+  isVisible(record) && rowsIn(record, interest);
 
 /** One table's digest, and the digest of every table, as the fingerprints a peer compares. */
 export type TableDigests = ReadonlyMap<TableName, bigint>;
 
 /**
- * Per table, the sum of its rows' digests — over the slice an interest names, when one is given.
+ * Per table, the sum of its visible rows' digests — over the slice an interest names, when one is
+ * given.
  * A table with no rows in that slice is absent, not zero-valued, because an absent table and an
  * empty one are the same fact.
  *
@@ -63,9 +69,11 @@ export type TableDigests = ReadonlyMap<TableName, bigint>;
 export function tableDigests(state: State, interest?: Interest): TableDigests {
   const digests = new Map<TableName, bigint>();
   for (const [table, rows] of state) {
-    const within = [...rows.values()].filter((record) => rowsIn(record, interest));
-    if (within.length === 0) continue;
-    digests.set(table, sum(within.map(rowDigest)));
+    // summed as it walks: a table of millions is never held decoded at once
+    let total: bigint | undefined;
+    for (const record of rows.values())
+      if (counted(record, interest)) total = ((total ?? 0n) + rowDigest(record)) % MOD;
+    if (total !== undefined) digests.set(table, total);
   }
   return digests;
 }
@@ -78,11 +86,10 @@ export function rowDigests(
 ): ReadonlyMap<RowKey, bigint> {
   const rows = state.get(table);
   if (rows === undefined) return new Map();
-  return new Map(
-    [...rows]
-      .filter(([, record]) => rowsIn(record, interest))
-      .map(([key, record]) => [key, rowDigest(record)]),
-  );
+  const digests = new Map<RowKey, bigint>();
+  for (const [key, record] of rows)
+    if (counted(record, interest)) digests.set(key, rowDigest(record));
+  return digests;
 }
 
 /** The tables whose digests differ — including one present on only one side. */
@@ -111,7 +118,7 @@ export interface RepairRow {
  * folded the same events agree whatever order the events arrived in; a table only one of them
  * has shows as a difference, and an empty table is the same fact as an absent one.
  */
-export interface RepairApi {
+export interface RepairApi<Failure = LineageCellRefused | StoreFailure> {
   /**
    * A fingerprint per table — the sum of its rows' digests, over the slice an interest names.
    * Two peers must digest the same slice for a comparison to mean anything.
@@ -126,12 +133,12 @@ export interface RepairApi {
    * is commutative and safe to run in both directions. Adopts **no** cursors: a repaired row says
    * what it is, never that this peer has seen the events behind it. A record holding a lineage
    * cell of a rule this build does not run refuses the whole repair before any record joins
-   * (RFC-0023 §16.1); a document whose winner the records move is relabelled at once.
+   * (RFC-0023 §16.1). A failed lookup of refused writes also stops the whole repair.
    */
   readonly repairRows: (
     table: TableName,
     records: readonly RepairRow[],
-  ) => Promise<Result<void, LineageCellRefused>>;
+  ) => Promise<Result<void, Failure>>;
 }
 
 export interface RepairDeps {
@@ -151,7 +158,7 @@ export interface RepairDeps {
  * land on the same rows — and it adopts no cursors, because a repaired row says what it *is*,
  * never that this peer has seen the events behind it.
  */
-export function createRepairPath(deps: RepairDeps): RepairApi {
+export function createRepairPath(deps: RepairDeps): RepairApi<LineageCellRefused> {
   const { getState, mergeInto, persist, notify, docs, receive } = deps;
   return {
     digest: (interest) => tableDigests(getState(), interest),

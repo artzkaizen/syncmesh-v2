@@ -18,7 +18,7 @@ import type { LinkRing } from "./link-ring.js";
  * un-learn; the link ring is what makes the poll enough, because the endings between two polls are
  * still in it.
  */
-export const linksOf = (mesh: Mesh, ring: LinkRing): DevtoolsLinks => {
+export const linkSnapshot = (mesh: Mesh, ring: LinkRing): DevtoolsLinks => {
   const graph = mesh.peers.graph();
   const acks = mesh.engine.acksAt();
   return {
@@ -50,7 +50,7 @@ export const linksOf = (mesh: Mesh, ring: LinkRing): DevtoolsLinks => {
  * cannot read. Counting sealed events is fine; decoding one is not, and neither is quietly
  * presenting one as absent.
  */
-export const schemaOf = (mesh: Mesh): DevtoolsSchema => ({
+export const schemaSnapshot = (mesh: Mesh): DevtoolsSchema => ({
   tables: mesh.schema.entries.map((entry) => ({
     table: entry.table.name,
     partition: entry.partition,

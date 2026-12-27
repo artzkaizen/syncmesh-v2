@@ -1,3 +1,5 @@
+import type { Grant } from "@syncmesh/wire";
+
 import { parsePartitionKey } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { memoryGrantStore } from "@syncmesh/storage";
@@ -13,7 +15,7 @@ const T0 = Temporal.Instant.fromEpochMilliseconds(1_700_000_000_000);
 const ACME = parsePartitionKey("org:acme").unwrap();
 const PAYROLL = parsePartitionKey("org:payroll").unwrap();
 
-const mint = (partitions: readonly (typeof ACME)[], at: number) =>
+const mint = (partitions: readonly (typeof ACME)[], at: number, replaces?: Grant) =>
   issueGrant(ISSUER, {
     account: "acct_a",
     device: DEVICE.peerId,
@@ -21,6 +23,7 @@ const mint = (partitions: readonly (typeof ACME)[], at: number) =>
     partitions,
     validFor: Temporal.Duration.from({ days: 1 }),
     now: T0.add({ milliseconds: at }),
+    replaces,
   });
 
 describe("a narrower grant is kept only once its purge is done (D45)", () => {
@@ -33,7 +36,7 @@ describe("a narrower grant is kept only once its purge is done (D45)", () => {
     (await rememberGrants(registry, store, () => settled())).unwrap();
 
     const wide = mint([ACME, PAYROLL], 0);
-    registry.register(wide).unwrap();
+    const held = registry.register(wide).unwrap();
     await Promise.resolve();
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect((await store.all()).unwrap()).toEqual([wide]);
@@ -41,11 +44,12 @@ describe("a narrower grant is kept only once its purge is done (D45)", () => {
     // the narrowing starts a purge; until it settles, a restart must find the wider grant, so it
     // learns of the narrowing again and purges then
     settled = () => purging;
-    registry.register(mint([ACME], 1)).unwrap();
+    const narrow = mint([ACME], 1, held);
+    registry.register(narrow).unwrap();
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect((await store.all()).unwrap()).toEqual([wide]);
     finish();
     await new Promise((resolve) => setTimeout(resolve, 5));
-    expect((await store.all()).unwrap()).toEqual([mint([ACME], 1)]);
+    expect((await store.all()).unwrap()).toEqual([narrow]);
   });
 });

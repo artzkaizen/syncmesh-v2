@@ -21,12 +21,8 @@ export interface CdcRules {
  * verdict from the same rule in both places, which is what makes the direction real rather than
  * documented.
  *
- * **`owner()` does not work on these tables, and that is why `read` must read the column.** The
- * authority signs every event CDC produces, so `owner("createdBy")` compares the row's column
- * against the *authority's* account and not the person's: the column still holds a user id, but
- * the signature does not. It is false for every real owner and true for none — a rule that
- * looks right and denies everyone. Read the column instead: `rowIs`, `isIn`, `claimHas`,
- * `claimEquals`, or a comparison.
+ * The authority's own writes are not judged by these rules (plan/decisions/D54.md): `writer` is
+ * what refuses everybody else. `read` is asked for whoever is reading.
  *
  * ```ts
  * tasks: {

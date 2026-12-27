@@ -1,14 +1,13 @@
 import type { PeerId } from "@syncmesh/kernel";
 import type { Identity } from "@syncmesh/wire";
 
-import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { x25519 } from "@noble/curves/ed25519.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { parsePeerId } from "@syncmesh/kernel";
 import { Result, TaggedError } from "@syncmesh/result";
 import { randomBytes } from "@syncmesh/wire";
-import { bytesToHex, verify } from "@syncmesh/wire";
+import { bytesToHex, verify, xchacha } from "@syncmesh/wire";
 
 /**
  * What a sniffer is allowed to learn from a link, and what it is not.
@@ -147,7 +146,7 @@ export function sessionKeys(
 
 /** A random nonce per frame: 24 bytes is wide enough that counting them buys nothing. */
 export function seal(key: Uint8Array, plaintext: Uint8Array, nonce: Uint8Array): Uint8Array {
-  const body = xchacha20poly1305(key, nonce).encrypt(plaintext);
+  const body = xchacha(key, nonce).encrypt(plaintext);
   const frame = new Uint8Array(1 + NONCE_BYTES + body.length);
   frame[0] = SEALED;
   frame.set(nonce, 1);
@@ -160,8 +159,7 @@ export function unseal(key: Uint8Array, frame: Uint8Array): Result<Uint8Array, H
   if (frame.length < SEAL_OVERHEAD || frame[0] !== SEALED)
     return Result.err(new HandshakeFailed({ message: "not a sealed frame" }));
   return Result.try({
-    try: () =>
-      xchacha20poly1305(key, frame.slice(1, 1 + NONCE_BYTES)).decrypt(frame.slice(1 + NONCE_BYTES)),
+    try: () => xchacha(key, frame.slice(1, 1 + NONCE_BYTES)).decrypt(frame.slice(1 + NONCE_BYTES)),
     catch: () => new HandshakeFailed({ message: "the frame did not open under the session key" }),
   });
 }

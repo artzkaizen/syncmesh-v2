@@ -60,7 +60,7 @@ nobody wrote and no merge can reason about (D25); the handler that inserts the r
 
 ```ts
 // notes/api.ts
-import { mutation, query } from "@syncmesh/orpc";
+import { mutation, query } from "@syncmesh/procedures";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
@@ -667,7 +667,7 @@ grant requires the receiving device to talk to the issuer:
    re-renders, because registration is what the hook subscribes to.
 
 The carrier is a pipe, provably: flip one byte and registration fails on the signature; register
-someone else's grant and it answers for *their* device key, not yours (`grantFor` is by device).
+someone else's grant and it answers for *their* device key, not yours (`grants.get` is by device).
 The same shape covers the serverless org — the issuer keypair on the owner's phone instead of a
 server, grants minted in the room — and device linking, where an already-granted phone requests a
 grant *for* the laptop's peerId under the same account.

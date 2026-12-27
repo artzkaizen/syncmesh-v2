@@ -1,4 +1,14 @@
-# Deployment shapes you can run
+# Syncmesh examples
+
+Whole apps are in [`apps/`](../apps): `notes` with accounts, `rounds-web` without. An app imports `syncmesh`
+alone, and so does the relay a group with no server meets on
+(`Bun.serve(syncmesh(createRelay()))`, from `syncmesh/relay`).
+
+What is here is one level down: the rooms and the fan-out those are built on, run by themselves from the
+workspace's own packages (`@syncmesh/relay`, `@syncmesh/client/internal`). Read it to see how a room behaves
+across hosts, not to copy into an app.
+
+## Deployment shapes you can run
 
 D09 says the room logic is one core against two ports, and the hosts are three. Two of them are
 yours to deploy; this directory is what running them actually looks like.
@@ -20,7 +30,7 @@ question for A against B: two phones behind two instances, digests compared acro
 Both shapes sync one table, [`src/notes.ts`](src/notes.ts) — defined once in Drizzle, synced
 through the mesh, and materialised back into that same table on the server.
 
-## Running them
+### Running them
 
 The scripts pass `--conditions=@syncmesh/source`, so the workspace's TypeScript runs directly and
 no `vp run -r build` is needed first.
@@ -37,7 +47,7 @@ same process becomes the fleet's issuer, since the containers in shape B hold no
 
 State lands under `examples/.syncmesh/` — delete it to start clean.
 
-## The demo keys are demo keys
+### Keys for the relay examples
 
 [`src/identity.ts`](src/identity.ts) derives every keypair from a name, so a restarted process is
 the same peer and its grants still name it. A real device generates a seed once and keeps it in

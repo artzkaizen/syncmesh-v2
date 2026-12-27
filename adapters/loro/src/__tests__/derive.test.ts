@@ -15,7 +15,7 @@ import {
   createValidator,
   openEngine,
 } from "@syncmesh/engine";
-import { createHlcClock, hlcOf, parseSeqNum } from "@syncmesh/kernel";
+import { createHlcClock, createHlc, parseSeqNum } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { Result } from "@syncmesh/result";
 import {
@@ -110,9 +110,9 @@ const armedCut =
 
 /** One sealed workspace's content key, at the first epoch, as a key ring that holds it answers. */
 const keysFor = (key: Uint8Array): SealingKeys => ({
-  keyFor: (partition) => (partition === W1 ? key : undefined),
+  currentKey: (partition) => (partition === W1 ? key : undefined),
   keyAt: (partition, epoch) => (partition === W1 && epoch === FIRST_EPOCH ? key : undefined),
-  epochFor: (partition) => (partition === W1 ? FIRST_EPOCH : undefined),
+  currentEpoch: (partition) => (partition === W1 ? FIRST_EPOCH : undefined),
 });
 const WORKSPACE_KEY = Uint8Array.from({ length: 32 }, (_, i) => 200 - i);
 
@@ -136,7 +136,7 @@ async function storedNode(n: number, options: NodeOptions = {}) {
     docStore: stores.docs,
     atomic: <T>(fn: (scoped: AtomicStores) => Promise<T>) =>
       stores.atomic((scoped) => fn({ ...scoped, state: scope(scoped.state) })),
-    validate: options.validate ?? createValidator({ schema: using, grantFor: null, docs: DOCS }),
+    validate: options.validate ?? createValidator({ schema: using, getGrant: null, docs: DOCS }),
     docs: DOCS,
     ...(withAdapter && { docAdapters: new Set([LORO_ID]) }),
   });
@@ -266,7 +266,7 @@ describe("derived columns: every replica computes them (RFC-0023 §16.4)", () =>
     const doc = (await a.documents.open<LoroDoc>(DOC)).unwrap();
     type(doc.value, "First", "one");
     (await doc.flush()).unwrap();
-    const at = hlcOf(a.now().epochMilliseconds, 0);
+    const at = createHlc(a.now().epochMilliseconds, 0);
     const made = (await a.documents.checkpoint(DOC, a.identity, at)).unwrap();
     const title = doc.value.getText("title");
     title.delete(0, title.length);
@@ -343,7 +343,7 @@ describe("derived columns: every replica computes them (RFC-0023 §16.4)", () =>
     expect(await a.row()).toEqual({ title: null, words: null });
     // a checkpoint takes the values its materialisation computed: one run, one report
     a.errors.length = 0;
-    const at = hlcOf(a.now().epochMilliseconds, 0);
+    const at = createHlc(a.now().epochMilliseconds, 0);
     const made = (await a.documents.checkpoint(DOC, a.identity, at)).unwrap();
     expect(made.signed.checkpoint.derived.size).toBe(0);
     expect(a.errors.map((e) => e._tag)).toEqual(["DeriveFailed"]);
@@ -509,7 +509,7 @@ describe("derived columns catch up with the document between flushes (gaps U25)"
 
   /** A validator that refuses every write while `refuse` is set, and the schema's verdict otherwise. */
   const refusable = () => {
-    const open = createValidator({ schema, grantFor: null, docs: DOCS });
+    const open = createValidator({ schema, getGrant: null, docs: DOCS });
     const gate = { refuse: false };
     const validate = {
       validate: (event, before) =>
@@ -630,7 +630,7 @@ describe("derived columns catch up with the document between flushes (gaps U25)"
         stateStore: a.stores.state,
         docStore: a.stores.docs,
         atomic: a.stores.atomic,
-        validate: createValidator({ schema, grantFor: null, docs: DOCS }),
+        validate: createValidator({ schema, getGrant: null, docs: DOCS }),
         docs: DOCS,
         docAdapters: new Set([LORO_ID]),
       })
@@ -678,7 +678,7 @@ describe("the document column holds the snapshot (RFC-0023 §6.1)", () => {
     // nothing materialised yet: the column is the empty document
     expect(await column(a)).toBeNull();
     (await a.documents.materialise(DOC)).unwrap();
-    const held = (await a.stores.docs.snapshotOf(DOC)).unwrap();
+    const held = (await a.stores.docs.readSnapshot(DOC)).unwrap();
     expect(await column(a)).toEqual(held?.bytes ?? null);
     expect(read(await column(a))).toBe("In the column");
     // the column is still the materialiser's: the app's own write to it is refused
@@ -697,7 +697,7 @@ describe("the document column holds the snapshot (RFC-0023 §6.1)", () => {
     type(doc.value, "Checkpointed", "x");
     (await doc.close()).unwrap();
     const made = (
-      await a.documents.checkpoint(DOC, a.identity, hlcOf(a.now().epochMilliseconds, 0))
+      await a.documents.checkpoint(DOC, a.identity, createHlc(a.now().epochMilliseconds, 0))
     ).unwrap();
     const link = createLink(a.engine, b.engine);
     (await link.catchUp()).unwrap();
@@ -741,7 +741,7 @@ describe("the document column holds the snapshot (RFC-0023 §6.1)", () => {
 
     // b holds the document's snapshot before it holds the row, as a joiner from pages does
     const made = (
-      await a.documents.checkpoint(DOC, a.identity, hlcOf(a.now().epochMilliseconds, 0))
+      await a.documents.checkpoint(DOC, a.identity, createHlc(a.now().epochMilliseconds, 0))
     ).unwrap();
     const [, edit] = (await a.engine.eventsSince(new Map())).unwrap();
     if (edit === undefined) throw new Error("the edit was written");
@@ -764,7 +764,7 @@ describe("the document column holds the snapshot (RFC-0023 §6.1)", () => {
     type(doc.value, title, "x");
     (await doc.close()).unwrap();
     (await a.documents.materialise(DOC)).unwrap();
-    const held = (await a.stores.docs.snapshotOf(DOC)).unwrap();
+    const held = (await a.stores.docs.readSnapshot(DOC)).unwrap();
     a.documents.stop();
     return { a, held };
   };
@@ -789,7 +789,7 @@ describe("the document column holds the snapshot (RFC-0023 §6.1)", () => {
         atomic: <T>(fn: (scoped: AtomicStores) => Promise<T>) =>
           a.stores.atomic((scoped) => fn({ ...scoped, state: scope(scoped.state) })),
       }),
-      validate: createValidator({ schema, grantFor: null, docs: DOCS }),
+      validate: createValidator({ schema, getGrant: null, docs: DOCS }),
       docs: DOCS,
       docAdapters: new Set([LORO_ID]),
     });
@@ -831,7 +831,7 @@ describe("the document column holds the snapshot (RFC-0023 §6.1)", () => {
     const b = await storedNode(74, { state: armedCut(armed) });
     // b holds the document before the row, so the install's rows reseat its column
     const made = (
-      await a.documents.checkpoint(DOC, a.identity, hlcOf(a.now().epochMilliseconds, 0))
+      await a.documents.checkpoint(DOC, a.identity, createHlc(a.now().epochMilliseconds, 0))
     ).unwrap();
     const [, edit] = (await a.engine.eventsSince(new Map())).unwrap();
     if (edit === undefined) throw new Error("the edit was written");
@@ -897,7 +897,7 @@ describe("an opaque host takes derived values from a device checkpoint (RFC-0023
     // forget the flush's values, so what the device's row holds next is the checkpoint's own
     // work: a write behind the mesh's back, which only a device with strict capture off may make
     await device.driver.run(`UPDATE notes SET title = NULL, "wordCount" = NULL`);
-    const at = hlcOf(device.now().epochMilliseconds, 0);
+    const at = createHlc(device.now().epochMilliseconds, 0);
     const checkpoint = await device.documents.checkpoint(DOC, device.identity, at);
     return { device, host, link, checkpoint, at };
   };
@@ -955,7 +955,7 @@ describe("an opaque host takes derived values from a device checkpoint (RFC-0023
 
   test("the host takes key 8 only from a producer that may update the row (U26)", async () => {
     const reader = createIdentity(seed(99)).unwrap();
-    const open = createValidator({ schema, grantFor: null, docs: DOCS });
+    const open = createValidator({ schema, getGrant: null, docs: DOCS });
     // the reader holds the partition and can sign a checkpoint of it; its grant edits nothing
     const readOnly: Validator = {
       validate: (event, before) =>
@@ -1045,9 +1045,9 @@ describe("an opaque host takes derived values from a device checkpoint (RFC-0023
 
   test("a device with no key for the sealed partition produces no checkpoint, rather than a plaintext one", async () => {
     const empty: SealingKeys = {
-      keyFor: () => undefined,
+      currentKey: () => undefined,
       keyAt: () => undefined,
-      epochFor: () => undefined,
+      currentEpoch: () => undefined,
     };
     const { link, checkpoint } = await pair(15, true, undefined, empty);
     expect(checkpoint.isErr() && checkpoint.error._tag).toBe("SnapshotUnsealable");

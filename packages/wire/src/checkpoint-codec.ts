@@ -11,7 +11,13 @@ import type {
   TableName,
 } from "@syncmesh/kernel";
 
-import { hlcOf, parseAdapterId, parseLineageId, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
+import {
+  createHlc,
+  parseAdapterId,
+  parseLineageId,
+  parsePeerId,
+  parseSeqNum,
+} from "@syncmesh/kernel";
 import { Result, TaggedError } from "@syncmesh/result";
 
 import type { CborKey, CborValue } from "./cbor.js";
@@ -23,7 +29,7 @@ import { blobFromCbor, blobToCbor, id16 } from "./doc-codec.js";
 import { splitEnvelope, type MalformedEnvelope } from "./envelope.js";
 import { bytesToHex, hexToBytes } from "./hex.js";
 import { verify, type Identity } from "./identity.js";
-import { rowFromCbor, rowToCbor } from "./row-codec.js";
+import { asKey, asTable, rowFromCbor, rowToCbor } from "./row-codec.js";
 
 /**
  * The snapshot record (RFC-0023 §5.5): what a joiner below a compaction floor, or an opaque
@@ -176,7 +182,14 @@ export function decodeCheckpointCore(
         asCheckpointError,
       );
       const derived = yield* rowFromCbor(value.get(CHECKPOINT.derived)).mapError(asCheckpointError);
-      return Result.ok({ ...address, covers, version, snapshot, derived, at: hlcOf(ms, logical) });
+      return Result.ok({
+        ...address,
+        covers,
+        version,
+        snapshot,
+        derived,
+        at: createHlc(ms, logical),
+      });
     }),
   );
 }
@@ -218,7 +231,5 @@ export function decodeCheckpoint(
 }
 
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- each brand below is applied right after the check that establishes it; naming rules for these identifiers are owned by the schema */
-const asTable = (s: string) => s as TableName;
-const asKey = (s: string) => s as RowKey;
 const asColumn = (s: string) => s as ColumnName;
 /* oxlint-enable anti-slop/require-safety-comment-for-type-assertion */

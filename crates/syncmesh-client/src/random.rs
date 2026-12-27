@@ -2,11 +2,12 @@
 //! every byte in it is reproducible from the vectors; a device needs fresh bytes for its seed,
 //! its ephemeral link keys and every seal nonce, and takes them from here.
 
-/// `n` bytes from the operating system. A failure here is not one a device can do anything
-/// about — the platform has no entropy — so it is the one place this crate panics on purpose.
+/// `n` bytes from the operating system, or from the host on bare wasm (`crate::platform`). A
+/// failure here is not one a device can do anything about — the platform has no entropy — so it
+/// is the one place this crate panics on purpose.
 pub fn bytes<const N: usize>() -> [u8; N] {
     let mut out = [0u8; N];
-    getrandom::fill(&mut out).expect("the operating system has no randomness to give");
+    crate::platform::fill(&mut out);
     out
 }
 

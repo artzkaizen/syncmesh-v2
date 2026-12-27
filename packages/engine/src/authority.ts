@@ -1,5 +1,7 @@
 import type {
   CellValue,
+  Change,
+  Hlc,
   JsonValue,
   PartitionKey,
   Procedure,
@@ -10,9 +12,12 @@ import type {
 import type { PeerId } from "@syncmesh/kernel";
 import type { PolicyDoc } from "@syncmesh/policy";
 import type { Result } from "@syncmesh/result";
+import type { Grant } from "@syncmesh/wire";
 
+import { omitUndefined } from "@syncmesh/result";
 import { RESERVED } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
+import { grantIn } from "@syncmesh/wire";
 
 import type { Engine, MutateOptions } from "./engine.js";
 import type { MutateError } from "./errors.js";
@@ -37,6 +42,7 @@ export const rowKey = (key: string) => key as RowKey;
 /**
  * Whose signature a reserved row carries: the authority's, or the row's own subject's (D21).
  *
+ * `member` is anybody in the partition, held to a rule of the schema: a request to move a row.
  * A lookup and never a name check, so a fifth reserved table has to *choose* rather than inherit
  * whichever rule happened to be written at the dispatch. Exactly one table takes `subject`
  * today — `_links`, where the account signs the row's core and the device signs the event
@@ -58,9 +64,12 @@ export const RESERVED_AUTHOR_CLASS: ReadonlyMap<string, ReservedAuthorClass> = n
   [RESERVED.revocations, "authority"],
   [RESERVED.links, "subject"],
   [RESERVED.cdc, "authority"],
+  [RESERVED.withheld, "authority"],
+  [RESERVED.moves, "member"],
+  [RESERVED.placed, "authority"],
 ] satisfies readonly (readonly [string, ReservedAuthorClass])[]);
 
-export type ReservedAuthorClass = "authority" | "subject";
+export type ReservedAuthorClass = "authority" | "subject" | "member";
 
 /** Names the reserved tables so a validator can hold each to the rule its author class names. */
 export const RESERVED_TABLE_NAMES: ReadonlySet<string> = new Set(RESERVED_AUTHOR_CLASS.keys());
@@ -101,6 +110,7 @@ export function setPolicy(
     cells.set(column("grace"), options.grace.total({ unit: "milliseconds" }));
   return engine.mutate(SET_POLICY, (tx) => tx.insert(RESERVED.policy, rowKey(partition), cells), {
     partition,
+    server: true,
   } satisfies MutateOptions);
 }
 
@@ -114,6 +124,8 @@ export interface Correction {
   readonly reason: string;
   readonly detail?: JsonValue;
   readonly partition: PartitionKey;
+  /** The overruled event's stamp, where it is known: the correction is stamped after it. */
+  readonly after?: Hlc;
 }
 
 /**
@@ -133,9 +145,9 @@ export function correct(
   correction: Correction,
   fix: (tx: Tx) => void,
 ): Promise<Result<SyncEvent, MutateError>> {
-  const { event, table, key, reason, detail, partition } = correction;
+  const { event, table, key, reason, detail, partition, after } = correction;
   const cells = new Map([
-    [column("id"), `${event}:${table}:${key}`],
+    [column("id"), String(correctionKey(event, table, key))],
     [column("eventId"), event],
     [column("table"), table],
     [column("key"), key],
@@ -146,10 +158,44 @@ export function correct(
     CORRECT,
     (tx) => {
       fix(tx); // the overwrite and its reason are one event: a peer cannot fold one without the other
-      tx.insert(RESERVED.corrections, rowKey(`${event}:${table}:${key}`), cells);
+      tx.insert(RESERVED.corrections, correctionKey(event, table, key), cells);
     },
-    { partition } satisfies MutateOptions,
+    { partition, server: true, ...omitUndefined({ after }) } satisfies MutateOptions,
   );
+}
+
+/** The key a correction of one row of one event is filed under: one answer per row per event. */
+export const correctionKey = (event: string, table: string, key: string): RowKey =>
+  rowKey(`${event}:${table}:${key}`);
+
+/** One row as a correction names it, and as {@link correctedRows} files it. */
+export const correctedRow = (table: string, key: string): string => `${table}\u0000${key}`;
+
+const NO_ROWS: ReadonlySet<string> = new Set();
+
+/**
+ * The rows an event overwrites as the authority's correction: one for each `_corrections` row it
+ * carries, by the table and key that row names. Empty unless the authority wrote the event.
+ *
+ * A correction is the authority's answer to a write it will not accept, and it has to land on
+ * every peer that took that write. The table's own rules are about what a member may do; held to
+ * them, the authority could not put back a row it is not the owner of, or one in a state no rule
+ * lets anybody edit. So the overwrite a correction carries is not judged by those rules. It is
+ * judged by who wrote it, which is authorship and a signature, as every reserved table is.
+ */
+export function correctedRows(
+  event: { readonly peerId: PeerId; readonly changes: readonly Change[] },
+  authority: PeerId | undefined,
+): ReadonlySet<string> {
+  if (authority === undefined || event.peerId !== authority) return NO_ROWS;
+  const named = new Set<string>();
+  for (const change of event.changes) {
+    if (change.kind !== "insert" || String(change.table) !== String(RESERVED.corrections)) continue;
+    const table = change.row.get(column("table"));
+    const key = change.row.get(column("key"));
+    if (isText(table) && isText(key)) named.add(correctedRow(table, key));
+  }
+  return named;
 }
 
 /**
@@ -168,6 +214,9 @@ function splitDeviceKey(filed: RowKey | string) {
 
 /** The key a revocation is filed under. */
 export const revocationKey = deviceRowKey;
+
+// Serialize authority requests so a late retry cannot overwrite a newer cutoff.
+const revoking = new WeakMap<Engine, Promise<void>>();
 
 /** What one revocation records: whose powers were withdrawn, from where, when, and why. */
 export interface Revocation {
@@ -200,6 +249,7 @@ export function revokeDevice(
   engine: Engine,
   revocation: Revocation,
 ): Promise<Result<SyncEvent, MutateError>> {
+  const { notices } = engine;
   const { device, partition, reason } = revocation;
   const at = revocation.at ?? Temporal.Now.instant();
   const key = revocationKey(partition, device);
@@ -208,9 +258,33 @@ export function revokeDevice(
     [column("at"), at.epochMilliseconds],
     [column("reason"), reason],
   ]);
-  return engine.mutate(REVOKE, (tx: Tx) => tx.insert(RESERVED.revocations, key, cells), {
-    partition,
-  } satisfies MutateOptions);
+  const write = async () => {
+    const held = revokedAt(engine, partition, device);
+    return engine.mutate(
+      REVOKE,
+      (tx) => {
+        // An older request is an empty mutation. Batch retries report an already held decision.
+        if (held && held.epochMilliseconds >= at.epochMilliseconds) return;
+        tx.insert(RESERVED.revocations, key, cells);
+      },
+      {
+        partition,
+        server: true,
+        ...(notices && {
+          record: (event: SyncEvent) => notices.record(partition, device, event),
+        }),
+      },
+    );
+  };
+  const result = (revoking.get(engine) ?? Promise.resolve()).then(write);
+  revoking.set(
+    engine,
+    result.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  return result;
 }
 
 /** A revocation as a reader sees it. */
@@ -233,6 +307,24 @@ export function revokedAt(
   const record = engine.state().get(RESERVED.revocations)?.get(revocationKey(partition, device));
   if (record === undefined || record.deleteStamp !== undefined) return undefined;
   return Temporal.Instant.fromEpochMilliseconds(moment(record.cells.get(column("at"))?.value));
+}
+
+/**
+ * Whether a device was withdrawn from an instance since its access there was issued. A grant goes
+ * on naming an instance its device was withdrawn from until it is issued again, so anything
+ * deciding what a device may do now asks this beside it.
+ *
+ * @param grant What is held for the device; with none, any withdrawal stands.
+ */
+export function isWithdrawn(
+  engine: Engine,
+  grant: Grant | undefined,
+  partition: PartitionKey,
+  device: PeerId,
+): boolean {
+  const at = revokedAt(engine, partition, device);
+  const issued = grant && grantIn(grant, partition).entries.get(partition)?.issuedAt;
+  return at !== undefined && (issued === undefined || Temporal.Instant.compare(issued, at) <= 0);
 }
 
 /** Every revocation this device holds for the instances it syncs, oldest first. */

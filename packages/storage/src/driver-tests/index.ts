@@ -11,11 +11,17 @@ import { derivedColumnCases } from "./derived-columns.js";
 import { docColumnCases } from "./doc-columns.js";
 import { docCases } from "./docs.js";
 import { eventCases } from "./events.js";
+import { forgedCases } from "./hand-over-forged.js";
+import { oracleCase } from "./hand-over-oracle.js";
+import { handOverCases } from "./hand-over.js";
 import { holeCases } from "./holes.js";
 import { journalCases } from "./journal.js";
+import { oneCopyCases } from "./one-copy.js";
 import { readFilterCases } from "./read-filter.js";
 import { stagedCases } from "./staged.js";
 import { strictCases } from "./strict.js";
+import { turnCases } from "./turns.js";
+import { waitingCases } from "./waiting.js";
 
 export { LADDER, PRINCIPALS, ROWS, RULES, asCells } from "./read-filter.js";
 export { COUNTERS, JOBS, asFold, entry } from "./fixtures.js";
@@ -32,15 +38,13 @@ export {
   type CrashHarness,
   type CrashMode,
 } from "./crash.js";
+export { AUDITED, auditRuns } from "./audit-runs.js";
 export { tornTests, type TornHarness } from "./torn.js";
 import { stateCases } from "./state.js";
 import { tablesCases } from "./tables.js";
 
 /** Opens the database called `name`; the same name must open the same database again after `close`. */
 export type OpenDriver = (name: string) => Promise<SqlDriver>;
-
-/** @deprecated the shared name is `SuiteCase`. */
-export type { SuiteCase as DriverCase } from "@syncmesh/engine";
 
 /**
  * The log and the state: what any `SqlDriver` must carry, whatever its dialect — the half of the
@@ -59,6 +63,12 @@ export function storeTests(openDriver: OpenDriver): readonly SuiteCase[] {
     ...blobLedgerCases(openDriver),
     ...docCases(openDriver),
     ...custodyCases(openDriver),
+    ...turnCases(openDriver),
+    ...oneCopyCases(openDriver),
+    ...waitingCases(openDriver),
+    ...handOverCases(openDriver),
+    ...forgedCases(openDriver),
+    oracleCase(openDriver),
   ];
 }
 

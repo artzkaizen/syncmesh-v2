@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use syncmesh_client::engine::RevertError;
 use syncmesh_client::{
     Engine, EngineOptions, GrantRegistry, GrantSource, Manifest, MemoryEventStore, MutateError,
     ValidationError, ValidatorOptions,
@@ -59,6 +60,8 @@ fn engine_as(who: u8, grants: Option<Box<dyn GrantSource + Send>>, undo_depth: u
                 authority: None,
                 accounts: false,
                 checks: Default::default(),
+                retired: Vec::new(),
+                holder: false,
             }),
             ..EngineOptions::default()
         },
@@ -287,7 +290,7 @@ fn a_revert_brings_a_row_back_without_its_retired_column() {
 struct Borrowed(Grant);
 
 impl GrantSource for Borrowed {
-    fn grant_for(&self, _: &PeerId, _: i64) -> Option<Grant> {
+    fn latest(&self, _: &PeerId) -> Option<Grant> {
         Some(self.0.clone())
     }
 }
@@ -297,7 +300,7 @@ fn a_grant_naming_another_device_is_no_grant_for_this_one() {
     let registry = registry();
     let now = vectors()["nowMs"].as_i64().expect("now");
     let admins = registry
-        .grant_for(identity(ADMIN).peer_id(), now)
+        .get(identity(ADMIN).peer_id(), now)
         .expect("the admin's grant")
         .clone();
     let mut member = engine_as(MEMBER, Some(Box::new(Borrowed(admins))), 0);
@@ -347,6 +350,8 @@ fn doc_columns_the_engine_is_handed_are_the_ones_the_ladder_judges_by() {
                 authority: None,
                 accounts: false,
                 checks: Default::default(),
+                retired: Vec::new(),
+                holder: false,
             }),
             ..EngineOptions::default()
         },
@@ -765,4 +770,147 @@ fn a_regex_match_past_the_backtrack_limit_is_no_refusal() {
     let costly = format!("{}!", "a".repeat(20));
     assert!(check.accepts(&Value::String(costly)));
     assert!(!check.accepts(&serde_json::json!(3)));
+}
+
+#[test]
+fn postgres_relations_preserve_portable_table_ids() {
+    // The TypeScript manifest test verifies this fragment against both schema APIs.
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance/application-tables.json");
+    let mut doc = vectors()["schema"].clone();
+    doc["tables"] = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let qualified = Manifest::from_json(&doc).unwrap();
+    assert_eq!(qualified.tables.len(), 2);
+    for id in ["support__messages", "chat__messages"] {
+        assert!(qualified.tables.contains_key(id));
+        doc["tables"][id]
+            .as_object_mut()
+            .unwrap()
+            .remove("relation");
+    }
+    assert_eq!(qualified, Manifest::from_json(&doc).unwrap());
+}
+
+/// What a write says it rests on (D53): the write behind the cell its permission was read from,
+/// nothing where a role alone let it through, and nothing the key holder counted.
+#[test]
+fn an_edit_names_the_write_its_permission_was_read_from() {
+    let holder = identity(33).peer_id().clone();
+    let believing = |who: u8| {
+        let doc = vectors();
+        let now = doc["nowMs"].as_i64().expect("now");
+        Engine::open(
+            identity(who),
+            Box::new(MemoryEventStore::new()),
+            None,
+            EngineOptions {
+                now_ms: Some(Box::new(move || now)),
+                key_holder: Some(holder.clone()),
+                validator: Some(ValidatorOptions {
+                    grants: Some(Box::new(registry())),
+                    ..ValidatorOptions::new(Manifest::from_json(&doc["schema"]).expect("manifest"))
+                }),
+                ..EngineOptions::default()
+            },
+        )
+        .expect("open")
+    };
+    let retitle = |title: &str| {
+        vec![Change::Update {
+            table: "notes".into(),
+            key: "n1".into(),
+            patch: row(&[("title", CellValue::text(title))]),
+        }]
+    };
+    let mut member = believing(MEMBER);
+    let made = member
+        .mutate("notes.create", vec![note("n1", "acct_member")], acme())
+        .expect("a member inserts")
+        .entry;
+    assert!(made.event.basis.is_empty(), "an insert rests on no row");
+    let edited = member
+        .mutate("notes.edit", retitle("again"), acme())
+        .expect("its owner edits")
+        .entry;
+    let named: Vec<(u64, bool)> = edited
+        .event
+        .basis
+        .iter()
+        .map(|to| (to.seq_num.get(), to.hash.is_some()))
+        .collect();
+    assert_eq!(named, vec![(1, false)]);
+
+    let me = member.peer_id().clone();
+    member.acknowledge(holder.clone(), [(me, made.event.seq_num)].into(), 0);
+    let counted = member
+        .mutate("notes.edit", retitle("counted"), acme())
+        .expect("its owner edits")
+        .entry;
+    assert!(counted.event.basis.is_empty(), "the key holder has it");
+
+    let mut admin = believing(ADMIN);
+    admin.receive(made).expect("received");
+    let ruled = admin
+        .mutate("notes.edit", retitle("as admin"), acme())
+        .expect("an admin edits")
+        .entry;
+    assert!(ruled.event.basis.is_empty(), "a role is read off no cell");
+}
+
+/// The device whose key every other believes, with its member's access and nobody else at it.
+fn key_holder(server: bool) -> Engine {
+    let doc = vectors();
+    let now = doc["nowMs"].as_i64().expect("now");
+    let me = identity(MEMBER);
+    Engine::open(
+        identity(MEMBER),
+        Box::new(MemoryEventStore::new()),
+        None,
+        EngineOptions {
+            now_ms: Some(Box::new(move || now)),
+            undo_depth: 4,
+            server,
+            validator: Some(ValidatorOptions {
+                grants: Some(Box::new(registry())),
+                authority: Some(me.peer_id().clone()),
+                ..ValidatorOptions::new(Manifest::from_json(&doc["schema"]).expect("manifest"))
+            }),
+            ..EngineOptions::default()
+        },
+    )
+    .expect("open")
+}
+
+/// An owner's phone holds the authority's key and is a person's: what is done on it names them,
+/// and the rules bind them, an undo too (D54). A server says that nobody is at it.
+#[test]
+fn what_a_person_does_on_the_device_that_holds_the_key_is_theirs() {
+    let theirs = note("n1", "acct_member");
+    let mut phone = key_holder(false);
+    let written = phone
+        .mutate("notes.add", vec![theirs.clone()], acme())
+        .unwrap();
+    let user = written
+        .entry
+        .event
+        .user
+        .as_ref()
+        .expect("it names somebody");
+    assert_eq!(
+        (user.id.as_str(), user.role.as_deref()),
+        ("acct_member", Some("member"))
+    );
+    let undone = phone.revert(&written.entry.id());
+    assert!(
+        matches!(
+            undone,
+            Err(RevertError::Mutate(MutateError::Refused { .. }))
+        ),
+        "{undone:?}"
+    );
+
+    let mut server = key_holder(true);
+    let own = server.mutate("notes.add", vec![theirs], acme()).unwrap();
+    assert_eq!(own.entry.event.user, None);
+    assert!(server.revert(&own.entry.id()).is_ok());
 }

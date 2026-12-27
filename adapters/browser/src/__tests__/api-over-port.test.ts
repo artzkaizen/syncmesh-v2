@@ -1,8 +1,9 @@
-import { mutation, query } from "@syncmesh/orpc";
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 
-import { ORG, book, meshOrigin, settled } from "./origin-mesh.js";
+import { ORG, book, inOrg, meshOrigin, settled, words } from "./origin-mesh.js";
+
+const { query, mutation } = words;
 
 /**
  * The acceptance test for the whole arrangement: **the app's own api, unchanged, in a tab that
@@ -14,9 +15,10 @@ import { ORG, book, meshOrigin, settled } from "./origin-mesh.js";
  * whole of what "one engine per origin" has to buy to be worth building.
  */
 const books = {
-  list: query.input(z.object({ orgId: z.string() })).handler(({ db }) => db.select().from(book)),
+  list: query.partition(inOrg).handler(({ db }) => db.select().from(book)),
   create: mutation
-    .input(z.object({ orgId: z.string(), id: z.string(), title: z.string().min(1) }))
+    .partition(inOrg)
+    .input(z.object({ id: z.string(), title: z.string().min(1) }))
     .handler(async ({ input, db }) => {
       await db.insert(book).values({ id: input.id, title: input.title });
       return { id: input.id };
@@ -24,10 +26,9 @@ const books = {
 };
 
 const apiTab = async (origin: Awaited<ReturnType<typeof meshOrigin>>) => {
-  const { client, mesh } = origin.tab("follower", { books });
+  const { api, mesh } = origin.tab("follower", { books });
   // awaited once, the way a window does it: the port cannot answer synchronously
-  await client.$ready;
-  return { mesh, api: client };
+  return { mesh, api: await api };
 };
 
 describe("the app's api in a tab that holds no engine", () => {

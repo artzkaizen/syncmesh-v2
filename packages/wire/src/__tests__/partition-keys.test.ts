@@ -4,7 +4,8 @@ import { parsePartitionKey } from "@syncmesh/kernel";
 import { Temporal } from "@syncmesh/temporal";
 import { describe, expect, test } from "bun:test";
 
-import { issueGrant, verifyGrant } from "../grant.js";
+import { issueGrant } from "../grant-issue.js";
+import { verifyGrant } from "../grant.js";
 import { createIdentity } from "../identity.js";
 import { createKeyRing } from "../keyring.js";
 import { createPartitionKeys } from "../partition-keys.js";
@@ -28,7 +29,7 @@ const open = (ring: ReturnType<typeof createKeyRing>, sealed: Uint8Array | undef
   sealed === undefined ? undefined : ring.crypto().open?.(HR, sealed, AAD);
 
 /** A grant over `partitions` for `device`, carrying whatever `keys` wraps for it, minted `at` ms on. */
-const grantFor = (
+const createTestGrant = (
   keys: ReturnType<typeof createPartitionKeys>,
   device: typeof ALICE,
   partitions: readonly PartitionKey[],
@@ -61,8 +62,8 @@ describe("the issuer's partition keys (D40)", () => {
     const keys = createPartitionKeys({ sealed: sealedHr });
     const alice = createKeyRing(ALICE);
     const bob = createKeyRing(BOB);
-    alice.learn(grantFor(keys, ALICE, [HR], 0));
-    bob.learn(grantFor(keys, BOB, [HR], 0));
+    alice.learn(createTestGrant(keys, ALICE, [HR], 0));
+    bob.learn(createTestGrant(keys, BOB, [HR], 0));
 
     const before = seal(alice, "salary review, before");
     expect(before).toBeDefined();
@@ -70,8 +71,8 @@ describe("the issuer's partition keys (D40)", () => {
 
     // Bob leaves HR: his grant is re-issued without it, the partition rotates, Alice is re-issued
     keys.rotate(HR);
-    alice.learn(grantFor(keys, ALICE, [HR], 1000));
-    expect(alice.epochFor(HR)).toBe(2);
+    alice.learn(createTestGrant(keys, ALICE, [HR], 1000));
+    expect(alice.currentEpoch(HR)).toBe(2);
 
     const after = seal(alice, "salary review, after");
     expect(after).toBeDefined();
@@ -84,11 +85,11 @@ describe("the issuer's partition keys (D40)", () => {
   test("a member admitted after a rotation is wrapped every epoch, so it reads the history too", () => {
     const keys = createPartitionKeys({ sealed: sealedHr });
     const alice = createKeyRing(ALICE);
-    alice.learn(grantFor(keys, ALICE, [HR], 0));
+    alice.learn(createTestGrant(keys, ALICE, [HR], 0));
     const old = seal(alice, "old");
     keys.rotate(HR);
     const bob = createKeyRing(BOB);
-    bob.learn(grantFor(keys, BOB, [HR], 1000));
+    bob.learn(createTestGrant(keys, BOB, [HR], 1000));
     expect(keys.wrap(BOB.peerId, [HR]).map((k) => k.epoch)).toEqual([1, 2]);
     expect(open(bob, old)).toEqual(bytes("old"));
   });
@@ -96,14 +97,14 @@ describe("the issuer's partition keys (D40)", () => {
   test("held keys restore: an issuer that persisted them wraps the same keys after a restart", () => {
     const first = createPartitionKeys({ sealed: sealedHr });
     const alice = createKeyRing(ALICE);
-    alice.learn(grantFor(first, ALICE, [HR], 0));
+    alice.learn(createTestGrant(first, ALICE, [HR], 0));
     const sealed = seal(alice, "kept");
     first.rotate(HR);
 
     const restarted = createPartitionKeys({ sealed: sealedHr, held: first.held() });
     expect(restarted.epoch(HR)).toBe(2);
     const bob = createKeyRing(BOB);
-    bob.learn(grantFor(restarted, BOB, [HR], 1000));
+    bob.learn(createTestGrant(restarted, BOB, [HR], 1000));
     expect(open(bob, sealed)).toEqual(bytes("kept"));
   });
 });

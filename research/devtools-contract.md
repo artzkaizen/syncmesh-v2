@@ -29,14 +29,14 @@ unchanged — no wrapper, no serialisation, no filtering.
 
 | Surface | Yields | Kind | Cost |
 | --- | --- | --- | --- |
-| `$operations` | `get`, `byEvent`, `unsettled`, `receiptsOf`, `onChange` | mixed | **Async SQL.** `unsettled()` is a `LEFT JOIN` with no `LIMIT` (`dialect-operations.ts:38-40`). `undefined` over a bare event store (`mesh.ts:335`). |
+| `$operations` | `get`, `byEvent`, `unsettled`, `receipts`, `onChange` | mixed | **Async SQL.** `unsettled()` is a `LEFT JOIN` with no `LIMIT` (`dialect-operations.ts:38-40`). `undefined` over a bare event store (`mesh.ts:335`). |
 | `$recovery` | `list`, `explain`, `export`, `run`, `rebuild` | snapshot + mutators | `list()` is `engine.quarantine().map(issueOf)` — an array walk, bound 128 (`quarantine.ts:105-108`). |
 | `$status` | `get()`, `subscribe(cb)` | snapshot + subscription | `get()` calls `condition?.()` per source and `recovery.list()` every time (`status.ts:72-89`). |
 | `$transports` | `list()` | snapshot | Hands back **live `Transport` objects with methods**, not data. `add`/`remove` mutate. |
 | `$peers` | `graph()`, `reaching(peer)` | snapshot only | O(transports × `reaches().size`); `reaching()` rebuilds the whole graph per call (`peers.ts:70`). **No subscription.** |
 | `$routes` | `to`, `all`, `advertise`, `onChange` | snapshot + subscription | `all()` prunes expired entries as it reads (`routes.ts:132-138`). `serve`/`learn`/`lost` mutate. |
 | `$blobs` | `has(hash)`, `retained(hash)` | snapshot | **No `list()`.** Everything else spends the network. |
-| `$grants` | `all`, `grantFor`, `expiring`, `onRegistered`, `onForgotten` | snapshot + subscriptions | Free. `wireFor`/`allWires` return **signed bearer bytes**. |
+| `$grants` | `all`, `get`, `expiring`, `onRegistered`, `onForgotten` | snapshot + subscriptions | Free. `wire`/`allWires` return **signed bearer bytes**. |
 | `$auth` | `status()`, `principal()`, `subscribe` | snapshot + subscription | `signOut` **stops the mesh** (`auth.ts:89`). |
 | `$drafts` | `get(key)` | async | One indexed SELECT. **No key enumeration.** |
 | `$presence` | per topic `peers()`, `subscribe` | snapshot + subscription | `peers()` memoised through a `WeakMap` (`presence.ts:76-90`). Needs instance *and* topic. |
@@ -127,7 +127,7 @@ the medium, not a bug**. `reaches?()` absent means "cannot say", never "no peers
 
 `PeerSessions` (`peer-session.ts:49-67`) has `peers()` and `get().carriers()` — the latter documented
 as existing "for `$status` and for a person reading a log". **It is wired to neither.** The instance
-is created in `transportContextFor` (`client/transports.ts:170`) and nothing on `Mesh` holds a
+is created in `createTransportContext` (`client/transports.ts:170`) and nothing on `Mesh` holds a
 reference, so `$peers.graph()` rebuilds a weaker version of the same fact.
 
 `Bridge.onError` exists (`bridge.ts:116`, implemented `bridge.ts:349`) and **nothing outside tests
@@ -180,7 +180,7 @@ more than the fold it measures.
    fires only after a receipt lands. Renders "this mesh has no write ledger" when the surface is
    `undefined`, not an empty table.
 6. **Grants & Identity** — this device's grant, all held grants including expired, what expires
-   soonest, revocations, links, disputes. **Never render `wireFor`/`allWires`.**
+   soonest, revocations, links, disputes. **Never render `wire`/`allWires`.**
 7. **Timings** — `createInspector().stats()` as a table, polled at 1 Hz. Do **not** re-render on
    `note`. The panel must say in words that the relay's variants never arrive here, or a reader will
    conclude the relay is idle.
@@ -213,7 +213,7 @@ export interface DevtoolsSource {
   readonly grants: () => DevtoolsGrants;
   /** The shared inspector's aggregates, busiest first. Poll; do not subscribe. */
   readonly timings: () => readonly TelemetryStats[];
-  readonly syncOf: (table: string, key: string) => SyncState | undefined;
+  readonly rowSyncState: (table: string, key: string) => SyncState | undefined;
   /** Read-only SQL, or `undefined` where the host supplied no driver. */
   readonly sql: DevtoolsSql | undefined;
   /** The one subscription a panel may hold; coalesced on a microtask. */
@@ -353,7 +353,7 @@ draws there (`apps/issues/src/app/chrome.tsx`), which is the precedent this foll
 that strip is read for as long as the panel is open, so its cost is whatever it costs **on a
 fold** — and `fold` runs synchronously inside the write path (§4). Measured against that bar every
 *mesh counter* fails. *Links held* and *peers* come from `overview()` and `links()`, and
-`overviewOf` reaches `mediums.list()` — which reconciles the watch list and calls
+`overviewSnapshot` reaches `mediums.list()` — which reconciles the watch list and calls
 `mesh.status.get()`, which calls `condition?.()` per source **and** `recovery.list()` on every call
 — while `links()` is `peers.graph()`, O(transports × `reaches().size`). Those are fine at 1 Hz on
 one panel and wrong behind a hub that fires per batch during a catch-up. *Unsettled writes* is
@@ -435,7 +435,7 @@ nothing allocates, nothing formats.
 1. `$recovery.export(event)` — the author's raw signed envelope.
 2. `Parked.entry.core` — the same bytes by another route.
 3. The `events.core` column. Query `length(core)`.
-4. `$grants.wireFor` / `allWires` — signed bearer bytes. A grant rendered as fields is diagnosis; a
+4. `$grants.wire` / `allWires` — signed bearer bytes. A grant rendered as fields is diagnosis; a
    grant rendered as bytes is a credential on a screen.
 5. `mesh.internal.rows(table)` — live reserved-table rows.
 

@@ -4,7 +4,7 @@ import type { Grant } from "./grant.js";
 import type { Identity } from "./identity.js";
 import type { ContentKey, EventCrypto, KeyEpoch } from "./sealing.js";
 
-import { epochOf, openPayload, sealPayload, unwrapKey } from "./sealing.js";
+import { payloadEpoch, openPayload, sealPayload, unwrapKey } from "./sealing.js";
 
 /**
  * The sealed partitions this device can read, and the only place it decides that (book ch. 14).
@@ -24,11 +24,11 @@ export interface KeyRing {
    * The key this device would write under — the newest epoch it holds — or `undefined` when it
    * holds none. Reading uses whichever epoch the payload names, which is not always this one.
    */
-  readonly keyFor: (partition: PartitionKey) => ContentKey | undefined;
+  readonly currentKey: (partition: PartitionKey) => ContentKey | undefined;
   /** One particular epoch's key, for reading something written before the last rotation. */
   readonly keyAt: (partition: PartitionKey, epoch: KeyEpoch) => ContentKey | undefined;
   /** The newest epoch held for a partition; `undefined` when none is. */
-  readonly epochFor: (partition: PartitionKey) => KeyEpoch | undefined;
+  readonly currentEpoch: (partition: PartitionKey) => KeyEpoch | undefined;
   /** The partitions this device can read the content of. `$status` says so; nothing else needs it. */
   readonly sealed: () => readonly PartitionKey[];
   /** Forgets one partition's key — a grant revoked, or a partition detached. */
@@ -70,12 +70,12 @@ export function createKeyRing(identity: Identity): KeyRing {
         keys.set(partition, held);
       }
     },
-    keyFor: (partition) => {
+    currentKey: (partition) => {
       const epoch = newest(partition);
       return epoch === undefined ? undefined : at(partition, epoch);
     },
     keyAt: at,
-    epochFor: newest,
+    currentEpoch: newest,
     sealed: () => [...keys.keys()],
     forget: (partition) => void keys.delete(partition),
     crypto: () => ({
@@ -89,7 +89,7 @@ export function createKeyRing(identity: Identity): KeyRing {
           : sealPayload(key, plain, aad, epoch);
       },
       open: (partition, sealed, aad) => {
-        const epoch = epochOf(sealed);
+        const epoch = payloadEpoch(sealed);
         const key = epoch === undefined ? undefined : at(partition, epoch);
         // no key for that epoch: written before this device was admitted, or after it was cut
         // out. Either way it is still carried — the signature over it is the author's

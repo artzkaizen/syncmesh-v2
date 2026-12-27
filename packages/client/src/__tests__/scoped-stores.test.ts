@@ -31,7 +31,7 @@ const setIn = (dir: string) => {
   const files = new Map<StoreScope, string>();
   const set = scopedStores({
     tables: schema().entries.map((e) => e.table),
-    driverFor: (scope, name) => {
+    openDriver: (scope, name) => {
       const path = join(dir, `${name}.db`);
       files.set(scope, path);
       return bunSqliteDriver(path);
@@ -41,7 +41,7 @@ const setIn = (dir: string) => {
 };
 
 const meshOver = async (dir: string, set: ReturnType<typeof setIn>["set"], scope: StoreScope) => {
-  const stores = (await set.storeFor(scope)).unwrap();
+  const stores = (await set.open(scope)).unwrap();
   return (
     await createMesh({
       schema: schema(),
@@ -121,7 +121,7 @@ describe("one mesh per top-level instance, over one database each (D07)", () => 
 
       // the same stores, a second mesh over them: a `stop` that had closed the connection would
       // make this throw rather than read back
-      const stores = (await set.storeFor(ACME)).unwrap();
+      const stores = (await set.open(ACME)).unwrap();
       const rows = await stores.driver.all("SELECT body FROM notes");
       expect(rows[0]?.[0]).toBe("written once");
       await set.close();

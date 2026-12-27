@@ -1,30 +1,19 @@
-import { mutation } from "@syncmesh/orpc";
-import { Temporal } from "@syncmesh/temporal";
 import { asc, eq, sql } from "drizzle-orm";
-import * as z from "zod";
+import { z } from "zod";
 
-import { Id, IssueStatus, Priority, scoped } from "../domain.js";
+import { Id, IssueStatus, Priority } from "../domain.js";
 import { record } from "../history.js";
 import { between } from "../rank.js";
+import { mutation, workspace } from "../schema.js";
 import { issue } from "../tables.js";
-import { at, atOrNull, parseInstant } from "../time.js";
 
 /**
- * Every write to an issue.
- *
- * Each one takes an `actorId`. A handler cannot ask the mesh who is calling — the grant is
- * consulted by the rules, underneath, not handed to application code — so the caller states who
- * they are and the manifest is what makes the statement true or not: `owner("authorId")` on a
- * comment compares the row against the *signed* grant, and a device that names someone else is
- * refused by every receiver. Where no `owner` rule guards the column (an issue's `creatorId`),
- * the field is attribution rather than authority, and is treated as such.
- *
- * Every one also writes its history row in the same transaction, which is what makes the feed
- * and the issue one event rather than two that can arrive apart.
+ * The writes to an issue. Who is writing is `user`, which the server signed for the device: no call
+ * says it, so nobody can say it of somebody else. Each write carries its line of history with it, and
+ * the two arrive together or not at all.
  */
 
-const NewIssue = scoped({
-  actorId: Id,
+const NewIssue = z.object({
   teamId: Id,
   title: z.string().min(1).max(256),
   description: z.string().max(20_000).optional(),
@@ -38,54 +27,52 @@ const NewIssue = scoped({
 });
 
 /**
- * Files an issue. It arrives with no `number`: the human `ENG-42` is minted by an authority
- * (`claimNumber`), and a tracker that refused to file an issue until it could reach one would be
- * useless on the train where issues are actually thought of.
- *
- * The rank puts it at the top of the list, which is where a person looks for the thing they just
- * typed — and computed from the current top rather than from a fixed constant, so two people
- * filing at once land next to each other instead of on top of each other.
+ * Files an issue, at the top of its team. It arrives with no `number`: the server gives it one when
+ * it gets there, and until then it is filed and usable without.
  */
-export const create = mutation.input(NewIssue).handler(async ({ input, db }) => {
-  const now = Temporal.Now.instant();
-  const [top] = await db
-    .select({ rank: issue.rank })
-    .from(issue)
-    .where(eq(issue.teamId, input.teamId))
-    .orderBy(asc(issue.rank), asc(issue.id))
-    .limit(1);
-  const id = crypto.randomUUID();
-  await db.insert(issue).values({
-    id,
-    number: null,
-    teamId: input.teamId,
-    projectId: input.projectId ?? null,
-    parentId: input.parentId ?? null,
-    title: input.title,
-    description: input.description ?? "",
-    status: input.status ?? "triage",
-    priority: input.priority ?? 0,
-    assigneeId: input.assigneeId ?? null,
-    creatorId: input.actorId,
-    estimate: input.estimate ?? null,
-    dueDate: input.dueDate == null ? null : at(parseInstant(input.dueDate)),
-    rank: between(null, top?.rank ?? null),
-    views: 0,
-    createdAt: at(now),
-    updatedAt: at(now),
-    startedAt: null,
-    completedAt: null,
+export const create = mutation
+  .partition(workspace)
+  .input(NewIssue)
+  .handler(async ({ input, db, user }) => {
+    const now = new Date();
+    const [top] = await db
+      .select({ rank: issue.rank })
+      .from(issue)
+      .where(eq(issue.teamId, input.teamId))
+      .orderBy(asc(issue.rank), asc(issue.id))
+      .limit(1);
+    const id = crypto.randomUUID();
+    await db.insert(issue).values({
+      id,
+      number: null,
+      teamId: input.teamId,
+      projectId: input.projectId ?? null,
+      parentId: input.parentId ?? null,
+      title: input.title,
+      description: input.description ?? "",
+      status: input.status ?? "triage",
+      priority: input.priority ?? 0,
+      assigneeId: input.assigneeId ?? null,
+      creatorId: user.id,
+      estimate: input.estimate ?? null,
+      dueDate: input.dueDate == null ? null : new Date(input.dueDate),
+      rank: between(null, top?.rank ?? null),
+      views: 0,
+      createdAt: now,
+      updatedAt: now,
+      startedAt: null,
+      completedAt: null,
+    });
+    await record(db, { issueId: id, actorId: user.id, kind: "created", when: now });
+    return { id };
   });
-  await record(db, { issueId: id, actorId: input.actorId, kind: "created", when: now });
-  return { id };
-});
 
 /** The fields a person edits in the detail panel. Only what was named is written. */
 export const edit = mutation
+  .partition(workspace)
   .input(
-    scoped({
+    z.object({
       id: Id,
-      actorId: Id,
       title: z.string().min(1).max(256).optional(),
       description: z.string().max(20_000).optional(),
       priority: Priority.optional(),
@@ -94,12 +81,13 @@ export const edit = mutation
       projectId: Id.nullable().optional(),
     }),
   )
-  .handler(async ({ input, db }) => {
-    const now = Temporal.Now.instant();
-    const { id, actorId, dueDate, ...rest } = input;
-    const patch = { ...rest, updatedAt: at(now) };
+  .handler(async ({ input, db, user }) => {
+    const now = new Date();
+    const { id, workspaceId: _, dueDate, ...rest } = input;
+    const actorId = user.id;
+    const patch = { ...rest, updatedAt: now };
     if (dueDate !== undefined)
-      Object.assign(patch, { dueDate: atOrNull(dueDate === null ? null : parseInstant(dueDate)) });
+      Object.assign(patch, { dueDate: dueDate === null ? null : new Date(dueDate) });
     await db.update(issue).set(patch).where(eq(issue.id, id));
     if (rest.title !== undefined)
       await record(db, { issueId: id, actorId, kind: "title", to: rest.title, when: now });
@@ -125,17 +113,17 @@ export const edit = mutation
  * currently believes the order to be.
  */
 export const move = mutation
+  .partition(workspace)
   .input(
-    scoped({
+    z.object({
       id: Id,
-      actorId: Id,
       status: IssueStatus.optional(),
       previousId: Id.nullable().optional(),
       nextId: Id.nullable().optional(),
     }),
   )
-  .handler(async ({ input, db }) => {
-    const now = Temporal.Now.instant();
+  .handler(async ({ input, db, user }) => {
+    const now = new Date();
     const rankOf = async (id: string | null) => {
       if (id === null) return null;
       const [row] = await db.select({ rank: issue.rank }).from(issue).where(eq(issue.id, id));
@@ -143,13 +131,13 @@ export const move = mutation
     };
     const before = await rankOf(input.previousId ?? null);
     const after = await rankOf(input.nextId ?? null);
-    const patch = { rank: between(before, after), updatedAt: at(now) };
+    const patch = { rank: between(before, after), updatedAt: now };
     if (input.status !== undefined) Object.assign(patch, statusPatch(input.status, now));
     await db.update(issue).set(patch).where(eq(issue.id, input.id));
     if (input.status !== undefined)
       await record(db, {
         issueId: input.id,
-        actorId: input.actorId,
+        actorId: user.id,
         kind: "status",
         to: input.status,
         when: now,
@@ -158,28 +146,29 @@ export const move = mutation
   });
 
 /** The timestamps a status change implies, so "when did this start" is a column and not a scan. */
-const statusPatch = (status: IssueStatus, now: Temporal.Instant) => ({
+const statusPatch = (status: IssueStatus, now: Date) => ({
   status,
-  startedAt: status === "started" ? at(now) : null,
-  completedAt: status === "done" || status === "canceled" ? at(now) : null,
+  startedAt: status === "started" ? now : null,
+  completedAt: status === "done" || status === "canceled" ? now : null,
 });
 
 /** Status on its own — the keyboard shortcut, as against the drag. */
 export const setStatus = mutation
-  .input(scoped({ id: Id, actorId: Id, status: IssueStatus }))
-  .handler(async ({ input, db }) => {
-    const now = Temporal.Now.instant();
+  .partition(workspace)
+  .input(z.object({ id: Id, status: IssueStatus }))
+  .handler(async ({ input, db, user }) => {
+    const now = new Date();
     const [current] = await db
       .select({ status: issue.status })
       .from(issue)
       .where(eq(issue.id, input.id));
     await db
       .update(issue)
-      .set({ ...statusPatch(input.status, now), updatedAt: at(now) })
+      .set({ ...statusPatch(input.status, now), updatedAt: now })
       .where(eq(issue.id, input.id));
     await record(db, {
       issueId: input.id,
-      actorId: input.actorId,
+      actorId: user.id,
       kind: "status",
       from: current?.status ?? null,
       to: input.status,
@@ -190,20 +179,21 @@ export const setStatus = mutation
 
 /** Assignment, including unassignment — `null` is a value here, not an omission. */
 export const assign = mutation
-  .input(scoped({ id: Id, actorId: Id, assigneeId: Id.nullable() }))
-  .handler(async ({ input, db }) => {
-    const now = Temporal.Now.instant();
+  .partition(workspace)
+  .input(z.object({ id: Id, assigneeId: Id.nullable() }))
+  .handler(async ({ input, db, user }) => {
+    const now = new Date();
     const [current] = await db
       .select({ assigneeId: issue.assigneeId })
       .from(issue)
       .where(eq(issue.id, input.id));
     await db
       .update(issue)
-      .set({ assigneeId: input.assigneeId, updatedAt: at(now) })
+      .set({ assigneeId: input.assigneeId, updatedAt: now })
       .where(eq(issue.id, input.id));
     await record(db, {
       issueId: input.id,
-      actorId: input.actorId,
+      actorId: user.id,
       kind: "assignee",
       from: current?.assigneeId ?? null,
       to: input.assigneeId,
@@ -232,16 +222,22 @@ export const assign = mutation
  * what a counter is for. The screen coalesces to one view per issue per tab; `app/detail.tsx`'s
  * `counted` says why, and the number it replaced is why it says it at length.
  */
-export const view = mutation.input(scoped({ id: Id })).handler(async ({ input, db }) => {
-  await db
-    .update(issue)
-    .set({ views: sql`${issue.views} + 1` })
-    .where(eq(issue.id, input.id));
-  return { id: input.id };
-});
+export const view = mutation
+  .partition(workspace)
+  .input(z.object({ id: Id }))
+  .handler(async ({ input, db }) => {
+    await db
+      .update(issue)
+      .set({ views: sql`${issue.views} + 1` })
+      .where(eq(issue.id, input.id));
+    return { id: input.id };
+  });
 
 /** Deleting an issue is an admin's; the manifest refuses it to anyone else. */
-export const remove = mutation.input(scoped({ id: Id })).handler(async ({ input, db }) => {
-  await db.delete(issue).where(eq(issue.id, input.id));
-  return { id: input.id };
-});
+export const remove = mutation
+  .partition(workspace)
+  .input(z.object({ id: Id }))
+  .handler(async ({ input, db }) => {
+    await db.delete(issue).where(eq(issue.id, input.id));
+    return { id: input.id };
+  });

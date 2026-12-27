@@ -6,6 +6,7 @@
  * the four-byte length prefix is how a byte stream carries them. A port that reproduces these
  * bytes from the same inputs, and decodes each back to the named kind, speaks the session.
  */
+import { parseSeqNum } from "@syncmesh/kernel";
 import {
   DEFAULT_MAX_FRAME_BYTES,
   LENGTH_BYTES,
@@ -27,6 +28,16 @@ import {
 import { bytesToHex } from "@syncmesh/wire";
 
 import { ACME, frameInputs } from "./frame-inputs.js";
+import {
+  ALIVE_CASES,
+  BUNDLE_CASE,
+  RECORDS_CASES,
+  movedCase,
+  FILE_CASE,
+  VERSION_CASE,
+  versionGate,
+} from "./frame-version-cases.js";
+import { sessionAnswerWire } from "./generate-answer-vectors.js";
 
 const ACME_ONLY = { partitions: [ACME] } as const;
 const PAYLOAD = Uint8Array.from({ length: 8 }, (_, i) => 0xa0 + i);
@@ -177,14 +188,30 @@ function frameCases(fx: ReturnType<typeof frameInputs>) {
       tag: 2,
       wire: cursorsFrame(fx.device.peerId, fx.cursors, fx.ahead, fx.floor),
     },
+    {
+      description:
+        "answer, carrying the key holder's frozen answer to the author it names (15.1 part 4)",
+      kind: "answer",
+      tag: 11,
+      wire: sessionAnswerWire(),
+    },
   ];
   return cases;
 }
 
 export function frameVectors() {
   const fx = frameInputs();
-  const cases = frameCases(fx);
   const { device, other } = fx;
+  const moved = movedCase(device.peerId, parseSeqNum(8).unwrap());
+  const cases = [
+    ...frameCases(fx),
+    VERSION_CASE,
+    FILE_CASE,
+    ...ALIVE_CASES,
+    BUNDLE_CASE,
+    moved,
+    ...RECORDS_CASES,
+  ];
   const example = grantRequestFrame(device.peerId, "inv-7");
   return {
     deviceId: device.peerId,
@@ -201,6 +228,7 @@ export function frameVectors() {
       tag,
       wireHex: bytesToHex(wire),
     })),
+    versionGate: versionGate(),
   };
 }
 

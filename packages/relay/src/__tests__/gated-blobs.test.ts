@@ -2,7 +2,7 @@ import type { PartitionKey } from "@syncmesh/kernel";
 import type { BlobHomes } from "@syncmesh/storage";
 
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
-import { hashOf, memoryBlobHomes, memoryBlobStore, sqlBlobHomes } from "@syncmesh/storage";
+import { blobHash, memoryBlobHomes, memoryBlobStore, sqlBlobHomes } from "@syncmesh/storage";
 import { eventFrame, grantFrame } from "@syncmesh/transport";
 import { describe, expect, test } from "bun:test";
 
@@ -16,7 +16,7 @@ import {
   T0,
   dialTo,
   gatedRoom,
-  mintFor,
+  createRelayGrant,
   openRoom,
   peer,
   secureProbe,
@@ -37,18 +37,18 @@ const seated = async (
   const device = peer(n, `acct_${n}`, 100, { partitions });
   const probe = await secureProbe(dialTo(room).dial, device.identity);
   probe.join();
-  probe.send(grantFrame(mintFor(device.identity, `acct_${n}`, { partitions })));
+  probe.send(grantFrame(createRelayGrant(device.identity, `acct_${n}`, { partitions })));
   await tick(30);
   return {
     device,
     probe,
     put: async (bytes: Uint8Array, partition?: PartitionKey) => {
-      probe.send(blobPutFrame(hashOf(bytes), bytes, partition));
+      probe.send(blobPutFrame(blobHash(bytes), bytes, partition));
       await tick(20);
     },
     /** The room's answer to a fetch: the bytes, or `missing`. */
     get: async (bytes: Uint8Array) => {
-      const hash = hashOf(bytes);
+      const hash = blobHash(bytes);
       probe.send(blobGetFrame(hash));
       await tick(20);
       const answer = probe.frames
@@ -100,12 +100,12 @@ describe("blobs in a grant-gated room (D44)", () => {
     // the attacker knows the hash and names it in a row it may write — the reference the sweep
     // reads — and asks again: a reference is not provenance
     const attacker = await seated(room, 43, [ACME]);
-    attacker.probe.send(eventFrame(await write(attacker.device, "bait", hashOf(payslip), ACME)));
+    attacker.probe.send(eventFrame(await write(attacker.device, "bait", blobHash(payslip), ACME)));
     await tick(30);
     expect(await attacker.get(payslip)).toBe("missing");
     // nor can it claim the bytes by putting them under its own partition without holding them:
     // a put carries the bytes, and junk under the hash is refused before anything is recorded
-    attacker.probe.send(blobPutFrame(hashOf(payslip), Uint8Array.of(1), ACME));
+    attacker.probe.send(blobPutFrame(blobHash(payslip), Uint8Array.of(1), ACME));
     await tick(20);
     expect(await attacker.get(payslip)).toBe("missing");
     room.close();
@@ -160,10 +160,10 @@ describe("blobs in a grant-gated room (D44)", () => {
     const probe = await secureProbe(dialTo(room).dial, a.identity);
     probe.join();
     await tick(20);
-    probe.send(blobPutFrame(hashOf(payslip), payslip, GLOBEX));
+    probe.send(blobPutFrame(blobHash(payslip), payslip, GLOBEX));
     await tick(20);
     expect(probe.ofKind("blob-stored").length).toBe(1);
-    probe.send(blobGetFrame(hashOf(payslip)));
+    probe.send(blobGetFrame(blobHash(payslip)));
     await tick(20);
     expect(probe.ofKind("blob").map((f) => f.bytes)).toEqual([payslip]);
     room.close();

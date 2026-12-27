@@ -80,10 +80,10 @@ describe("the shipped ladders", () => {
     (await openStores(driver, { tables: TABLES })).unwrap();
     const log = Number((await driver.all(`PRAGMA syncmesh.user_version`, []))[0]?.[0]);
     const state = Number((await driver.all(`PRAGMA main.user_version`, []))[0]?.[0]);
-    expect([log, state]).toEqual([2, 4]);
+    expect([log, state]).toEqual([3, 5]);
     (await openStores(driver, { tables: TABLES })).unwrap();
-    expect(Number((await driver.all(`PRAGMA syncmesh.user_version`, []))[0]?.[0])).toBe(2);
-    expect(Number((await driver.all(`PRAGMA main.user_version`, []))[0]?.[0])).toBe(4);
+    expect(Number((await driver.all(`PRAGMA syncmesh.user_version`, []))[0]?.[0])).toBe(3);
+    expect(Number((await driver.all(`PRAGMA main.user_version`, []))[0]?.[0])).toBe(5);
     await driver.close?.();
   });
 });

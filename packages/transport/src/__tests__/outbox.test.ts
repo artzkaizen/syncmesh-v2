@@ -28,7 +28,7 @@ describe("the outbox orders one session's sending", () => {
   test("frames leave in tag order, whatever order they were written in", () => {
     const sent: string[] = [];
     const clock = held();
-    const outbox = createOutbox((_cls, what) => void sent.push(what), clock.schedule);
+    const outbox = createOutbox((_cls, what) => void sent.push(what), { schedule: clock.schedule });
 
     outbox.send(KIND.snapshot, "snap-chunk", bytes(1));
     outbox.send(KIND.event, "event", bytes(2));
@@ -43,10 +43,9 @@ describe("the outbox orders one session's sending", () => {
   test("within a class it is first in, first out — the gap rule and the join both need it", () => {
     const sent: number[] = [];
     const clock = held();
-    const outbox = createOutbox(
-      (_cls, _what, frame) => void sent.push(frame[0] ?? -1),
-      clock.schedule,
-    );
+    const outbox = createOutbox((_cls, _what, frame) => void sent.push(frame[0] ?? -1), {
+      schedule: clock.schedule,
+    });
 
     for (const seq of [1, 2, 3, 4]) outbox.send(KIND.event, "event", bytes(seq));
     outbox.send(KIND.snapshot, "snap-manifest", bytes(10));
@@ -58,11 +57,14 @@ describe("the outbox orders one session's sending", () => {
   test("nothing offered is lost: a grant queued mid-drain still goes before the events", () => {
     const sent: string[] = [];
     const clock = held();
-    const outbox = createOutbox((_cls, what) => {
-      sent.push(what);
-      // a registered grant propagating from inside a send — the re-entrant case
-      if (what === "cursors") outbox.send(KIND.grant, "grant", bytes(9));
-    }, clock.schedule);
+    const outbox = createOutbox(
+      (_cls, what) => {
+        sent.push(what);
+        // a registered grant propagating from inside a send — the re-entrant case
+        if (what === "cursors") outbox.send(KIND.grant, "grant", bytes(9));
+      },
+      { schedule: clock.schedule },
+    );
 
     outbox.send(KIND.cursors, "cursors", bytes(1));
     outbox.send(KIND.event, "event", bytes(2));
@@ -73,10 +75,9 @@ describe("the outbox orders one session's sending", () => {
   test("presence yields to the events and is still all delivered — two topics are not one value", () => {
     const sent: number[] = [];
     const clock = held();
-    const outbox = createOutbox(
-      (_cls, _what, frame) => void sent.push(frame[0] ?? -1),
-      clock.schedule,
-    );
+    const outbox = createOutbox((_cls, _what, frame) => void sent.push(frame[0] ?? -1), {
+      schedule: clock.schedule,
+    });
 
     // two topics, not two versions of one: conflating them here would lose a live value, because
     // nothing in these bytes says which topic they belong to. That job is the presence store's.
@@ -90,7 +91,7 @@ describe("the outbox orders one session's sending", () => {
   test("drain is idempotent, and an empty outbox drains to nothing", () => {
     const sent: string[] = [];
     const clock = held();
-    const outbox = createOutbox((_cls, what) => void sent.push(what), clock.schedule);
+    const outbox = createOutbox((_cls, what) => void sent.push(what), { schedule: clock.schedule });
     outbox.drain();
     outbox.send(KIND.event, "event", bytes(1));
     outbox.drain();

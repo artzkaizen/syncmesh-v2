@@ -20,7 +20,7 @@ import {
 } from "../documents.js";
 import { fromDrizzle } from "../from-drizzle.js";
 import { syncSchema } from "../manifest.js";
-import { ladder, partition } from "../partition.js";
+import { ranked, partition } from "../partition.js";
 import { table } from "../table.js";
 import { assertType, type Equal } from "./fixtures.js";
 
@@ -83,7 +83,7 @@ describe("declaring a document column", () => {
 });
 
 describe("the manifest's shareable half", () => {
-  const workspace = partition("workspace", { roles: ladder("editor") });
+  const workspace = partition("workspace", { roles: ranked("editor") });
   const schema = syncSchema({
     tables: {
       notes: {

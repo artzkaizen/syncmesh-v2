@@ -5,7 +5,7 @@ import { createMesh } from "@syncmesh/client/internal";
 import { tableDigests } from "@syncmesh/engine";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { relayTransport, startRelay, webSocketDial } from "@syncmesh/relay";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, createPlaintextVault } from "@syncmesh/wire";
@@ -21,7 +21,7 @@ import { closeReason } from "../socket.js";
 import { rivetActor, rivetDbOver } from "./actor.js";
 
 const notes = sqliteTable("notes", { id: text().primaryKey(), body: text().notNull() });
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 const schema = () =>
   syncSchema({
     tables: {
@@ -300,4 +300,69 @@ describe("the room's key at rest (N26)", () => {
     // @ts-expect-error -- the type requires a vault; this is the plain-JavaScript caller
     expect(() => relayRivetActor({})).toThrow("pass `vault`");
   });
+});
+
+test("a Rivet room authorizes the authenticated peer and disconnects on withdrawal", async () => {
+  const calls: string[] = [];
+  let withdrawn = "";
+  const reasons: (string | undefined)[] = [];
+  let withdraw = () => {};
+  const actor = rivetActor(
+    new Database(":memory:"),
+    relayRivetActor({
+      vault,
+      authorize(room, peer) {
+        if (peer === withdrawn) return "denied";
+        calls.push(room + "/" + peer);
+        return {
+          current: () => true,
+          subscribe(deny) {
+            withdraw = deny;
+            return () => {};
+          },
+        };
+      },
+    }),
+    ["acme"],
+  );
+  const dial = () => {
+    const socket = actor.dial();
+    socket.onClose((reason) => reasons.push(reason));
+    return socket;
+  };
+  const a = await device(dial, 7);
+  try {
+    await a.ready();
+    expect(calls).toEqual(["acme/" + a.engine.peerId]);
+    withdrawn = a.engine.peerId;
+    withdraw();
+    expect(actor.closeCodes).toHaveLength(1);
+    expect(reasons).toEqual(["Workspace access ended"]);
+  } finally {
+    await a.stop();
+    actor.sleep();
+  }
+  const returning = await device(dial, 7);
+  const b = await device(() => actor.dial(), 160);
+  try {
+    await returning.on("org:acme").unwrap().db.insert(notes).values({ id: "n1", body: "denied" });
+    expect(await until(async () => reasons.length === 2)).toBe(true);
+    expect(reasons[1]).toBe("Workspace access ended");
+    await b.ready();
+    await b.on("org:acme").unwrap().db.insert(notes).values({ id: "n2", body: "allowed" });
+    const c = await device(() => actor.dial(), 42);
+    try {
+      await c.ready();
+      expect(await until(async () => (await count(c)) > 0)).toBe(true);
+      expect(await c.on("org:acme").unwrap().db.select().from(notes)).toEqual([
+        { id: "n2", body: "allowed" },
+      ]);
+    } finally {
+      await c.stop();
+    }
+  } finally {
+    await returning.stop();
+    await b.stop();
+    actor.sleep();
+  }
 });

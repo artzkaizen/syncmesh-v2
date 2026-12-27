@@ -1,32 +1,32 @@
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type -- the far side of a `postMessage`: every argument arrives as `unknown` and the `kind` is the parse, exactly as in protocol.ts */
 
 import type { Mesh } from "@syncmesh/client";
-import type { WriteNaming } from "@syncmesh/drizzle";
 import type { Unsubscribe } from "@syncmesh/engine";
+import type { AccessDesk } from "@syncmesh/procedures/device";
 import type { AnyTaggedError } from "@syncmesh/result";
 
 import { Result, serializeTagged } from "@syncmesh/result";
 
 import type { DeviceSource } from "./device.js";
 import type { ServedHandle } from "./host-handle.js";
+import type { ServedMembers } from "./host-members.js";
 import type { MeshInspector } from "./inspect.js";
 import type { TabPhases } from "./phases.js";
 import type {
   Answered,
   Ask,
   ClientMessage,
-  EnterBody,
   HostMessage,
-  LeaveBody,
   OpenHandleBody,
-  SqlBody,
   Topic,
+  TopicBody,
   WirePort,
 } from "./protocol.js";
 
-import { deviceFeed } from "./device.js";
-import { answer } from "./host-calls.js";
+import { answer, onHandle } from "./host-calls.js";
+import { openFeed } from "./host-feeds.js";
 import { serveHandle } from "./host-handle.js";
+import { hostMembers } from "./host-members.js";
 import { answerInspect } from "./inspect.js";
 import { answerLedger } from "./ledger.js";
 import { createWindowCount } from "./phases.js";
@@ -44,6 +44,8 @@ export type HostMesh = Pick<
   | "flush"
   | "ready"
   | "settled"
+  | "revert"
+  | "transports"
   | "running"
   | "query"
   | "operations"
@@ -76,6 +78,17 @@ export interface ServeOptions {
    * mesh was built with; without it the mesh in a worker hears no lifecycle.
    */
   readonly phases?: TabPhases | undefined;
+  /**
+   * The device's keeper of access, on a device that enrols by itself: `client["~mesh"].access` of
+   * the client this host's mesh came from. With it every tab reads who is signed in, and its
+   * `client.auth.refresh()` and `client.active.set()` reach the one device.
+   */
+  readonly access?: AccessDesk | undefined;
+  /**
+   * The device's presence, files, documents and recovery, for its tabs to reach. Without it a
+   * tab reads the device's tables and facts, and each of those four refuses by name.
+   */
+  readonly members?: ServedMembers | undefined;
 }
 
 /** What the host is holding for its clients. A subscription left behind after a tab closes shows here. */
@@ -113,37 +126,23 @@ interface Client {
   readonly refused: Map<number, AnyTaggedError>;
 }
 
-/** A feed this host cannot supply: subscribed, counted and silent, so nothing else has to branch. */
-const nothing: Unsubscribe = () => undefined;
+/** Whether a tab says what it wants told of, or no longer does. */
+const isInterest = (message: Ask): message is TopicBody =>
+  message.kind === "subscribe" || message.kind === "unsubscribe";
 
-interface FeedDeps {
-  readonly mesh: HostMesh;
-  readonly inspector: MeshInspector | undefined;
-  readonly emit: (payload: unknown) => void;
-}
-
-/**
- * The one mesh subscription behind a {@link Topic}, however many tabs asked for it.
- *
- * Opening is the acquisition as well as the wiring, which is what the last two arms are for: the
- * inspector's feeds are the only ones whose *cost* is paid on subscribe — the origin's
- * `DevtoolsSource` takes several engine hooks and one telemetry listener — so they are opened
- * here and released by the same refcount that releases `fold`.
- */
-const openFeed = (deps: FeedDeps, topic: Topic): Unsubscribe => {
-  const { mesh, inspector, emit } = deps;
-  if (topic === "fold") return mesh.engine.onFoldBatch(emit);
-  if (topic === "ack") return mesh.engine.onAcknowledge(emit);
-  if (topic === "grant") return mesh.grants.onRegistered(() => emit(null));
-  if (topic === "writes") return mesh.operations?.onChange(() => emit(null)) ?? nothing;
-  if (topic === "inspect") return inspector?.watch(emit) ?? nothing;
-  // pushed rather than asked: a handler reads `principal` synchronously, and a port cannot answer
-  // synchronously — so every window is told, and the device's session is the only one there is
-  if (topic === "auth") return mesh.auth.subscribe(() => emit(mesh.auth.principal() ?? null));
-  // the device's facts, whole, on any of the feeds that move one of them; and each link event
-  if (topic === "device" || topic === "links") return deviceFeed(mesh, topic, emit);
-  return inspector?.onForced(emit) ?? nothing;
-};
+/** A tagged failure keeps its tag across the port; anything else becomes one that names the call. */
+const wrap =
+  (path: string) =>
+  (cause: unknown): AnyTaggedError => {
+    if (cause instanceof Error && "_tag" in cause) {
+      // SAFETY: a tagged error is an `Error` carrying `_tag`, which is exactly what was read off it
+      return cause as AnyTaggedError;
+    }
+    return new MeshCallFailed({
+      path,
+      message: cause instanceof Error ? cause.message : `the mesh refused ${path}`,
+    });
+  };
 
 /**
  * Serves this thread's mesh to every tab of the origin.
@@ -173,36 +172,8 @@ const openFeed = (deps: FeedDeps, topic: Topic): Unsubscribe => {
  * host.accept(self);                          // this tab
  * onconnect = (e) => host.accept(e.ports[0]); // every other tab, via the rendezvous
  */
-/** What the tab already knew about the write it is opening: its id, and the procedure it is in. */
-const writeNaming = (message: EnterBody): WriteNaming => ({
-  id: message.operationId,
-  label: message.label,
-});
-
-/**
- * The three messages that speak to one handle: a statement, and the two ends of a span.
- *
- * Out here rather than inside `serveMesh` because it needs nothing of the mesh — only the handle
- * the caller already resolved and the tab that sent it. `span` travels on all three: it is what
- * lets the handle place a statement by the sink it came through rather than by who sent it
- * (`host-handle.ts`).
- */
-const onHandle = async <Owner>(
-  served: ServedHandle<Owner>,
-  owner: Owner,
-  message: SqlBody | EnterBody | LeaveBody,
-): Promise<Answered> => {
-  if (message.kind === "sql")
-    return served.sql(owner, message.statement, message.params, message.method, message.span);
-  if (message.kind === "enter")
-    return served.enter(owner, message.mode, message.span, writeNaming(message));
-  const verdict = await served.leave(owner);
-  if (verdict === undefined || verdict.isOk()) return null;
-  return { refused: serializeTagged(verdict.error) };
-};
-
 export function serveMesh(mesh: HostMesh, options: ServeOptions = {}): MeshHost {
-  const { inspector, spanLimit } = options;
+  const { inspector, spanLimit, access } = options;
   const clients = new Set<Client>();
   const windows = createWindowCount<Client>(options.phases);
   const served = new Map<string, ServedHandle<Client>>();
@@ -215,8 +186,10 @@ export function serveMesh(mesh: HostMesh, options: ServeOptions = {}): MeshHost 
       if (client.topics.has(topic)) post(client, { kind: "event", topic, payload });
   };
 
+  const members = hostMembers<Client>(options.members, post);
+  const source = { mesh, inspector, access, members: options.members };
   const open = (topic: Topic): Unsubscribe =>
-    openFeed({ mesh, inspector, emit: (payload) => broadcast(topic, payload) }, topic);
+    openFeed(source, topic, (payload) => broadcast(topic, payload));
 
   const subscribe = (client: Client, topic: Topic): void => {
     if (client.topics.has(topic)) return;
@@ -244,7 +217,8 @@ export function serveMesh(mesh: HostMesh, options: ServeOptions = {}): MeshHost 
   const declare = (client: Client, body: OpenHandleBody): null => {
     const { handle: number, instance } = body;
     const as = body.as;
-    const key = JSON.stringify([instance ?? null, as ?? null]);
+    // a handle opened for nobody in particular acts as the device's session did at that moment
+    const key = JSON.stringify([instance ?? null, as ?? mesh.auth.principal() ?? null]);
     let entry = served.get(key);
     if (entry === undefined) {
       // SAFETY: `as` is the `Principal` the client's own `on({ as })` took; the mesh validates the instance
@@ -269,8 +243,9 @@ export function serveMesh(mesh: HostMesh, options: ServeOptions = {}): MeshHost 
       entry = created;
     }
     client.handles.set(number, entry);
-    // the first tab to ask for a pair owns the receipt route for it; a second tab's writes travel
-    // back under its own number, which is why this is per client and not per served handle
+    // a tab's receipts travel back under its own number for the pair, which is why this is per
+    // client and not per served handle; a tab that named the pair twice hears under the number
+    // its write was opened with (see `dispatch`)
     if (!client.numbers.has(entry)) client.numbers.set(entry, number);
     return null;
   };
@@ -285,30 +260,21 @@ export function serveMesh(mesh: HostMesh, options: ServeOptions = {}): MeshHost 
   };
 
   const dispatch = async (client: Client, message: Ask): Promise<Answered> => {
-    if (message.kind === "call") return answer(mesh, message.path, message.args);
+    if (message.kind === "call") return answer(mesh, message.path, message.args, access);
     if (message.kind === "ledger") return answerLedger(mesh.operations, message.path, message.args);
     if (message.kind === "inspect") return answerInspect(inspector, message);
     if (message.kind === "handle") return declare(client, message);
-    if (message.kind === "sql" || message.kind === "enter" || message.kind === "leave")
-      return onHandle(handle(client, message.handle), client, message);
+    if (message.kind === "sql" || message.kind === "enter" || message.kind === "leave") {
+      const entry = handle(client, message.handle);
+      // a write's receipt goes back under the number the tab opened that write with
+      if (message.kind === "enter") client.numbers.set(entry, message.handle);
+      return onHandle(entry, client, message);
+    }
+    if (!isInterest(message)) return members.answer(client, message);
     if (message.kind === "subscribe") subscribe(client, message.topic);
     else unsubscribe(client, message.topic);
     return null;
   };
-
-  /** A tagged failure keeps its tag across the port; anything else becomes one that names the call. */
-  const wrap =
-    (path: string) =>
-    (cause: unknown): AnyTaggedError => {
-      if (cause instanceof Error && "_tag" in cause) {
-        // SAFETY: a tagged error is an `Error` carrying `_tag`, which is exactly what was read off it
-        return cause as AnyTaggedError;
-      }
-      return new MeshCallFailed({
-        path,
-        message: cause instanceof Error ? cause.message : `the mesh refused ${path}`,
-      });
-    };
 
   const disconnect = (client: Client): void => {
     if (!clients.delete(client)) return;
@@ -318,6 +284,7 @@ export function serveMesh(mesh: HostMesh, options: ServeOptions = {}): MeshHost 
     client.numbers.clear();
     client.refused.clear();
     client.port.onmessage = null;
+    members.leave(client);
     windows.leave(client);
   };
 
@@ -332,7 +299,7 @@ export function serveMesh(mesh: HostMesh, options: ServeOptions = {}): MeshHost 
     clients.add(client);
     windows.arrive(client);
     port.onmessage = (event) => {
-      // SAFETY: the only sender is `connectMesh`, whose every post is a `ClientMessage`
+      // SAFETY: the only sender is `openWire`, whose every post is a `ClientMessage`
       const message = event.data as ClientMessage;
       if (message.kind === "bye") {
         disconnect(client);

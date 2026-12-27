@@ -10,15 +10,21 @@ import type { EngineOptions } from "@syncmesh/engine";
 import type { ColumnName, Procedure, RowKey, TableName } from "@syncmesh/kernel";
 
 import { createEngine, createMemoryEventStore, createValidator } from "@syncmesh/engine";
-import { createHlcClock, parsePartitionKey, readRow, type PartitionKey } from "@syncmesh/kernel";
+import { createHlcClock, parsePartitionKey, type PartitionKey } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
-import { createGrantRegistry, createIdentity, issueGrant, type Identity } from "@syncmesh/wire";
+import {
+  createGrantRegistry,
+  createIdentity,
+  issueGrant,
+  type Grant,
+  type Identity,
+} from "@syncmesh/wire";
 
 import type { TransportContext } from "../transport.js";
 
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 
 /** The one table every bridge test syncs; `dropped` names tables this build contracted (D31). */
 export const fixtureSchema = (dropped: readonly string[] = []) =>
@@ -43,12 +49,14 @@ export const ISSUER = createIdentity(seed(1)).unwrap();
 interface MintOptions {
   readonly now?: Temporal.Instant;
   readonly partitions?: readonly PartitionKey[];
+  /** The grant this one is issued over: a partition only it names has ended. */
+  readonly replaces?: Grant | undefined;
 }
 
-export const mintFor = (
+export const createPeerGrant = (
   device: Identity,
   account: string,
-  { now = T0, partitions = [ACME, GLOBEX] }: MintOptions = {},
+  { now = T0, partitions = [ACME, GLOBEX], replaces }: MintOptions = {},
 ) =>
   issueGrant(ISSUER, {
     account,
@@ -57,6 +65,7 @@ export const mintFor = (
     partitions,
     validFor: Temporal.Duration.from({ days: 1 }),
     now,
+    replaces,
   });
 
 export const peer = (
@@ -67,14 +76,14 @@ export const peer = (
 ) => {
   const identity = createIdentity(seed(n)).unwrap();
   const grants = createGrantRegistry({ issuer: ISSUER.peerId, now: () => T0 });
-  grants.register(mintFor(identity, account)).unwrap();
+  grants.register(createPeerGrant(identity, account)).unwrap();
   let ms = startMs;
   const clock = createHlcClock({ now: () => Temporal.Instant.fromEpochMilliseconds(ms++) });
   const options: EngineOptions = {
     peerId: identity.peerId,
     clock,
     store: createMemoryEventStore(),
-    validate: createValidator({ schema, grantFor: (p) => grants.grantFor(p) }),
+    validate: createValidator({ schema, getGrant: (p) => grants.get(p) }),
     ...extra,
   };
   const engine = createEngine(options);
@@ -111,6 +120,9 @@ export const write = (p: Pick<Peer, "engine">, id: string, body: string, partiti
   );
 
 /** What a peer's state says that row's body is, or `undefined` where the row never arrived. */
-export const bodyOf = (p: Peer, id: string) => readRow(p.engine.state(), NOTES, key(id))?.get(BODY);
+export const peerNoteBody = (p: Peer, id: string) => p.engine.row(NOTES, key(id))?.get(BODY);
 
 export * from "./gated.js";
+
+export type { Air } from "./air.js";
+export { AIR_BYTES, airTransport, createAir } from "./air.js";

@@ -1,14 +1,13 @@
 ---
 name: naming
-description: Name syncmesh functions by product, not by source — methods for views, verbs for logic, no new exported *Of/*For helpers. Use when naming any new function, reviewing a diff for naming, or renaming a helper. Pairs with the no-of-for-suffix lint rule.
+description: Name Syncmesh functions by product. Use methods for views and verbs for logic. No exported *Of/*For helpers. Use when naming any new function, reviewing a diff for naming, or renaming a helper. Pairs with the no-of-for-suffix lint rule.
 ---
 
 # Naming
 
-266 functions end in `Of`/`For`. The pattern reads inside-out at call sites (`hintOf(peer)`
-parses as "the hint — of what? — peer") and collides across packages (`bodyOf` ×3,
-`scopeOf` with two meanings, `epochOf` with two meanings). The rule: **name by product,
-not by source.**
+Name a function for the result its caller needs. A device lookup on the grant registry
+reads as `grants.get(device)`. A projection of a peer ID reads as `peerHint(peer)`.
+Use distinct names for distinct products, even across packages.
 
 ## The decision table
 
@@ -32,22 +31,14 @@ storeNameFor(scope)          -> storeName(scope)            # For adds nothing: 
 partitionOf(row)             -> resolvePartition(row)       # fails -> Result
 scopeOf(rows) [storage/sql]  -> parseScope(rows)            # validates wire rows
 custodyFor(opts)             -> createCustody(opts)          # factory
-mintFor(device, account)     -> mintIdentity(device, account)
+mintFor(device, account)     -> createPeerGrant(device, account)
 entryOf (Map wrapper)        -> entries.get(name)           # delete the function
 columnsOf(table)             -> table.columns               # view -> owner
 bodyOf [3 modules]           -> eventBody / frameBody / peerBody  # qualify: collisions are bugs
-epochOf [relay, DDL epoch]   -> relayEpoch(driver)          # product first; wire keeps epochOf
-identityOf [drizzle/tree]    -> queryIdentity(query)        # devtools keeps identityOf
-scopeOf [orpc] vs [storage]  -> callScope(input) / rowScope(rows)  # two meanings must differ
+epochOf [relay and wire]     -> relayEpoch(driver) / payloadEpoch(bytes)
+identityOf [tree, devtools]  -> queryIdentity(query) / identitySnapshot(mesh)
+scopeOf [procedures] vs [storage]  -> callScope(input) / rowScope(rows)  # two meanings must differ
 ```
-
-## Collision registry (fix on sight, never add to it)
-
-`bodyOf` (relay fixtures, transport peers/tests), `epochOf` (wire sealing — kept;
-relay renamed to `relayEpoch`), `identityOf` (devtools health, drizzle tree),
-`mintFor` (relay fixtures, transport fixtures), `scopeOf` (orpc scope, storage sql),
-`syncOf` (drizzle sync-of; devtools renamed to `syncSnapshot`), `windowOf` (devtools dom, drizzle window).
-Test fixtures collide freely — fixtures are local by design and excluded from the rule.
 
 ## Recipes
 
@@ -55,13 +46,12 @@ Test fixtures collide freely — fixtures are local by design and excluded from 
 - **Factory**: `create<Noun>(deps)`. If it takes an owner plus options, it is still a factory.
 - **Validation of one value**: `parse<Noun>(raw)` returning `Result`, check beside the kind check.
 - **Derivation that cannot fail**: noun-first pure function, no `Of`: `peerHint`, `lockPath`.
-- **Genuinely mathematical projection** (coordinate flip, unit conversion): `Of` is allowed
-  with a doc comment saying what it projects. This is the only exception.
 
 ## Enforcement
 
-- New exported `*Of`/`*For` helpers fail `syncmesh/no-of-for-suffix` unless grandfathered
-  in the rule's allowlist. The allowlist shrinks; it never grows — rename instead.
-- Collisions fail review on sight, lint or no lint.
-- Everything else: boy-scout. Rename when the module is touched anyway; never a rename-only
-  campaign across the tree.
+- `syncmesh/no-of-for-suffix` rejects exported helpers ending in `Of` or `For`, including
+  test fixtures, re-exports and methods on exported interfaces. There is no allowlist.
+- Name mathematical projections by the value they produce, just like other projections.
+- Update callers when renaming an export. Avoid aliases that restore the old spelling.
+- Data fields such as `undoOf` and `validFor` describe event relationships and durations.
+  Preserve these field names when updating helpers.

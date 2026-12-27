@@ -1,4 +1,6 @@
-import type { TelemetryEvent } from "@syncmesh/engine";
+import type { TelemetryEvent, TelemetryListener } from "@syncmesh/engine";
+
+import { createHub } from "@syncmesh/engine";
 
 /**
  * The relay's slice of the one union D17 decided on, selected by its `type` prefix rather than
@@ -11,3 +13,14 @@ import type { TelemetryEvent } from "@syncmesh/engine";
  * `telemetry.test.ts` reads every emitted value for the identities it must not hold.
  */
 export type RelayTelemetry = Extract<TelemetryEvent, { readonly type: `relay.${string}` }>;
+
+/**
+ * The room's telemetry hub, with the host's listener on it from the first event. A listener that
+ * throws is dropped here and nowhere else: an observer must never be able to stop a relay
+ * forwarding bytes, and the relay has no error channel to report it down.
+ */
+export function roomTelemetry(listener: TelemetryListener | undefined) {
+  const telemetry = createHub<TelemetryEvent>(() => undefined);
+  if (listener !== undefined) telemetry.subscribe(listener);
+  return telemetry;
+}

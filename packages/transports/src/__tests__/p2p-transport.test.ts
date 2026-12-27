@@ -82,7 +82,7 @@ const openChain = async (
     const neighbours = [names[i - 1], names[i + 1]].filter((n): n is string => n !== undefined);
     return build[which]({
       id: ROOM,
-      fabric: radioOf(air.fabricFor(names[i] ?? String(i), protocol, neighbours), medium),
+      fabric: radioOf(air.createFabric(names[i] ?? String(i), protocol, neighbours), medium),
       name: `${which}:${i}`,
       keepaliveMs: KEEPALIVE_MS,
     });
@@ -165,8 +165,8 @@ describe("two protocols, two adapters, and no pretending otherwise", () => {
   test("an AWDL device and a Wi-Fi Aware device in one room never see each other", async () => {
     const peers = suitePeers();
     const air = virtualFabric();
-    const apple = awdl({ id: ROOM, fabric: air.fabricFor("apple", "awdl") });
-    const android = wifiAware({ id: ROOM, fabric: air.fabricFor("android", "wifi-aware") });
+    const apple = awdl({ id: ROOM, fabric: air.createFabric("apple", "awdl") });
+    const android = wifiAware({ id: ROOM, fabric: air.createFabric("android", "wifi-aware") });
     await Promise.all([apple.start(peers[0]), android.start(peers[1])]);
 
     for (let round = 0; round < 6; round += 1) {
@@ -187,8 +187,8 @@ describe("two protocols, two adapters, and no pretending otherwise", () => {
   test("two of the same protocol link, so the previous test is about the radio", async () => {
     const peers = suitePeers();
     const air = virtualFabric();
-    const one = wifiAware({ id: ROOM, fabric: air.fabricFor("one", "wifi-aware") });
-    const two = wifiAware({ id: ROOM, fabric: air.fabricFor("two", "wifi-aware") });
+    const one = wifiAware({ id: ROOM, fabric: air.createFabric("one", "wifi-aware") });
+    const two = wifiAware({ id: ROOM, fabric: air.createFabric("two", "wifi-aware") });
     await Promise.all([one.start(peers[0]), two.start(peers[1])]);
 
     for (let round = 0; round < 6; round += 1) {
@@ -204,10 +204,10 @@ describe("two protocols, two adapters, and no pretending otherwise", () => {
 
   test("the wrong fabric fails where it is wired, not as a quiet room later", () => {
     const air = virtualFabric();
-    expect(() => awdl({ id: ROOM, fabric: air.fabricFor("x", "wifi-aware") })).toThrow(
+    expect(() => awdl({ id: ROOM, fabric: air.createFabric("x", "wifi-aware") })).toThrow(
       "do not interoperate",
     );
-    expect(() => wifiAware({ id: ROOM, fabric: air.fabricFor("y", "awdl") })).toThrow(
+    expect(() => wifiAware({ id: ROOM, fabric: air.createFabric("y", "awdl") })).toThrow(
       "do not interoperate",
     );
   });

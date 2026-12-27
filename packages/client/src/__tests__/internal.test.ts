@@ -1,3 +1,5 @@
+import type { PolicyDoc } from "@syncmesh/policy";
+
 import { correct, revokeDevice, setPolicy } from "@syncmesh/engine";
 import {
   parsePartitionKey,
@@ -8,7 +10,7 @@ import {
 } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { allow, role } from "@syncmesh/policy";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
@@ -17,7 +19,7 @@ import { describe, expect, test } from "bun:test";
 import { createMesh } from "../mesh.js";
 import { sqlite } from "../options.js";
 
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 const schema = () =>
   syncSchema({
     tables: {
@@ -72,8 +74,11 @@ describe("mesh.internal — the machinery, kept out of your namespace", () => {
       "_cdc",
       "_corrections",
       "_links",
+      "_moves",
+      "_placed",
       "_policy",
       "_revocations",
+      "_withheld",
     ]);
     // the namespace test this surface exists for: three separate features leaked a reserved
     // table into the app's own before it had a door of its own. Nothing here is a convention —
@@ -137,6 +142,27 @@ describe("mesh.internal — the machinery, kept out of your namespace", () => {
     expect(mesh.internal.revocations().map((r) => r.reason)).toEqual(["stolen"]);
     expect(mesh.internal.rows("_revocations").size).toBe(1);
     expect(mesh.internal.links()).toEqual([]); // no account has vouched for anything here
+    await mesh.stop();
+  });
+});
+
+describe("rules this build cannot judge", () => {
+  test("refuse this device's writes there, and are never answered by the rules it bundles", async () => {
+    const mesh = await governing();
+    const handle = mesh.on("org:acme").unwrap();
+    const add = (id: string) =>
+      handle.db.run(`insert into notes (id, body, _partition) values ('${id}','one','org:acme')`);
+    await add("n1");
+    // SAFETY: what a later build may publish: a question this one has no evaluator for
+    const later = JSON.parse(`{"notes":{"$default":{"kind":"matches"}}}`) as PolicyDoc;
+    (await setPolicy(mesh.engine, ACME, later)).unwrap();
+    const refused = await add("n2").then(
+      () => undefined,
+      (error: Error) => error,
+    );
+    expect(refused?.cause).toMatchObject({ _tag: "RulesUnreadable" });
+    (await setPolicy(mesh.engine, ACME, {})).unwrap();
+    await add("n2");
     await mesh.stop();
   });
 });

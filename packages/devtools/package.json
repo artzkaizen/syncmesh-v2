@@ -31,7 +31,9 @@
     "@syncmesh/engine": "workspace:*",
     "@syncmesh/kernel": "workspace:*",
     "@syncmesh/policy": "workspace:*",
+    "@syncmesh/procedures": "workspace:*",
     "@syncmesh/result": "workspace:*",
+    "@syncmesh/storage": "workspace:*",
     "@syncmesh/temporal": "workspace:*",
     "@syncmesh/transport": "workspace:*"
   },
@@ -50,5 +52,13 @@
   "peerDependencies": {
     "react": ">=18",
     "react-dom": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    }
   }
 }

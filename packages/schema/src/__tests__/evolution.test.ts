@@ -8,12 +8,12 @@ import { t } from "../column.js";
 import { withNulls } from "../convert.js";
 import { checkEvolution } from "../evolution.js";
 import { syncSchema } from "../manifest.js";
-import { ladder, partition, user } from "../partition.js";
+import { ranked, partition, personal } from "../partition.js";
 import { formatShippedSchema, parseShippedSchema, shippedSchema } from "../shipped.js";
 
 const id = () => t.text().primaryKey();
 const none = ({ deny }: { readonly deny: PolicyNode }) => ({ $default: deny });
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 
 /** What shipped first: two tables, one of them with a nullable `owner`. */
 const v1 = syncSchema({
@@ -21,9 +21,9 @@ const v1 = syncSchema({
   tables: {
     notes: {
       columns: { id: id(), body: t.text(), owner: t.text().nullable() },
-      partition: user,
+      partition: personal,
     },
-    memos: { columns: { id: id(), body: t.text() }, partition: user },
+    memos: { columns: { id: id(), body: t.text() }, partition: personal },
   },
 });
 const shipped = shippedSchema(v1);
@@ -46,9 +46,9 @@ describe("checkEvolution: the additive lint D13 asked for (D31)", () => {
             owner: t.text().nullable(),
             pinned: t.boolean().nullable(),
           },
-          partition: user,
+          partition: personal,
         },
-        memos: { columns: { id: id(), body: t.text() }, partition: user },
+        memos: { columns: { id: id(), body: t.text() }, partition: personal },
         tasks: { columns: { id: id(), done: t.boolean() }, partition: org, allow: none },
       },
     });
@@ -62,16 +62,16 @@ describe("checkEvolution: the additive lint D13 asked for (D31)", () => {
       tables: {
         notes: {
           columns: { id: id(), body: t.text(), owner: t.text().nullable().retired() },
-          partition: user,
+          partition: personal,
         },
-        memos: { columns: { id: id(), body: t.text() }, partition: user, retired: true },
+        memos: { columns: { id: id(), body: t.text() }, partition: personal, retired: true },
       },
     });
     expect(broken(retired)).toEqual([]);
     const contracted = syncSchema({
       schemaVersion: 3,
       dropped: ["memos"],
-      tables: { notes: { columns: { id: id(), body: t.text() }, partition: user } },
+      tables: { notes: { columns: { id: id(), body: t.text() }, partition: personal } },
     });
     expect(broken(contracted, shippedSchema(retired))).toEqual([]);
     // and the contract never skips the retire: straight from what shipped first, both go red
@@ -84,9 +84,9 @@ describe("checkEvolution: the additive lint D13 asked for (D31)", () => {
       tables: {
         notes: {
           columns: { id: id(), body: t.text(), assignee: t.text().nullable() },
-          partition: user,
+          partition: personal,
         },
-        memos: { columns: { id: id(), body: t.text() }, partition: user },
+        memos: { columns: { id: id(), body: t.text() }, partition: personal },
       },
     });
     const checked = checkEvolution(shipped, renamed);
@@ -106,9 +106,9 @@ describe("checkEvolution: the additive lint D13 asked for (D31)", () => {
             owner: t.text(),
             due: t.timestamp(),
           },
-          partition: user,
+          partition: personal,
         },
-        memos: { columns: { id: id(), body: t.text().unique() }, partition: user },
+        memos: { columns: { id: id(), body: t.text().unique() }, partition: personal },
       },
     });
     expect(broken(changed)).toEqual([
@@ -125,7 +125,7 @@ describe("checkEvolution: the additive lint D13 asked for (D31)", () => {
       tables: {
         notes: {
           columns: { id: id(), body: t.text({ merge: "lww" }), owner: t.text().nullable() },
-          partition: user,
+          partition: personal,
         },
         memos: { columns: { id: id(), body: t.text() }, partition: org, allow: none },
       },
@@ -139,9 +139,9 @@ describe("checkEvolution: the additive lint D13 asked for (D31)", () => {
       tables: {
         notes: {
           columns: { id: id(), body: t.text(), owner: t.text().nullable() },
-          partition: user,
+          partition: personal,
         },
-        memos: { columns: { id: id(), body: t.text() }, partition: user, retired: true },
+        memos: { columns: { id: id(), body: t.text() }, partition: personal, retired: true },
       },
     });
     const contracted = shippedSchema(
@@ -151,7 +151,7 @@ describe("checkEvolution: the additive lint D13 asked for (D31)", () => {
         tables: {
           notes: {
             columns: { id: id(), body: t.text(), owner: t.text().nullable() },
-            partition: user,
+            partition: personal,
           },
         },
       }),
@@ -162,7 +162,7 @@ describe("checkEvolution: the additive lint D13 asked for (D31)", () => {
       tables: {
         notes: {
           columns: { id: id(), body: t.text(), owner: t.text().nullable() },
-          partition: user,
+          partition: personal,
         },
       },
     });
@@ -172,29 +172,29 @@ describe("checkEvolution: the additive lint D13 asked for (D31)", () => {
       tables: {
         notes: {
           columns: { id: id(), body: t.text(), owner: t.text().nullable() },
-          partition: user,
+          partition: personal,
         },
-        memos: { columns: { id: id(), title: t.text() }, partition: user },
+        memos: { columns: { id: id(), title: t.text() }, partition: personal },
       },
     });
     expect(broken(reused, contracted)).toEqual(["dropped-forgotten", "table-reused"]);
   });
 
   test("a removed column's name stays removed, through the file, and is never declared again", () => {
-    const memos = { columns: { id: id(), body: t.text() }, partition: user };
+    const memos = { columns: { id: id(), body: t.text() }, partition: personal };
     const retired = syncSchema({
       schemaVersion: 2,
       tables: {
         notes: {
           columns: { id: id(), body: t.text(), owner: t.text().nullable().retired() },
-          partition: user,
+          partition: personal,
         },
         memos,
       },
     });
     const removed = syncSchema({
       schemaVersion: 3,
-      tables: { notes: { columns: { id: id(), body: t.text() }, partition: user }, memos },
+      tables: { notes: { columns: { id: id(), body: t.text() }, partition: personal }, memos },
     });
     const s2 = checkEvolution(shipped, retired).unwrap();
     const s3 = checkEvolution(s2, removed).unwrap();
@@ -208,7 +208,7 @@ describe("checkEvolution: the additive lint D13 asked for (D31)", () => {
       tables: {
         notes: {
           columns: { id: id(), body: t.text(), owner: t.integer().nullable() },
-          partition: user,
+          partition: personal,
         },
         memos,
       },
@@ -220,7 +220,7 @@ describe("checkEvolution: the additive lint D13 asked for (D31)", () => {
       tables: {
         notes: {
           columns: { id: id(), body: t.text(), pinned: t.text().nullable() },
-          partition: user,
+          partition: personal,
         },
         memos,
       },
@@ -239,9 +239,9 @@ describe("checkEvolution: the additive lint D13 asked for (D31)", () => {
             owner: t.text().nullable(),
             pinned: t.boolean().nullable(),
           },
-          partition: user,
+          partition: personal,
         },
-        memos: { columns: { id: id(), body: t.text() }, partition: user },
+        memos: { columns: { id: id(), body: t.text() }, partition: personal },
       },
     });
     expect(broken(same)).toEqual(["version-not-raised"]);
@@ -250,10 +250,10 @@ describe("checkEvolution: the additive lint D13 asked for (D31)", () => {
     const reordered = syncSchema({
       schemaVersion: 1,
       tables: {
-        memos: { columns: { body: t.text(), id: id() }, partition: user },
+        memos: { columns: { body: t.text(), id: id() }, partition: personal },
         notes: {
           columns: { owner: t.text().nullable(), body: t.text(), id: id() },
-          partition: user,
+          partition: personal,
         },
       },
     });
@@ -266,18 +266,18 @@ describe("the manifest's D31 fields", () => {
     const declared = syncSchema({
       schemaVersion: 3,
       dropped: ["memos"],
-      tables: { notes: { columns: { id: id() }, partition: user } },
+      tables: { notes: { columns: { id: id() }, partition: personal } },
     });
     expect(Number(declared.schemaVersion)).toBe(3);
     expect([...declared.dropped]).toEqual(["memos"]);
-    const bare = syncSchema({ tables: { notes: { columns: { id: id() }, partition: user } } });
+    const bare = syncSchema({ tables: { notes: { columns: { id: id() }, partition: personal } } });
     expect(bare.schemaVersion).toBeUndefined();
     expect(bare.dropped.size).toBe(0);
     expect(shippedSchema(bare).schemaVersion).toBe(1);
   });
 
   test("definition mistakes throw at module load", () => {
-    const notes = { columns: { id: id() }, partition: user };
+    const notes = { columns: { id: id() }, partition: personal };
     expect(() => syncSchema({ schemaVersion: 0, tables: { notes } })).toThrow(
       "not a positive integer",
     );
@@ -288,7 +288,7 @@ describe("the manifest's D31 fields", () => {
     // a retired column is one inserts omit, and an older build refuses an insert missing a NOT NULL
     expect(() =>
       syncSchema({
-        tables: { notes: { columns: { id: id(), body: t.text().retired() }, partition: user } },
+        tables: { notes: { columns: { id: id(), body: t.text().retired() }, partition: personal } },
       }),
     ).toThrow("must be nullable");
   });
@@ -298,7 +298,7 @@ describe("the manifest's D31 fields", () => {
       tables: {
         notes: {
           columns: { id: id(), owner: t.text().nullable().retired() },
-          partition: user,
+          partition: personal,
           retired: true,
         },
       },
@@ -320,7 +320,7 @@ describe("withNulls and a retired column", () => {
             pinned: t.boolean().nullable(),
             owner: t.text().nullable().retired(),
           },
-          partition: user,
+          partition: personal,
         },
       },
     });

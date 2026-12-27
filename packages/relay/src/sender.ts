@@ -1,3 +1,5 @@
+import { comingFrame } from "./frames.js";
+
 /**
  * The rule from the load rig: `ws.send()` returning "not sent" on a full buffer is a future
  * hang unless every send goes through a queue. Order-preserving per-socket backlog, flushed
@@ -40,7 +42,22 @@ export interface Sender {
   readonly alive: () => boolean;
 }
 
-export function createSender(socket: RelaySocket, maxBacklog: number, maxBytes?: number): Sender {
+/**
+ * From this size on a frame is said before it is sent, where there is an `announce`: what takes a network of
+ * 4 KB a second longer than a few seconds, which is far below what a device waits for anything.
+ */
+const ANNOUNCED_BYTES = 16 * 1024;
+
+export function createSender(
+  socket: RelaySocket,
+  maxBacklog: number,
+  maxBytes?: number,
+  /**
+   * What says that a frame of so many bytes follows, on a socket whose far side reads that: a room's
+   * own. Not where what is sent is somebody else's, sealed already, or of another protocol.
+   */
+  announce?: (bytes: number) => Uint8Array,
+): Sender {
   const queued: Uint8Array[] = [];
   /** The newest value per slot not yet handed to the socket, in the order the slots were first held. */
   const latest = new Map<string, Uint8Array>();
@@ -84,13 +101,19 @@ export function createSender(socket: RelaySocket, maxBacklog: number, maxBytes?:
     }
   };
 
-  const send = (frame: Uint8Array): void => {
+  const hand = (frame: Uint8Array): void => {
     if (dead) return;
     if (queued.length > 0) {
       enqueue(frame);
       return;
     }
     if (!put(frame)) enqueue(frame);
+  };
+  /** A large frame is said first, so that whoever gets it over a slow network waits for it. */
+  const send = (frame: Uint8Array): void => {
+    if (announce !== undefined && frame.byteLength >= ANNOUNCED_BYTES)
+      hand(announce(frame.byteLength));
+    hand(frame);
   };
 
   return {
@@ -129,3 +152,10 @@ export function createSender(socket: RelaySocket, maxBacklog: number, maxBytes?:
     alive: () => !dead,
   };
 }
+
+/** A room's own sender to one of its sockets, which says a large frame before it sends it. */
+export const createRoomSender = (
+  socket: RelaySocket,
+  maxBacklog: number,
+  maxBytes?: number,
+): Sender => createSender(socket, maxBacklog, maxBytes, comingFrame);

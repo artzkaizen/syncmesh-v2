@@ -55,3 +55,7 @@ export type {
 export { lanFrom } from "./lan/rn-lan.js";
 export type { P2pOptions } from "./p2p/transport.js";
 export { DEFAULT_MAX_LINKS, P2P_BANDWIDTH_BPS, awdl, wifiAware } from "./p2p/transport.js";
+export type { HotspotPort, Place } from "./hotspot.js";
+export { hotspot } from "./hotspot.js";
+export type { RnHotspotManager } from "./rn-hotspot.js";
+export { hotspotFrom } from "./rn-hotspot.js";

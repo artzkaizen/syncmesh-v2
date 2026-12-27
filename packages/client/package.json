@@ -37,9 +37,11 @@
   },
   "devDependencies": {
     "@syncmesh/config": "workspace:*",
+    "@syncmesh/loro": "workspace:*",
     "@syncmesh/relay": "workspace:*",
     "@types/bun": "catalog:",
     "drizzle-orm": "catalog:",
+    "loro-crdt": "1.17.1",
     "typescript": "catalog:",
     "vite-plus": "catalog:"
   },

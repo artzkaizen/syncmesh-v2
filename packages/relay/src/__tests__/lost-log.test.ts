@@ -3,7 +3,7 @@ import type { LinkEvent } from "@syncmesh/transport";
 import { describe, expect, test } from "bun:test";
 
 import { relayTransport } from "../transport.js";
-import { bodyOf, dialTo, openRoom, peer, tick, until, write } from "./fixtures.js";
+import { relayNoteBody, dialTo, openRoom, peer, tick, until, write } from "./fixtures.js";
 
 /**
  * A key that outlives its log (RFC 0024 G7): the store is lost, the identity is not — a key kept
@@ -26,7 +26,7 @@ describe("a device that lost its log under a key that did not", () => {
     await write(a, "n1", "one");
     await write(a, "n2", "two");
     await write(a, "n3", "three");
-    expect(await until(() => bodyOf(b, "n3") === "three")).toBe(true);
+    expect(await until(() => relayNoteBody(b, "n3") === "three")).toBe(true);
     await ta.stop();
 
     // same seed, fresh memory store: the log is gone, the key is not
@@ -38,7 +38,7 @@ describe("a device that lost its log under a key that did not", () => {
     await tr.whenReady();
     await tick(20);
     // its own history is its own again
-    expect(bodyOf(reborn, "n1")).toBe("one");
+    expect(relayNoteBody(reborn, "n1")).toBe("one");
     expect(Number(reborn.engine.coverage().synced.get(reborn.identity.peerId))).toBe(3);
     // and a fresh log that wrote nothing lost nothing, so there is nothing to say
     expect(seen.some((e) => e.kind === "dropped")).toBe(false);
@@ -47,7 +47,7 @@ describe("a device that lost its log under a key that did not", () => {
     expect(Number((await reborn.engine.eventsSince(new Map())).unwrap().at(-1)?.event.seqNum)).toBe(
       4,
     );
-    expect(await until(() => bodyOf(b, "n4") === "four")).toBe(true);
+    expect(await until(() => relayNoteBody(b, "n4") === "four")).toBe(true);
 
     await tr.stop();
     await tb.stop();
@@ -66,7 +66,7 @@ describe("a device that lost its log under a key that did not", () => {
     await tb.whenReady();
     await write(a, "n1", "one");
     await write(a, "n2", "two");
-    expect(await until(() => bodyOf(b, "n2") === "two")).toBe(true);
+    expect(await until(() => relayNoteBody(b, "n2") === "two")).toBe(true);
     await ta.stop();
 
     const reborn = peer(40, "acct_a");
@@ -84,7 +84,7 @@ describe("a device that lost its log under a key that did not", () => {
     ).toBe(true);
 
     await write(reborn, "n3", "three");
-    expect(await until(() => bodyOf(b, "n3") === "three")).toBe(true);
+    expect(await until(() => relayNoteBody(b, "n3") === "three")).toBe(true);
 
     await tr.stop();
     await tb.stop();

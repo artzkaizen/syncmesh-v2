@@ -1,45 +1,40 @@
 # Issues
 
-An issue tracker, as the worked domain a local-first app is actually judged on.
-
-## Running it
+An issue tracker that keeps working with its server gone.
 
 ```sh
-vp dev                              # the app
-bun run --cwd apps/issues relay     # optional: what two installs meet on
-bun run --cwd apps/issues authority # optional: the one call a device cannot make for itself
+bun run server    # the server, on http://localhost:4340, with a workspace to look at
+vp dev            # the page while you work on it, on http://localhost:5180
 ```
 
-**All three are separate processes on purpose, and the app works with the last two switched
-off.** That is the claim the tracker exists to make, so it has to be the default rather than a
-mode: file an issue, edit it, comment, drag it across the board — none of it waits for anything.
+The server keeps one SQLite file, `.data/issues.db`. Every browser keeps a copy of the workspace and
+works from it: filing, editing, commenting and dragging wait for nothing, and what was written with
+no network goes out when it is back.
 
-What each one adds, and what its absence looks like:
+Open the page in two browsers, come in as two people, and stop the server while they work.
 
-| Process     | Adds                                              | Without it                                                                              |
-| ----------- | ------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `vp dev`    | the app; one replica per browser profile, in OPFS | —                                                                                       |
-| `relay`     | convergence between installs                      | `Relay unreachable` in the header; the app keeps working and catches up when it returns |
-| `authority` | gapless issue numbers (`issues.claimNumber`)      | issues read `ENG-•`; they are filed, usable, and unnumbered                             |
+Ctrl+Shift+D opens the inspector while you work on it: what is in this browser's copy, who it reaches,
+and a switch that holds a connection shut. A build leaves it out.
 
-`ENG-•` is the honest reading, not a bug. A number is `max + 1` over rows **only the authority
-holds** — no device has every team's issues — and it is idempotent, so a client that retried
-after a timeout cannot burn an identifier. Opening an unnumbered issue asks for one; filing does
-not, because filing must work with nobody listening.
+## What the server is for
 
-## Ports
+- **Who may do what.** `src/schema.ts` says it once. A browser refuses a write by the same rules the
+  server judges it with, which is why a button is off for a guest before anybody asks the server.
+- **`ENG-42`.** An issue is filed as `ENG-•`. Only the server holds every team's issues, so it gives
+  the number, as the issue arrives (`src/server/numbering.ts`).
 
-| Port  | What                                           |
-| ----- | ---------------------------------------------- |
-| 5173+ | the app (`vp dev` picks the first free one)    |
-| 5241  | the relay's room, `ws://localhost:5241/issues` |
-| 5252  | the authority's HTTP door                      |
+## Signing in
 
-Override with `VITE_RELAY_URL`, `VITE_AUTHORITY_URL` and `AUTHORITY_PORT`.
+There is no password: the first screen asks who you are and in what role, and the server believes
+you. It is there to watch the rules work. An app whose people sign in hands `auth` its own library in
+place of `src/server/seats.ts`, as `apps/notes` does.
 
-## Two installs
+## Where things are
 
-A second browser profile is a second **device**, not a second window: its own OPFS file, its own
-device key minted on first run, its own place in the room. Two _tabs_ of one profile are one
-device with two windows — one identity, one log, one allocation of `(author, seq)` — which is
-what the elected worker in `app/host.ts` is for.
+|                   |                                                                   |
+| ----------------- | ----------------------------------------------------------------- |
+| `src/tables.ts`   | the Drizzle tables; `bun run db:generate` writes their migrations |
+| `src/schema.ts`   | what syncs, the roles, the rules, what is merged and how          |
+| `src/procedures/` | the reads and the writes                                          |
+| `src/server/`     | the server: its database, its sign-in, numbering                  |
+| `src/app/`        | the page                                                          |

@@ -18,9 +18,16 @@ use syncmesh_core::relay_frames::{blob_get_frame, blob_put_frame};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::answers::{Answers, CarriedAnswerStore};
 use crate::blobs::{
     BLOB_ANSWER_WAIT, BlobError, BlobStore, MemoryBlobStore, PutRefusal, hash_of, verify_blob,
 };
+use crate::doc_log::DocAddress;
+use crate::doc_set::{
+    ActionId, DocColumn, DocError, DocMut, DocSet, DocStatus, Pacing, Reverted as DocReverted,
+    SharedDoc, Target,
+};
+use crate::docs::{Adapters, DocumentAdapter, replica_id};
 use crate::driver::{LinkCommand, LinkEvent, PeerCommand, PeerMedium, run_link, run_peer};
 use crate::engine::{
     Engine, EngineOptions, FoldBatch, MutateError, Mutated, RevertError, Reverted,
@@ -32,7 +39,9 @@ use crate::presence::{PresenceEntry, PresenceTier, PresenceTouch};
 use crate::random;
 use crate::rejoin::{BelowFloor, Rejoins};
 use crate::relay::{RelayLink, RelayOptions};
+use crate::store::StoredEvent;
 use crate::store::{EventStore, StateStore, StoreError};
+use crate::trust::Keyring;
 
 pub struct MeshOptions {
     pub identity: Identity,
@@ -49,6 +58,26 @@ pub struct MeshOptions {
     /// mode: granted, over this mesh's registry, when an issuer is given; ungranted otherwise. A
     /// `grants` source the caller supplied is kept, and learns nothing from the link.
     pub issuer: Option<PeerId>,
+    /// Whom this device believes where the mesh's keys can be replaced: it takes the place of
+    /// `issuer`, and of the validator's authority. [`MeshEvent::KeysMoved`] carries what it has
+    /// become, which the host keeps for the next open.
+    pub keyring: Option<Keyring>,
+    /// Document columns: the adapters, the flush pacing, the writer incarnation.
+    pub docs: MeshDocsOptions,
+    /// Where the key holder's answers this device carries for others are kept across a restart
+    /// (plan/api-redesign.md, 15.0 part 3); memory alone when absent.
+    pub carried_answers: Option<Box<dyn CarriedAnswerStore>>,
+}
+
+/// How a mesh opens documents (RFC-0023 §4.5).
+#[derive(Debug, Default)]
+pub struct MeshDocsOptions {
+    /// The adapters this device materialises with; their ids join `engine.doc_adapters`.
+    pub adapters: Adapters,
+    pub pacing: Pacing,
+    /// The writer incarnation the host persisted with this data directory. Absent: a fresh one,
+    /// right for a device whose log does not outlive the process.
+    pub incarnation: Option<Vec<u8>>,
 }
 
 /// What the room did, as the application sees it. Every variant is a fact already applied to the
@@ -67,13 +96,26 @@ pub enum MeshEvent {
         peer_id: PeerId,
         invite: Option<String>,
     },
+    /// The mesh's keys were replaced, as records beside a device's access say: keep this for
+    /// [`MeshOptions::keyring`].
+    KeysMoved(Keyring),
     PeerHeard(PeerId),
+    /// The key holder's verified answer to one of this device's own writes
+    /// (plan/api-redesign.md, 15.1 part 4): `accepted`, `refused` with the reason, `waiting`
+    /// with what it waits for, or `later`.
+    Answered(syncmesh_core::answer::Answer),
+    /// The server, or a device this one would link with, speaks only protocol versions past this
+    /// build's: the device has to be updated before it syncs with them again (`client.status`'s
+    /// `update-needed`).
+    UpdateNeeded(Vec<u64>),
+    /// Open documents a peer's update moved.
+    DocsChanged(Vec<DocAddress>),
     Dropped(String),
     /// The issues [`Mesh::below_floor`] lists changed: a relay refused this device below its floor
     /// (gaps U37), a peer link found it below the peer's floor (D46, answered with
     /// [`PeerCommand::AcceptFloor`] through that link's [`PeerHandle`]), a join a peer link asked
-    /// for settled, or the relay or a link cleared its issue. An issue that lapses on its own, or
-    /// that a fold from elsewhere settles, is not said here: [`Mesh::below_floor`] reads it.
+    /// for settled, or the relay or a link cleared its issue; a peer's floor came through the
+    /// relay (gaps U52); or a relay fold brought this device up to a floor an issue named.
     Recovery,
     /// The link is over for good: a refusal, or `stop`.
     Ended(String),
@@ -276,6 +318,9 @@ pub struct Mesh {
     blobs: Arc<Mutex<Box<dyn BlobStore + Send>>>,
     waits: BlobWaits,
     rejoins: Arc<Mutex<Rejoins>>,
+    /// The key holder's answers every link of this device keeps and carries.
+    answers: Arc<Mutex<Answers>>,
+    docs: Arc<Mutex<DocSet>>,
     commands: mpsc::Sender<LinkCommand>,
     events: mpsc::Receiver<MeshEvent>,
     /// Where a peer link's facts join the relay's.
@@ -300,10 +345,18 @@ impl Mesh {
             state_store,
             blob_store,
             issuer,
+            keyring,
+            docs,
+            carried_answers,
         } = options;
-        let grants = Arc::new(Mutex::new(GrantRegistry::new(
-            issuer.clone().unwrap_or_else(|| identity.peer_id().clone()),
-        )));
+        let trust = keyring.as_ref().map(Keyring::trust);
+        let issuer = trust.as_ref().map(|t| t.issuer.clone()).or(issuer);
+        let grants = Arc::new(Mutex::new(match keyring {
+            Some(keyring) => GrantRegistry::following(keyring),
+            None => {
+                GrantRegistry::new(issuer.clone().unwrap_or_else(|| identity.peer_id().clone()))
+            }
+        }));
         if let Some(validator) = engine.validator.as_mut()
             && validator.grants.is_none()
             && issuer.is_some()
@@ -313,12 +366,21 @@ impl Mesh {
             // supplied is kept as given.
             validator.grants = Some(Box::new(grants.clone()));
         }
-        let engine = Arc::new(Mutex::new(Engine::open(
-            identity.clone(),
-            store,
-            state_store,
-            engine,
-        )?));
+        engine.doc_adapters.extend(docs.adapters.ids());
+        let mut engine = Engine::open(identity.clone(), store, state_store, engine)?;
+        if let Some(trust) = trust {
+            engine.follow(trust);
+        }
+        let incarnation = docs
+            .incarnation
+            .unwrap_or_else(|| random::bytes::<16>().to_vec());
+        let doc_set = Arc::new(Mutex::new(DocSet::new(
+            &engine,
+            docs.adapters,
+            replica_id(&identity.public_key(), &incarnation),
+            docs.pacing,
+        )));
+        let engine = Arc::new(Mutex::new(engine));
         let presence = Arc::new(Mutex::new(PresenceTier::new(
             identity.clone(),
             random::session_id(),
@@ -333,6 +395,22 @@ impl Mesh {
         let (event_tx, events) = mpsc::channel(256);
         let peers = Peers::new(event_tx.clone());
         let link = RelayLink::new(identity.clone(), relay).with_grants(grants.clone());
+        // one set of the key holder's answers for every link: what the relay hands this device
+        // for another, a peer link hands that device. Over a store, what was carried before this
+        // start is carried again
+        let link = match carried_answers {
+            Some(store) => {
+                let key_holder = engine
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .key_holder()
+                    .cloned();
+                let kept = Answers::over(store, identity.peer_id(), key_holder.as_ref())?;
+                link.with_answers(Arc::new(Mutex::new(kept)))
+            }
+            None => link,
+        };
+        let answers = link.answers();
         let relay_name = link.name().to_owned();
         let tasks = vec![
             handle.spawn(run_link(link, engine.clone(), url, command_rx, link_tx)),
@@ -340,6 +418,7 @@ impl Mesh {
                 link_rx,
                 event_tx.clone(),
                 Pumped {
+                    engine: engine.clone(),
                     presence: presence.clone(),
                     grants: grants.clone(),
                     blobs: blobs.clone(),
@@ -347,10 +426,17 @@ impl Mesh {
                     rejoins: rejoins.clone(),
                     relay: relay_name,
                     peers: peers.clone(),
+                    docs: doc_set.clone(),
                 },
                 commands.clone(),
             )),
             handle.spawn(heartbeat(presence.clone(), commands.clone(), peers.clone())),
+            handle.spawn(pace_docs(
+                doc_set.clone(),
+                engine.clone(),
+                commands.clone(),
+                peers.clone(),
+            )),
         ];
         Ok(Mesh {
             identity,
@@ -360,6 +446,8 @@ impl Mesh {
             blobs,
             waits,
             rejoins,
+            answers,
+            docs: doc_set,
             commands,
             events,
             event_tx,
@@ -401,6 +489,10 @@ impl Mesh {
             .session
             .rejoins
             .get_or_insert_with(|| self.rejoins.clone());
+        options
+            .session
+            .answers
+            .get_or_insert_with(|| self.answers.clone());
         let (commands, command_rx) = mpsc::channel(256);
         let (fact_tx, facts) = mpsc::channel(256);
         lock(&self.peers.links).push((id, commands.clone()));
@@ -420,6 +512,11 @@ impl Mesh {
             self.presence.clone(),
             self.commands.clone(),
             self.peers.clone(),
+            OpenDocs {
+                docs: self.docs.clone(),
+                engine: self.engine.clone(),
+                grants: self.grants.clone(),
+            },
         )));
         PeerHandle { id, name, commands }
     }
@@ -479,6 +576,66 @@ impl Mesh {
         Ok(reverted)
     }
 
+    /// Documents: `mesh.docs().open::<LoroAdapter>(&column, partition, key)`.
+    pub fn docs(&self) -> MeshDocs<'_> {
+        MeshDocs { mesh: self }
+    }
+
+    /// Actions: `begin`, `end`; undo with [`Mesh::revert_action`], [`Mesh::undo`], [`Mesh::redo`].
+    pub fn actions(&self) -> MeshActions<'_> {
+        MeshActions { mesh: self }
+    }
+
+    /// Runs `f` on the document set and the engine (in that lock order) and hands what it wrote
+    /// to the relay link and every peer link.
+    fn with_docs<T>(
+        &self,
+        f: impl FnOnce(&mut DocSet, &mut Engine) -> Result<(T, Vec<StoredEvent>), DocError>,
+    ) -> Result<T, DocError> {
+        let mut docs = lock(&self.docs);
+        let mut engine = lock(&self.engine);
+        let (value, written) = f(&mut docs, &mut engine)?;
+        drop(engine);
+        drop(docs);
+        for entry in written {
+            self.peers.hand(None, &PeerCommand::Write(entry.clone()));
+            let _ = self.commands.try_send(LinkCommand::Write(entry));
+        }
+        Ok(value)
+    }
+
+    /// Writes a compensation for a document action (RFC-0023 §9). [`Mesh::revert`] undoes one
+    /// event's row changes; this undoes an action's document edits.
+    pub fn revert_action(&self, target: Target) -> Result<DocReverted, DocError> {
+        self.with_docs(|docs, engine| {
+            let mut r = docs.revert(engine, target, now_ms())?;
+            let written = std::mem::take(&mut r.written);
+            Ok((r, written))
+        })
+    }
+
+    /// Undoes this device's latest document action.
+    pub fn undo(&self) -> Result<DocReverted, DocError> {
+        self.with_docs(|docs, engine| {
+            let mut r = docs.undo(engine, now_ms())?;
+            let written = std::mem::take(&mut r.written);
+            Ok((r, written))
+        })
+    }
+
+    pub fn redo(&self) -> Result<DocReverted, DocError> {
+        self.with_docs(|docs, engine| {
+            let mut r = docs.redo(engine, now_ms())?;
+            let written = std::mem::take(&mut r.written);
+            Ok((r, written))
+        })
+    }
+
+    /// Flushes every open document now.
+    pub fn flush_docs(&self) -> Result<(), DocError> {
+        self.with_docs(|docs, engine| Ok(((), docs.flush_all(engine, now_ms())?)))
+    }
+
     /// Publishes this device's value at a topic; conflated at every hop, never queued.
     pub fn presence_set(&self, topic: &str, partition: &PartitionKey, value: Row, ttl_ms: i64) {
         let wire = lock(&self.presence).set(topic, partition, value, ttl_ms, now_ms());
@@ -521,8 +678,9 @@ impl Mesh {
     /// holder. A room that keeps no blobs (`no-store`), a code this build cannot name, and a relay
     /// that says nothing for [`BLOB_ANSWER_WAIT`] are not refusals: the bytes are here, and the put
     /// succeeds, as it did before rooms answered at all. A put made while the link is not up
-    /// answers at once, the same way: the frame could not leave, so nothing will answer it, and it
-    /// is not sent again on the next session — put it again once [`MeshEvent::Online`] says so.
+    /// answers at once, the same way, and the link keeps it: the next session carries the bytes.
+    /// So does one whose socket closed before the relay answered; that put answers within
+    /// [`BLOB_ANSWER_WAIT`] whatever happens to the link.
     pub async fn blob_put(
         &self,
         bytes: &[u8],
@@ -547,7 +705,8 @@ impl Mesh {
             Ok(Ok(Some(refusal))) => Err(refusal.into_error(&hash)),
             Ok(_) => Ok(hash),
             Err(_) => {
-                // silence: a relay that predates the answer; this wait is over, others are not
+                // silence: a relay that predates the answer, or a socket that closed under the put;
+                // the link keeps or lets go of the put on its own clock, and this wait is over
                 let mut held = lock(&self.waits.uploads);
                 if let Some(waits) = held.get_mut(&hash) {
                     waits.retain(|upload| !upload.settle.is_closed());
@@ -669,8 +828,139 @@ impl Mesh {
     }
 }
 
+/// `mesh.docs()`.
+pub struct MeshDocs<'a> {
+    mesh: &'a Mesh,
+}
+
+impl MeshDocs<'_> {
+    /// Opens (or shares) the document `column` holds for row `key`, as `A`'s document type.
+    pub fn open<A>(
+        &self,
+        column: &DocColumn,
+        partition: Option<PartitionKey>,
+        key: &str,
+    ) -> Result<DocHandle<A>, DocError>
+    where
+        A: DocumentAdapter,
+        A::Doc: 'static,
+    {
+        let mut docs = lock(&self.mesh.docs);
+        let engine = lock(&self.mesh.engine);
+        let address = docs.open(&engine, column, partition, key)?;
+        let shared = docs.shared(&address).ok_or(DocError::NotOpen)?;
+        drop(engine);
+        if DocMut::<A::Doc>::new(lock(&shared)).is_none() {
+            return Err(DocError::WrongAdapter {
+                held: column.adapter.clone(),
+                asked: std::any::type_name::<A::Doc>().to_owned(),
+            });
+        }
+        Ok(DocHandle {
+            address,
+            shared,
+            docs: self.mesh.docs.clone(),
+            _adapter: std::marker::PhantomData,
+        })
+    }
+
+    /// Flushes and closes a document.
+    pub fn close(&self, doc: &DocAddress) -> Result<(), DocError> {
+        self.mesh
+            .with_docs(|docs, engine| Ok(((), docs.close(engine, doc, now_ms())?)))
+    }
+}
+
+/// One open document. Every handle on one address shares one document; edits flush on the
+/// pacing policy once the app commits them.
+pub struct DocHandle<A: DocumentAdapter> {
+    address: DocAddress,
+    shared: SharedDoc,
+    docs: Arc<Mutex<DocSet>>,
+    _adapter: std::marker::PhantomData<fn() -> A>,
+}
+
+impl<A> DocHandle<A>
+where
+    A: DocumentAdapter,
+    A::Doc: 'static,
+{
+    pub fn address(&self) -> &DocAddress {
+        &self.address
+    }
+
+    /// The library's document, locked: edit it with the library's own API, then commit.
+    pub fn doc(&self) -> DocMut<'_, A::Doc> {
+        DocMut::new(lock(&self.shared)).expect("checked at open")
+    }
+
+    pub fn status(&self) -> Option<DocStatus> {
+        lock(&self.docs).status(&self.address)
+    }
+}
+
+/// `mesh.actions()`.
+pub struct MeshActions<'a> {
+    mesh: &'a Mesh,
+}
+
+impl MeshActions<'_> {
+    /// Opens an action: row writes through [`MeshActions::mutate`] and every doc flush join it.
+    pub fn begin(&self) -> Result<ActionId, DocError> {
+        self.mesh
+            .with_docs(|docs, engine| docs.begin_action(engine, now_ms()))
+    }
+
+    pub fn mutate(
+        &self,
+        procedure: &str,
+        changes: Vec<Change>,
+        partition: Option<PartitionKey>,
+    ) -> Result<(), DocError> {
+        self.mesh.with_docs(|docs, engine| {
+            Ok((
+                (),
+                vec![docs.mutate(engine, procedure, changes, partition)?],
+            ))
+        })
+    }
+
+    pub fn end(&self) -> Result<ActionId, DocError> {
+        self.mesh
+            .with_docs(|docs, engine| docs.end_action(engine, now_ms()))
+    }
+}
+
+/// Flushes documents whose burst is due, on a short beat, to the relay link and every peer link.
+async fn pace_docs(
+    docs: Arc<Mutex<DocSet>>,
+    engine: Arc<Mutex<Engine>>,
+    commands: mpsc::Sender<LinkCommand>,
+    peers: Peers,
+) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if commands.is_closed() {
+            return;
+        }
+        let written = {
+            let mut docs = lock(&docs);
+            let mut engine = lock(&engine);
+            docs.flush_due(&mut engine, now_ms()).unwrap_or_default()
+        };
+        for entry in written {
+            peers.hand(None, &PeerCommand::Write(entry.clone()));
+            if commands.send(LinkCommand::Write(entry)).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
 /// What the pump writes link facts into.
 struct Pumped {
+    /// Read after a fold, so an issue the fold answered goes and is said to go.
+    engine: Arc<Mutex<Engine>>,
     presence: Arc<Mutex<PresenceTier>>,
     grants: Arc<Mutex<GrantRegistry>>,
     blobs: Arc<Mutex<Box<dyn BlobStore + Send>>>,
@@ -680,10 +970,13 @@ struct Pumped {
     relay: String,
     /// Told of every fold the relay brings, so they can offer it on.
     peers: Peers,
+    /// The open documents a peer's update is applied to as it folds.
+    docs: Arc<Mutex<DocSet>>,
 }
 
 /// Link facts to mesh events: presence into the tier, blob answers to their waiters, a relay's
-/// floor into the recovery record, everything else forwarded.
+/// floor into the recovery record, peers' doc updates into the open documents, everything else
+/// forwarded.
 async fn pump(
     mut link: mpsc::Receiver<LinkEvent>,
     events: mpsc::Sender<MeshEvent>,
@@ -691,6 +984,7 @@ async fn pump(
     commands: mpsc::Sender<LinkCommand>,
 ) {
     let Pumped {
+        engine,
         presence,
         grants,
         blobs,
@@ -698,6 +992,7 @@ async fn pump(
         rejoins,
         relay,
         peers,
+        docs,
     } = into;
     while let Some(fact) = link.recv().await {
         let out = match fact {
@@ -719,9 +1014,19 @@ async fn pump(
                 vec![MeshEvent::Online(on)]
             }
             LinkEvent::CaughtUp => vec![MeshEvent::CaughtUp],
+            LinkEvent::Answered(answer) => vec![MeshEvent::Answered(answer)],
+            LinkEvent::UpdateNeeded(versions) => vec![MeshEvent::UpdateNeeded(versions)],
             LinkEvent::Folded(batch) => {
                 peers.hand(None, &PeerCommand::RemoteFold);
-                vec![MeshEvent::Folded(batch)]
+                let mut out = vec![MeshEvent::Folded(batch.clone())];
+                out.extend(apply_docs(&docs, &engine, &batch, &commands, &peers).await);
+                // an issue this fold answered goes now, and is said to: a relay-only device has
+                // no other sweep, and a host waiting on `Recovery` would wait forever (gaps U52)
+                let ours = lock(&engine).coverage().synced;
+                if lock(&rejoins).sweep(&ours) {
+                    out.push(MeshEvent::Recovery);
+                }
+                out
             }
             LinkEvent::Presence(wire) => {
                 let mut tier = lock(&presence);
@@ -732,7 +1037,7 @@ async fn pump(
                     .collect()
             }
             // the link registered it before folding anything that arrived beside it
-            LinkEvent::Grant(_) => Vec::new(),
+            LinkEvent::Grant(_) => keys_moved(&grants),
             LinkEvent::GrantRequest { peer_id, invite } => {
                 vec![MeshEvent::GrantRequest { peer_id, invite }]
             }
@@ -765,6 +1070,13 @@ async fn pump(
             LinkEvent::FloorCleared => {
                 lock(&rejoins).relay_cleared(&relay);
                 vec![MeshEvent::Recovery]
+            }
+            LinkEvent::BelowPeerFloor { peer, floor } => {
+                if lock(&rejoins).relayed_floor(&peer, floor) {
+                    vec![MeshEvent::Recovery]
+                } else {
+                    Vec::new()
+                }
             }
             LinkEvent::Refused(why) => vec![MeshEvent::Ended(why)],
             LinkEvent::Closed(_) | LinkEvent::DialFailed(_) => Vec::new(),
@@ -806,8 +1118,53 @@ async fn heartbeat(
     }
 }
 
+/// What an arrived grant said of the mesh's keys, where it moved them.
+fn keys_moved(grants: &Mutex<GrantRegistry>) -> Vec<MeshEvent> {
+    let moved = lock(grants).take_moved_keyring();
+    moved.map(MeshEvent::KeysMoved).into_iter().collect()
+}
+
 /// A peer link's facts to mesh events: its folds handed to the relay and the other peer links, its
 /// presence into the tier, an install it settled said as a recovery change too.
+/// Applies a fold's peer updates to the open documents (RFC-0023 §4.3): own pending edits the
+/// apply flushed first go to the relay link and every peer link; documents that moved are said.
+async fn apply_docs(
+    docs: &Arc<Mutex<DocSet>>,
+    engine: &Arc<Mutex<Engine>>,
+    batch: &FoldBatch,
+    relay: &mpsc::Sender<LinkCommand>,
+    peers: &Peers,
+) -> Vec<MeshEvent> {
+    let applied = {
+        let mut docs = lock(docs);
+        let mut engine = lock(engine);
+        docs.on_fold(&mut engine, batch, now_ms())
+    };
+    match applied {
+        Ok(applied) => {
+            for entry in applied.written {
+                peers.hand(None, &PeerCommand::Write(entry.clone()));
+                let _ = relay.send(LinkCommand::Write(entry)).await;
+            }
+            if applied.changed.is_empty() {
+                Vec::new()
+            } else {
+                vec![MeshEvent::DocsChanged(applied.changed)]
+            }
+        }
+        Err(e) => vec![MeshEvent::Dropped(format!("apply: {e}"))],
+    }
+}
+
+/// The open documents and the engine they fold against, what a peer link's folds are applied to,
+/// and the registry its grants went into.
+struct OpenDocs {
+    docs: Arc<Mutex<DocSet>>,
+    engine: Arc<Mutex<Engine>>,
+    grants: Arc<Mutex<GrantRegistry>>,
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn pump_peer(
     id: PeerLinkId,
     name: String,
@@ -816,13 +1173,16 @@ async fn pump_peer(
     presence: Arc<Mutex<PresenceTier>>,
     relay: mpsc::Sender<LinkCommand>,
     peers: Peers,
+    open: OpenDocs,
 ) {
     while let Some(fact) = facts.recv().await {
         let out = match fact {
             PeerAction::Folded(batch) => {
                 let _ = relay.try_send(LinkCommand::RemoteFold);
                 peers.hand(Some(id), &PeerCommand::RemoteFold);
-                vec![MeshEvent::Folded(batch)]
+                let mut out = vec![MeshEvent::Folded(batch.clone())];
+                out.extend(apply_docs(&open.docs, &open.engine, &batch, &relay, &peers).await);
+                out
             }
             PeerAction::Presence(wire) => {
                 let mut tier = lock(&presence);
@@ -833,7 +1193,7 @@ async fn pump_peer(
                     .collect()
             }
             // the session registered it in this mesh's registry before anything beside it folded
-            PeerAction::Grant(_) => Vec::new(),
+            PeerAction::Grant(_) => keys_moved(&open.grants),
             // the session raised or cleared a peer's floor in this mesh's record
             PeerAction::Recovery => vec![MeshEvent::Recovery],
             PeerAction::Snapshot(settled) => {
@@ -851,6 +1211,16 @@ async fn pump_peer(
                     MeshEvent::Recovery,
                 ]
             }
+            // a peer the door would admit speaks a newer protocol: the same reading a server
+            // that speaks only newer versions gives, beside the link's own fact
+            PeerAction::Outdated { peer, version } => vec![
+                MeshEvent::UpdateNeeded(vec![version]),
+                MeshEvent::Peer {
+                    link: id,
+                    name: name.clone(),
+                    fact: PeerAction::Outdated { peer, version },
+                },
+            ],
             fact => vec![MeshEvent::Peer {
                 link: id,
                 name: name.clone(),
@@ -878,6 +1248,112 @@ mod tests {
     use super::*;
     use crate::presence::decode_and_verify_presence;
 
+    fn test_engine(identity: &Identity) -> Engine {
+        Engine::open(
+            identity.clone(),
+            Box::new(crate::store::MemoryEventStore::new()),
+            None,
+            EngineOptions::default(),
+        )
+        .unwrap()
+    }
+
+    /// No open documents: what a mesh with no doc columns holds.
+    fn test_docs(engine: &Arc<Mutex<Engine>>) -> Arc<Mutex<DocSet>> {
+        Arc::new(Mutex::new(DocSet::new(
+            &lock(engine),
+            Adapters::new(),
+            1,
+            Pacing::default(),
+        )))
+    }
+
+    /// A relay-only device caught up to a peer's floor and its subscribers never heard: the issue
+    /// went only when something read the list (gaps U52).
+    #[tokio::test]
+    async fn a_fold_that_answers_an_issue_says_so() {
+        let identity = Identity::from_seed(&[5; 32]);
+        let author = Identity::from_seed(&[6; 32]);
+        let peer = Identity::from_seed(&[7; 32]).peer_id().clone();
+        let mut writer = test_engine(&author);
+        let mut row = Row::new();
+        row.insert("body".to_owned(), CellValue::text("x"));
+        let entry = writer
+            .mutate(
+                "notes.create",
+                vec![Change::Insert {
+                    table: "notes".into(),
+                    key: "k".into(),
+                    row,
+                }],
+                None,
+            )
+            .unwrap()
+            .entry;
+        let engine = Arc::new(Mutex::new(test_engine(&identity)));
+        let rejoins = Arc::new(Mutex::new(Rejoins::new()));
+        let floor = [(author.peer_id().clone(), entry.event.seq_num)]
+            .into_iter()
+            .collect();
+        assert!(lock(&rejoins).relayed_floor(&peer, floor));
+
+        let (link_tx, link_rx) = mpsc::channel(8);
+        let (event_tx, mut events) = mpsc::channel(8);
+        let (commands, _sent) = mpsc::channel(8);
+        let peers = Peers::new(event_tx.clone());
+        let docs = test_docs(&engine);
+        let pumping = tokio::spawn(pump(
+            link_rx,
+            event_tx,
+            Pumped {
+                engine: engine.clone(),
+                presence: Arc::new(Mutex::new(PresenceTier::new(
+                    identity.clone(),
+                    "s".to_owned(),
+                ))),
+                grants: Arc::new(Mutex::new(GrantRegistry::new(identity.peer_id().clone()))),
+                blobs: Arc::new(Mutex::new(Box::new(MemoryBlobStore::new()))),
+                waits: BlobWaits::default(),
+                rejoins: rejoins.clone(),
+                relay: "relay".to_owned(),
+                peers,
+                docs,
+            },
+            commands,
+        ));
+
+        let batch = lock(&engine).receive(entry).unwrap().batch;
+        link_tx
+            .send(LinkEvent::Folded(batch.clone()))
+            .await
+            .unwrap();
+        // nothing left to answer: a later fold is a fold and nothing more
+        link_tx
+            .send(LinkEvent::Folded(batch.clone()))
+            .await
+            .unwrap();
+        drop(link_tx);
+        pumping.await.unwrap();
+        let mut heard = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            heard.push(event);
+        }
+        assert_eq!(
+            heard,
+            vec![
+                MeshEvent::Folded(batch.clone()),
+                MeshEvent::Recovery,
+                MeshEvent::Folded(batch),
+                MeshEvent::Ended("stopped".to_owned()),
+            ]
+        );
+        assert!(
+            lock(&rejoins)
+                .issues(&lock(&engine).coverage().synced)
+                .is_empty()
+        );
+    }
+
     #[tokio::test]
     async fn announce_on_link_return_uses_the_clock() {
         let identity = Identity::from_seed(&[5; 32]);
@@ -895,10 +1371,13 @@ mod tests {
         let blobs: Arc<Mutex<Box<dyn BlobStore + Send>>> =
             Arc::new(Mutex::new(Box::new(MemoryBlobStore::new())));
         let peers = Peers::new(event_tx.clone());
+        let engine = Arc::new(Mutex::new(test_engine(&identity)));
+        let docs = test_docs(&engine);
         let pumping = tokio::spawn(pump(
             link_rx,
             event_tx,
             Pumped {
+                engine,
                 presence: presence.clone(),
                 grants: Arc::new(Mutex::new(GrantRegistry::new(identity.peer_id().clone()))),
                 blobs,
@@ -906,6 +1385,7 @@ mod tests {
                 rejoins: Arc::new(Mutex::new(Rejoins::new())),
                 relay: "relay".to_owned(),
                 peers,
+                docs,
             },
             commands,
         ));

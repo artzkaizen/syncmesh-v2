@@ -7,3 +7,4 @@
  */
 export { virtualLan, type VirtualLan } from "../lan/virtual-lan.js";
 export { virtualFabric, type VirtualFabric } from "../p2p/virtual-fabric.js";
+export { virtualHotspot } from "./virtual-hotspot.js";

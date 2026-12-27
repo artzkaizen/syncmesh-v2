@@ -19,8 +19,8 @@ import type { DevtoolsIdentity, DevtoolsMedium, DevtoolsOverview } from "../cont
  * account is who the app is currently *acting as*, which a sign-in changes without touching the
  * grant. A screen that showed one of them would be wrong half the time.
  */
-export const identityOf = (mesh: Mesh): DevtoolsIdentity => {
-  const grant = mesh.grants.grantFor(mesh.engine.peerId);
+export const identitySnapshot = (mesh: Mesh): DevtoolsIdentity => {
+  const grant = mesh.grants.get(mesh.engine.peerId);
   const principal = mesh.auth.principal();
   const { expiresAt } = mesh.auth.status();
   return {
@@ -48,7 +48,7 @@ export interface OverviewDeps {
   readonly mediums: () => readonly DevtoolsMedium[];
 }
 
-export const overviewOf = (mesh: Mesh, deps: OverviewDeps): DevtoolsOverview => ({
+export const overviewSnapshot = (mesh: Mesh, deps: OverviewDeps): DevtoolsOverview => ({
   health: mesh.status.get().health,
   mediums: deps.mediums(),
   handles: mesh.inspect.handles(),

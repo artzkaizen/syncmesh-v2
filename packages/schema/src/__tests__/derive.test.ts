@@ -10,7 +10,7 @@ import { createDerivers } from "../derive.js";
 import { InvalidDerive, from, type DeriveBlock, type DocumentAdapter } from "../documents.js";
 import { drizzleTable, type ColumnsFromDrizzle } from "../from-drizzle.js";
 import { syncSchema } from "../manifest.js";
-import { ladder, partition } from "../partition.js";
+import { ranked, partition } from "../partition.js";
 import { checkRow } from "../table.js";
 
 /** The shape `@syncmesh/loro` hands a derive function; the schema reads only the adapter's id. */
@@ -30,7 +30,7 @@ const notes = pgTable("notes", {
 
 type NotesDerive = DeriveBlock<ColumnsFromDrizzle<typeof notes>>;
 
-const workspace = partition("workspace", { roles: ladder("editor") });
+const workspace = partition("workspace", { roles: ranked("editor") });
 const schema = syncSchema({
   tables: {
     notes: drizzleTable(notes, {

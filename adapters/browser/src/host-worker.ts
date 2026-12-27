@@ -56,7 +56,7 @@ export function hostWorker(serve: (port: WirePort) => void): void {
 export function hostOn(scope: HostScope, serve: (port: WirePort) => void): void {
   const tell = (standing: Standing) => scope.postMessage(standing);
   scope.onmessage = (event) => {
-    // SAFETY: the only sender is `openMeshLink` on this worker's own page, whose every post is a
+    // SAFETY: the only sender is `joinMesh` on this worker's own page, whose every post is a
     // `Control`; a message from anywhere else would be a page shouting into a worker it does not own
     const message = event.data as Control;
     if (message.kind === "serve") {

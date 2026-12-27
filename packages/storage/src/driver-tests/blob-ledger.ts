@@ -2,13 +2,13 @@ import type { SuiteCase } from "@syncmesh/engine";
 import type { PartitionKey, RowKey, TableName } from "@syncmesh/kernel";
 
 import { equal } from "@syncmesh/engine";
-import { hlcOf, parsePeerId } from "@syncmesh/kernel";
+import { createHlc, parsePeerId } from "@syncmesh/kernel";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { OpenDriver } from "./index.js";
 
 import { sqlBlobLedger } from "../blob-ledger.js";
-import { hashOf, sqlBlobStore } from "../blob.js";
+import { blobHash, sqlBlobStore } from "../blob.js";
 
 const photo = Uint8Array.from({ length: 300 }, (_, i) => i % 7);
 const PEER = parsePeerId("ab".repeat(32)).unwrap();
@@ -30,8 +30,8 @@ export const blobLedgerCases = (openDriver: OpenDriver): readonly SuiteCase[] =>
       const ledger = (await sqlBlobLedger(driver)).unwrap();
       equal((await ledger.load()).unwrap().complete, undefined, "a ledger never saved says so");
 
-      const written = { hlc: hlcOf(1_700_000_000_123, 4), peer: PEER };
-      const deleted = { hlc: hlcOf(1_700_000_000_456, 0), peer: PEER };
+      const written = { hlc: createHlc(1_700_000_000_123, 4), peer: PEER };
+      const deleted = { hlc: createHlc(1_700_000_000_456, 0), peer: PEER };
       const live = {
         table: NOTES,
         key: N1,
@@ -41,7 +41,7 @@ export const blobLedgerCases = (openDriver: OpenDriver): readonly SuiteCase[] =>
       };
       const gone = { table: NOTES, key: N2, hashes: [hash], written, deleted };
       const since = Temporal.Instant.fromEpochMilliseconds(1_700_000_000_789);
-      const left = hashOf(Uint8Array.of(1, 2, 3));
+      const left = blobHash(Uint8Array.of(1, 2, 3));
       (
         await ledger.save({
           rows: [live, gone],
@@ -55,7 +55,7 @@ export const blobLedgerCases = (openDriver: OpenDriver): readonly SuiteCase[] =>
       ).unwrap();
       // a row saved again is joined with what was kept, not added beside it nor written over it:
       // the later delete lands, the older write and the missing name do not undo anything
-      const older = { hlc: hlcOf(1_600_000_000_000, 0), peer: PEER };
+      const older = { hlc: createHlc(1_600_000_000_000, 0), peer: PEER };
       (
         await ledger.save({
           rows: [{ ...live, hashes: [], written: older, deleted }],
@@ -105,7 +105,7 @@ export const blobLedgerCases = (openDriver: OpenDriver): readonly SuiteCase[] =>
       );
       equal(String(rows[0]?.written?.peer), String(PEER), "and its peer");
       const sizes = (await again.stored?.())?.unwrap();
-      equal(sizes?.get(hashOf(photo)), photo.byteLength, "the inventory sizes what is held");
+      equal(sizes?.get(blobHash(photo)), photo.byteLength, "the inventory sizes what is held");
       await reopened.close?.();
     },
   },

@@ -3,7 +3,7 @@ import {
   bytesToHex,
   createIdentity,
   decodeEventCore,
-  epochOf,
+  payloadEpoch,
   hexToBytes,
   openPayload,
   sealPayload,
@@ -29,7 +29,7 @@ describe("sealing vectors — frozen (book ch. 14)", () => {
         sealPayload(KEY, hex(raw.plainHex), hex(raw.aadHex), raw.epoch, hex(raw.nonceHex)),
       ),
     ).toBe(raw.sealedHex);
-    expect(epochOf(hex(raw.sealedHex))).toBe(raw.epoch);
+    expect(payloadEpoch(hex(raw.sealedHex))).toBe(raw.epoch);
     expect(bytesToHex(openPayload(KEY, hex(raw.sealedHex), hex(raw.aadHex)).unwrap())).toBe(
       raw.plainHex,
     );

@@ -6,6 +6,7 @@ import { parseSchemaVersion } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import { decodeCbor, encodeCbor, hexToBytes, isSafeNonNegative, isString } from "@syncmesh/wire";
 
+import type { FullName, MovedFrame } from "./moved.js";
 import type { SnapshotFrame } from "./snap-frame.js";
 
 import {
@@ -18,6 +19,8 @@ import {
   decodeCursorPairs,
   malformedFrame,
 } from "./frame-parts.js";
+import { decodeMoved } from "./moved.js";
+import { decodeSigned } from "./signed-frame.js";
 import { decodeSnapshotFrame } from "./snap-frame.js";
 
 export { MalformedFrame } from "./frame-parts.js";
@@ -44,7 +47,8 @@ export type Frame =
        */
       readonly schemaVersion?: SchemaVersion;
     }
-  | { readonly kind: "event"; readonly wire: Uint8Array }
+  | MovedFrame
+  | { readonly kind: "event"; readonly wire: Uint8Array; readonly ahead?: true }
   /** The ephemeral tier (D16): signed, never stored, dropped rather than queued. */
   | { readonly kind: "presence"; readonly wire: Uint8Array }
   /**
@@ -59,11 +63,15 @@ export type Frame =
       readonly digests: ReadonlyMap<string, bigint>;
       /** What the sender held above `at` when it counted; without it nothing may be compared. */
       readonly ahead?: Ahead;
+      /** Which of the positions it was sent it answers; absent from a build that answers each once. */
+      readonly answers?: number;
     }
   /** A signed acknowledgement of durable custody (book ch. 10): held, not accepted. */
   | { readonly kind: "receipt"; readonly wire: Uint8Array }
   /** A signed refusal of one event (D32): parked, never folded — information, never a veto. */
   | { readonly kind: "refusal"; readonly wire: Uint8Array }
+  /** The key holder's signed answer to a write, on its way to the author it names. */
+  | { readonly kind: "answer"; readonly wire: Uint8Array }
   /** What the sender can reach and how far: one advertisement per destination (book ch. 17). */
   | { readonly kind: "routes"; readonly ads: readonly RouteAdWire[] }
   /**
@@ -73,6 +81,13 @@ export type Frame =
    * still stops its cursor: only a named sequence is skipped, never a range.
    */
   | { readonly kind: "withheld"; readonly scope: string; readonly withheld: Ahead }
+  /** The protocol version the sender speaks: what opens every proven link. */
+  | {
+      readonly kind: "version";
+      readonly version: number;
+      /** What else it can read (`bundle.ts`); zero from a build that says nothing. */
+      readonly reads: number;
+    }
   /** The join exchange (RFC-0019), one tag with a sub-kind of its own. */
   | SnapshotFrame
   /** A tag this build does not know; ignored, never an error. */
@@ -90,6 +105,13 @@ export const receiptFrame = (wire: Uint8Array): Uint8Array => encodeCbor([KIND.r
 
 /** One signed refusal, on its way back to the author whose event was parked. */
 export const refusalFrame = (wire: Uint8Array): Uint8Array => encodeCbor([KIND.refusal, wire]);
+
+/** One signed answer of the key holder's, on its way to the author whose write it answers. */
+export const answerFrame = (wire: Uint8Array): Uint8Array => encodeCbor([KIND.answer, wire]);
+
+/** The protocol version this build speaks, as the first frame of a proven link: `[kind, version]`. */
+export const versionFrame = (version: number, reads?: number): Uint8Array =>
+  encodeCbor(reads === undefined ? [KIND.version, version] : [KIND.version, version, reads]);
 
 /** What a route advertisement carries on the wire: where to, how far, and until when. */
 export interface RouteAdWire {
@@ -135,7 +157,9 @@ export const cursorsFrame = (
   return encodeCbor(ahead === undefined ? base : [...base, aheadPairs(ahead)]);
 };
 
-export const eventFrame = (wire: Uint8Array): Uint8Array => encodeCbor([KIND.event, wire]);
+/** `ahead`: the ones before it are still to come, and this one is not to wait for them. */
+export const eventFrame = (wire: Uint8Array, ahead = false): Uint8Array =>
+  encodeCbor(ahead ? [KIND.event, wire, 1] : [KIND.event, wire]);
 
 /** What the sender may not send this peer, per author by sequence, under the entitlement `scope` (D40). */
 export const withheldFrame = (scope: string, withheld: Ahead): Uint8Array =>
@@ -154,6 +178,8 @@ export const digestFrame = (
   at: Cursors,
   digests: ReadonlyMap<string, bigint>,
   ahead?: Ahead,
+  /** How many positions the far side had said when this was made: which of them it answers. */
+  answers?: number,
 ): Uint8Array => {
   const base: CborValue[] = [
     KIND.digest,
@@ -161,31 +187,22 @@ export const digestFrame = (
     cursorPairs(at),
     [...digests].map(([table, digest]): CborValue => [table, digest.toString(16)]),
   ];
+  if (answers !== undefined)
+    return encodeCbor([...base, ahead === undefined ? [] : aheadPairs(ahead), answers]);
   return encodeCbor(ahead === undefined ? base : [...base, aheadPairs(ahead)]);
 };
 
-export function decodeFrame(frame: Uint8Array): Result<Frame, MalformedFrame> {
+/** @param full Whose device a short name is, where a frame may say one. */
+export function decodeFrame(frame: Uint8Array, full?: FullName): Result<Frame, MalformedFrame> {
   return Result.gen(function* () {
     const outer = yield* decodeCbor(frame).mapError(
       (e) => new MalformedFrame({ message: e.message }),
     );
     if (!Array.isArray(outer) || outer.length < 2) return malformedFrame("expected [kind, …]");
     const [kind, payload, extra] = outer;
-    if (
-      kind === KIND.grant ||
-      kind === KIND.event ||
-      kind === KIND.presence ||
-      kind === KIND.receipt ||
-      kind === KIND.refusal
-    ) {
-      if (!(payload instanceof Uint8Array)) return malformedFrame("payload is not bytes");
-      if (kind === KIND.grant) return Result.ok({ kind: "grant", wire: payload } as const);
-      if (kind === KIND.event) return Result.ok({ kind: "event", wire: payload } as const);
-      if (kind === KIND.receipt) return Result.ok({ kind: "receipt", wire: payload } as const);
-      if (kind === KIND.refusal) return Result.ok({ kind: "refusal", wire: payload } as const);
-      return Result.ok({ kind: "presence", wire: payload } as const);
-    }
-    return decodeTagged(kind, payload, extra, outer);
+    const signed = decodeSigned(kind, payload, extra);
+    if (signed !== undefined) return signed;
+    return decodeTagged(kind, payload, extra, outer, full);
   });
 }
 
@@ -212,13 +229,26 @@ function decodeTagged(
   payload: CborValue | undefined,
   extra: CborValue | undefined,
   outer: readonly CborValue[],
+  full: FullName | undefined,
 ): Result<Frame | { readonly kind: "unknown" }, MalformedFrame> {
   if (kind === KIND.grantRequest) return decodeRequest(payload, extra);
   if (kind === KIND.cursors) return decodeCursors(payload, extra, outer[3], outer[4], outer[5]);
-  if (kind === KIND.digest) return decodeDigest(payload, extra, outer[3], outer[4]);
+  if (kind === KIND.digest)
+    return decodeDigest(payload, extra, outer[3], outer[4]).map((digest) =>
+      isSafeNonNegative(outer[5]) ? { ...digest, answers: outer[5] } : digest,
+    );
   if (kind === KIND.routes) return decodeRoutes(payload);
   if (kind === KIND.snapshot) return decodeSnapshotFrame(outer);
   if (kind === KIND.withheld) return decodeWithheld(payload, extra);
+  if (kind === KIND.moved) return decodeMoved(payload, extra, outer[3], full);
+  if (kind === KIND.version)
+    return isSafeNonNegative(payload)
+      ? Result.ok({
+          kind: "version",
+          version: payload,
+          reads: isSafeNonNegative(extra) ? extra : 0,
+        } as const)
+      : malformedFrame("version is not a whole number");
   return Result.ok({ kind: "unknown" } as const);
 }
 

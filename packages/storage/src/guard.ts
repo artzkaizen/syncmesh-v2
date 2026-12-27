@@ -2,12 +2,13 @@ import type { StoreFailure } from "@syncmesh/engine";
 import type { Table } from "@syncmesh/schema";
 
 import { Result } from "@syncmesh/result";
-import { parseTableName } from "@syncmesh/schema";
+import { databaseName, parseTableName } from "@syncmesh/schema";
 
 import type { GuardMode } from "./dialect.js";
 import type { SqlDriver } from "./driver.js";
 
 import { driverDialect } from "./dialect.js";
+import { pgRelation } from "./identifiers.js";
 import { attempt } from "./sql.js";
 
 /**
@@ -65,12 +66,17 @@ export async function applyGuard(
 ): Promise<void> {
   const { capture } = driverDialect(driver);
   for (const sql of guardStatements(driver, tables, strict)) await driver.run(sql);
-  const named = new Set(tables.map((table) => table.name));
-  for (const [cell] of await driver.all(capture.guardedTables)) {
-    // a name that does not parse is no table the guard was ever installed on
-    const name = parseTableName(String(cell));
-    if (name.isErr() || named.has(name.value)) continue;
-    for (const sql of capture.unguardDdl(name.value)) await driver.run(sql);
+  const named = new Set(tables.map((table) => databaseName(table, driver.dialect ?? "sqlite")));
+  for (const [cell, schema] of await driver.all(capture.guardedTables)) {
+    const bare = String(cell);
+    const group = schema && schema !== "public" ? String(schema) : undefined;
+    if (named.has(group ? group + "." + bare : bare)) continue;
+    const name = parseTableName(group ? group + "__" + bare : bare);
+    if (name.isErr() || parseTableName(bare).isErr()) continue;
+    const on = schema
+      ? pgRelation({ name: name.value, relation: String(schema) + "." + bare })
+      : undefined;
+    for (const sql of capture.unguardDdl(name.value, on)) await driver.run(sql);
   }
 }
 

@@ -61,9 +61,9 @@ const watched = (module: RnP2pManager): RnP2pManager => ({
 const p2pModule = (): RnP2pManager | null =>
   // SAFETY: `requireOptionalNativeModule` is declared over `any`, so the type argument is this
   // file's claim about the native module rather than a check of it. `RnP2pManager` is
-  // `@syncmesh/transports`' own statement of exactly what the mesh touches, and `RNNearby`
+  // `@syncmesh/transports`' own statement of exactly what the mesh touches, and `RNWifi`
   // implements every member — which is the claim this boundary exists to make in one place.
-  requireOptionalNativeModule<RnP2pManager>("RNNearby");
+  requireOptionalNativeModule<RnP2pManager>("RNWifi");
 
 export interface FabricOptions {
   /**

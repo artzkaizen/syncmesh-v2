@@ -1,15 +1,25 @@
-import { tanstackStart } from "@tanstack/react-start/plugin/vite";
-import viteReact from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import { syncmesh } from "syncmesh/vite";
+import { defineConfig } from "vite-plus";
 
 export default defineConfig({
-  plugins: [
-    tanstackStart(),
-    // Start's dev mode needs the React Refresh runtime, and refuses to serve the client entry
-    // without it — a 500 on that one module, which leaves the SSR html on screen with no
-    // JavaScript attached to it. The page looks right and nothing is interactive.
-    viteReact(),
-  ],
-  // the mesh runs in the server bundle only; this must never be pulled into the browser graph
-  ssr: { noExternal: ["@syncmesh/examples"] },
+  plugins: [react(), syncmesh({ server: "http://localhost:4330" })],
+  // how this workspace builds, checks and tests the app; nothing here is for syncmesh
+  run: {
+    tasks: {
+      build: {
+        command: "vp build",
+        dependsOn: [{ task: "build", from: "dependencies" }],
+        output: ["dist/**"],
+      },
+      typecheck: {
+        command: "tsc -p tsconfig.json",
+        dependsOn: [{ task: "build", from: "dependencies" }],
+      },
+      test: {
+        command: "bun test --timeout 30000",
+        dependsOn: [{ task: "build", from: "dependencies" }],
+      },
+    },
+  },
 });

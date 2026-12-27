@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::stamp::Stamp;
+use crate::strategy::{StrategyName, without_increment};
 
 /// JSON, as a cell holds it. Object keys sort by UTF-16 code units, as JavaScript sorts them.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +68,15 @@ impl From<JsonValue> for CellValue {
     }
 }
 
+/// What [`RowRecord::without_write`] is told of the write it takes out, beyond its stamp.
+#[derive(Default)]
+pub struct Unwritten<'a> {
+    /// Per column, the rule its cell joins by; absent is `lww`.
+    pub rules: Option<&'a BTreeMap<String, StrategyName>>,
+    /// Event id, absent for standalone kernel changes.
+    pub id: Option<&'a str>,
+}
+
 pub type ColumnName = String;
 pub type Row = BTreeMap<ColumnName, CellValue>;
 
@@ -93,6 +103,56 @@ impl RowRecord {
             (Some(_), None) => true,
             (Some(w), Some(d)) => w > d,
         }
+    }
+
+    /// The record without what the write stamped `stamp` left in it: every cell that write set,
+    /// and its write or delete mark (plan/api-redesign.md, 15.17 row 11). A value the write
+    /// overwrote is not put back: joining the row as its other writes left it restores it.
+    /// `None` when nothing of the record is left.
+    pub fn without(&self, stamp: &Stamp) -> Option<RowRecord> {
+        self.without_write(stamp, &Unwritten::default())
+    }
+
+    /// [`RowRecord::without`], told the rules the row's cells join by and the event id
+    /// of the write (the TypeScript's `recordWithout`). A cell that is one value joined from many
+    /// writes is not dropped whole: a counter loses the write's own increment, and a lineage cell
+    /// the genesis the write made.
+    pub fn without_write(&self, stamp: &Stamp, told: &Unwritten<'_>) -> Option<RowRecord> {
+        let wrote = self.write_stamp.as_ref() == Some(stamp);
+        let mut cells: BTreeMap<ColumnName, Cell> = BTreeMap::new();
+        let mut written = if wrote {
+            None
+        } else {
+            self.write_stamp.clone()
+        };
+        for (column, cell) in &self.cells {
+            let rule = told
+                .rules
+                .and_then(|rules| rules.get(column).copied())
+                .unwrap_or(StrategyName::Lww);
+            let left = match rule {
+                StrategyName::Counter => without_increment(cell, stamp, told.id),
+                StrategyName::Lineage => crate::doc::without_genesis(cell, stamp),
+                _ if &cell.stamp == stamp => None,
+                _ => Some(cell.clone()),
+            };
+            let Some(left) = left else { continue };
+            // the write mark was this write's: the latest write left is the latest cell left
+            if wrote && rule != StrategyName::Lineage && &left.stamp != stamp {
+                written = written.max(Some(left.stamp.clone()));
+            }
+            cells.insert(column.clone(), left);
+        }
+        let delete_stamp = self.delete_stamp.clone().filter(|held| held != stamp);
+        if cells.is_empty() && written.is_none() && delete_stamp.is_none() {
+            return None;
+        }
+        Some(RowRecord {
+            cells,
+            write_stamp: written,
+            delete_stamp,
+            partition: self.partition.clone(),
+        })
     }
 
     /// The row's current values, whether or not it is visible.

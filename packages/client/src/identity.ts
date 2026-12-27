@@ -3,8 +3,9 @@ import type { SqlDriver } from "@syncmesh/storage";
 import type { Identity } from "@syncmesh/wire";
 import type { SeedVault } from "@syncmesh/wire";
 
+import { consoleWarning } from "@syncmesh/engine";
 import { Result, TaggedError } from "@syncmesh/result";
-import { overwritePlaintext } from "@syncmesh/storage";
+import { onConnection, overwritePlaintext, turnTakingDriver } from "@syncmesh/storage";
 import {
   PLAINTEXT_VAULT,
   VAULT_KIND,
@@ -53,9 +54,14 @@ export class DeviceKeyUnavailable extends TaggedError("DeviceKeyUnavailable")<{
 }> {}
 
 const CREATE = `CREATE TABLE IF NOT EXISTS "_device" ("key" TEXT PRIMARY KEY, "value" TEXT NOT NULL)`;
-const READ = `SELECT "value" FROM "_device" WHERE "key" = ?`;
-const WRITE = `INSERT INTO "_device" ("key", "value") VALUES (?, ?)`;
-const UPDATE = `UPDATE "_device" SET "value" = ? WHERE "key" = ?`;
+const read = (driver: SqlDriver) =>
+  `SELECT "value" FROM "_device" WHERE "key" = ${driver.dialect === "postgres" ? "$1" : "?"}`;
+const write = (driver: SqlDriver) =>
+  `INSERT INTO "_device" ("key", "value") VALUES (${driver.dialect === "postgres" ? "$1, $2" : "?, ?"})`;
+const update = (driver: SqlDriver) =>
+  driver.dialect === "postgres"
+    ? 'UPDATE "_device" SET "value" = $1 WHERE "key" = $2'
+    : 'UPDATE "_device" SET "value" = ? WHERE "key" = ?';
 
 const unavailable = (message: string) => (cause: unknown) =>
   new DeviceKeyUnavailable({ message, cause });
@@ -71,15 +77,43 @@ const remembered = (driver: SqlDriver, key: string, message: string) =>
   Result.tryPromise({
     try: async () => {
       await driver.run(CREATE);
-      const held = await driver.all(READ, [key]);
+      const held = await driver.all(read(driver), [key]);
       const value = held[0]?.[0];
       // the column is TEXT NOT NULL, so anything there is what this install wrote
       if (value !== undefined && value !== null) return String(value);
       const fresh = bytesToHex(randomBytes(SEED_LENGTH));
-      await driver.run(WRITE, [key, fresh]);
+      await driver.run(write(driver), [key, fresh]);
       return fresh;
     },
     catch: unavailable(message),
+  });
+
+/**
+ * One durable value of this install that is no secret, kept beside its key: `undefined` when
+ * nothing was ever kept under `key`.
+ */
+export const readDeviceValue = (driver: SqlDriver, key: string) =>
+  Result.tryPromise({
+    try: async () => {
+      const own = turnTakingDriver(driver);
+      await own.run(CREATE);
+      const value = (await own.all(read(driver), [key]))[0]?.[0];
+      return value === undefined || value === null ? undefined : String(value);
+    },
+    catch: unavailable(`this install could not read what it keeps under ${key}`),
+  });
+
+/** Keeps one value of this install under `key`, over whatever was there. */
+export const keepDeviceValue = (driver: SqlDriver, key: string, value: string) =>
+  Result.tryPromise({
+    try: () =>
+      onConnection(driver, async () => {
+        await driver.run(CREATE);
+        const held = await driver.all(read(driver), [key]);
+        if (held.length === 0) await driver.run(write(driver), [key, value]);
+        else await driver.run(update(driver), [value, key]);
+      }),
+    catch: unavailable(`this install could not keep ${key}`),
   });
 
 export interface DeviceIdentityOptions {
@@ -90,7 +124,7 @@ export interface DeviceIdentityOptions {
    * keychain, or {@link createPlaintextVault} for tests and development.
    */
   readonly vault?: SeedVault;
-  /** Where a vault's boot notice and a migration's report go. Default `console.warn`. */
+  /** Where a vault's boot notice and a migration's report go. Default: a warning on `consoleLog`. */
   readonly onNotice?: (message: string) => void;
 }
 
@@ -116,7 +150,7 @@ async function rememberedSeed(
       Result.tryPromise({
         try: async () => {
           await driver.run(CREATE);
-          const value = (await driver.all(READ, ["seed"]))[0]?.[0];
+          const value = (await driver.all(read(driver), ["seed"]))[0]?.[0];
           return value === undefined || value === null ? undefined : String(value);
         },
         catch: unavailable("this install's device key could not be read from its own database"),
@@ -127,7 +161,7 @@ async function rememberedSeed(
       const sealed = yield* Result.await(sealSeed(vault, fresh));
       yield* Result.await(
         Result.tryPromise({
-          try: () => driver.run(WRITE, ["seed", sealedText(vault, sealed)]),
+          try: () => driver.run(write(driver), ["seed", sealedText(vault, sealed)]),
           catch: unavailable("this install's device key could not be written to its own database"),
         }),
       );
@@ -142,7 +176,7 @@ async function rememberedSeed(
       const residue = yield* Result.await(
         Result.tryPromise({
           try: () =>
-            overwritePlaintext(driver, UPDATE, [sealedText(vault, sealed), "seed"], "seed"),
+            overwritePlaintext(driver, update(driver), [sealedText(vault, sealed), "seed"], "seed"),
           catch: unavailable(
             "this install's plaintext device key could not be replaced by its sealed form",
           ),
@@ -191,8 +225,8 @@ export function deviceIdentity(
 ): Promise<ResultType<Identity, DeviceKeyUnavailable>> {
   const notice =
     options.onNotice ??
-    // oxlint-disable-next-line no-console -- the default for an app that routes no onNotice: a plaintext key must be said somewhere
-    ((message: string) => console.warn(`[syncmesh] ${message}`));
+    // a plaintext key must be said somewhere: the log's own default, when nothing routes it
+    ((message: string) => consoleWarning("mesh.notice", message));
   return Result.gen(async function* () {
     const vault = options.vault ?? platformVault();
     if (vault === undefined)

@@ -1,0 +1,37 @@
+{
+  "name": "@syncmesh/notes",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A small notes app, whole: Postgres and Drizzle, better-auth organizations, one Elysia server, a React client that keeps its own copy",
+  "type": "module",
+  "scripts": {
+    "auth:schema": "bunx @better-auth/cli@latest generate --config src/server/auth.ts --output src/db/auth-schema.ts --yes",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
+    "dev": "vp dev --port 5210",
+    "server": "bun --conditions=@syncmesh/source src/server/index.ts"
+  },
+  "dependencies": {
+    "better-auth": "^1.7.31",
+    "drizzle-orm": "catalog:",
+    "elysia": "2.0.0-rc.10",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "syncmesh": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@syncmesh/client": "workspace:*",
+    "@syncmesh/config": "workspace:*",
+    "@syncmesh/procedures": "workspace:*",
+    "@syncmesh/sqlite-bun": "workspace:*",
+    "@types/bun": "catalog:",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "drizzle-kit": "1.0.0-rc.4",
+    "playwright": "^1.56.0",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

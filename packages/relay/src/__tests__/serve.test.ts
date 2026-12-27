@@ -13,7 +13,7 @@ import { webSocketDial } from "../dial.js";
 import { DEFAULT_IDLE_AFTER } from "../rooms.js";
 import { hostTuning, startRelay } from "../serve.js";
 import { relayTransport } from "../transport.js";
-import { bodyOf, peer, secureProbe, tick, until, write } from "./fixtures.js";
+import { relayNoteBody, peer, secureProbe, tick, until, write } from "./fixtures.js";
 
 /** Raw client: dial, run the link handshake, join from empty cursors, and collect decoded frames — for looking at hellos and pages directly. */
 const probe = async (url: string, identity: Identity) => {
@@ -50,12 +50,12 @@ describe("startRelay — D09-A, the embedded host", () => {
       const tb = relayTransport({ dial: webSocketDial(relay.url), reconnectMs: 20 });
       await tb.start(b.context);
       await tb.whenReady();
-      await until(() => bodyOf(b, "n3") === "three");
-      expect(bodyOf(b, "n3")).toBe("three"); // a's history reached b through the relay
+      await until(() => relayNoteBody(b, "n3") === "three");
+      expect(relayNoteBody(b, "n3")).toBe("three"); // a's history reached b through the relay
 
       await write(b, "n4", "four");
-      await until(() => bodyOf(a, "n4") === "four");
-      expect(bodyOf(a, "n4")).toBe("four"); // and live traffic flows the other way
+      await until(() => relayNoteBody(a, "n4") === "four");
+      expect(relayNoteBody(a, "n4")).toBe("four"); // and live traffic flows the other way
       await ta.stop();
       await tb.stop();
 

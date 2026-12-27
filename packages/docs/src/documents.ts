@@ -12,8 +12,9 @@ import type { AdapterMissing, NotADocColumn } from "./errors.js";
 import type { Derive, DocsEngine } from "./materialise.js";
 
 import { columnAdapter } from "./adapter.js";
-import { clearTimers, deliver, flush, holdBehind, invalidate } from "./entry.js";
+import { clearTimers, deliver, flush, holdBehind, invalidate, exportBurst } from "./entry.js";
 import { FlushRefused } from "./errors.js";
+import { withHeldRow } from "./held-row.js";
 import { entryRef, load } from "./materialise.js";
 import { replicaId } from "./replica.js";
 
@@ -59,6 +60,7 @@ export const DEFAULT_PACING = {
 } as const satisfies Pacing;
 
 export interface OpenDeps {
+  readonly canFlush?: () => boolean;
   readonly engine: DocsEngine;
   readonly docs: DocColumns;
   readonly adapters: ReadonlyMap<AdapterId, AnyAdapter>;
@@ -111,17 +113,8 @@ export function createRefs(
   };
 }
 
-/** The handle registry one runtime keeps: one replica per document, however many handles. */
-export function createHandles(deps: OpenDeps) {
-  const { engine, adapters } = deps;
-  const open = new Map<string, Entry>();
-  /** Where each open replica's document lives, by the same key. */
-  const addresses = new Map<string, DocAddress>();
-  /** Opens still reading their tail: a second open waits for the first, never loads a second replica. */
-  const loading = new Map<string, Promise<Result<Entry, OpenError>>>();
-  const arrivals = new Map<string, DocAppend[]>(); // what folded while those reads ran
-  /** Opens whose tail was read before a purge rewrote their row: the replica they load is stale. */
-  const purgedWhileLoading = new Set<string>();
+function pacedFlush(deps: OpenDeps) {
+  const { engine } = deps;
   const ms = (d: Temporal.Duration) => d.total({ unit: "milliseconds" });
 
   const flushEntry = async (address: DocAddress, entry: Entry) => {
@@ -151,6 +144,21 @@ export function createHandles(deps: OpenDeps) {
     entry.timers.max ??= setTimeout(fire, ms(deps.pacing.max));
   };
 
+  return { flushEntry, schedule };
+}
+
+/** The handle registry one runtime keeps: one replica per document, however many handles. */
+export function createHandles(deps: OpenDeps) {
+  const { engine, adapters } = deps;
+  const open = new Map<string, Entry>();
+  /** Where each open replica's document lives, by the same key. */
+  const addresses = new Map<string, DocAddress>();
+  /** Opens still reading their tail: a second open waits for the first, never loads a second replica. */
+  const loading = new Map<string, Promise<Result<Entry, OpenError>>>();
+  const arrivals = new Map<string, DocAppend[]>(); // what folded while those reads ran
+  /** Opens whose tail was read before a purge rewrote their row: the replica they load is stale. */
+  const purgedWhileLoading = new Set<string>();
+  const { flushEntry, schedule } = pacedFlush(deps);
   // local batches too: a genesis or a doc write this device made outside the handle moves the
   // document as surely as a remote one, and re-importing the handle's own flush changes nothing
   const applyFolded = (batch: FoldBatch) => {
@@ -242,7 +250,11 @@ export function createHandles(deps: OpenDeps) {
     return handle<D>(address, entry);
   };
 
+  /** The replica of `address`, with its row kept in the engine's memory until the entry stops. */
   const loadEntry = (address: DocAddress): Promise<Result<Entry, OpenError>> =>
+    withHeldRow(engine, address, () => loadHeld(address));
+
+  const loadHeld = (address: DocAddress): Promise<Result<Entry, OpenError>> =>
     Result.gen(async function* () {
       const adapter = yield* columnAdapter(deps.docs, adapters, address);
       const tail = yield* Result.await(engine.docTail(address));
@@ -255,6 +267,10 @@ export function createHandles(deps: OpenDeps) {
         status: loaded.missing.length > 0 || loaded.pending ? "behind" : "current",
         flushed: adapter.version(loaded.doc),
         stash: [],
+        ...(deps.canFlush && {
+          canFlush: deps.canFlush,
+          pending: new Set<readonly Uint8Array[]>(),
+        }),
         seen: new Map(tail.updates.map((u) => [docEntryId(u.entry), entryRef(u)])),
         listeners: new Set(),
         stop: () => {},
@@ -271,6 +287,15 @@ export function createHandles(deps: OpenDeps) {
   const unfold = engine.onFoldBatch(applyFolded);
   return {
     open: openDoc,
+    detach(address: DocAddress) {
+      const entry = open.get(docKey(address));
+      if (!entry) return Result.ok<readonly Uint8Array[], FlushError>([]);
+      const pending = [...(entry.pending ?? [])].flat();
+      if (entry.status === "invalidated" && pending.length) return Result.ok(pending);
+      const last = exportBurst(engine, address, entry);
+      invalidate(entry);
+      return last.map((parts) => [...pending, ...parts]);
+    },
     /**
      * Flushes every open replica now, rather than when the pacing says: what a host does before
      * it stops, so a burst still waiting on its idle timer is not lost with the process. A failed

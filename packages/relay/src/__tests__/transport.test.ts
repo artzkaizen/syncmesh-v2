@@ -6,7 +6,7 @@ import type { RelayDial } from "../transport.js";
 
 import { challengeFrame, helloFrame } from "../frames.js";
 import { relayTransport } from "../transport.js";
-import { bodyOf, dialTo, openRoom, peer, tick, write } from "./fixtures.js";
+import { relayNoteBody, dialTo, openRoom, peer, tick, write, until } from "./fixtures.js";
 
 describe("relayTransport", () => {
   test("two peers converge through the room; a late joiner catches up in pages, then stays live", async () => {
@@ -27,15 +27,50 @@ describe("relayTransport", () => {
     await tb.start(b.context);
     await tb.whenReady();
     await tick(20);
-    expect(bodyOf(b, "n3")).toBe("three"); // paged catch-up, grants first
+    expect(relayNoteBody(b, "n3")).toBe("three"); // paged catch-up, grants first
 
     await write(b, "n4", "four"); // live: b authors, a folds through the room
     await tick(20);
-    expect(bodyOf(a, "n4")).toBe("four");
+    expect(relayNoteBody(a, "n4")).toBe("four");
     expect(room.offset()).toBe(4);
     // each side has heard, in the other's own words, what it holds — what `delivered` settles on
-    expect(Number(a.engine.acks().get(b.identity.peerId)?.get(a.identity.peerId))).toBe(3);
-    expect(Number(b.engine.acks().get(a.identity.peerId)?.get(b.identity.peerId))).toBe(1);
+    // (handed on in rounds, so what a device says twice within one arrives with the next)
+    const heard = (by: typeof a, from: typeof b, of: typeof a) =>
+      Number(by.engine.acks().get(from.identity.peerId)?.get(of.identity.peerId));
+    expect(await until(() => heard(a, b, a) === 3)).toBe(true);
+    expect(await until(() => heard(b, a, b) === 1)).toBe(true);
+
+    await ta.stop();
+    await tb.stop();
+    room.close();
+  });
+
+  // cos-odb.60: a fresh device (after an epoch bump, every device is one) joining a room where one
+  // author — the authority — has more events than the session's holdback gap limit (512). The page
+  // carries that author's run in order; counting the ready run as a gap overflowed into a rejoin
+  // that re-paged the same run, for ever, and the joiner never received that author at all.
+  test("a fresh joiner receives an author whose run is longer than the holdback's gap limit, in one join", async () => {
+    // the room's real page size and backlog: the run arrives as one page, as it does in production
+    const room = await openRoom({ pageSize: 2000, maxBacklog: 10_000 });
+    const a = peer(40, "acct_a");
+    const b = peer(80, "acct_b");
+    const LONG = 600;
+    for (let i = 1; i <= LONG; i++) await write(a, `n${i}`, `v${i}`);
+
+    const ta = relayTransport({ dial: dialTo(room).dial, reconnectMs: 10 });
+    await ta.start(a.context);
+    await ta.whenReady();
+    expect(await until(() => room.offset() === LONG)).toBe(true);
+
+    const joiner = dialTo(room);
+    const tb = relayTransport({ dial: joiner.dial, reconnectMs: 10 });
+    await tb.start(b.context);
+    await tb.whenReady();
+    await tick(100);
+    expect(relayNoteBody(b, "n1")).toBe("v1");
+    expect(relayNoteBody(b, `n${LONG}`)).toBe(`v${LONG}`);
+    expect(Number(b.engine.coverage().synced.get(a.identity.peerId))).toBe(LONG);
+    expect(joiner.dials()).toBe(1); // no overflow, no rejoin
 
     await ta.stop();
     await tb.stop();

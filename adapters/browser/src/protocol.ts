@@ -2,8 +2,10 @@
 
 import type { AppPhase, ForcedMedium, MeshStatus, PeerGraph } from "@syncmesh/client";
 import type { ProxyMethod, ProxyResult } from "@syncmesh/drizzle";
+import type { MoveRequest } from "@syncmesh/engine";
 import type { Principal } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
+import type { AccessReading } from "@syncmesh/procedures/device";
 import type { WirePort } from "@syncmesh/sqlite-wasm";
 import type { OperationRow, ReceiptRow, RefusalRow, SqlRow } from "@syncmesh/storage";
 import type { LinkEvent, Route, TransportKind } from "@syncmesh/transport";
@@ -24,6 +26,17 @@ import {
   WrongPartition,
 } from "@syncmesh/engine";
 import { TaggedError, createTaggedCatalog } from "@syncmesh/result";
+
+import type {
+  DocOpened,
+  MemberBody,
+  MemberPush,
+  PeerReading,
+  ResultWire,
+  FileReading,
+  GroupReading,
+} from "./member-protocol.js";
+import type { RecoveryReading } from "./recovery-reading.js";
 
 export type { WirePort };
 
@@ -55,7 +68,18 @@ export type Topic =
    */
   | "device"
   /** One link-level fact as it happens; a sequence rather than a state, so not in the reading. */
-  | "links";
+  | "links"
+  /** What the server last said about the device's access, re-sent whole when it changes. */
+  | "access"
+  /** What is stuck on the device, re-sent whole when it changes. */
+  | "recovery"
+  /** The group the device is in, re-sent whole when it, who is in it or who asks to be changes. */
+  | "group"
+  /**
+   * A partition the server had finished sending, and no longer has: its key, or `null` for what
+   * belongs to none. The connection it came over dropped, so no read of it says `settled`.
+   */
+  | "uncaught";
 
 /** The mesh methods a follower asks for by name; each answers with plain data or throws. */
 export type CallPath =
@@ -63,7 +87,16 @@ export type CallPath =
   | "query"
   | "flush"
   | "ready"
+  /** Every source's first pass. */
   | "settled"
+  /**
+   * The server's last page for one partition, by its key, or for what belongs to none: answered
+   * only once it has really arrived, over a connection that stands. On a device that keeps no
+   * access, every source's first pass.
+   */
+  | "caught"
+  /** Takes one of the device's last writes back, by the event it became; answers why not, or nothing. */
+  | "revert"
   | "running"
   | "principal"
   /** The current {@link DeviceReading}, asked once at connect and again on the first watch. */
@@ -78,7 +111,12 @@ export type CallPath =
    * itself, and both halves inside it are the *deleting device's* — a peer id, not an account,
    * and that device's clock, not this window's. What a window can honestly draw is the boolean.
    */
-  | "deleted";
+  | "deleted"
+  /**
+   * The device's keeper of access: `["reading"]` for what the server last said, and `["refresh"]`,
+   * `["work", active]` `["signOut"]` and `["acceptKeys"]` to steer it. A host that keeps no access answers `null`.
+   */
+  | "access";
 
 /** The four reads of the durable write ledger, by the names `OperationsView` already gives them. */
 export type LedgerPath =
@@ -88,7 +126,9 @@ export type LedgerPath =
   | "soleCustody"
   | "receiptsOf"
   | "vouchesOf"
-  | "refusals";
+  | "refusals"
+  | "refused"
+  | "dismiss";
 
 /** A serialized tagged error as {@link failures} revives it: a field bag with no shape until then. */
 export type WireFailure = Record<string, unknown>;
@@ -164,6 +204,8 @@ export interface EnterBody {
    * of this message or nowhere.
    */
   readonly label?: string;
+  /** What that procedure was called with, packed: the host keeps it beside the write's record. */
+  readonly input?: string;
 }
 
 export interface LeaveBody {
@@ -237,6 +279,8 @@ export interface DeviceReading {
   readonly media: readonly MediumReading[];
   readonly forced: readonly ForcedMedium[];
   readonly peers: PeerGraph;
+  /** The requests to move a row the device knows of. */
+  readonly moves: readonly MoveRequest[];
   readonly routes: readonly RouteReading[];
   readonly auth: { readonly principal: Principal | null; readonly expiresAt: bigint | null };
 }
@@ -254,6 +298,7 @@ export type CallAnswer =
   | readonly SqlRow[]
   | Principal
   | DeviceReading
+  | AccessReading
   | undefined;
 
 /** What a {@link LedgerBody} answers with — the ledger's own rows, and `undefined` for a miss. */
@@ -284,8 +329,24 @@ export type Answered =
   | ProxyResult
   | LedgerAnswer
   | InspectAnswer
+  | MemberAnswer
   | { readonly refused: WireFailure }
   | void;
+
+/** What a {@link MemberBody} answers with: who is at a topic, a file's or a document's outcome, what is stuck. */
+export type MemberAnswer =
+  | readonly PeerReading[]
+  | ResultWire
+  | DocOpened
+  | RecoveryReading
+  | GroupReading
+  | Uint8Array
+  | FileReading
+  | boolean
+  | number
+  | string
+  | null
+  | undefined;
 
 export type Ask =
   | CallBody
@@ -295,7 +356,8 @@ export type Ask =
   | LeaveBody
   | TopicBody
   | LedgerBody
-  | InspectBody;
+  | InspectBody
+  | MemberBody;
 
 /**
  * Where a window stands with the person: shown, or put away (D39, U32).
@@ -325,7 +387,8 @@ export type HostMessage =
   | { readonly id: number; readonly ok: true; readonly value: unknown }
   | { readonly id: number; readonly ok: false; readonly error: WireFailure }
   | { readonly kind: "event"; readonly topic: Topic; readonly payload: unknown }
-  | { readonly kind: "commit"; readonly handle: number; readonly payload: unknown };
+  | { readonly kind: "commit"; readonly handle: number; readonly payload: unknown }
+  | MemberPush;
 
 /**
  * The link died with calls still out.

@@ -79,11 +79,18 @@ pub fn sign_event(event: SyncEvent, identity: &Identity) -> VerifiedEvent {
     }
 }
 
-/// `[core, sig]` → the event, only if the signature covers the received core bytes. Never panics.
+/// `[core, sig]` → the event, only if the signature covers the received core bytes: the author's,
+/// or for a blank its signer's. Whether that signer is the key holder is the receiver's to judge.
+/// Never panics.
 pub fn decode_and_verify(wire: &[u8]) -> Result<VerifiedEvent, WireError> {
     let (core, sig) = split_envelope(wire)?;
     let event = decode_event_core(&core)?;
-    if !verify(&core, &sig, &event.peer_id.key_bytes()) {
+    // a blank is signed by the key holder that ruled the event out, never by the author it names
+    let signer = event
+        .blank
+        .as_ref()
+        .map_or(&event.peer_id, |blank| &blank.signer);
+    if !verify(&core, &sig, &signer.key_bytes()) {
         return Err(WireError::BadSignature);
     }
     Ok(VerifiedEvent {

@@ -1,22 +1,12 @@
 import { labels, members, projects, teams } from "./procedures/catalog.js";
-import { claimNumber } from "./procedures/numbering.js";
+import { number } from "./procedures/numbering.js";
 import * as reads from "./procedures/reads.js";
 import { comments as commentWrites, history, issueLabels, reactions } from "./procedures/social.js";
 import * as writes from "./procedures/writes.js";
 
 /**
- * The tracker's API: every read and every write the app performs, and nothing else. A screen
- * names `api.issues.board({ teamId })`; Drizzle appears inside a handler and nowhere above one
- * (D26).
- *
- * Grouped by the noun a person would name, not by whether it reads or writes — `issues` holds
- * both `board` and `move`, because "the board" and "dragging a card on it" are one feature and
- * splitting them across two namespaces would only serve the implementation.
- *
- * Exactly one leaf here is an `.authority()` call (`issues.claimNumber`). Everything else runs
- * on the device, against local SQLite, with no network in it — which is the ordinary case and so
- * carries no marker. The exception is the one a reader has to notice, and it is the one that is
- * marked.
+ * What the tracker can do. Every one of these runs on the device that calls it, and `issues.number`
+ * is called by the server alone (`server/numbering.ts`).
  */
 export const issues = {
   list: reads.list,
@@ -26,7 +16,7 @@ export const issues = {
   counts: reads.counts,
   assigned: reads.assigned,
   summary: reads.summary,
-  labelsOf: reads.labelsOf,
+  labels: reads.labels,
   labelTotals: reads.labelTotals,
 
   create: writes.create,
@@ -37,7 +27,7 @@ export const issues = {
   view: writes.view,
   remove: writes.remove,
 
-  claimNumber,
+  number,
 };
 
 /** The thread and the three writes over it, in one place, because a UI treats them as one. */
@@ -45,7 +35,7 @@ export const comments = { forIssue: reads.thread, total: reads.threadCount, ...c
 
 export { history, issueLabels, labels, members, projects, reactions, teams };
 
-/** What the app can do. `createApp` binds it to a mesh and a workspace; nothing here knows either. */
+/** The procedures, for the client and the server. */
 export const procedures = {
   issues,
   comments,

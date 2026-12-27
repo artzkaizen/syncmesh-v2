@@ -1,6 +1,7 @@
 import type { MeshLink } from "../src/link.js";
 
-import { openMeshLink, rendezvousAvailable } from "../src/tabs.js";
+import { scopedRendezvous } from "../src/scoped-rendezvous.js";
+import { joinMesh, rendezvousAvailable } from "../src/tabs.js";
 
 const tab = Math.random().toString(36).slice(2, 6);
 const state = {
@@ -24,14 +25,18 @@ const who = (link: MeshLink) =>
     link.port.postMessage("who");
   });
 
+let joined: ReturnType<typeof joinMesh> | undefined;
+
 const connect = async (): Promise<void> => {
-  const opened = await openMeshLink({
+  joined ??= joinMesh({
     worker: () => new Worker(new URL("./worker.ts", import.meta.url), { type: "module" }),
+    rendezvous: () => scopedRendezvous("verify"),
     onPromoted: () => {
       state.reconnects += 1;
       void connect();
     },
   });
+  const opened = (await joined).andThen((tab) => tab.open());
   if (opened.isErr()) {
     state.role = "none";
     state.host = "";

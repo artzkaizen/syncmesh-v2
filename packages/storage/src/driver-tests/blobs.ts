@@ -4,7 +4,7 @@ import { equal } from "@syncmesh/engine";
 
 import type { OpenDriver } from "./index.js";
 
-import { hashOf, sqlBlobStore } from "../blob.js";
+import { blobHash, sqlBlobStore } from "../blob.js";
 
 const photo = Uint8Array.from({ length: 2048 }, (_, i) => i % 251);
 
@@ -15,7 +15,7 @@ export const blobCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
     run: async () => {
       const store = (await sqlBlobStore(await openDriver("blobs"))).unwrap();
       const hash = (await store.put(photo)).unwrap();
-      equal(String(hash), String(hashOf(photo)), "the name is the content");
+      equal(String(hash), String(blobHash(photo)), "the name is the content");
       equal(
         String((await store.put(photo)).unwrap()),
         String(hash),
@@ -29,7 +29,7 @@ export const blobCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
       equal(squatted.isErr() ? squatted.error._tag : "ok", "BlobCorrupt", "junk refused");
       equal((await store.get(hash)).unwrap(), photo, "and the real bytes are untouched");
 
-      const absent = await store.get(hashOf(junk));
+      const absent = await store.get(blobHash(junk));
       equal(absent.isErr() ? absent.error._tag : "ok", "BlobNotFound", "unknown name");
       await store.delete(hash);
       equal(await store.has(hash), false, "forgotten");

@@ -1,6 +1,7 @@
 import type { PeerId } from "@syncmesh/kernel";
 
-import { createClient, sqlite } from "@syncmesh/orpc";
+import { sqlite } from "@syncmesh/client";
+import { createMesh } from "@syncmesh/client/internal";
 import { relayTransport, webSocketDial } from "@syncmesh/relay";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { type Temporal, durationMs } from "@syncmesh/temporal";
@@ -34,7 +35,7 @@ export const phone = async (
   dir: string,
   readyWithin?: Temporal.Duration,
 ) => {
-  const client = createClient({
+  const opened = await createMesh({
     schema: notesSchema(),
     identity: identityNamed(`device:${name}`),
     storage: sqlite({ driver: bunSqliteDriver(join(dir, `device-${name}.db`)) }),
@@ -47,8 +48,7 @@ export const phone = async (
       }),
     ],
   });
-  await client.$ready; // `$mesh` throws until the mesh has opened
-  return client.$mesh;
+  return opened.unwrap();
 };
 
 /** One phone's mesh, as {@link phone} opens it. */

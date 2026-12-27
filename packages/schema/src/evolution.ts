@@ -12,7 +12,7 @@ import { shippedSchema } from "./shipped.js";
  *   named in `dropped`.
  * - `table-reused` — a dropped table's name is declared again; old writes would fold into it.
  * - `dropped-forgotten` — a name left `dropped`; its old writes would park as `unknown-table`.
- * - `table-moved` — a table changed partition kind, visibility or `sync`.
+ * - `table-moved` — a table changed its relation, partition kind, visibility or `sync`.
  * - `column-removed` — a column left its table without being retired first. A rename is this
  *   plus an add: add the new column and read `next ?? old` instead.
  * - `column-reused` — a removed column's name is declared again; an older build still writes
@@ -146,7 +146,7 @@ function tableIssues(shipped: ShippedSchema, next: ShippedSchema): EvolutionIssu
         });
       continue;
     }
-    const moved = (["partition", "visibility", "sync"] as const).filter(
+    const moved = (["partition", "visibility", "sync", "relation"] as const).filter(
       (aspect) => now[aspect] !== was[aspect],
     );
     if (moved.length > 0)
@@ -195,6 +195,7 @@ const columnText = (column: ShippedColumn): string =>
 /** One table's facts as text, its columns sorted, so declaration order is not a change. */
 const tableText = (table: ShippedTable): string =>
   [
+    table.relation ?? "",
     table.partition,
     table.visibility,
     table.sync ?? "",

@@ -21,7 +21,7 @@ export interface TornIssue {
 export interface TornDeps {
   readonly engine: Pick<
     Engine,
-    "acks" | "coverage" | "reopen" | "onError" | "onAcknowledge" | "onFoldBatch" | "onAdopt"
+    "acks" | "coverage" | "reopen" | "onError" | "onAcknowledge" | "onFoldBatch" | "onAdopt" | "log"
   >;
   /** The running media: who a run can be asked of, and what to ask again through. */
   readonly transports: () => readonly Pick<Transport, "reaches" | "delivers" | "resync">[];
@@ -89,7 +89,9 @@ export function watchTorn(deps: TornDeps) {
       const reopened = await engine.reopen(held.map(({ run }) => run));
       for (const { run } of held) reopening.delete(runKey(run));
       if (reopened.isErr()) {
-        console.warn("[syncmesh] a torn log could not be reopened:", reopened.error);
+        engine.log.warn("mesh.recovery.failed", "a torn log could not be reopened", {
+          cause: reopened.error,
+        });
         for (const { run } of held) set({ run, state: "waiting" });
         changed.emit();
         return;

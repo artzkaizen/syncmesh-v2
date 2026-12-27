@@ -19,6 +19,7 @@ import {
   tick,
   withControls,
   withRecovery,
+  OVERRULED,
 } from "./readable-mesh.js";
 
 /**
@@ -159,6 +160,15 @@ describe("the inspector over a port", () => {
     // a source allowed to be absent here would read exactly like a device with nothing stranded
     const clean = await source.stranded();
     expect(clean.isOk() ? clean.value : "refused").toEqual([]);
+    source.close();
+  });
+
+  test("what an authority overruled is read in every tab, with the fields a panel draws", async () => {
+    const source = await remote(createInspectorHost(harness().mesh));
+    const { detail: _detail, ...drawn } = OVERRULED;
+    expect(source.corrections?.()).toEqual([drawn]);
+    // a mesh with no write ledger has nobody's receipts to show, and says that it has none
+    expect(source.receipts).toBeUndefined();
     source.close();
   });
 

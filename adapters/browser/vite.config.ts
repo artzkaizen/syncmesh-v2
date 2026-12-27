@@ -11,12 +11,17 @@ import { adapter } from "@syncmesh/config/vite";
  * worker that loses holds a queued lock request and nothing else" — true of loading as well as of
  * running.
  *
- * `src/rendezvous-worker.ts` is a second entry and not an export.
+ * `src/client-rendezvous-worker.ts` is a second entry and not an export.
  *
- * Nothing imports it by name: `tabs.ts` reaches it as
- * `new SharedWorker(new URL("./rendezvous-worker.js", import.meta.url), { type: "module" })`,
+ * Nothing imports it by name: `scoped-rendezvous.ts` reaches it as
+ * `new SharedWorker(new URL("./client-rendezvous-worker.js", import.meta.url), { type: "module" })`,
  * which every bundler resolves against the file that says it. That only works if
- * `dist/rendezvous-worker.js` is actually beside `dist/index.js`, and it only gets there by being
+ * `dist/client-rendezvous-worker.js` is actually beside `dist/index.js`, and it only gets there by being
  * packed.
+ *
+ * `src/client-worker.ts` is the `./worker` export, an entry of its own for the reason
+ * `host-worker.ts` is: every tab of an origin loads it and all but one loads nothing more.
  */
-export default adapter("browser", { entries: ["src/host-worker.ts", "src/rendezvous-worker.ts"] });
+export default adapter("browser", {
+  entries: ["src/host-worker.ts", "src/client-worker.ts", "src/client-rendezvous-worker.ts"],
+});

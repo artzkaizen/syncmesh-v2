@@ -17,3 +17,8 @@ chacha20poly1305 = { version = "0.10", default-features = false, features = ["al
 serde_json = "1"
 proptest = "1"
 loro = "=1.17.1"
+
+# loro-internal 1.17.1, the line loro =1.17.1 asks for, with its JS bindings gated off bare wasm
+# (vendor/loro-internal/PATCH.md).
+[patch.crates-io]
+loro-internal = { path = "vendor/loro-internal" }

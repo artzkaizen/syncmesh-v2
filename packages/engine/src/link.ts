@@ -47,6 +47,9 @@ export interface Link {
 }
 
 /** Two engines in one process: live forwarding while online, cursor-driven catch-up on demand. */
+/** Rounds in which neither engine's cursors nor its parked events moved before an exchange is over. */
+const STALLED_ROUNDS = 2;
+
 export function createLink(a: Engine, b: Engine, options: LinkOptions = {}): Link {
   const { now = () => Temporal.Now.instant() } = options;
   let online = true;
@@ -94,6 +97,18 @@ export function createLink(a: Engine, b: Engine, options: LinkOptions = {}): Lin
       return Result.ok({ from: nextFrom, to: nextTo, sent: true });
     });
 
+  /** Where both engines stand: what each holds and what each has set aside. */
+  const standingOf = () =>
+    Result.gen(async function* () {
+      const held = [];
+      for (const engine of [a, b]) {
+        const cursors = yield* Result.await(engine.cursors());
+        const sorted = [...cursors].sort(([a], [b]) => a.localeCompare(b));
+        held.push([sorted, engine.quarantine().length]);
+      }
+      return Result.ok(JSON.stringify(held));
+    });
+
   const catchUp: Link["catchUp"] = () =>
     Result.gen(async function* () {
       await queue;
@@ -101,6 +116,8 @@ export function createLink(a: Engine, b: Engine, options: LinkOptions = {}): Lin
         return Result.err(
           new LinkOffline({ message: "the link is offline: nothing was exchanged" }),
         );
+      let standing = yield* Result.await(standingOf());
+      let idle = 0;
       for (;;) {
         const ab = yield* Result.await(step(a, b, stateA, stateB));
         stateA = ab.from;
@@ -109,6 +126,13 @@ export function createLink(a: Engine, b: Engine, options: LinkOptions = {}): Lin
         stateB = ba.from;
         stateA = ba.to;
         if (!ab.sent && !ba.sent) return Result.ok(undefined);
+        // Each side has set aside a write of the other's: neither cursor moves, so each answers
+        // the other's unmoved cursors with the same events, for ever. Two rounds that moved
+        // nothing on either side is that, and the exchange is over.
+        const next = yield* Result.await(standingOf());
+        idle = next === standing ? idle + 1 : 0;
+        if (idle === STALLED_ROUNDS) return Result.ok(undefined);
+        standing = next;
       }
     });
 

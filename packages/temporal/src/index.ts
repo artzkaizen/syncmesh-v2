@@ -37,6 +37,9 @@ export function durationMs(duration: Temporal.Duration): number {
   return duration.total({ unit: "milliseconds", relativeTo: EPOCH_UTC });
 }
 
+/** Largest delay representable by the signed 32-bit timer on supported hosts. */
+export const MAX_TIMER_MS = 2_147_483_647;
+
 /** How long to wait between tries: `first` after the first failure, doubling, never past `most`. */
 export interface RetryPolicy {
   readonly first: Temporal.Duration;

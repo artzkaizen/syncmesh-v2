@@ -47,7 +47,7 @@ const behindBy = (sync: DevtoolsSync, self: PeerId, ack: DevtoolsAck | undefined
   return Math.max(0, ours - ack.ours);
 };
 
-export const rowsOf = (links: DevtoolsLinks, sync: DevtoolsSync) =>
+export const peerRows = (links: DevtoolsLinks, sync: DevtoolsSync) =>
   links.peers.map((peer) => {
     const ack = sync.acks.find((entry) => entry.peer === peer.peer);
     return {

@@ -1,8 +1,9 @@
-import type { TelemetryListener } from "@syncmesh/engine";
+import type { Log, TelemetryListener } from "@syncmesh/engine";
 import type {
   RelayHost,
   RelayLimits,
   RelayPosture,
+  RoomAuthorization,
   RelayRetention,
   RoomStore,
   SocketSession,
@@ -49,6 +50,8 @@ export interface RelayRivetActorOptions {
   readonly retention?: RelayRetention;
   /** Who may open a socket onto this actor: origins, announce, and `verifyJoin` with the request in hand. */
   readonly posture?: RelayPosture;
+  /** Revalidate every secured socket, including connections restored from hibernation. */
+  readonly authorize?: RoomAuthorization;
   readonly onTelemetry?: TelemetryListener;
   /** Serve blobs from the actor's own database (D18). Default true. */
   readonly blobs?: boolean;
@@ -58,8 +61,12 @@ export interface RelayRivetActorOptions {
    * `createPlaintextVault()` for tests and development, which every open says.
    */
   readonly vault: SeedVault;
-  /** Where the plaintext vault's notice and a migration's report go. Default `console.warn`. */
+  /** Where the plaintext vault's notice and a migration's report go. Default: a warning on `log`. */
   readonly onNotice?: (message: string) => void;
+  /** Where everything this host reports goes; see `RelayHostOptions.log`. Absent, `consoleLog`. */
+  readonly log?: Log;
+  /** Name rooms, peers and events in the log; see `RelayHostOptions.identify`. Off by default. */
+  readonly identify?: boolean;
 }
 
 /** The two raw hooks of a Rivet actor definition, already wired to a room. */
@@ -116,7 +123,15 @@ export function relayRivetActor(options: RelayRivetActorOptions): RelayRivetActo
     panic(
       "a Rivet relay actor keeps its room key at rest: pass `vault` — createKeyVault over a key the deployment provides, or createPlaintextVault() for tests and development (N26)",
     );
-  const secrets = omitUndefined({ vault, onNotice: options.onNotice });
+  const log = options.log;
+  const secrets = omitUndefined({
+    vault,
+    onNotice:
+      options.onNotice ??
+      (log === undefined
+        ? undefined
+        : (message: string) => log({ level: "warn", event: "relay.notice", message, fields: {} })),
+  });
   /** One host per live instance; the hooks are shared by every instance the process runs. */
   const hosts = new Map<string, Promise<RelayHost>>();
 
@@ -148,6 +163,7 @@ export function relayRivetActor(options: RelayRivetActorOptions): RelayRivetActo
       omitUndefined({
         openRoomStore,
         identity,
+        authorize: options.authorize,
         keepaliveMs: options.keepaliveMs,
         pageSize: options.pageSize,
         maxBacklog: options.maxBacklog,
@@ -156,6 +172,8 @@ export function relayRivetActor(options: RelayRivetActorOptions): RelayRivetActo
         retention: options.retention,
         posture: options.posture,
         onTelemetry: options.onTelemetry,
+        log: options.log,
+        identify: options.identify,
       }),
     );
     return host;

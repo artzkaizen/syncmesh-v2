@@ -1,5 +1,5 @@
 import { createLink } from "@syncmesh/engine";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant } from "@syncmesh/wire";
@@ -17,7 +17,7 @@ const products = sqliteTable("products", {
   stock: integer().notNull(),
 });
 
-const shop = partition("shop", { roles: ladder("member") });
+const shop = partition("shop", { roles: ranked("member") });
 const schema = () =>
   syncSchema({
     tables: {

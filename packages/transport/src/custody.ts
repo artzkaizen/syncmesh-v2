@@ -13,6 +13,7 @@ import type { BridgeError } from "./outbound.js";
 
 import { KIND } from "./frame-parts.js";
 import { receiptFrame, refusalFrame } from "./frame.js";
+import { createHandOver } from "./hand-over.js";
 
 /**
  * Custody, signed (book ch. 10). A cursor says "I have your events" and proves none of it, so a
@@ -68,6 +69,8 @@ export interface CustodyDeps {
   readonly incarnation?: string;
   readonly onReceipt?: (receipt: CustodyReceipt) => void;
   readonly onRefusal?: (refusal: RefusalReceipt) => void;
+  /** The far side holds back somebody else's write, because it has no access record of them. */
+  readonly onUnknown?: (author: PeerId) => void;
   /**
    * How a signed refusal is framed on this link. Default the session frame, kind 9; a relay socket
    * carries it under a control tag of its own, because 9 is the relay's `hello` (D32).
@@ -143,8 +146,10 @@ export function createCustody(deps: CustodyDeps): Custody {
         errors(verified.error);
         return;
       }
+      const { author, verdict } = verified.value;
       // the same rule as a receipt: a refusal of somebody else's write is not ours to keep
-      if (verified.value.author === identity.peerId) onRefusal?.(verified.value);
+      if (author === identity.peerId) onRefusal?.(verified.value);
+      else if (verdict === "NoGrant") deps.onUnknown?.(author);
     },
   };
 }
@@ -155,11 +160,17 @@ const refusalKey = (parked: Parked): string => `${parked.entry.event.id}:${parke
 /** The frames that carry credentials rather than data: grants, the ask for one, and custody. */
 export function controlFrames(
   options: BridgeOptions,
-  deps: { readonly custody: Custody; readonly errors: (error: BridgeError) => void },
+  deps: {
+    readonly custody: Custody;
+    readonly errors: (error: BridgeError) => void;
+    /** The far side handed over an access record, which it is not to be sent again. */
+    readonly showed: (wire: Uint8Array) => void;
+  },
 ): (frame: Frame) => void {
   return (frame) => {
     switch (frame.kind) {
       case "grant": {
+        deps.showed(frame.wire);
         const registered = options.grants.register(frame.wire);
         if (registered.isErr()) deps.errors(registered.error);
         return;
@@ -174,6 +185,11 @@ export function controlFrames(
         return deps.custody.receive(frame.wire);
       case "refusal":
         return deps.custody.receiveRefusal(frame.wire);
+      case "answer": {
+        const dropped = options.answers?.take(frame.wire);
+        if (dropped !== undefined) deps.errors({ _tag: "AnswerDropped", message: dropped });
+        return;
+      }
       default:
         return; // a tag this build does not know is ignored, never an error
     }
@@ -183,11 +199,20 @@ export function controlFrames(
 /** The custody signer this bridge runs, with the optional halves assigned rather than spread. */
 export function createBridgeCustody(
   options: BridgeOptions,
-  wiring: Pick<CustodyDeps, "now" | "send" | "errors">,
+  wiring: Pick<CustodyDeps, "now" | "send" | "errors" | "onUnknown">,
 ): Custody {
   const deps = { engine: options.engine, identity: options.identity, ...wiring };
   if (options.incarnation !== undefined) Object.assign(deps, { incarnation: options.incarnation });
   if (options.onReceipt !== undefined) Object.assign(deps, { onReceipt: options.onReceipt });
   if (options.onRefusal !== undefined) Object.assign(deps, { onRefusal: options.onRefusal });
-  return createCustody(deps);
+  const custody = createCustody(deps);
+  const handOver = createHandOver(options.engine, options.answers, wiring.send);
+  return {
+    ...custody,
+    // with what is still parked goes what this device carries for the peer about its own writes
+    repeat: (author) => {
+      custody.repeat(author);
+      void handOver(author);
+    },
+  };
 }

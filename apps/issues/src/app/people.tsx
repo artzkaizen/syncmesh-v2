@@ -1,14 +1,13 @@
-import { useLiveQuery } from "@syncmesh/react";
 import { Link } from "@tanstack/react-router";
 import { useMemo } from "react";
+import { useQuery } from "syncmesh/react";
 
 import type { MemberRow } from "./view.js";
 
-import { WORKSPACE_ID } from "../domain.js";
+import { Role } from "../domain.js";
 import { Avatar } from "./atoms.js";
-import { useActing } from "./context.js";
-import { enterAs } from "./install.js";
-import { mesh } from "./mesh.js";
+import { enterAs, useMe } from "./session.js";
+import { api } from "./sync.js";
 import { BUTTON, COLOR, HAIRLINE, RADIUS, SPACE, TEXT } from "./ui.js";
 
 /**
@@ -95,10 +94,9 @@ function Person({
 }
 
 export function People() {
-  const { api } = mesh;
-  const acting = useActing();
-  const people = useLiveQuery(api.members.list({ workspaceId: WORKSPACE_ID })).data;
-  const workload = useLiveQuery(api.members.workload({ workspaceId: WORKSPACE_ID })).data;
+  const me = useMe();
+  const people = useQuery(api.members.list()).data;
+  const workload = useQuery(api.members.workload()).data;
 
   /** One pass over the grouped read, so a row is a lookup rather than a scan. */
   const openBy = useMemo(
@@ -115,7 +113,7 @@ export function People() {
     return (
       <p style={{ ...TEXT.sm, color: COLOR.textFaint }}>
         Nobody is in this workspace yet, or this device has not heard about them — the roster fills
-        in as the mesh catches up.
+        in as it is received.
       </p>
     );
 
@@ -128,11 +126,11 @@ export function People() {
       {people.map((who) => (
         <Person
           key={who.id}
-          mine={who.id === acting.actor.account}
+          mine={who.id === me.account}
           onEnter={() =>
             // the role is carried over rather than reset: somebody switching from the roster is
             // changing who, not what they may do — the picker is where that is chosen
-            enterAs({ account: who.id, role: acting.actor.role })
+            enterAs({ account: who.id, role: Role.catch("member").parse(me.role) })
           }
           open={openBy.get(who.id) ?? 0}
           who={who}

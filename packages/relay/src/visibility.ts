@@ -4,6 +4,8 @@ import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 import { VisibilityLost, VisibilityTimeout } from "@syncmesh/transport";
 
+import { heardFrame } from "./frames.js";
+
 /** How long `visibleAt` waits when the caller names no deadline (RFC-0020 §3.2). */
 const DEFAULT_TIMEOUT = Temporal.Duration.from({ seconds: 10 });
 
@@ -82,6 +84,14 @@ export function createVisibility() {
 
   return {
     capability,
+    /**
+     * Says how far into the room's log this device was last told, straight behind a join: the
+     * blanks stored since are handed over whatever the device's positions say. Nothing before
+     * any hello, and nothing for a join that re-pages from nothing.
+     */
+    sayHeard: (repaging: boolean, send: (frame: Uint8Array) => void): void => {
+      if (told !== undefined && !repaging) send(heardFrame(told.epoch, told.offset));
+    },
     /** The room said hello under `epoch`: the same log keeps its offset, another one starts at none. */
     lineage: (epoch: string): void => {
       if (told?.epoch !== epoch) told = { epoch, offset: 0 };

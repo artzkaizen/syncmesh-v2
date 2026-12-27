@@ -1,0 +1,34 @@
+{
+  "name": "@syncmesh/octane",
+  "version": "0.0.0",
+  "description": "Octane hooks over a syncmesh client: the @syncmesh/react surface, compiled by Octane",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "@syncmesh/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@syncmesh/drizzle": "workspace:*",
+    "@syncmesh/procedures": "workspace:*",
+    "@syncmesh/result": "workspace:*"
+  },
+  "devDependencies": {
+    "@syncmesh/config": "workspace:*",
+    "@syncmesh/react": "workspace:*",
+    "@types/bun": "catalog:",
+    "octane": "0.18.0",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "peerDependencies": {
+    "octane": ">=0.18.0"
+  }
+}

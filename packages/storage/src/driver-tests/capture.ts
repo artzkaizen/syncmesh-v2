@@ -8,7 +8,7 @@ import type { SqlDriver } from "../driver.js";
 import type { OpenDriver } from "./index.js";
 
 import { captureChanges, installCapture } from "../capture.js";
-import { COUNTERS as counters, JOBS as jobs, asFold, sqlText, sqlOf } from "./fixtures.js";
+import { COUNTERS as counters, JOBS as jobs, asFold, sqlText, driverSql } from "./fixtures.js";
 
 const open = async (driver: SqlDriver) => {
   (await installCapture(driver, [jobs, counters])).unwrap();
@@ -19,7 +19,7 @@ const captured = (driver: SqlDriver, fn: () => Promise<void>) =>
   captureChanges(driver, [jobs, counters], fn);
 
 /** The change's cells as JSON text per column, so `equal` compares leaves — bytes stay bytes. */
-const cellsOf = (change: Change): Readonly<Record<string, string | Uint8Array>> =>
+const changeCells = (change: Change): Readonly<Record<string, string | Uint8Array>> =>
   Object.fromEntries(
     [...(change.kind === "insert" ? change.row : change.kind === "update" ? change.patch : [])].map(
       ([column, value]) => [
@@ -31,6 +31,9 @@ const cellsOf = (change: Change): Readonly<Record<string, string | Uint8Array>> 
 
 const count = async (driver: SqlDriver, sql: string) =>
   Number((await driver.all(sql))[0]?.[0] ?? -1);
+
+const countChanges = (driver: SqlDriver) =>
+  count(driver, `SELECT COUNT(*) FROM ${driverSql(driver).changes}`);
 
 export const captureCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
   {
@@ -60,7 +63,7 @@ export const captureCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
       const change = changes[0];
       equal(change?.kind, "insert", "kind");
       equal(String(change?.key), "j1", "key");
-      const row = change === undefined ? {} : cellsOf(change);
+      const row = change === undefined ? {} : changeCells(change);
       equal(row["title"], '"panel B"', "text");
       equal(row["hours"], "1.5", "float");
       equal(row["rank"], "2", "integer");
@@ -92,7 +95,7 @@ export const captureCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
       ).unwrap();
       equal(changes.length, 1, "the no-op update produced nothing");
       equal(changes[0]?.kind, "update", "kind");
-      const patch = changes[0] === undefined ? {} : cellsOf(changes[0]);
+      const patch = changes[0] === undefined ? {} : changeCells(changes[0]);
       equal(Object.keys(patch), ["title", "done"], "only changed columns");
       equal([patch["title"], patch["done"]], ['"one!"', "true"], "their values");
     },
@@ -117,7 +120,7 @@ export const captureCases = (openDriver: OpenDriver): readonly SuiteCase[] => [
         ["insert:counters:42", "delete:jobs:j1"],
         "first-touch order, one change per row; the counter's insert carries its final value",
       );
-      equal(changes[0] === undefined ? undefined : cellsOf(changes[0])["n"], "7", "net insert");
+      equal(changes[0] === undefined ? undefined : changeCells(changes[0])["n"], "7", "net insert");
     },
   },
 ];
@@ -163,7 +166,7 @@ export const captureRuleCases = (openDriver: OpenDriver): readonly SuiteCase[] =
         ["insert:new", "update:kept", "delete:gone", "update:reborn"],
         "one net change per row, in first-touch order",
       );
-      const by = Object.fromEntries(changes.map((c) => [String(c.key), cellsOf(c)]));
+      const by = Object.fromEntries(changes.map((c) => [String(c.key), changeCells(c)]));
       equal(by["new"]?.["title"], '"b"', "insert carries the final value");
       equal(Object.keys(by["kept"] ?? {}), ["title", "rank"], "both updated columns, once");
       equal(by["reborn"]?.["title"], '"r2"', "delete then insert is the columns that differ");
@@ -213,7 +216,7 @@ export const captureRuleCases = (openDriver: OpenDriver): readonly SuiteCase[] =
         "org:acme",
         "an update never re-homes a row",
       );
-      equal(await count(driver, `SELECT COUNT(*) FROM ${sqlOf(driver).changes}`), 0, "log empty");
+      equal(await countChanges(driver), 0, "log empty");
     },
   },
   {
@@ -229,7 +232,7 @@ export const captureRuleCases = (openDriver: OpenDriver): readonly SuiteCase[] =
       });
       equal(r.isErr(), true, "the capture fails");
       equal(await count(driver, `SELECT COUNT(*) FROM jobs`), 0, "row rolled back");
-      equal(await count(driver, `SELECT COUNT(*) FROM ${sqlOf(driver).changes}`), 0, "log empty");
+      equal(await countChanges(driver), 0, "log empty");
       equal(await count(driver, L.guard), 0, "guard disarmed");
     },
   },
@@ -244,11 +247,7 @@ export const captureRuleCases = (openDriver: OpenDriver): readonly SuiteCase[] =
         );
         await driver.run(`UPDATE jobs SET title = 'merged' WHERE id = 'j1'`);
       });
-      equal(
-        await count(driver, `SELECT COUNT(*) FROM ${sqlOf(driver).changes}`),
-        0,
-        "nothing logged",
-      );
+      equal(await countChanges(driver), 0, "nothing logged");
       const changes = (
         await captured(driver, () => driver.run(`UPDATE jobs SET rank = 2 WHERE id = 'j1'`))
       ).unwrap();

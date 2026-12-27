@@ -29,6 +29,7 @@ import { createGrantRegistry, decodeAndVerify, hexToBytes } from "@syncmesh/wire
 
 import type { Mesh } from "./policy/changes.js";
 
+import { actsMesh } from "./policy/acts.js";
 import { cells, grantWire, grants } from "./policy/changes.js";
 import { grantedMesh } from "./policy/granted-rules.js";
 import {
@@ -42,6 +43,7 @@ import {
   policySchema,
   table,
 } from "./policy/schema.js";
+import { standingGrants } from "./policy/standing-grants.js";
 import { ungrantedMesh } from "./policy/ungranted.js";
 
 export { policySchema } from "./policy/schema.js";
@@ -53,13 +55,15 @@ const verdictFields = (error: ValidationError) => ({
   ...("op" in error && { op: error.op }),
 });
 
+const grantWires = [...grants.map(grantWire), ...standingGrants];
+
 /** Runs one mesh's steps on a fresh TypeScript device and records what it did. */
 export async function runPolicyMesh(mesh: Mesh) {
   const registry = createGrantRegistry({ issuer: ISSUER.peerId, now: () => NOW });
-  for (const spec of grants) registry.register(hexToBytes(grantWire(spec)).unwrap()).unwrap();
+  for (const wire of grantWires) registry.register(hexToBytes(wire).unwrap()).unwrap();
   const validate = createValidator({
     schema: policySchema,
-    grantFor: mesh.granted ? registry.grantFor : null,
+    getGrant: mesh.granted ? registry.latest : null,
     authority: AUTHORITY.peerId,
     now: () => NOW,
     maxDrift: Temporal.Duration.from({ minutes: 5 }),
@@ -95,6 +99,19 @@ export async function runPolicyMesh(mesh: Mesh) {
       .map(String)
       .sort()
       .map((tbl) => [tbl, [...readRows(state, table(tbl)).keys()].map(String).sort()]),
+  );
+  const partitions = Object.fromEntries(
+    [...state.keys()]
+      .map(String)
+      .sort()
+      .map((tbl) => [
+        tbl,
+        Object.fromEntries(
+          [...(state.get(table(tbl)) ?? [])]
+            .map(([key, record]) => [String(key), record.partition ?? null] as const)
+            .sort(([a], [b]) => (a < b ? -1 : 1)),
+        ),
+      ]),
   );
   const lookup = {
     row: (tbl: TableName, k: RowKey) => readRows(engine.state(), tbl).get(k),
@@ -136,6 +153,7 @@ export async function runPolicyMesh(mesh: Mesh) {
     accounts: mesh.accounts,
     steps,
     rows,
+    partitions,
     probes,
     ...(answers.length > 0 && { can: answers }),
   };
@@ -148,9 +166,13 @@ export async function policyVectors() {
     device: DEVICE.peerId,
     nowMs: NOW_MS,
     maxDriftMs: 5 * MINUTE,
-    grants: grants.map(grantWire),
+    grants: grantWires,
     schema: portableSchema(policySchema),
-    meshes: [await runPolicyMesh(grantedMesh()), await runPolicyMesh(ungrantedMesh())],
+    meshes: [
+      await runPolicyMesh(grantedMesh()),
+      await runPolicyMesh(ungrantedMesh()),
+      await runPolicyMesh(actsMesh()),
+    ],
   };
 }
 

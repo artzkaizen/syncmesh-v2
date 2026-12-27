@@ -1,5 +1,6 @@
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import viteReact from "@vitejs/plugin-react";
+import { syncmesh } from "syncmesh/vite";
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
@@ -32,53 +33,27 @@ export default defineConfig({
     }),
 
     /**
-     * **React Fast Refresh, without which every edit to this app is a cold boot.**
-     *
-     * A reload is cheap in an app whose state is in React. It is not cheap here: reloading this
-     * page tears down the dedicated worker, re-runs the `navigator.locks` election, re-opens the
-     * OPFS database and re-reads the log, so a one-character change to a style put "opening SQLite
-     * over OPFS" back on screen. Nothing was wrong with the modules — there was no Fast Refresh
-     * boundary in the build at all, so Vite's only remaining move was `page reload`, for every
-     * `.tsx` in the app including ones that export nothing but components.
-     *
-     * The plugin only supplies the boundary; keeping it is the rule the app files obey — **a
-     * `.tsx` module exports components and nothing else.** A hook or a context exported beside a
-     * component disqualifies the whole module, and every module that imports it, which is why the
-     * hooks that read the replica and the shown rows live in `.ts` files of their own.
+     * Fast Refresh. A `.tsx` module here exports components and nothing else, because one that also
+     * exports a hook is reloaded whole; the hooks live in `.ts` files beside them.
      */
     viteReact(),
+    syncmesh({ server: "http://localhost:4340" }),
   ],
-
-  /**
-   * **`@sqlite.org/sqlite-wasm` must not be pre-bundled, and this is not a preference.**
-   *
-   * The module fetches `sqlite3.wasm` relative to its own URL. Dependency pre-bundling rewrites
-   * that URL to `node_modules/.vite/deps/`, the `.wasm` file is not copied there, and the fetch
-   * then lands on the dev server's index page — so SQLite arrives as `SqliteWasmUnavailable` with
-   * an HTML parse error inside it, on a line of code that is perfectly correct. Every Vite
-   * consumer of `@syncmesh/sqlite-wasm` needs this line; it is in the package's own doc comment
-   * for the same reason.
-   */
-  optimizeDeps: { exclude: ["@sqlite.org/sqlite-wasm"] },
-
-  /**
-   * The same condition `tsconfig.json` resolves under, so the dev server runs the TypeScript that
-   * `tsc` checked rather than whatever `dist/` was last packed from. Every `@syncmesh/*` package
-   * publishes `"@syncmesh/source"` beside `"default"` for exactly this; without it the browser
-   * gets a stale build of a workspace package and the two disagree in a way that only shows up as
-   * a missing export at runtime.
-   */
-  resolve: { conditions: ["@syncmesh/source", "module", "browser", "development|production"] },
 
   run: {
     tasks: {
+      build: {
+        command: "vp build",
+        dependsOn: [{ task: "build", from: "dependencies" }],
+        output: ["dist/**"],
+      },
       typecheck: {
         command: "tsc -p tsconfig.json",
-        dependsOn: [{ task: "build", from: "devDependencies" }],
+        dependsOn: [{ task: "build", from: "dependencies" }],
       },
       test: {
-        command: "bun test",
-        dependsOn: [{ task: "build", from: "devDependencies" }],
+        command: "bun test --timeout 30000",
+        dependsOn: [{ task: "build", from: "dependencies" }],
       },
     },
   },

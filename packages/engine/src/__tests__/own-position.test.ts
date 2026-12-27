@@ -1,4 +1,3 @@
-import { readRow } from "@syncmesh/kernel";
 import { describe, expect, test } from "bun:test";
 
 import type { StoredEvent } from "../store.js";
@@ -71,7 +70,7 @@ describe("own events a peer hands back", () => {
     const { engine: reborn } = setup(PEER_A);
     const back = (await reborn.receiveBatch(history)).unwrap();
     expect(back.folded).toBe(2);
-    expect(readRow(reborn.state(), NOTES, key("n2"))).toEqual(row({ body: "two" }));
+    expect(reborn.row(NOTES, key("n2"))).toEqual(row({ body: "two" }));
     expect(Number(reborn.coverage().synced.get(PEER_A))).toBe(2);
     expect((await writeNote(reborn, "n3", "three")).seqNum).toBe(seq(3));
   });

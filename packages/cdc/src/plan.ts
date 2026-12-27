@@ -7,7 +7,7 @@ import type { ChangeMapping, ChangeMappings } from "./mapping.js";
 import type { ChangeMessage, SourceRow } from "./source.js";
 
 import { RowMoved, TruncateRefused } from "./errors.js";
-import { meshCells, meshKey, partitionOf, rowKey } from "./mapping.js";
+import { meshCells, meshKey, resolvePartition, rowKey } from "./mapping.js";
 
 /** One partition's share of a transaction: exactly the changes one signed event will carry. */
 export interface PlannedEvent {
@@ -21,9 +21,9 @@ export interface HeldRows {
    * The instance a row was born in. A delete carries no row, and an update may carry only the
    * columns it changed, so for both the instance the engine holds is the answer.
    */
-  readonly partitionOf: (table: TableName, key: RowKey) => PartitionKey | undefined;
-  /** Every live key of a collection, for the one message that is table-wide: `truncate`. */
-  readonly liveKeys: (table: TableName) => readonly RowKey[];
+  readonly partition: (table: TableName, key: RowKey) => PartitionKey | undefined;
+  /** Every live row of a table; `undefined` where the engine holds no table whole to list. */
+  readonly liveKeys: (table: TableName) => readonly RowKey[] | undefined;
 }
 
 export interface PlanDeps {
@@ -175,16 +175,16 @@ function plannedTouch(
     if (touch.born) return Result.ok(undefined);
     // a delete carries no row, so the instance the engine holds is the only answer there is —
     // and a row this peer never held has nothing to tombstone and nowhere to file it
-    const partition = deps.held.partitionOf(collection.name, key);
+    const partition = deps.held.partition(collection.name, key);
     if (partition === undefined) return Result.ok(undefined);
     return Result.ok([partition, { kind: "delete", table: collection.name, key }]);
   }
   const row: SourceRow = last.t === "insert" ? last.row : last.after;
   const inserted = touch.born || touch.recreated;
-  const held = inserted ? undefined : deps.held.partitionOf(collection.name, key);
+  const held = inserted ? undefined : deps.held.partition(collection.name, key);
   const partition =
     held === undefined
-      ? partitionOf(touch.table, key, touch.mapping, row)
+      ? resolvePartition(touch.table, key, touch.mapping, row)
       : heldPartition(touch, held, row);
   if (partition.isErr()) return Result.err(partition.error);
   const cells = meshCells(collection, row);
@@ -205,7 +205,7 @@ function heldPartition(
   held: PartitionKey,
   row: SourceRow,
 ): Result<PartitionKey, CaptureError> {
-  const named = partitionOf(touch.table, touch.key, touch.mapping, row);
+  const named = resolvePartition(touch.table, touch.key, touch.mapping, row);
   if (named.isErr() || named.value === held) return Result.ok(held);
   return Result.err(
     new RowMoved({
@@ -233,7 +233,17 @@ function plannedTruncates(
     const mapping = deps.mappings[table];
     if (mapping === undefined) continue;
     const name = mapping.collection.name;
-    const keys = deps.held.liveKeys(name).filter((key) => !touched.has(`${table} ${String(key)}`));
+    const live = deps.held.liveKeys(name);
+    if (live === undefined)
+      return Result.err(
+        new TruncateRefused({
+          table,
+          rows: 0,
+          limit: deps.truncateLimit ?? 0,
+          message: `${table} was truncated, and this engine loads rows on demand: it holds no table whole to name each row of. Delete the rows in the database instead, so each delete is captured`,
+        }),
+      );
+    const keys = live.filter((key) => !touched.has(`${table} ${String(key)}`));
     const limit = deps.truncateLimit ?? 0;
     if (keys.length > limit) {
       return Result.err(
@@ -249,7 +259,7 @@ function plannedTruncates(
       );
     }
     for (const key of keys) {
-      const partition = deps.held.partitionOf(name, key);
+      const partition = deps.held.partition(name, key);
       if (partition !== undefined) planned.push([partition, { kind: "delete", table: name, key }]);
     }
   }

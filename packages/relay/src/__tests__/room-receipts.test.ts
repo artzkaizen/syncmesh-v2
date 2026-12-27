@@ -1,3 +1,4 @@
+import type { LogEntry } from "@syncmesh/engine";
 import type { Transport, TransportContext } from "@syncmesh/transport";
 import type { CustodyReceipt } from "@syncmesh/wire";
 
@@ -5,7 +6,7 @@ import { createMemoryEventStore } from "@syncmesh/engine";
 import { parseSeqNum } from "@syncmesh/kernel";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 
 import type { RelayDial } from "../transport.js";
 
@@ -35,7 +36,12 @@ const WINDOWS = durationMs(EVERY) * 2;
 
 /** A room that signs its own custody: a configured key, a durable log, nothing trimmed. */
 const signingRoom = () =>
-  openRoom({ identity: ROOM_KEY, durable: true, custody: { every: EVERY } });
+  openRoom({
+    store: createMemoryEventStore(),
+    identity: ROOM_KEY,
+    durable: true,
+    custody: { every: EVERY },
+  });
 
 /** What an author kept, and of it what the room itself signed. */
 const keeping = () => {
@@ -195,13 +201,20 @@ describe("the relay room signs its own custody (D28, U38)", () => {
     };
     expect(() => createRelayHost({ openRoomStore, custody })).toThrow("no configured key");
     const idleAfter = Temporal.Duration.from({ milliseconds: 20 });
-    const host = createRelayHost({ openRoomStore, custody, identity: ROOM_KEY, idleAfter });
+    const said: LogEntry[] = [];
+    const host = createRelayHost({
+      openRoomStore,
+      custody,
+      identity: ROOM_KEY,
+      idleAfter,
+      log: (entry) => said.push(entry),
+    });
+    const unsigned = () => said.filter((entry) => entry.event === "relay.custody.unsigned");
     const author = peer(40, "acct_a");
     const ledger = keeping();
-    const warned = spyOn(console, "warn").mockImplementation(() => undefined);
     const held = await host.acquire("main");
     // said where an operator reads it, not dropped: the room was asked to sign and will not
-    expect(warned.mock.calls.flat().join(" ")).toContain("signs no custody");
+    expect(unsigned()).toMatchObject([{ level: "warn", fields: { room: "main" } }]);
     const { dial } = dialTo(held.room);
     await attach({ ...author.context, onReceipt: ledger.onReceipt }, dial);
     await write(author, "n1", "one");
@@ -212,8 +225,9 @@ describe("the relay room signs its own custody (D28, U38)", () => {
     await tick(durationMs(idleAfter) * 4);
     (await host.acquire("main")).release();
     expect(opened).toBe(2);
-    expect(warned.mock.calls.filter((call) => String(call[0]).includes("main"))).toHaveLength(1);
-    warned.mockRestore();
+    expect(unsigned()).toHaveLength(1);
+    // an eviction is said too, and without `identify` it does not name the room
+    expect(said.find((entry) => entry.event === "relay.room.evicted")?.fields).toEqual({});
     await host.close();
   });
 });

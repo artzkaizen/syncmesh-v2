@@ -14,16 +14,15 @@
 //! then names the key the hello proved (or signs the challenge), carries our contiguous cursors,
 //! and the room pages back what we lack.
 //!
-//! Where this deliberately differs from the TypeScript: nothing but our hello leaves before the
-//! room has spoken. The TypeScript would send a presence or a grant asked for before the room's
-//! first frame in the clear, and a v3 room refuses the socket for it; here that frame is reported
-//! `Dropped` and the join that follows the handshake re-sends every grant anyway.
+//! A sealed room requires a completed handshake before application frames travel.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use syncmesh_core::answer::{Answer, AnswerVerdict};
+use syncmesh_core::checkpoint::{CheckpointRow, verify_standing};
 use syncmesh_core::envelope::decode_and_verify;
-use syncmesh_core::event::{PeerId, SeqNum};
+use syncmesh_core::event::{PartitionKey, PeerId, SeqNum};
 use syncmesh_core::frames::{
     Frame, cursors_frame, event_frame, grant_frame, grant_request_frame, presence_frame,
 };
@@ -33,17 +32,25 @@ use syncmesh_core::handshake::{
 };
 use syncmesh_core::identity::Identity;
 use syncmesh_core::join_proof::prove_join;
+use syncmesh_core::record_codec::encode_record;
 use syncmesh_core::rejoin::below_relay_floor;
 use syncmesh_core::relay_frames::{
-    HANDSHAKE_VERSION, PageScope, RELAY_PROTOCOL_VERSIONS, RelayFrame, decode_relay_frame,
-    join_core, join_frame,
+    PageScope, RELAY_PROTOCOL_VERSIONS, RelayFrame, RowsRole, SEALED_EVENT_VERSION,
+    decode_relay_frame, heard_frame, join_core, join_frame, speaks_handshake,
 };
+use syncmesh_core::sealing::EventKeys;
+use syncmesh_core::snapshot_codec::{PageCheckpoint, SnapshotRow, decode_snapshot_page};
 
-use crate::blobs::{PutRefusal, put_answer};
-use crate::engine::{Engine, FoldBatch};
-use crate::grants::GrantRegistry;
+use crate::answers::{Answers, WriteStatus};
+use crate::blobs::{BLOB_ANSWER_WAIT, PutRefusal, put_answer};
+use crate::engine::{Engine, FoldBatch, FoldSource};
+use crate::grants::{GrantRegistry, follow_trust, unread_records};
 use crate::holdback::Holdback;
-use crate::interest::{Interest, interest_text, narrows, same_interest, scope_from};
+use crate::interest::{
+    Interest, interest_text, matches_interest, narrows, same_interest, scope_from,
+};
+use crate::rejoin::below_floor;
+use crate::snapshot::Snapshot;
 use crate::store::{Coverage, Cursors, StoredEvent};
 
 /// How long a peer stays claimed after it was last heard through this relay. Long against the
@@ -54,6 +61,8 @@ pub const HEARD_TTL_MS: i64 = 60_000;
 pub const MUTE: &str = "the relay stopped answering: no frame within 2.5 times its keepalive";
 pub const REFUSED: &str = "the relay speaks none of the protocol versions this build offers";
 /// The relay admits this device under an entitlement its cursors were not earned under (D24).
+pub const UNSOUND_ROWS: &str =
+    "rows as they stand did not match their statement: this device asks again from nothing";
 pub const REENTITLED: &str =
     "the relay admits this device under a different entitlement, so it re-pages from nothing";
 pub const UNSECURED: &str =
@@ -112,7 +121,8 @@ pub enum Action {
     },
     /// The room refused the join with `retention` (gaps U30, U37): per author, the floor its next
     /// join is still below. The link does not redial on the close that follows; it dials again
-    /// once [`RelayLink::on_remote_fold`] finds the floor held, or on [`RelayLink::wake`]. Raise
+    /// once [`RelayLink::on_remote_fold`] finds the floor held, or on [`RelayLink::wake`], and once
+    /// more after its backoff for each new write or carried-in event, to hand it over. Raise
     /// D46's issue for it: [`crate::Rejoins::relay_refused`] under [`RelayLink::name`].
     BelowFloor {
         floor: Cursors,
@@ -120,6 +130,21 @@ pub enum Action {
     /// The relay's issue is over — the floor is held (a dial follows), a join was served, or the
     /// link stopped: [`crate::Rejoins::relay_cleared`].
     FloorCleared,
+    /// A peer's cursors frame came through the room naming a floor this device is below: per
+    /// author, that floor (D46, gaps U52). The room carries no state to answer it; raise the
+    /// issue with [`crate::Rejoins::relayed_floor`].
+    BelowPeerFloor {
+        peer: PeerId,
+        floor: Cursors,
+    },
+    /// The key holder's verified answer to one of this device's own writes
+    /// (plan/api-redesign.md, 15.1 part 4): what [`RelayLink::write_status`] now reads for it.
+    Answered(Answer),
+    /// The room refused the join with `version` and names only versions above this build's: the
+    /// device has to be updated before it syncs again (`client.status`'s `update-needed`).
+    UpdateNeeded {
+        versions: Vec<u64>,
+    },
     /// Another device spoke through this relay, so the relay demonstrably carries it.
     PeerHeard(PeerId),
     /// Bytes that became nothing, said: a frame this build cannot decode, an event whose
@@ -144,6 +169,9 @@ pub struct RelayOptions {
     /// Events held per author above a hole before the link gives up on the run and re-joins.
     pub gap_limit: usize,
     pub name: String,
+    /// The tables whose visibility the server decides row by row: the only tables rows the
+    /// server's gate admitted are joined for. Empty, such rows are dropped and said.
+    pub gated_tables: BTreeSet<String>,
 }
 
 impl Default for RelayOptions {
@@ -156,6 +184,7 @@ impl Default for RelayOptions {
             max_reconnect_ms: 30_000,
             gap_limit: 512,
             name: "relay".to_owned(),
+            gated_tables: BTreeSet::new(),
         }
     }
 }
@@ -258,6 +287,18 @@ impl SealedLink {
     }
 }
 
+/// A blob put kept until a relay answers it (`relay/src/blob-channel.ts`): the frame, the
+/// partition its bytes are billed to, the session it last left on, and when that session's
+/// silence lets it go.
+#[derive(Debug)]
+struct KeptPut {
+    hash: String,
+    partition: Option<PartitionKey>,
+    frame: Vec<u8>,
+    sent_in: Option<u64>,
+    silent_at_ms: i64,
+}
+
 /// One dialed socket's worth of state; gone when the socket is.
 #[derive(Debug)]
 struct Live {
@@ -277,13 +318,56 @@ struct Live {
     holdback: Holdback,
     /// A `Close` has been asked for; bytes that still arrive belong to a socket on its way out.
     closing: bool,
+    /// Peers' cursors and floors the room passed on while this session was still paging, the
+    /// latest per peer: judged once its catch-up has folded, against what it then holds.
+    heard_floors: BTreeMap<PeerId, (Cursors, Cursors)>,
+    /// The room's hello said its log's holder answers every write.
+    answering: bool,
+    /// The pages of a set of rows as they stand, gathered until its last one.
+    standing: Vec<SnapshotRow>,
+    /// The checkpoints of those rows' documents, as the pages carried them.
+    standing_docs: Vec<PageCheckpoint>,
+    /// A page of the set being gathered would not decode: the set is dropped whole.
+    standing_broken: bool,
+    /// The signed sets gathered since the last closing one: every room of this device's slice.
+    sets: Vec<StandingSet>,
+    /// A set gathered since the last closing one failed its check: none of them is installed.
+    sets_unsound: bool,
+}
+
+/// One room's rows as they stand, checked against the key holder's statement over them.
+#[derive(Debug)]
+struct StandingSet {
+    /// The room the statement signs for; empty for the rows in no partition.
+    room: String,
+    rows: Vec<SnapshotRow>,
+    /// The checkpoint of each document the rows came with: the statement names them too.
+    documents: Vec<PageCheckpoint>,
+    coverage: Cursors,
+}
+
+/// The most rows named by blanks a link remembers; the oldest goes first.
+const MOST_NAMED: usize = 4096;
+
+/// A write of this device's the key holder answered "later": offered again once `due_ms` comes.
+#[derive(Debug)]
+struct LaterOffer {
+    wire: Vec<u8>,
+    /// When to offer it again; `None` once it has been, until the next answer to it.
+    due_ms: Option<i64>,
+    wait_ms: u64,
 }
 
 /// One device's link to one room. See the module notes for how a host drives it.
 pub struct RelayLink {
     identity: Identity,
     options: RelayOptions,
+    event_keys: EventKeys,
     live: Option<Live>,
+    /// The key holder's answers this link has taken. Kept across sessions: an answer is about a
+    /// write, not about the socket it arrived on. Shared with a device's peer links by
+    /// [`RelayLink::with_answers`], so what one link carries another can hand over.
+    answers: Arc<Mutex<Answers>>,
     stopped: bool,
     fatal: bool,
     /// This join asked from nothing because the interest outgrew what our cursors describe (D23).
@@ -292,6 +376,8 @@ pub struct RelayLink {
     reentitled: bool,
     online: bool,
     backoff_ms: u64,
+    /// The delay before the last hello reset it, which a `retention` refusal puts back.
+    unsettled_ms: u64,
     /// After a `retention` refusal, the floor the next join must hold before the link dials again.
     held: Option<Cursors>,
     /// Whether a `BelowFloor` was said and no `FloorCleared` since.
@@ -301,6 +387,18 @@ pub struct RelayLink {
     grant_wires: Vec<Vec<u8>>,
     /// Where a grant that arrives is registered before anything beside it folds.
     grants: Option<Arc<Mutex<GrantRegistry>>>,
+    /// Blob puts no relay has answered yet, sent again on every join they have not left on.
+    puts: Vec<KeptPut>,
+    /// Counts the sockets this link has closed; a kept put names the one it left on.
+    session: u64,
+    /// The rows the blanks this link verified name, each with the partitions of those blanks,
+    /// oldest first: what an unsigned set of rows is checked against.
+    named: VecDeque<((String, String), String)>,
+    /// This device's own writes answered "later", by sequence.
+    later: BTreeMap<u64, LaterOffer>,
+    /// The lineage and position of the room's log this link was last told, kept across sockets:
+    /// said behind every join, so the room hands over the blanks stored since.
+    heard_log: Option<(String, u64)>,
 }
 
 impl std::fmt::Debug for RelayLink {
@@ -315,12 +413,19 @@ impl std::fmt::Debug for RelayLink {
 }
 
 impl RelayLink {
-    pub fn new(identity: Identity, options: RelayOptions) -> RelayLink {
+    pub fn new(identity: Identity, mut options: RelayOptions) -> RelayLink {
+        // A v4 offer must never fall back to a room that cannot preserve sealed content.
+        if options.versions.contains(&SEALED_EVENT_VERSION) {
+            options.versions = vec![SEALED_EVENT_VERSION];
+        }
         RelayLink {
             backoff_ms: options.reconnect_ms,
+            unsettled_ms: options.reconnect_ms,
             identity,
             options,
+            event_keys: EventKeys::default(),
             live: None,
+            answers: Arc::new(Mutex::new(Answers::new())),
             stopped: false,
             fatal: false,
             repaging: false,
@@ -330,8 +435,40 @@ impl RelayLink {
             below: false,
             heard: BTreeMap::new(),
             grant_wires: Vec::new(),
+            named: VecDeque::new(),
+            later: BTreeMap::new(),
+            heard_log: None,
             grants: None,
+            puts: Vec::new(),
+            session: 0,
         }
+    }
+
+    /// Use a dedicated v4 room. Load the recipient's verified epoch history before connecting.
+    pub fn with_event_keys(mut self, keys: EventKeys) -> Self {
+        self.options.versions = vec![SEALED_EVENT_VERSION];
+        self.event_keys = keys;
+        self
+    }
+
+    fn outgoing(&self, entry: &StoredEvent) -> Option<Vec<u8>> {
+        if entry.local {
+            return None;
+        }
+        // a blank is the key holder's, whoever's write it stands for: relayed as it was signed
+        if entry.event.blank.is_some() {
+            return entry.envelope();
+        }
+        if !self.options.versions.contains(&SEALED_EVENT_VERSION) {
+            return entry.envelope();
+        }
+        if entry.event.peer_id == *self.identity.peer_id() {
+            return self
+                .event_keys
+                .seal(&entry.event, &self.identity, &crate::random::nonce());
+        }
+        let wire = entry.envelope()?;
+        decode_and_verify(&wire).ok()?.event.sealed.then_some(wire)
     }
 
     /// Registers every grant that arrives into `registry` before the events beside it fold, as
@@ -345,6 +482,13 @@ impl RelayLink {
     /// ```
     pub fn with_grants(mut self, registry: Arc<Mutex<GrantRegistry>>) -> RelayLink {
         self.grants = Some(registry);
+        self
+    }
+
+    /// Keeps the key holder's answers in `answers`, which a device's peer links share: an answer
+    /// this link carries for another device is then handed over when a peer link meets it.
+    pub fn with_answers(mut self, answers: Arc<Mutex<Answers>>) -> RelayLink {
+        self.answers = answers;
         self
     }
 
@@ -369,6 +513,8 @@ impl RelayLink {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .register_newer(&wire, now_ms);
+            out.extend(unread_records(registry).map(Action::Dropped));
+            follow_trust(registry, engine);
             match registered {
                 Ok(None) => {}
                 Ok(Some(device)) => match engine.retry_author(&device) {
@@ -431,12 +577,24 @@ impl RelayLink {
             .and_then(SealedLink::session_peer)
     }
 
-    /// When `on_tick` next has something to do, in the host's clock.
+    /// When `on_tick` next has something to do, in the host's clock: the liveness deadline, or a
+    /// put on this socket running out of [`BLOB_ANSWER_WAIT`].
     pub fn next_deadline_ms(&self) -> Option<i64> {
-        self.live
-            .as_ref()
-            .filter(|l| !l.closing)
-            .and_then(|l| l.deadline_ms)
+        let live = self.live.as_ref().filter(|l| !l.closing)?;
+        let silent = self.puts_on_this_socket().map(|put| put.silent_at_ms).min();
+        let again = self.later.values().filter_map(|offer| offer.due_ms).min();
+        [live.deadline_ms, silent, again]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// The kept puts that left on the socket now up, the only ones whose silence means anything.
+    fn puts_on_this_socket(&self) -> impl Iterator<Item = &KeptPut> {
+        let session = self.live.as_ref().map(|_| self.session);
+        self.puts
+            .iter()
+            .filter(move |put| session.is_some() && put.sent_in == session)
     }
 
     /// Peers still claimed, with the ones that have gone quiet dropped on the way past. Nothing
@@ -473,8 +631,28 @@ impl RelayLink {
             relay_cursors: Cursors::new(),
             holdback: Holdback::new(self.options.gap_limit),
             closing: false,
+            heard_floors: BTreeMap::new(),
+            answering: false,
+            standing: Vec::new(),
+            standing_docs: Vec::new(),
+            standing_broken: false,
+            sets: Vec::new(),
+            sets_unsound: false,
         });
         Vec::new()
+    }
+
+    /// A signed-in peer may receive a terminal room denial. Authority outages still redial.
+    pub fn on_closed_with_reason(&mut self, now_ms: i64, reason: &str) -> Vec<Action> {
+        if reason != "Workspace access ended" {
+            return self.on_closed(now_ms);
+        }
+        self.fatal = true;
+        let mut actions = self.on_closed(now_ms);
+        actions.push(Action::Refused {
+            reason: reason.to_owned(),
+        });
+        actions
     }
 
     /// The socket closed, for whatever reason. Unless stopped, refused or holding off below a
@@ -482,6 +660,7 @@ impl RelayLink {
     pub fn on_closed(&mut self, _now_ms: i64) -> Vec<Action> {
         let mut out = Vec::new();
         self.live = None;
+        self.session += 1;
         if self.online {
             self.online = false;
             out.push(Action::Online(false));
@@ -510,8 +689,19 @@ impl RelayLink {
 
     /// The liveness deadline: a relay that announced a keepalive and then said nothing for 2.5×
     /// it is hung up on, and the reconnect that follows re-joins. A hello-less relay arms nothing.
+    ///
+    /// And a put's silence: one that left on this socket and heard nothing for
+    /// [`BLOB_ANSWER_WAIT`] is a relay that predates `blob-stored`, and is let go — counted from
+    /// when it left on this socket, as `blob-channel.ts` `offerUpload` counts it. One kept while
+    /// the link was down and sent by a later join gets its own wait there; without it such a put
+    /// went out again on every socket for as long as the process lived.
     pub fn on_tick(&mut self, now_ms: i64) -> Vec<Action> {
         let mut out = Vec::new();
+        if self.live.as_ref().is_some_and(|l| !l.closing) {
+            let session = self.session;
+            self.puts
+                .retain(|put| put.sent_in != Some(session) || put.silent_at_ms > now_ms);
+        }
         let due = self
             .live
             .as_ref()
@@ -523,6 +713,23 @@ impl RelayLink {
                 live.deadline_ms = None;
             }
             self.hang_up(MUTE, &mut out);
+            return out;
+        }
+        // a write told "later" whose wait is up is offered again: the key holder kept nothing
+        // of it, and nothing else sends it while the link stays up
+        if self.live.as_ref().is_some_and(|l| !l.closing) {
+            let ready: Vec<Vec<u8>> = self
+                .later
+                .values_mut()
+                .filter(|offer| offer.due_ms.is_some_and(|at| at <= now_ms))
+                .map(|offer| {
+                    offer.due_ms = None;
+                    offer.wire.clone()
+                })
+                .collect();
+            for wire in ready {
+                self.send_safe(event_frame(&wire), &mut out);
+            }
         }
         out
     }
@@ -584,7 +791,7 @@ impl RelayLink {
         }
         let plain: Vec<u8> = match live.link.as_mut() {
             None if is_hello(raw) => {
-                if !self.options.versions.contains(&HANDSHAKE_VERSION) {
+                if !speaks_handshake(&self.options.versions) {
                     self.refused(REFUSED, &mut out);
                     return out;
                 }
@@ -610,7 +817,11 @@ impl RelayLink {
                 live.link = Some(link);
                 // our hello answers the room's, in the clear; it is the last thing that travels so
                 out.push(Action::Send(hello));
-                self.join(engine, &mut out);
+                self.join(engine, now_ms, &mut out);
+                return out;
+            }
+            None if self.options.versions.contains(&SEALED_EVENT_VERSION) => {
+                self.refused(REFUSED, &mut out);
                 return out;
             }
             None => raw.to_vec(),
@@ -658,13 +869,22 @@ impl RelayLink {
                 if let Some(live) = self.live.as_mut() {
                     live.nonce = Some(nonce);
                 }
-                self.join(engine, out);
+                self.join(engine, now_ms, out);
             }
             RelayFrame::Hello {
                 keepalive_ms,
+                epoch,
                 cursors,
+                answers,
                 ..
             } => {
+                if let Some(live) = self.live.as_mut() {
+                    live.answering = answers;
+                }
+                // another lineage is another log: nothing this link was told of the old one counts
+                if self.heard_log.as_ref().is_none_or(|(held, _)| held != &epoch) {
+                    self.heard_log = Some((epoch, 0));
+                }
                 let relay_cursors = cursors_to_map(&cursors);
                 // the room's run of our own author: never number at or below it (G7)
                 if let Some(&own) = relay_cursors.get(self.identity.peer_id()) {
@@ -684,16 +904,20 @@ impl RelayLink {
                     live.keepalive_ms = Some(keepalive_ms);
                 }
                 self.rearm(now_ms);
+                self.unsettled_ms = self.backoff_ms;
                 self.backoff_ms = self.options.reconnect_ms;
                 self.online = true;
                 out.push(Action::Online(true));
+                // A missed blank can replace the original write before the last page.
+                // Ask for its signed answer while the device still holds those bytes.
+                self.offer_unanswered(engine, out);
             }
             RelayFrame::Page {
                 grants,
                 events,
                 more,
+                offset,
                 scoped,
-                ..
             } => {
                 let grants_empty = grants.is_empty();
                 // registered before the page folds: an event whose author's grant rides the same
@@ -704,8 +928,14 @@ impl RelayLink {
                 let repaging = self.repaging;
                 // an overflow re-joins and abandons the rest of this page's events; the last-page
                 // handling still runs, exactly as the TypeScript's synchronous half of it does
-                self.fold(engine, &events, repaging, out);
+                self.fold(engine, &events, repaging, now_ms, out);
+                // Never acknowledge scoped coverage for a page we could not open.
+                if self.fatal {
+                    return;
+                }
                 if !more {
+                    // only here: every page carries the room's tail, and the last has delivered up to it
+                    self.told(offset);
                     let passed_over = events.is_empty() && grants_empty;
                     if let Some(scoped) = scoped {
                         self.adopt_scoped(engine, scoped, repaging, out);
@@ -736,11 +966,33 @@ impl RelayLink {
                     self.reentitled = false;
                     // the room served a join: whatever floor it named before, it is past
                     self.clear_below(out);
+                    // the floors heard while paging, against what the catch-up handed over
+                    let heard = self
+                        .live
+                        .as_mut()
+                        .map(|live| std::mem::take(&mut live.heard_floors))
+                        .unwrap_or_default();
+                    for (peer, (theirs, floor)) in heard {
+                        self.judge_floor(engine, &peer, &theirs, &floor, out);
+                    }
                     out.push(Action::CaughtUp);
                 }
             }
-            RelayFrame::Relayed { wire, .. } => {
-                self.fold(engine, std::slice::from_ref(&wire), false, out);
+            RelayFrame::PartitionReady { partition, through } => {
+                let Some(live) = self.live.as_mut().filter(|live| live.answering) else {
+                    return;
+                };
+                for (author, seq) in through {
+                    if &author == engine.peer_id() { continue; }
+                    let ready = live.holdback.take_through(&author, seq.get(), Some(&partition));
+                    if !ready.is_empty() {
+                        Self::receive(engine, ready, out);
+                    }
+                }
+            }
+            RelayFrame::Relayed { wire, offset } => {
+                self.told(offset);
+                self.fold(engine, std::slice::from_ref(&wire), false, now_ms, out);
             }
             RelayFrame::Blob { hash, bytes } => out.push(Action::BlobAnswer {
                 hash,
@@ -749,23 +1001,72 @@ impl RelayLink {
             RelayFrame::BlobMissing { hash } => out.push(Action::BlobAnswer { hash, bytes: None }),
             RelayFrame::BlobStored { .. } | RelayFrame::BlobRefused { .. } => {
                 if let Some((hash, refusal)) = put_answer(&frame) {
+                    self.puts.retain(|put| {
+                        put.hash != hash
+                            || refusal
+                                .as_ref()
+                                .is_some_and(|r| r.partition() != put.partition.as_ref())
+                    });
                     out.push(Action::BlobPutAnswer { hash, refusal });
                 }
             }
+            RelayFrame::Answer { wire } => {
+                let taken = self
+                    .answers
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take(&wire, self.identity.peer_id(), engine.key_holder());
+                match taken {
+                    Ok(Some(answer)) => {
+                        self.note_later(engine, &answer, now_ms);
+                        out.push(Action::Answered(answer));
+                    }
+                    Ok(None) => {}
+                    Err(dropped) => out.push(Action::Dropped(dropped.to_string())),
+                }
+            }
+            RelayFrame::Rows {
+                page,
+                more,
+                statement,
+                scope,
+                role,
+            } => self.on_rows(engine, &page, more, statement, scope, role, now_ms, out),
+            // a device's own frame: a room never sends one
+            RelayFrame::Heard { .. } => {}
             RelayFrame::Error {
                 code,
                 message,
                 floor,
+                versions,
             } => {
                 if code == "version" {
                     self.fatal = true;
                     out.push(Action::Refused {
                         reason: REFUSED.to_owned(),
                     });
+                    // every version the room speaks is past this build's: only an update helps
+                    let ours = self.options.versions.iter().max().copied().unwrap_or(0);
+                    if let Some(versions) = versions.filter(|v| v.iter().all(|&v| v > ours)) {
+                        out.push(Action::UpdateNeeded { versions });
+                    }
+                }
+                if code == "retention" {
+                    // below the room's floor and served nothing, but still heard: what this
+                    // device holds above the cursors the room's hello named goes over before it
+                    // hangs up (`relay/src/retention.ts` `refusedBelowFloor`) — and then its
+                    // position, whose floor tells a device below it that only state will do (U52)
+                    self.push_outstanding(engine, out);
+                    self.send_cursors(engine, out);
+                    // the room said hello before it refused, and that hello is not a session:
+                    // the delay it reset is back, so a room that keeps refusing is dialled on a
+                    // delay that doubles (`redial.ts` `refused`)
+                    self.backoff_ms = self.backoff_ms.max(self.unsettled_ms);
                 }
                 // the room serves no state and every redial meets the same refusal: hold off
-                // until this device holds the floor some other way (gaps U37). A floor the next
-                // join already holds, or a relay that names none, redials as any close does
+                // until this device holds the floor some other way (gaps U37), or has something
+                // new to hand over. A floor the next join already holds, or a relay that names
+                // none, redials as any close does
                 if code == "retention"
                     && let Some(floor) = floor
                 {
@@ -792,10 +1093,497 @@ impl RelayLink {
             | RelayFrame::Join(_)
             | RelayFrame::BlobPut { .. }
             | RelayFrame::BlobGet { .. }
-            // this client keeps no write ledger, so a refusal of its write has nowhere to land
+            // a receipt-style refusal is another device's word; the key holder's is its answer
             | RelayFrame::Refusal { .. }
             // and signs no refusals, so a new seating has nothing for it to say again
             | RelayFrame::Seated { .. } => {}
+        }
+    }
+
+    /// What the key holder has said of this device's write `seq`, as the TypeScript's
+    /// `write.status().server` reads it.
+    pub fn write_status(&self, seq: SeqNum) -> WriteStatus {
+        self.answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .status(seq)
+    }
+
+    /// The key holder's answers this link has taken: this device's own, and the ones it carries.
+    pub fn answers(&self) -> Arc<Mutex<Answers>> {
+        self.answers.clone()
+    }
+
+    /// Offers again this device's own writes the room holds and the key holder has not answered
+    /// for good, so the room answers each one: how an answer lost on its way is learned
+    /// (plan/api-redesign.md, 15.1 T6). Only where the room's hello said its holder answers.
+    fn offer_unanswered(&mut self, engine: &Engine, out: &mut Vec<Action>) {
+        let Some(live) = self.live.as_ref().filter(|live| live.answering) else {
+            return;
+        };
+        let me = self.identity.peer_id().clone();
+        let held = live.relay_cursors.get(&me).map_or(0, |seq| seq.get());
+        let Ok(entries) = engine.events_since(&Cursors::new(), None) else {
+            return;
+        };
+        let open: Vec<Vec<u8>> = entries
+            .iter()
+            .filter(|entry| entry.event.peer_id == me && entry.event.blank.is_none())
+            .filter(|entry| entry.event.seq_num.get() <= held)
+            .filter(|entry| !self.write_status(entry.event.seq_num).is_final())
+            .filter_map(|entry| self.outgoing(entry))
+            .collect();
+        for wire in open {
+            self.send_safe(event_frame(&wire), out);
+        }
+    }
+
+    /// One page of rows as they stand (plan/api-redesign.md, 15.0 part 3 and 15.1 part 7). Pages
+    /// are gathered until a set's last one. A set with no statement is what comes with a blank:
+    /// every record must be named by a blank this link verified as the key holder's, in that
+    /// blank's partition, or the set is dropped whole; it is joined as the key holder's records
+    /// and adopts no position. A set with the key holder's signed statement is kept until the
+    /// closing one, and all of them are installed together. A `Gated` set is joined only for
+    /// tables this device was told the server decides. No set may hold a record outside the
+    /// partitions this device's access names.
+    #[allow(clippy::too_many_arguments)]
+    fn on_rows(
+        &mut self,
+        engine: &mut Engine,
+        page: &[u8],
+        more: bool,
+        statement: Option<Vec<u8>>,
+        scope: Option<String>,
+        role: Option<RowsRole>,
+        now_ms: i64,
+        out: &mut Vec<Action>,
+    ) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        match decode_snapshot_page(page) {
+            Ok(page) if !live.standing_broken => {
+                live.standing.extend(page.rows);
+                live.standing_docs
+                    .extend(page.docs.into_iter().flat_map(|docs| docs.checkpoints));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                live.standing_broken = true;
+                out.push(Action::Dropped(format!(
+                    "a page of rows as they stand does not decode: {e}"
+                )));
+            }
+        }
+        if more {
+            return;
+        }
+        let rows = std::mem::take(&mut live.standing);
+        let documents = std::mem::take(&mut live.standing_docs);
+        // a set with a page missing is not the rows the statement signed, and is not merged
+        if std::mem::take(&mut live.standing_broken) {
+            if statement.is_some() {
+                self.abandon_rows(out);
+            }
+            return;
+        }
+        let own = self.own_partitions();
+        let outside = rows.iter().find(|row| {
+            let held = |partition: &String| own.as_ref().is_none_or(|own| own.contains(partition));
+            row.record.partition.as_ref().is_some_and(|p| !held(p))
+        });
+        if let Some(stray) = outside {
+            out.push(Action::Dropped(format!(
+                "rows as they stand hold {}/{} of a partition this device's access does not name: the set is dropped",
+                stray.table, stray.key
+            )));
+            if statement.is_some() {
+                self.abandon_rows(out);
+            }
+            return;
+        }
+        let signed = statement.is_some();
+        let installed = match (statement, role) {
+            (None, Some(RowsRole::Gated)) => self.join_gated(engine, rows),
+            (None, _) => self.join_blank_rows(engine, rows),
+            (Some(statement), role) => {
+                self.gather(engine, rows, documents, &statement, out);
+                if role != Some(RowsRole::Closing) {
+                    return;
+                }
+                self.close_standing(engine, scope, &own, now_ms, out)
+            }
+        };
+        match installed {
+            Ok(batch) if batch.event_count > 0 => out.push(Action::Folded(batch)),
+            Ok(_) => {}
+            Err(why) => {
+                out.push(Action::Dropped(format!(
+                    "rows as they stand were refused: {why}"
+                )));
+                if signed {
+                    self.abandon_rows(out);
+                }
+            }
+        }
+    }
+
+    /// Later pages start above the missing rows. Ask from the beginning next time.
+    fn abandon_rows(&mut self, out: &mut Vec<Action>) {
+        self.reentitled = true;
+        self.hang_up(UNSOUND_ROWS, out);
+    }
+
+    /// The partitions this device's own access names; `None` where it holds no access record.
+    fn own_partitions(&self) -> Option<BTreeSet<String>> {
+        let me = self.identity.peer_id();
+        self.grant_wires.iter().rev().find_map(|wire| {
+            let records: Vec<_> = syncmesh_core::grant::split_grant(wire)
+                .ok()?
+                .iter()
+                .filter_map(|signed| syncmesh_core::grant::decode_grant_record(&signed.core).ok())
+                .collect();
+            let grant =
+                syncmesh_core::grant::Grant::from_records(&records.iter().collect::<Vec<_>>(), [])?;
+            (&grant.device == me).then(|| {
+                grant
+                    .partitions
+                    .iter()
+                    .map(|p| p.as_str().to_owned())
+                    .collect()
+            })
+        })
+    }
+
+    /// Notes a blank whose signature verified, when its signer is this device's key holder: the
+    /// rows it names may come unsigned behind it.
+    fn saw_blank(&mut self, engine: &Engine, event: &syncmesh_core::SyncEvent) {
+        let Some(blank) = event.blank.as_ref() else {
+            return;
+        };
+        if engine.key_holder() != Some(&blank.signer) {
+            return;
+        }
+        let partition = event
+            .partition
+            .as_ref()
+            .map(|p| p.as_str().to_owned())
+            .unwrap_or_default();
+        for row in &blank.touched {
+            self.named.push_back((row.clone(), partition.clone()));
+            if self.named.len() > MOST_NAMED {
+                self.named.pop_front();
+            }
+        }
+    }
+
+    /// Joins the rows that came with a blank: each named by a blank this link verified, in that
+    /// blank's partition. A row no verified blank names is nobody's to send.
+    fn join_blank_rows(
+        &mut self,
+        engine: &mut Engine,
+        rows: Vec<SnapshotRow>,
+    ) -> Result<FoldBatch, String> {
+        let stray = rows.iter().find(|row| {
+            let partition = row.record.partition.clone().unwrap_or_default();
+            !self.named.iter().any(|((table, key), at)| {
+                table == &row.table && key == &row.key && at == &partition
+            })
+        });
+        if let Some(stray) = stray {
+            return Err(format!(
+                "they came with no statement and {}/{} is named by no blank of the key holder's",
+                stray.table, stray.key
+            ));
+        }
+        engine.take_blank_rows(rows).map_err(|e| e.to_string())
+    }
+
+    /// Joins rows the server's gate admitted: only of tables this device was told the server decides.
+    fn join_gated(
+        &mut self,
+        engine: &mut Engine,
+        rows: Vec<SnapshotRow>,
+    ) -> Result<FoldBatch, String> {
+        if let Some(stray) = rows
+            .iter()
+            .find(|row| !self.options.gated_tables.contains(&row.table))
+        {
+            return Err(format!(
+                "they came through the server's gate for {}, whose visibility it does not decide",
+                stray.table
+            ));
+        }
+        engine.merge_rows(rows).map_err(|e| e.to_string())
+    }
+
+    /// Checks one set against the key holder's statement over it and keeps it for the closing one.
+    fn gather(
+        &mut self,
+        engine: &Engine,
+        rows: Vec<SnapshotRow>,
+        documents: Vec<PageCheckpoint>,
+        statement: &[u8],
+        out: &mut Vec<Action>,
+    ) {
+        let checked = (|| {
+            let signer = engine
+                .key_holder()
+                .cloned()
+                .ok_or_else(|| "this device believes no key holder".to_owned())?;
+            let hashed: Vec<CheckpointRow> = rows
+                .iter()
+                .map(|row| CheckpointRow {
+                    table: row.table.clone(),
+                    key: row.key.clone(),
+                    record: encode_record(&row.record),
+                })
+                .collect();
+            // a document is the key holder's own word, as the statement over it is
+            if documents.iter().any(|carried| carried.producer != signer) {
+                return Err("a document came signed by somebody other than the key holder".into());
+            }
+            let envelopes: Vec<&[u8]> = documents
+                .iter()
+                .map(|carried| carried.checkpoint.as_slice())
+                .collect();
+            let certificate = verify_standing(statement, &signer, Some(&hashed), &envelopes)
+                .map_err(|e| format!("they do not match their statement: {e}"))?
+                .value;
+            let room = certificate
+                .partition
+                .as_ref()
+                .map(|p| p.as_str().to_owned())
+                .unwrap_or_default();
+            // a statement signs for one room's rows: a record of another room is not what it stands for
+            if rows
+                .iter()
+                .any(|row| row.record.partition.clone().unwrap_or_default() != room)
+            {
+                return Err(format!(
+                    "the set for {room} holds a row of another partition"
+                ));
+            }
+            let coverage: Cursors = certificate
+                .coverage
+                .iter()
+                .filter_map(|(peer, seq)| Some((peer.clone(), SeqNum::parse(*seq)?)))
+                .collect();
+            Ok(StandingSet {
+                room,
+                rows: Vec::new(),
+                documents: Vec::new(),
+                coverage,
+            })
+        })();
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        match checked {
+            Ok(set) => live.sets.push(StandingSet {
+                rows,
+                documents,
+                ..set
+            }),
+            Err(why) => {
+                live.sets_unsound = true;
+                out.push(Action::Dropped(format!(
+                    "rows as they stand were refused: {why}"
+                )));
+            }
+        }
+    }
+
+    /// Installs the sets gathered, with the positions they stand for together: per author the
+    /// lowest any set names, and none unless there is a set for the rows in no partition and for
+    /// every partition this device's access names. A position is claimed only for rows carried.
+    ///
+    /// With documents the rows go in first under this device's own positions, since a checkpoint
+    /// is checked against the lineage its row names; then every document is kept as the key
+    /// holder signed it; and the positions are adopted last, and only with every document held.
+    /// One refused abandons the session, as a set that failed its statement does.
+    fn close_standing(
+        &mut self,
+        engine: &mut Engine,
+        scope: Option<String>,
+        own: &Option<BTreeSet<String>>,
+        now_ms: i64,
+        out: &mut Vec<Action>,
+    ) -> Result<FoldBatch, String> {
+        let Some(live) = self.live.as_mut() else {
+            return Err("the link is down".to_owned());
+        };
+        let sets = std::mem::take(&mut live.sets);
+        // one set that failed its check fails them all: its rows are missing from what the rest
+        // claim, and the pages behind them start from positions this device holds no rows for.
+        // The session is abandoned, and the next join asks from nothing
+        if std::mem::take(&mut live.sets_unsound) {
+            self.abandon_rows(out);
+            return Ok(FoldBatch {
+                source: FoldSource::Repair,
+                event_count: 0,
+                write_keys: BTreeMap::new(),
+                docs: Vec::new(),
+            });
+        }
+        let rooms: BTreeSet<&str> = sets.iter().map(|set| set.room.as_str()).collect();
+        let missing = std::iter::once("")
+            .chain(own.iter().flatten().map(String::as_str))
+            .find(|room| !rooms.contains(room))
+            .map(str::to_owned);
+        let mut synced = Cursors::new();
+        for set in &sets {
+            for (author, seq) in &set.coverage {
+                match synced.get(author) {
+                    Some(held) if held <= seq => {}
+                    _ => {
+                        synced.insert(author.clone(), *seq);
+                    }
+                }
+            }
+        }
+        if let Some(room) = &missing {
+            let what = if room.is_empty() {
+                "the rows in no partition"
+            } else {
+                room.as_str()
+            };
+            out.push(Action::Dropped(format!(
+                "rows as they stand came with no set for {what}: no position is adopted"
+            )));
+            self.abandon_rows(out);
+        }
+        // A partial set may contribute its rows, but it earns no new scope or position.
+        let coverage = if missing.is_some() {
+            engine.coverage()
+        } else {
+            Coverage {
+                synced,
+                scope,
+                ..Coverage::default()
+            }
+        };
+        let mut rows = Vec::new();
+        let mut documents = Vec::new();
+        for set in sets {
+            rows.extend(set.rows);
+            documents.extend(set.documents);
+        }
+        if documents.is_empty() {
+            return engine
+                .install_snapshot(Snapshot {
+                    rows,
+                    coverage,
+                    scope: None,
+                })
+                .map(|installed| installed.batch)
+                .map_err(|e| e.to_string());
+        }
+        let batch = engine
+            .install_snapshot(Snapshot {
+                rows,
+                coverage: Coverage::default(),
+                scope: None,
+            })
+            .map(|installed| installed.batch)
+            .map_err(|e| e.to_string())?;
+        let refused = documents.iter().find_map(|carried| {
+            engine
+                .keep_doc_checkpoint(
+                    &carried.producer,
+                    &carried.checkpoint,
+                    &carried.snapshot,
+                    now_ms,
+                )
+                .err()
+        });
+        if let Some(why) = refused {
+            out.push(Action::Dropped(format!(
+                "a document that came with rows as they stand was refused ({why}): no position is adopted"
+            )));
+            self.abandon_rows(out);
+            return Ok(batch);
+        }
+        engine
+            .install_snapshot(Snapshot {
+                rows: Vec::new(),
+                coverage,
+                scope: None,
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(batch)
+    }
+
+    /// The room's log runs at least to `offset`, and everything sent below it has been folded.
+    fn told(&mut self, offset: u64) {
+        if let Some((_, held)) = self.heard_log.as_mut() {
+            *held = (*held).max(offset);
+        }
+    }
+
+    /// A write of this device's own the key holder answered "later" is offered again after a
+    /// wait that doubles with each such answer; any other answer to it ends the waiting.
+    fn note_later(&mut self, engine: &Engine, answer: &Answer, now_ms: i64) {
+        for seq in answer.seq.get()..=answer.through.get() {
+            if answer.verdict != AnswerVerdict::Later {
+                self.later.remove(&seq);
+                continue;
+            }
+            let wait_ms = self
+                .later
+                .get(&seq)
+                .map_or(self.options.reconnect_ms, |held| {
+                    held.wait_ms
+                        .saturating_mul(2)
+                        .min(self.options.max_reconnect_ms)
+                });
+            let me = self.identity.peer_id().clone();
+            let below: Cursors = SeqNum::parse(seq.saturating_sub(1))
+                .map(|at| Cursors::from([(me.clone(), at)]))
+                .unwrap_or_default();
+            let wire = engine
+                .events_since(&below, None)
+                .ok()
+                .into_iter()
+                .flatten()
+                .find(|entry| entry.event.peer_id == me && entry.event.seq_num.get() == seq)
+                .filter(|entry| entry.event.blank.is_none())
+                .and_then(|entry| self.outgoing(&entry));
+            match wire {
+                Some(wire) => {
+                    let due_ms = Some(now_ms.saturating_add(wait_ms as i64));
+                    self.later.insert(
+                        seq,
+                        LaterOffer {
+                            wire,
+                            due_ms,
+                            wait_ms,
+                        },
+                    );
+                }
+                None => {
+                    self.later.remove(&seq);
+                }
+            }
+        }
+    }
+
+    /// Says a peer's floor this device is below (gaps U52); nothing when it is not.
+    fn judge_floor(
+        &self,
+        engine: &Engine,
+        peer: &PeerId,
+        theirs: &Cursors,
+        floor: &Cursors,
+        out: &mut Vec<Action>,
+    ) {
+        let ours = engine.coverage().synced;
+        let below = below_floor(self.identity.peer_id(), &ours, theirs, floor);
+        if !below.is_empty() {
+            out.push(Action::BelowPeerFloor {
+                peer: peer.clone(),
+                floor: below,
+            });
         }
     }
 
@@ -809,26 +1597,50 @@ impl RelayLink {
         match frame {
             Frame::Presence { wire } => out.push(Action::Presence(wire)),
             Frame::Grant { wire } => self.grant_arrived(engine, wire, now_ms, out),
-            Frame::Cursors { from, cursors, .. } => {
+            Frame::Cursors {
+                from,
+                cursors,
+                floor,
+                ..
+            } => {
                 // cursors rather than events, deliberately: a relayed event may be history from a
                 // device that left hours ago, while cursors are a live peer reporting now
                 self.heard.insert(from.clone(), now_ms);
                 out.push(Action::PeerHeard(from.clone()));
-                engine.acknowledge(from, cursors_to_map(&cursors), now_ms);
+                let theirs = cursors_to_map(&cursors);
+                // below the floor of a peer the room passed on: the room carries no state to
+                // answer it, so the host is told (gaps U52). A session still paging may be about
+                // to be handed that very run, so it is judged once the catch-up has folded
+                if let Some(floor) = floor.filter(|f| !f.is_empty()) {
+                    let floor = cursors_to_map(&floor);
+                    match self.live.as_mut() {
+                        Some(live) if !live.caught_up || live.paging => {
+                            live.heard_floors
+                                .insert(from.clone(), (theirs.clone(), floor));
+                        }
+                        _ => self.judge_floor(engine, &from, &theirs, &floor, out),
+                    }
+                }
+                engine.acknowledge(from, theirs, now_ms);
             }
             Frame::GrantRequest { peer_id, invite } => {
                 out.push(Action::GrantRequest { peer_id, invite });
             }
             Frame::Event { wire } => {
-                self.fold(engine, std::slice::from_ref(&wire), false, out);
+                self.fold(engine, std::slice::from_ref(&wire), false, now_ms, out);
             }
             // withheld is a peer link's (D40): a relay narrows by its own scoped page instead
+            // an answer crosses a relay under the room's own tag: 11 is `ka` here
             Frame::Digest { .. }
             | Frame::Receipt { .. }
             | Frame::Refusal { .. }
+            | Frame::Answer { .. }
             | Frame::Routes { .. }
             | Frame::Withheld { .. }
+            // said only to a build that says it reads them
+            | Frame::Moved { .. }
             | Frame::Snapshot(_)
+            | Frame::Version { .. }
             | Frame::Unknown => {}
         }
     }
@@ -843,6 +1655,7 @@ impl RelayLink {
         engine: &mut Engine,
         wires: &[Vec<u8>],
         direct: bool,
+        now_ms: i64,
         out: &mut Vec<Action>,
     ) -> bool {
         let mut authors: BTreeSet<PeerId> = BTreeSet::new();
@@ -857,8 +1670,28 @@ impl RelayLink {
                     continue;
                 }
             };
+            let mut verified = verified;
+            if self.options.versions.contains(&SEALED_EVENT_VERSION) {
+                if !verified.event.sealed {
+                    self.refused("clear event in a sealed room", out);
+                    return false;
+                }
+                match self.event_keys.open(&verified.event, &verified.core) {
+                    Ok(event) => verified.event = event,
+                    Err(e) => {
+                        self.refused(&e.to_string(), out);
+                        return false;
+                    }
+                }
+            }
             let entry = StoredEvent::from_verified(verified);
-            if direct {
+            // a blank stands at an id this device may have passed: the holdback would drop it as
+            // held, so it goes straight to the engine, and its author's run is drained after it
+            if entry.event.blank.is_some() {
+                authors.insert(entry.event.peer_id.clone());
+                self.saw_blank(engine, &entry.event);
+            }
+            if direct || entry.event.blank.is_some() {
                 straight.push(entry);
                 continue;
             }
@@ -867,7 +1700,7 @@ impl RelayLink {
                 return false;
             };
             if live.holdback.put(entry, engine) {
-                self.join(engine, out);
+                self.join(engine, now_ms, out);
                 return true;
             }
             authors.insert(author);
@@ -938,7 +1771,7 @@ impl RelayLink {
             self.reentitle(out);
             return;
         }
-        let coverage = Coverage {
+        let mut coverage = Coverage {
             synced: cursors_to_map(&scoped.synced),
             local: Cursors::new(),
             scope: Some(scoped.scope),
@@ -952,6 +1785,30 @@ impl RelayLink {
             if !held.is_empty() {
                 Self::receive(engine, held, out);
             }
+        }
+        // A pass-over only accounts for withheld events. A write this device
+        // quarantined needs a fresh signed snapshot or a successful retry.
+        let ours = engine.cursors();
+        let mut blocked = false;
+        for parked in engine.quarantine() {
+            let event = &parked.entry.event;
+            if !parked.entry.local
+                && matches_interest(offered.interest.as_ref(), event)
+                && ours
+                    .get(&event.peer_id)
+                    .is_none_or(|seq| *seq < event.seq_num)
+                && coverage
+                    .synced
+                    .get(&event.peer_id)
+                    .is_some_and(|seq| event.seq_num <= *seq)
+            {
+                coverage.synced.remove(&event.peer_id);
+                blocked = true;
+            }
+        }
+        if blocked && !repaging && self.live.as_ref().is_some_and(|live| live.answering) {
+            self.reentitle(out);
+            return;
         }
         engine.adopt_coverage(&coverage);
         let authors: Vec<PeerId> = coverage.synced.keys().cloned().collect();
@@ -1001,7 +1858,7 @@ impl RelayLink {
         };
         let mut sent = theirs;
         for entry in entries {
-            let Some(wire) = entry.envelope() else {
+            let Some(wire) = self.outgoing(&entry) else {
                 continue;
             };
             self.send_safe(event_frame(&wire), out);
@@ -1018,14 +1875,18 @@ impl RelayLink {
     }
 
     /// Our contiguous position, for every other peer's `delivered`; the relay passes it on.
+    /// The floor this device claims with no log behind it rides at index 4 (D46), as on a peer
+    /// link, so a device below it that reaches this one only through the room is told (gaps U52).
     fn send_cursors(&mut self, engine: &Engine, out: &mut Vec<Action>) {
         let pairs = cursors_to_pairs(&engine.coverage().synced);
         // with the schema this build declares (D31), for every other peer's fleet reading. Index
-        // 5 needs index 3 written, so that frame says what is held above the cursors, truthfully
+        // 5 or 4 needs index 3 written, so that frame says what is held above the cursors, truthfully
         let version = engine.schema_version();
+        let floor = cursors_to_pairs(&engine.floor());
+        let floor = (!floor.is_empty()).then_some(floor.as_slice());
         let ahead: Vec<(PeerId, Vec<SeqNum>)> = engine.ahead().into_iter().collect();
-        let held = version.map(|_| ahead.as_slice());
-        let frame = cursors_frame(self.identity.peer_id(), &pairs, held, None, version);
+        let held = (version.is_some() || floor.is_some()).then_some(ahead.as_slice());
+        let frame = cursors_frame(self.identity.peer_id(), &pairs, held, floor, version);
         self.send_safe(frame, out);
     }
 
@@ -1099,6 +1960,21 @@ impl RelayLink {
         (repaging, cursors)
     }
 
+    /// Something new to hand over while holding off below a relay's floor (`retained.ts`
+    /// `fresh`): the hold ends without clearing the issue, and the link dials once more after its
+    /// backoff — at once if the socket is already gone, or on the close still to come. The room
+    /// refuses that join again and takes the hand-over, and the refusal holds off again. Holding
+    /// off until the floor was held kept every write after the first refusal off the room on a
+    /// device that reaches the mesh only through it (chaos soak, `--retention`, seed 22).
+    fn fresh(&mut self, out: &mut Vec<Action>) {
+        if self.held.take().is_none() || self.stopped || self.fatal {
+            return;
+        }
+        if self.live.is_none() {
+            out.push(self.redial_later());
+        }
+    }
+
     /// Says the relay's issue is over, once.
     fn clear_below(&mut self, out: &mut Vec<Action>) {
         if std::mem::take(&mut self.below) {
@@ -1110,7 +1986,7 @@ impl RelayLink {
     /// this key, and the room holds the join to that name. On a challenging room it signs the
     /// challenge, and nothing is sent before that challenge has arrived. Every registered grant
     /// follows the join, so the room can hand them to the next joiner.
-    fn join(&mut self, engine: &Engine, out: &mut Vec<Action>) {
+    fn join(&mut self, engine: &Engine, now_ms: i64, out: &mut Vec<Action>) {
         let Some(live) = self.live.as_ref() else {
             return;
         };
@@ -1130,30 +2006,68 @@ impl RelayLink {
             join_frame(&versions, &peer, &cursors, interest, Some(&proof))
         };
         self.send_safe(frame, out);
+        // how far into the room's log this link was last told, straight behind the join: the
+        // blanks stored since are handed over whatever its positions say. A re-page from nothing
+        // says nothing of it
+        if let Some((epoch, offset)) = self.heard_log.clone().filter(|_| !self.repaging) {
+            self.send_safe(heard_frame(&epoch, offset), out);
+        }
         if let Some(live) = self.live.as_mut() {
             live.paging = true;
         }
         for wire in self.grant_wires.clone() {
             self.send_safe(grant_frame(&wire), out);
         }
+        // behind the join and its grants, so a put is answered under the seat they make; a
+        // re-join on the same socket sends nothing twice
+        let session = self.session;
+        let unsent: Vec<(usize, Vec<u8>)> = self
+            .puts
+            .iter()
+            .enumerate()
+            .filter(|(_, put)| put.sent_in != Some(session))
+            .map(|(at, put)| (at, put.frame.clone()))
+            .collect();
+        for (at, frame) in unsent {
+            if self.send_left(frame, out) {
+                self.puts[at].sent_in = Some(session);
+                self.puts[at].silent_at_ms = silent_at(now_ms);
+            }
+        }
+    }
+
+    /// Sends like [`Self::send_safe`], and says whether anything left.
+    fn send_left(&mut self, plain: Vec<u8>, out: &mut Vec<Action>) -> bool {
+        let before = out.len();
+        self.send_safe(plain, out);
+        out[before..]
+            .iter()
+            .any(|action| matches!(action, Action::Send(_)))
     }
 
     /// A fresh join from our contiguous position on the same socket — what the host calls when
     /// it has reason to believe the room holds something the session missed.
-    pub fn resync(&mut self, engine: &Engine) -> Vec<Action> {
+    pub fn resync(&mut self, engine: &Engine, now_ms: i64) -> Vec<Action> {
         let mut out = Vec::new();
-        self.join(engine, &mut out);
+        self.join(engine, now_ms, &mut out);
         out
     }
 
     /// This device wrote something. After catch-up it goes out at once; before, the push after the
     /// last page covers it, since it is already in the store the push reads.
+    ///
+    /// A link holding off below a relay's floor dials once more after its backoff: the room takes
+    /// what a refused device hands over before it hangs up, so the write still reaches it.
     pub fn on_local_write(&mut self, entry: &StoredEvent) -> Vec<Action> {
         let mut out = Vec::new();
+        if self.held.is_some() {
+            self.fresh(&mut out);
+            return out;
+        }
         if !self.caught_up() {
             return out;
         }
-        if let Some(wire) = entry.envelope() {
+        if let Some(wire) = self.outgoing(entry) {
             self.send_safe(event_frame(&wire), &mut out);
         }
         out
@@ -1165,7 +2079,8 @@ impl RelayLink {
     /// never what. Only once caught up; before that the push after the last page covers it.
     ///
     /// Also what a host calls after a snapshot install or any other adoption: a link holding off
-    /// below a relay's floor dials again at once when its next join holds it (gaps U37).
+    /// below a relay's floor dials again at once when its next join holds it (gaps U37), and
+    /// otherwise once more after its backoff, to hand over what moved.
     pub fn on_remote_fold(&mut self, engine: &Engine) -> Vec<Action> {
         let mut out = Vec::new();
         if let Some(floor) = &self.held {
@@ -1177,6 +2092,9 @@ impl RelayLink {
                 if self.live.is_none() && !self.stopped && !self.fatal {
                     out.push(Action::Redial { after_ms: 0 });
                 }
+            } else {
+                // still below, but now carrying a neighbour's events: hand them over
+                self.fresh(&mut out);
             }
             return out;
         }
@@ -1223,16 +2141,37 @@ impl RelayLink {
         out
     }
 
-    /// A `blob-put` frame for `hash`, sealed and sent as [`RelayLink::send_raw_frame`] sends one;
-    /// one that cannot leave is said at once ([`Action::BlobPutUnsent`]), so the put that asked
-    /// does not wait out an answer that cannot come.
-    pub fn send_blob_put(&mut self, hash: String, plain: Vec<u8>) -> Vec<Action> {
-        let mut out = self.send_raw_frame(plain);
-        if !out.iter().any(|action| matches!(action, Action::Send(_))) {
+    /// A `blob-put` frame for `hash`, sealed and sent as [`RelayLink::send_raw_frame`] sends one,
+    /// and kept until a relay answers it: one whose socket closes first goes again on the next
+    /// join. One that cannot leave now is said at once ([`Action::BlobPutUnsent`]), so the put
+    /// that asked does not wait out an answer that cannot come — and is kept all the same, so the
+    /// next join carries the bytes. Answering such a put and forgetting it acknowledged bytes that
+    /// never left the device (chaos soak, `--blobs`, seeds 2 and 6). Silence for
+    /// [`BLOB_ANSWER_WAIT`] on the socket it left on lets it go ([`RelayLink::on_tick`]).
+    pub fn send_blob_put(&mut self, hash: String, plain: Vec<u8>, now_ms: i64) -> Vec<Action> {
+        let partition = match decode_relay_frame(&plain) {
+            Ok(RelayFrame::BlobPut { partition, .. }) => partition,
+            _ => None,
+        };
+        let mut out = Vec::new();
+        let left = self.send_left(plain.clone(), &mut out);
+        self.puts.push(KeptPut {
+            hash: hash.clone(),
+            partition,
+            frame: plain,
+            sent_in: left.then_some(self.session),
+            silent_at_ms: silent_at(now_ms),
+        });
+        if !left {
             out.push(Action::BlobPutUnsent { hash });
         }
         out
     }
+}
+
+/// When a put that leaves at `now_ms` has waited out its answer.
+fn silent_at(now_ms: i64) -> i64 {
+    now_ms.saturating_add(i64::try_from(BLOB_ANSWER_WAIT.as_millis()).unwrap_or(i64::MAX))
 }
 
 #[cfg(test)]
@@ -1256,6 +2195,443 @@ mod tests {
             EngineOptions::default(),
         )
         .unwrap()
+    }
+
+    /// The key holder of these tests, and a device that believes it.
+    fn believing(n: u8) -> Engine {
+        Engine::open(
+            identity(n),
+            Box::new(MemoryEventStore::new()),
+            None,
+            EngineOptions {
+                key_holder: Some(identity(90).peer_id().clone()),
+                ..EngineOptions::default()
+            },
+        )
+        .unwrap()
+    }
+
+    /// A link seated in a challenging room, its hello taken at `epoch`.
+    fn seated(engine: &mut Engine, n: u8, epoch: &str) -> RelayLink {
+        let options = RelayOptions {
+            versions: vec![2],
+            ..RelayOptions::default()
+        };
+        let mut link = RelayLink::new(identity(n), options);
+        link.on_dialed(0);
+        link.on_bytes(engine, &challenge_frame(&[7; 32]), 0);
+        link.on_bytes(engine, &hello_frame(2, 1000, epoch, &[], &[]), 0);
+        link
+    }
+
+    fn note(key: &str, body: &str, ms: i64, partition: Option<&str>) -> SnapshotRow {
+        let stamp = syncmesh_core::Stamp::new(
+            syncmesh_core::hlc::Hlc::new(ms, 0),
+            identity(50).peer_id().clone(),
+        );
+        let cell = syncmesh_core::Cell {
+            value: syncmesh_core::CellValue::text(body),
+            stamp: stamp.clone(),
+        };
+        SnapshotRow {
+            table: "notes".into(),
+            key: key.into(),
+            record: syncmesh_core::RowRecord {
+                cells: BTreeMap::from([("body".to_owned(), cell)]),
+                write_stamp: Some(stamp),
+                delete_stamp: None,
+                partition: partition.map(str::to_owned),
+            },
+        }
+    }
+
+    /// A blank the key holder signed over a write of device 50 that touched `key`.
+    fn blank_wire(signer: u8, key: &str) -> Vec<u8> {
+        let event = syncmesh_core::SyncEvent {
+            peer_id: identity(50).peer_id().clone(),
+            seq_num: SeqNum::parse(1).unwrap(),
+            hlc: syncmesh_core::hlc::Hlc::new(5, 0),
+            procedure: "notes.edit".into(),
+            partition: None,
+            changes: Vec::new(),
+            sealed: false,
+            action: None,
+            undo_of: None,
+            schema_version: None,
+            blank: Some(syncmesh_core::Blank {
+                signer: identity(signer).peer_id().clone(),
+                reason: syncmesh_core::BlankReason::Refused,
+                tag: "NotAllowed".into(),
+                touched: vec![("notes".to_owned(), key.to_owned())],
+                hash: [0; 32],
+            }),
+            basis: Vec::new(),
+            user: None,
+        };
+        syncmesh_core::sign_event(event, &identity(signer)).wire
+    }
+
+    fn statement(rows: &[SnapshotRow], partition: Option<&str>, coverage: &[(u8, u64)]) -> Vec<u8> {
+        standing_statement(rows, &[], partition, coverage)
+    }
+
+    /// The key holder's statement over rows and the signed checkpoints of their documents.
+    fn standing_statement(
+        rows: &[SnapshotRow],
+        documents: &[&[u8]],
+        partition: Option<&str>,
+        coverage: &[(u8, u64)],
+    ) -> Vec<u8> {
+        let hashed: Vec<CheckpointRow> = rows
+            .iter()
+            .map(|row| CheckpointRow {
+                table: row.table.clone(),
+                key: row.key.clone(),
+                record: encode_record(&row.record),
+            })
+            .collect();
+        syncmesh_core::checkpoint::issue_checkpoint(
+            &identity(90),
+            &syncmesh_core::checkpoint::CheckpointRequest {
+                partition: partition.map(|p| syncmesh_core::event::PartitionKey::parse(p).unwrap()),
+                state_hash: syncmesh_core::standing_hash(&hashed, documents).to_vec(),
+                coverage: coverage
+                    .iter()
+                    .map(|(n, seq)| (identity(*n).peer_id().clone(), *seq))
+                    .collect(),
+                now_ms: 0,
+            },
+        )
+    }
+
+    /// A checkpoint of the document `notes/a1/content` over `bytes`, signed by device `signer`.
+    fn document(bytes: &[u8], signer: u8) -> PageCheckpoint {
+        use sha2::{Digest, Sha256};
+        let checkpoint = syncmesh_core::doc_checkpoint::DocCheckpoint {
+            table: "notes".into(),
+            key: "a1".into(),
+            column: "content".into(),
+            adapter: "oplog@1".into(),
+            lineage: None,
+            covers: BTreeMap::from([(identity(50).peer_id().clone(), SeqNum::parse(4).unwrap())]),
+            version: vec![1],
+            snapshot: syncmesh_core::doc::DocBlobRef {
+                hash: Sha256::digest(bytes).into(),
+                size: bytes.len() as u64,
+            },
+            derived: Default::default(),
+            at: syncmesh_core::hlc::Hlc::new(1, 0),
+        };
+        PageCheckpoint {
+            producer: identity(signer).peer_id().clone(),
+            checkpoint: syncmesh_core::doc_checkpoint::sign_doc_checkpoint(
+                &checkpoint,
+                &identity(signer),
+            ),
+            snapshot: bytes.to_vec(),
+        }
+    }
+
+    /// A device handed one closing set of a row with its document: `sent` in the page, `signed`
+    /// under the statement. Answers what the link said, and the engine.
+    fn takes_document(
+        n: u8,
+        sent: &[PageCheckpoint],
+        signed: &[PageCheckpoint],
+    ) -> (Vec<Action>, Engine) {
+        use syncmesh_core::relay_frames::rows_frame;
+        use syncmesh_core::snapshot_codec::{PageDocs, encode_snapshot_page};
+        let rows = [note("a1", "one", 3, None)];
+        let envelopes: Vec<&[u8]> = signed.iter().map(|d| d.checkpoint.as_slice()).collect();
+        let statement = standing_statement(&rows, &envelopes, None, &[(50, 4)]);
+        let docs = PageDocs {
+            checkpoints: sent.to_vec(),
+            complete: true,
+        };
+        let page = encode_snapshot_page(&rows, (!sent.is_empty()).then_some(&docs));
+        let mut engine = believing(n);
+        let mut link = seated(&mut engine, n, "e");
+        let frame = rows_frame(
+            &page,
+            false,
+            Some(&statement),
+            None,
+            Some(RowsRole::Closing),
+        );
+        let out = link.on_bytes(&mut engine, &frame, 1);
+        (out, engine)
+    }
+
+    #[test]
+    fn a_document_that_comes_with_a_row_is_kept_as_signed_and_one_altered_swapped_or_forged_is_refused()
+     {
+        let doc = crate::DocAddress {
+            table: "notes".into(),
+            key: "a1".into(),
+            column: "content".into(),
+        };
+        let author = identity(50).peer_id().clone();
+        let held = b"the document as the server holds it";
+        let abandoned = |out: &[Action]| {
+            out.iter()
+                .any(|action| matches!(action, Action::Close { reason } if reason == UNSOUND_ROWS))
+        };
+
+        // as signed: the snapshot is kept under its floor, and the position adopted after it
+        let whole = document(held, 90);
+        let signed = std::slice::from_ref(&whole);
+        let (out, engine) = takes_document(1, signed, signed);
+        assert!(!abandoned(&out), "{out:?}");
+        let kept = engine
+            .doc_snapshot(&doc)
+            .unwrap()
+            .expect("the document is kept");
+        assert_eq!(kept.bytes, held);
+        assert_eq!(kept.covers.get(&author).map(|s| s.get()), Some(4));
+        assert_eq!(
+            engine.coverage().synced.get(&author).map(|s| s.get()),
+            Some(4)
+        );
+        assert_eq!(
+            body(&engine, "a1"),
+            Some(syncmesh_core::CellValue::text("one"))
+        );
+
+        // its bytes altered: not what the checkpoint names
+        let altered = PageCheckpoint {
+            snapshot: b"another document entirely, same length!".to_vec(),
+            ..whole.clone()
+        };
+        let (out, engine) = takes_document(2, &[altered], signed);
+        assert!(abandoned(&out), "{out:?}");
+        assert!(engine.doc_snapshot(&doc).unwrap().is_none());
+        assert!(engine.coverage().synced.is_empty());
+
+        // swapped for another the key holder signed, or left out: not what the statement names
+        for sent in [vec![document(b"an earlier document", 90)], vec![]] {
+            let (out, engine) = takes_document(3, &sent, signed);
+            assert!(abandoned(&out), "{out:?}");
+            assert!(engine.doc_snapshot(&doc).unwrap().is_none());
+            assert!(engine.coverage().synced.is_empty());
+        }
+
+        // signed by anybody else, whatever the statement names
+        let forger = document(held, 77);
+        let forged = std::slice::from_ref(&forger);
+        let (out, engine) = takes_document(4, forged, forged);
+        assert!(abandoned(&out), "{out:?}");
+        assert!(engine.doc_snapshot(&doc).unwrap().is_none());
+        assert!(engine.coverage().synced.is_empty());
+    }
+
+    fn body(engine: &Engine, key: &str) -> Option<syncmesh_core::CellValue> {
+        engine.state().read_row("notes", key)?.get("body").cloned()
+    }
+
+    #[test]
+    fn rows_with_no_statement_are_joined_only_when_a_blank_of_the_key_holders_names_them() {
+        use syncmesh_core::relay_frames::{relayed_frame, rows_frame};
+        use syncmesh_core::snapshot_codec::encode_snapshot_rows;
+        let mut engine = believing(1);
+        let mut link = seated(&mut engine, 1, "e");
+        let page = encode_snapshot_rows(&[note("n1", "the key holder's", 3, None)]);
+        // no blank names the row: nobody's to send
+        let out = link.on_bytes(&mut engine, &rows_frame(&page, false, None, None, None), 1);
+        assert!(
+            matches!(out.as_slice(), [Action::Dropped(why)] if why.contains("named by no blank"))
+        );
+        assert_eq!(body(&engine, "n1"), None);
+        // a blank a stranger signed names it: still nobody's
+        link.on_bytes(&mut engine, &relayed_frame(&blank_wire(51, "n1"), 0), 2);
+        let out = link.on_bytes(&mut engine, &rows_frame(&page, false, None, None, None), 3);
+        assert!(matches!(out.as_slice(), [Action::Dropped(_)]));
+        // the key holder's blank does, and the rows behind it are joined
+        link.on_bytes(&mut engine, &relayed_frame(&blank_wire(90, "n1"), 0), 4);
+        let out = link.on_bytes(&mut engine, &rows_frame(&page, false, None, None, None), 5);
+        assert!(matches!(out.as_slice(), [Action::Folded(_)]));
+        assert_eq!(
+            body(&engine, "n1"),
+            Some(syncmesh_core::CellValue::text("the key holder's"))
+        );
+        // rows through the server's gate are joined only for tables this device was told of
+        let gated = rows_frame(&page, false, None, None, Some(RowsRole::Gated));
+        let out = link.on_bytes(&mut engine, &gated, 6);
+        assert!(
+            matches!(out.as_slice(), [Action::Dropped(why)] if why.contains("does not decide"))
+        );
+    }
+
+    #[test]
+    fn a_position_is_adopted_only_at_the_closing_set_with_every_set_of_the_slice_in_hand() {
+        use syncmesh_core::relay_frames::rows_frame;
+        use syncmesh_core::snapshot_codec::encode_snapshot_rows;
+        let rows = [note("a1", "acme's", 3, Some("org:acme"))];
+        let page = encode_snapshot_rows(&rows);
+        let acme = statement(&rows, Some("org:acme"), &[(50, 4)]);
+        let everyone = statement(&[], None, &[(50, 2)]);
+        let empty = encode_snapshot_rows(&[]);
+        let closing = Some(RowsRole::Closing);
+        let author = identity(50).peer_id().clone();
+
+        // the room's own set alone: the rows, and no position
+        let mut engine = believing(1);
+        let mut link = seated(&mut engine, 1, "e");
+        let out = link.on_bytes(
+            &mut engine,
+            &rows_frame(&page, false, Some(&acme), None, closing),
+            1,
+        );
+        assert!(out.iter().any(|a| matches!(a, Action::Dropped(why) if why.contains("no set for the rows in no partition"))));
+        assert_eq!(
+            body(&engine, "a1"),
+            Some(syncmesh_core::CellValue::text("acme's"))
+        );
+        assert!(engine.coverage().synced.is_empty());
+
+        assert!(
+            out.iter()
+                .any(|action| matches!(action, Action::Close { reason } if reason == UNSOUND_ROWS))
+        );
+
+        // A broken closing frame has no next set to trigger validation.
+        let mut engine = believing(4);
+        let mut link = seated(&mut engine, 4, "e");
+        let out = link.on_bytes(
+            &mut engine,
+            &rows_frame(&[0xff], false, Some(&acme), None, closing),
+            1,
+        );
+        assert!(
+            out.iter()
+                .any(|action| matches!(action, Action::Close { reason } if reason == UNSOUND_ROWS))
+        );
+
+        // both sets: per author the lowest either names
+        let mut engine = believing(2);
+        let mut link = seated(&mut engine, 2, "e");
+        let out = link.on_bytes(
+            &mut engine,
+            &rows_frame(&empty, false, Some(&everyone), None, None),
+            1,
+        );
+        assert!(
+            out.is_empty(),
+            "a set that does not close adopts nothing yet: {out:?}"
+        );
+        assert!(engine.coverage().synced.is_empty());
+        link.on_bytes(
+            &mut engine,
+            &rows_frame(&page, false, Some(&acme), None, closing),
+            2,
+        );
+        assert_eq!(
+            engine.coverage().synced.get(&author).map(|s| s.get()),
+            Some(2)
+        );
+
+        // a set that does not match its statement fails them all
+        let mut engine = believing(3);
+        let mut link = seated(&mut engine, 3, "e");
+        link.on_bytes(
+            &mut engine,
+            &rows_frame(&page, false, Some(&everyone), None, None),
+            1,
+        );
+        let said = link.on_bytes(
+            &mut engine,
+            &rows_frame(&page, false, Some(&acme), None, closing),
+            2,
+        );
+        assert_eq!(body(&engine, "a1"), None);
+        assert!(engine.coverage().synced.is_empty());
+        // and the session is abandoned: the pages behind the set start from positions this
+        // device holds no rows for, so its next join asks from nothing
+        assert!(
+            said.iter()
+                .any(|action| matches!(action, Action::Close { reason } if reason == UNSOUND_ROWS)),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn a_write_told_later_is_offered_again_after_a_wait_that_doubles() {
+        use syncmesh_core::answer::{AnswerRequest, issue_answer};
+        use syncmesh_core::relay_frames::room_answer_frame;
+        let mut engine = believing(1);
+        let written = engine
+            .mutate(
+                "notes.create",
+                vec![syncmesh_core::Change::Insert {
+                    table: "notes".into(),
+                    key: "n1".into(),
+                    row: BTreeMap::from([("body".to_owned(), syncmesh_core::CellValue::text("x"))]),
+                }],
+                None,
+            )
+            .unwrap();
+        let mut link = seated(&mut engine, 1, "e");
+        let answer = |verdict| {
+            room_answer_frame(&issue_answer(
+                &identity(90),
+                &AnswerRequest {
+                    author: identity(1).peer_id().clone(),
+                    seq: written.entry.event.seq_num,
+                    through: None,
+                    verdict,
+                    tag: None,
+                    now_ms: 0,
+                },
+            ))
+        };
+        link.on_bytes(&mut engine, &answer(AnswerVerdict::Later), 100);
+        assert_eq!(
+            link.next_deadline_ms(),
+            Some(600),
+            "the first wait is the reconnect wait"
+        );
+        assert!(link.on_tick(599).is_empty());
+        let out = link.on_tick(600);
+        assert!(
+            matches!(out.as_slice(), [Action::Send(_)]),
+            "offered again: {out:?}"
+        );
+        assert!(link.on_tick(700).is_empty(), "and once");
+        // told later again, the wait doubles; any other answer ends it
+        link.on_bytes(&mut engine, &answer(AnswerVerdict::Later), 1_000);
+        assert_eq!(
+            link.later.get(&1).and_then(|offer| offer.due_ms),
+            Some(2_000)
+        );
+        link.on_bytes(&mut engine, &answer(AnswerVerdict::Accepted), 1_100);
+        assert!(link.later.is_empty());
+    }
+
+    #[test]
+    fn a_join_is_followed_by_how_far_into_the_rooms_log_the_device_was_last_told() {
+        let mut engine = engine(1);
+        let mut link = seated(&mut engine, 1, "epoch-1");
+        link.on_bytes(&mut engine, &page_frame(&[], &[], false, 42, None), 1);
+        link.on_closed(2);
+        link.on_dialed(3);
+        let out = link.on_bytes(&mut engine, &challenge_frame(&[8; 32]), 3);
+        let sent: Vec<RelayFrame> = out
+            .iter()
+            .filter_map(|action| match action {
+                Action::Send(bytes) => decode_relay_frame(bytes).ok(),
+                _ => None,
+            })
+            .collect();
+        assert!(matches!(sent.first(), Some(RelayFrame::Join(_))));
+        assert_eq!(
+            sent.get(1),
+            Some(&RelayFrame::Heard {
+                epoch: "epoch-1".to_owned(),
+                offset: 42
+            })
+        );
+        // another lineage is another log: what was told of the old one counts for nothing
+        link.on_bytes(&mut engine, &hello_frame(2, 1000, "epoch-2", &[], &[]), 4);
+        assert_eq!(link.heard_log, Some(("epoch-2".to_owned(), 0)));
     }
 
     #[test]
@@ -1361,6 +2737,146 @@ mod tests {
         assert!(link.is_refused());
     }
 
+    /// A put kept while the link was down was sent on every socket after, for as long as the
+    /// process lived, against a relay that predates `blob-stored`: the caller was answered at
+    /// once, so nothing ever told the link the put had been met with silence. Each socket it
+    /// leaves on now gives it [`BLOB_ANSWER_WAIT`], counted from when it left there, and that
+    /// socket's silence lets it go.
+    #[test]
+    fn a_put_kept_while_down_is_let_go_by_the_silence_of_the_socket_it_left_on() {
+        let mut engine = engine(1);
+        let mut link = RelayLink::new(
+            identity(1),
+            RelayOptions {
+                versions: vec![2],
+                ..RelayOptions::default()
+            },
+        );
+        let bytes = b"put while offline".to_vec();
+        let hash = crate::blobs::hash_of(&bytes);
+        let frame = syncmesh_core::relay_frames::blob_put_frame(&hash, &bytes, None);
+        let wait = i64::try_from(BLOB_ANSWER_WAIT.as_millis()).unwrap();
+        assert_eq!(
+            link.send_blob_put(hash.clone(), frame, 0),
+            vec![Action::BlobPutUnsent { hash }]
+        );
+        let sends = |out: &[Action]| out.iter().filter(|a| matches!(a, Action::Send(_))).count();
+        // first socket: the join and the put; it closes before the wait runs out, so it is kept
+        link.on_dialed(1_000);
+        let out = link.on_bytes(&mut engine, &challenge_frame(&[7; 32]), 1_000);
+        assert_eq!(sends(&out), 2);
+        assert_eq!(link.next_deadline_ms(), Some(1_000 + wait));
+        link.on_closed(5_000);
+        // second socket: it goes again, and its wait starts there, not at the first send
+        link.on_dialed(6_000);
+        let out = link.on_bytes(&mut engine, &challenge_frame(&[7; 32]), 6_000);
+        assert_eq!(sends(&out), 2);
+        assert_eq!(link.next_deadline_ms(), Some(6_000 + wait));
+        assert!(link.on_tick(6_000 + wait - 1).is_empty());
+        assert_eq!(link.next_deadline_ms(), Some(6_000 + wait));
+        assert!(link.on_tick(6_000 + wait).is_empty());
+        assert_eq!(link.next_deadline_ms(), None);
+        link.on_closed(20_000);
+        // let go: the next socket carries the join alone
+        link.on_dialed(21_000);
+        let out = link.on_bytes(&mut engine, &challenge_frame(&[7; 32]), 21_000);
+        assert_eq!(sends(&out), 1);
+    }
+
+    /// A peer's floor the room passed on reached a device below it and said nothing: a relay
+    /// session read the cursors and dropped the floor, and the room carries no state (gaps U52).
+    #[test]
+    fn a_peer_floor_the_room_passes_on_is_said_to_the_host() {
+        let mut engine = engine(1);
+        let mut link = joined(&mut engine);
+        link.on_bytes(&mut engine, &page_frame(&[], &[], false, 0, None), 0);
+        assert!(link.caught_up());
+        let peer = identity(2).peer_id().clone();
+        let author = identity(3).peer_id().clone();
+        let seq = |n| SeqNum::parse(n).unwrap();
+        let frame = cursors_frame(
+            &peer,
+            &[(author.clone(), seq(9))],
+            Some(&[]),
+            Some(&[(author.clone(), seq(5))]),
+            None,
+        );
+        let out = link.on_bytes(&mut engine, &frame, 1);
+        assert!(
+            out.contains(&Action::BelowPeerFloor {
+                peer: peer.clone(),
+                floor: [(author.clone(), seq(5))].into_iter().collect(),
+            }),
+            "{out:?}"
+        );
+        // with no floor, or one this device is not below, nothing is said
+        let frame = cursors_frame(&peer, &[(author.clone(), seq(9))], None, None, None);
+        let out = link.on_bytes(&mut engine, &frame, 2);
+        assert!(
+            !out.iter()
+                .any(|a| matches!(a, Action::BelowPeerFloor { .. }))
+        );
+    }
+
+    /// A device the room was about to serve heard a peer's floor between its catch-up pages and
+    /// was told it was below it: the run it lacked was on the next page (gaps U52).
+    #[test]
+    fn a_peer_floor_heard_while_paging_is_judged_after_the_catch_up() {
+        let author = identity(3);
+        let mut writer = engine(3);
+        let wires: Vec<Vec<u8>> = (0..2)
+            .map(|n| {
+                let mut row = BTreeMap::new();
+                row.insert(
+                    "body".to_owned(),
+                    syncmesh_core::record::CellValue::text("x"),
+                );
+                let change = syncmesh_core::event::Change::Insert {
+                    table: "notes".into(),
+                    key: format!("k{n}"),
+                    row,
+                };
+                writer
+                    .mutate("notes.create", vec![change], None)
+                    .unwrap()
+                    .entry
+                    .envelope()
+                    .unwrap()
+            })
+            .collect();
+        let peer = identity(2).peer_id().clone();
+        let seq = |n| SeqNum::parse(n).unwrap();
+        let floor = cursors_frame(
+            &peer,
+            &[(author.peer_id().clone(), seq(2))],
+            Some(&[]),
+            Some(&[(author.peer_id().clone(), seq(2))]),
+            None,
+        );
+        let said = |out: &[Action]| {
+            out.iter()
+                .any(|a| matches!(a, Action::BelowPeerFloor { .. }))
+        };
+
+        // served the run: nothing is said, before or after the last page
+        let mut engine = engine(1);
+        let mut link = joined(&mut engine);
+        assert!(!said(&link.on_bytes(&mut engine, &floor, 1)));
+        let out = link.on_bytes(&mut engine, &page_frame(&[], &wires, false, 2, None), 2);
+        assert!(!said(&out), "{out:?}");
+        assert_eq!(
+            engine.coverage().synced.get(author.peer_id()),
+            Some(&seq(2))
+        );
+
+        // not served it: said once the catch-up has folded
+        let mut engine = self::engine(1);
+        let mut link = joined(&mut engine);
+        assert!(!said(&link.on_bytes(&mut engine, &floor, 1)));
+        let out = link.on_bytes(&mut engine, &page_frame(&[], &[], false, 0, None), 2);
+        assert!(said(&out), "{out:?}");
+    }
+
     /// A link on a challenging room, answered and joined: what a refusal is read on.
     fn joined(engine: &mut Engine) -> RelayLink {
         let mut link = RelayLink::new(
@@ -1408,9 +2924,17 @@ mod tests {
         let refusal = retention_error_frame("retention", "below", &[(author.clone(), seq(3))]);
         let out = link.on_bytes(&mut engine, &refusal, 0);
         let floor: Cursors = [(author.clone(), seq(3))].into_iter().collect();
+        // its position goes out first, for a device below its floor to hear (gaps U52)
+        let [Action::Send(said), rest @ ..] = out.as_slice() else {
+            panic!("expected the cursors frame first, got {out:?}");
+        };
+        assert!(matches!(
+            decode_relay_frame(said),
+            Ok(RelayFrame::Session(Frame::Cursors { .. }))
+        ));
         assert_eq!(
-            out,
-            vec![
+            rest,
+            [
                 Action::BelowFloor {
                     floor: floor.clone()
                 },
@@ -1422,9 +2946,6 @@ mod tests {
         assert!(link.is_holding());
         // no redial on the close: the room would refuse every one the same way
         assert!(link.on_closed(1).is_empty());
-        // a fold that leaves the device below dials nothing
-        engine.receive_batch(signed_by(2, 2)).unwrap();
-        assert!(link.on_remote_fold(&engine).is_empty());
         // one that brings it to the floor clears the issue and dials at once
         engine.receive_batch(signed_by(2, 3)).unwrap();
         assert_eq!(
@@ -1433,6 +2954,73 @@ mod tests {
         );
         assert!(!link.is_holding());
         assert!(link.on_remote_fold(&engine).is_empty(), "said once");
+    }
+
+    /// Holding off until the floor was held kept everything written, or carried in, after the
+    /// first refusal off the room for good on a device that reaches the mesh only through it
+    /// (chaos soak, `--retention`, seed 22; `retained.ts` `fresh`).
+    #[test]
+    fn a_write_or_a_fold_below_the_floor_dials_once_more_to_hand_it_over() {
+        let mut engine = engine(1);
+        let author = identity(2).peer_id().clone();
+        let refusal = retention_error_frame(
+            "retention",
+            "below",
+            &[(author.clone(), SeqNum::parse(3).unwrap())],
+        );
+        let mut link = joined(&mut engine);
+        link.on_bytes(&mut engine, &refusal, 0);
+        assert!(link.on_closed(1).is_empty());
+        // a write while held: one dial after the backoff, the issue still raised
+        let wrote = signed_by(1, 1).remove(0);
+        assert_eq!(
+            link.on_local_write(&wrote),
+            vec![Action::Redial { after_ms: 500 }]
+        );
+        assert!(!link.is_holding());
+        assert!(
+            link.on_local_write(&wrote).is_empty(),
+            "one dial, not one per write"
+        );
+        // refused again; a neighbour's events carried in, still below, dial once more
+        link.on_dialed(2);
+        link.on_bytes(&mut engine, &challenge_frame(&[8; 32]), 2);
+        link.on_bytes(&mut engine, &refusal, 2);
+        assert!(link.on_closed(3).is_empty());
+        engine.receive_batch(signed_by(2, 2)).unwrap();
+        assert_eq!(
+            link.on_remote_fold(&engine),
+            vec![Action::Redial { after_ms: 1000 }]
+        );
+    }
+
+    /// The room says hello before it refuses, and the hello reset the backoff: every redial at a
+    /// room that keeps refusing waited the first delay, forever.
+    #[test]
+    fn a_hello_the_room_then_refuses_does_not_reset_the_backoff() {
+        let mut engine = engine(1);
+        let author = identity(2).peer_id().clone();
+        let floor = [(author, SeqNum::parse(3).unwrap())];
+        let mut link = joined(&mut engine);
+        let mut waits = Vec::new();
+        for at in 0..4 {
+            link.on_bytes(&mut engine, &hello_frame(2, 15_000, "e", &[], &[]), at);
+            link.on_bytes(
+                &mut engine,
+                &retention_error_frame("retention", "below", &floor),
+                at,
+            );
+            link.on_closed(at);
+            let wrote = signed_by(1, 1).remove(0);
+            for action in link.on_local_write(&wrote) {
+                if let Action::Redial { after_ms } = action {
+                    waits.push(after_ms);
+                }
+            }
+            link.on_dialed(at);
+            link.on_bytes(&mut engine, &challenge_frame(&[8; 32]), at);
+        }
+        assert_eq!(waits, vec![500, 1000, 2000, 4000]);
     }
 
     #[test]
@@ -1459,10 +3047,11 @@ mod tests {
         link.on_closed(3);
         link.on_dialed(4);
         link.on_bytes(&mut engine, &challenge_frame(&[9; 32]), 4);
-        assert!(matches!(
-            link.on_bytes(&mut engine, &refusal, 4)[0],
-            Action::BelowFloor { .. }
-        ));
+        assert!(
+            link.on_bytes(&mut engine, &refusal, 4)
+                .iter()
+                .any(|action| matches!(action, Action::BelowFloor { .. }))
+        );
         assert!(link.stop().contains(&Action::FloorCleared));
     }
 
@@ -1476,11 +3065,18 @@ mod tests {
         for refusal in [held, error_frame("retention", "below")] {
             let mut link = joined(&mut engine);
             let out = link.on_bytes(&mut engine, &refusal, 0);
+            // what the device holds is handed over first, then the close
             assert_eq!(
-                out,
-                vec![Action::Close {
+                out.last(),
+                Some(&Action::Close {
                     reason: "retention: below".to_owned()
-                }]
+                })
+            );
+            assert!(
+                out[..out.len() - 1]
+                    .iter()
+                    .all(|action| matches!(action, Action::Send(_))),
+                "{out:?}"
             );
             assert!(!link.is_holding());
             assert_eq!(link.on_closed(1), vec![Action::Redial { after_ms: 500 }]);

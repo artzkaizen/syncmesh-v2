@@ -1,4 +1,3 @@
-import { readRow } from "@syncmesh/kernel";
 import { describe, expect, test } from "bun:test";
 
 import type { EngineError } from "../errors.js";
@@ -64,7 +63,7 @@ describe("a device that rotated its key over a kept log", () => {
     // the same answer on demand, for a screen that asks after boot rather than a listener
     expect((await after.stranded()).unwrap().map((s) => s.count)).toEqual([3]);
     // and nothing was repaired away: the rows those events folded to are still here
-    expect(readRow(after.state(), NOTES, N1)).toEqual(row({ body: "three" }));
+    expect(after.row(NOTES, N1)).toEqual(row({ body: "three" }));
   });
 
   test("a device that did not rotate reports nothing, and boot stays quiet", async () => {

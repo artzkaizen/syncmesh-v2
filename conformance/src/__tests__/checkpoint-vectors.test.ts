@@ -45,6 +45,28 @@ describe("checkpoint certificate vectors — frozen", () => {
     });
   }
 
+  test(raw.documented.description, () => {
+    const documents = raw.documented.documentsHex.map((hex) => hexToBytes(hex).unwrap());
+    const wire = hexToBytes(raw.documented.wireHex).unwrap();
+    expect(bytesToHex(checkpointHash(rows, documents))).toBe(raw.documented.stateHashHex);
+    expect(bytesToHex(checkpointHash(rows, [...documents].reverse()))).toBe(
+      raw.documented.stateHashHex,
+    );
+    expect(raw.documented.stateHashHex).not.toBe(raw.stateHashHex);
+    expect(verifyCheckpoint(wire, ISSUER, rows, documents).isOk()).toBe(true);
+    // a document left out, altered or added is a mismatch, and so is the rows alone
+    const other = Uint8Array.of(0x00);
+    for (const sent of [
+      [],
+      documents.slice(1),
+      [...documents.slice(1), other],
+      [...documents, other],
+    ]) {
+      const mismatch = verifyCheckpoint(wire, ISSUER, rows, sent);
+      expect(mismatch.isErr() && mismatch.error._tag).toBe("CheckpointMismatch");
+    }
+  });
+
   for (const v of raw.refused) {
     test(`refused: ${v.description}`, () => {
       // the issuer's own signature over the same rows: refused as a version, not judged by hash

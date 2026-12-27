@@ -1,4 +1,5 @@
-import type { BleAdvertisement, BleConnected, BleRadio } from "./radio.js";
+import type { Pace } from "./pace.js";
+import type { BleConnected, BleRadio, RadioMode } from "./radio.js";
 
 /**
  * `@syncmesh/rn-ble` as a {@link BleRadio}.
@@ -40,6 +41,7 @@ interface Subscription {
 /** Exactly what this adapter touches, and nothing else — a structural subset of `BleManager`. */
 export interface RnBleManager {
   readonly startAdvertising: (options: {
+    readonly mode?: RadioMode;
     readonly serviceUuids: readonly string[];
     readonly localName?: string;
     readonly serviceDataBase64?: Readonly<Record<string, string>>;
@@ -54,6 +56,7 @@ export interface RnBleManager {
         readonly uuid: string;
         readonly properties: readonly Property[];
         readonly permissions?: readonly Permission[];
+        readonly writesFromSubscribersOnly?: boolean;
       }[];
     }[];
   }) => Promise<void>;
@@ -61,13 +64,18 @@ export interface RnBleManager {
   readonly startScan: (options?: {
     readonly serviceUuids?: readonly string[];
     readonly allowDuplicates?: boolean;
+    readonly scanMode?: RadioMode;
   }) => Promise<void>;
   readonly stopScan: () => Promise<void>;
-  readonly connect: (peripheralId: string) => Promise<{
+  readonly connect: (
+    peripheralId: string,
+    options?: { readonly timeout?: number },
+  ) => Promise<{
     readonly connectionId: string;
-    readonly mtu?: number;
+    readonly mtu?: number | null;
   }>;
   readonly disconnect: (connectionId: string) => Promise<void>;
+  readonly refuseCentral?: (centralId: string) => Promise<void>;
   readonly discoverServices: (connectionId: string) => Promise<{ readonly services: unknown }>;
   readonly subscribe: (
     connectionId: string,
@@ -86,23 +94,39 @@ export interface RnBleManager {
     characteristicUuid: string,
     valueBase64: string,
     notifySubscribers?: boolean,
+    centralIds?: readonly string[],
   ) => Promise<void>;
   readonly requestMtu?: (connectionId: string, mtu: number) => Promise<number>;
+  /** Android's; an iPhone's module refuses. */
+  readonly requestConnectionPriority?: (
+    connectionId: string,
+    priority: "high" | "lowPower",
+  ) => Promise<void>;
   readonly addListener: (event: string, listener: (payload: never) => void) => Subscription;
 }
+
+/**
+ * A device is dialled because it was heard a moment ago, so it answers soon or is called something
+ * else by now: Android gives each new announcement a new address.
+ */
+const CONNECT_MS = 6000;
 
 /** What the mesh needs of a characteristic: the dialler writes to it, the dialled notifies from it. */
 const CHARACTERISTIC = {
   properties: ["write", "writeWithoutResponse", "notify"],
   permissions: ["writeable"],
+  writesFromSubscribersOnly: true,
 } as const;
 
-/** `rn-ble`'s scan result, whose advertisement fields sit one level down from where the port reads. */
+/**
+ * `rn-ble`'s scan result, whose advertisement fields sit one level down from where the port reads.
+ * Android says `null` for what an advertisement does not carry, and an iPhone leaves it out.
+ */
 interface RnScanResult {
   readonly peripheralId: string;
   readonly advertisement?: {
-    readonly localName?: string;
-    readonly serviceDataBase64?: Readonly<Record<string, string>>;
+    readonly localName?: string | null;
+    readonly serviceDataBase64?: Readonly<Record<string, string>> | null;
   };
 }
 
@@ -153,6 +177,10 @@ export function bleRadioFrom(manager: RnBleManager): BleRadio {
     });
 
   const radio: BleRadio = {
+    state: async () => {
+      await powered();
+      return manager.getState();
+    },
     startAdvertising: async (options) => {
       await powered();
       return manager.startAdvertising(options);
@@ -198,10 +226,8 @@ export function bleRadioFrom(manager: RnBleManager): BleRadio {
     },
     stopScan: () => manager.stopScan(),
     connect: async (peripheralId): Promise<BleConnected> => {
-      const opened = await manager.connect(peripheralId);
-      return opened.mtu === undefined
-        ? { connectionId: opened.connectionId }
-        : { connectionId: opened.connectionId, mtu: opened.mtu };
+      const opened = await manager.connect(peripheralId, { timeout: CONNECT_MS });
+      return { connectionId: opened.connectionId, mtu: opened.mtu ?? undefined };
     },
     disconnect: (connectionId) => manager.disconnect(connectionId),
     discoverServices: async (connectionId) => void (await manager.discoverServices(connectionId)),
@@ -209,22 +235,17 @@ export function bleRadioFrom(manager: RnBleManager): BleRadio {
       void (await manager.subscribe(connectionId, serviceUuid, characteristicUuid)),
     write: (connectionId, serviceUuid, characteristicUuid, valueBase64, writeType) =>
       manager.write(connectionId, serviceUuid, characteristicUuid, valueBase64, writeType),
-    setCharacteristicValue: (serviceUuid, characteristicUuid, valueBase64, notifySubscribers) =>
-      manager.setCharacteristicValue(
-        serviceUuid,
-        characteristicUuid,
-        valueBase64,
-        notifySubscribers,
-      ),
+    setCharacteristicValue: (service, characteristic, value, notify, centralIds) =>
+      manager.setCharacteristicValue(service, characteristic, value, notify, centralIds),
     onScanResult: (cb) =>
       on<RnScanResult>("onScanResult", (result) => {
         // the flattening this adapter exists for
         const advert = result.advertisement;
-        const seen: BleAdvertisement = { peripheralId: result.peripheralId };
-        if (advert?.localName !== undefined) Object.assign(seen, { localName: advert.localName });
-        if (advert?.serviceDataBase64 !== undefined)
-          Object.assign(seen, { serviceDataBase64: advert.serviceDataBase64 });
-        cb(seen);
+        cb({
+          peripheralId: result.peripheralId,
+          localName: advert?.localName ?? undefined,
+          serviceDataBase64: advert?.serviceDataBase64 ?? undefined,
+        });
       }),
     onConnectionStateChanged: (cb) => on("onConnectionStateChanged", cb),
     // the module's own `onStateChanged`, unwrapped from its envelope: callers want the state, and
@@ -241,5 +262,9 @@ export function bleRadioFrom(manager: RnBleManager): BleRadio {
   const negotiate = manager.requestMtu;
   if (negotiate !== undefined)
     Object.assign(radio, { requestMtu: (id: string, mtu: number) => negotiate(id, mtu) });
+  const refuse = manager.refuseCentral;
+  if (refuse !== undefined) Object.assign(radio, { refuse: (id: string) => refuse(id) });
+  const pace = manager.requestConnectionPriority;
+  if (pace !== undefined) Object.assign(radio, { pace: (id: string, how: Pace) => pace(id, how) });
   return radio;
 }

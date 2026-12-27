@@ -1,7 +1,7 @@
 import type { EngineError, FoldBatch } from "@syncmesh/engine";
 import type { SeqNum } from "@syncmesh/kernel";
 
-import { LogTorn, StoreFailure, createHub } from "@syncmesh/engine";
+import { createHub, createLogger, LogTorn, StoreFailure } from "@syncmesh/engine";
 import { PEER_A, seed } from "@syncmesh/kernel/test-fixtures";
 import { Result } from "@syncmesh/result";
 import { syncSchema, t } from "@syncmesh/schema";
@@ -145,6 +145,7 @@ describe("a torn run being rejoined (D39)", () => {
       onAcknowledge: () => () => {},
       onFoldBatch: folds.subscribe,
       onAdopt: () => () => {},
+      log: createLogger(),
     } satisfies TornDeps["engine"];
     // a medium that names no peers carries to any
     const medium = { resync: () => {} };

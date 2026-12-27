@@ -4,10 +4,11 @@ import { entitledInterest, interestText } from "@syncmesh/engine";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { Temporal } from "@syncmesh/temporal";
 import { eventFrame, grantFrame } from "@syncmesh/transport";
-import { createIdentity, issueGrant } from "@syncmesh/wire";
+import { createIdentity, issueGrant, joinGrant, splitGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
 import { joinFrame } from "../frames.js";
+import { createGrantCache } from "../grant-cache.js";
 import { relayTransport } from "../transport.js";
 import { REGRANTED, REVOKED, UNGRANTED } from "../trust.js";
 import {
@@ -15,12 +16,12 @@ import {
   GLOBEX,
   ISSUER,
   T0,
-  bodyOf,
-  challengeOf,
+  relayNoteBody,
+  relayChallenge,
   dialTo,
   fakeSocket,
   gatedRoom,
-  mintFor,
+  createRelayGrant,
   peer,
   secureProbe,
   signedJoin,
@@ -60,9 +61,9 @@ describe("a grant-gated room (D40)", () => {
     const tr = relayTransport({ dial: dialTo(room).dial, reconnectMs: 10 });
     await tr.start(reader.context);
     await tr.whenReady();
-    expect(await until(() => bodyOf(reader, "a2") === "acme two")).toBe(true);
-    expect(bodyOf(reader, "a1")).toBe("acme one");
-    expect(bodyOf(reader, "g1")).toBeUndefined();
+    expect(await until(() => relayNoteBody(reader, "a2") === "acme two")).toBe(true);
+    expect(relayNoteBody(reader, "a1")).toBe("acme one");
+    expect(relayNoteBody(reader, "g1")).toBeUndefined();
     // the coverage names the entitlement, not the interest, so a wider grant later re-pages
     expect(reader.engine.coverage().scope).toBe(interestText(entitledInterest(undefined, [ACME])));
 
@@ -70,8 +71,8 @@ describe("a grant-gated room (D40)", () => {
     // the gate leaves in the author's run is accounted for, not a stall
     await write(author, "g2", "globex live", GLOBEX);
     await write(author, "a3", "acme three", ACME);
-    expect(await until(() => bodyOf(reader, "a3") === "acme three")).toBe(true);
-    expect(bodyOf(reader, "g2")).toBeUndefined();
+    expect(await until(() => relayNoteBody(reader, "a3") === "acme three")).toBe(true);
+    expect(relayNoteBody(reader, "g2")).toBeUndefined();
     expect(await holds(reader, GLOBEX)).toBe(false);
 
     await ta.stop();
@@ -93,8 +94,8 @@ describe("a grant-gated room (D40)", () => {
       const forwarder = peer(44, "acct_fwd");
       const probe = await secureProbe(dialTo(room).dial, forwarder.identity);
       probe.join();
-      probe.send(grantFrame(mintFor(forwarder.identity, "acct_fwd")));
-      probe.send(grantFrame(mintFor(author.identity, "acct_author")));
+      probe.send(grantFrame(createRelayGrant(forwarder.identity, "acct_fwd")));
+      probe.send(grantFrame(createRelayGrant(author.identity, "acct_author")));
       await tick(30);
 
       const reader = peer(41, "acct_reader", 100, { partitions: [ACME] });
@@ -112,9 +113,9 @@ describe("a grant-gated room (D40)", () => {
       await tick(30);
       probe.send(eventFrame(a3));
 
-      expect(await until(() => bodyOf(reader, "a3") === "acme three")).toBe(true);
-      expect(bodyOf(reader, "a1")).toBe("acme one");
-      expect(bodyOf(reader, "g2")).toBeUndefined();
+      expect(await until(() => relayNoteBody(reader, "a3") === "acme three")).toBe(true);
+      expect(relayNoteBody(reader, "a1")).toBe("acme one");
+      expect(relayNoteBody(reader, "g2")).toBeUndefined();
       expect(await holds(reader, GLOBEX)).toBe(false);
 
       await tr.stop();
@@ -135,8 +136,8 @@ describe("a grant-gated room (D40)", () => {
     const forwarder = peer(44, "acct_fwd");
     const probe = await secureProbe(dialTo(room).dial, forwarder.identity);
     probe.join();
-    probe.send(grantFrame(mintFor(forwarder.identity, "acct_fwd")));
-    probe.send(grantFrame(mintFor(author.identity, "acct_author")));
+    probe.send(grantFrame(createRelayGrant(forwarder.identity, "acct_fwd")));
+    probe.send(grantFrame(createRelayGrant(author.identity, "acct_author")));
     await tick(30);
 
     const reader = peer(41, "acct_reader", 100, { partitions: [ACME] });
@@ -150,10 +151,10 @@ describe("a grant-gated room (D40)", () => {
       await tick(30);
     }
 
-    expect(await until(() => bodyOf(reader, "a4") === "acme four")).toBe(true);
-    expect(bodyOf(reader, "a1")).toBe("acme one");
-    expect(bodyOf(reader, "g2")).toBeUndefined();
-    expect(bodyOf(reader, "g3")).toBeUndefined();
+    expect(await until(() => relayNoteBody(reader, "a4") === "acme four")).toBe(true);
+    expect(relayNoteBody(reader, "a1")).toBe("acme one");
+    expect(relayNoteBody(reader, "g2")).toBeUndefined();
+    expect(relayNoteBody(reader, "g3")).toBeUndefined();
 
     await tr.stop();
     probe.close();
@@ -174,14 +175,16 @@ describe("a grant-gated room (D40)", () => {
     const tr = relayTransport({ dial: dialTo(room).dial, reconnectMs: 10 });
     await tr.start(reader.context);
     await tick(40);
-    expect(bodyOf(reader, "a1")).toBeUndefined();
+    expect(relayNoteBody(reader, "a1")).toBeUndefined();
 
     const forwarder = peer(44, "acct_fwd");
     const probe = await secureProbe(dialTo(room).dial, forwarder.identity);
     probe.join();
-    probe.send(grantFrame(mintFor(forwarder.identity, "acct_fwd")));
-    probe.send(grantFrame(mintFor(reader.identity, "acct_reader", { partitions: [ACME] })));
-    expect(await until(() => bodyOf(reader, "a1") === "acme one", 1000)).toBe(true);
+    probe.send(grantFrame(createRelayGrant(forwarder.identity, "acct_fwd")));
+    probe.send(
+      grantFrame(createRelayGrant(reader.identity, "acct_reader", { partitions: [ACME] })),
+    );
+    expect(await until(() => relayNoteBody(reader, "a1") === "acme one", 1000)).toBe(true);
 
     await ta.stop();
     await tr.stop();
@@ -199,7 +202,7 @@ describe("a grant-gated room (D40)", () => {
     const ts = relayTransport({ dial: dialTo(room).dial, reconnectMs: 1000 });
     await ts.start(stranger.context);
     await tick(150);
-    expect(bodyOf(stranger, "a1")).toBeUndefined();
+    expect(relayNoteBody(stranger, "a1")).toBeUndefined();
     expect((await stranger.engine.eventsSince(new Map())).unwrap()).toHaveLength(0);
 
     await ta.stop();
@@ -212,7 +215,7 @@ describe("a grant-gated room (D40)", () => {
     const socket = fakeSocket();
     const conn = room.connect(socket.socket);
     const stranger = createIdentity(seed(43)).unwrap();
-    conn.receive(signedJoin(stranger, challengeOf(socket)));
+    conn.receive(signedJoin(stranger, relayChallenge(socket)));
     await tick(120);
     expect(socket.ofKind("hello")).toHaveLength(0);
     expect(socket.ofKind("page")).toHaveLength(0);
@@ -234,7 +237,7 @@ describe("a grant-gated room (D40)", () => {
     });
     const socket = fakeSocket();
     const conn = room.connect(socket.socket);
-    conn.receive(signedJoin(device, challengeOf(socket)));
+    conn.receive(signedJoin(device, relayChallenge(socket)));
     conn.receive(grantFrame(forged));
     await tick(120);
     expect(socket.ofKind("hello")).toHaveLength(0);
@@ -249,8 +252,8 @@ describe("a grant-gated room (D40)", () => {
     const device = createIdentity(seed(50)).unwrap();
     const owner = fakeSocket();
     const own = room.connect(owner.socket);
-    own.receive(signedJoin(device, challengeOf(owner), new Map(), undefined, [1, 2]));
-    own.receive(grantFrame(mintFor(device, "acct_d")));
+    own.receive(signedJoin(device, relayChallenge(owner), new Map(), undefined, [1, 2]));
+    own.receive(grantFrame(createRelayGrant(device, "acct_d")));
     await tick(20);
     expect(owner.ofKind("hello")).toHaveLength(1);
 
@@ -264,7 +267,8 @@ describe("a grant-gated room (D40)", () => {
   });
 
   test("a forged later grant cannot evict a device's real one", async () => {
-    const room = await gatedRoom();
+    const grants = createGrantCache();
+    const room = await gatedRoom({ grants });
     const { author, t: ta } = await authorIn(room);
     await write(author, "a1", "acme one", ACME);
     await tick(20);
@@ -272,7 +276,7 @@ describe("a grant-gated room (D40)", () => {
     const tr = relayTransport({ dial: dialTo(room).dial, reconnectMs: 10 });
     await tr.start(reader.context);
     await tr.whenReady();
-    expect(await until(() => bodyOf(reader, "a1") === "acme one")).toBe(true);
+    expect(await until(() => relayNoteBody(reader, "a1") === "acme one")).toBe(true);
 
     // a stranger mints a "newer" grant for the reader, signed by nobody the room trusts
     const rogue = createIdentity(seed(98)).unwrap();
@@ -283,11 +287,18 @@ describe("a grant-gated room (D40)", () => {
       validFor: Temporal.Duration.from({ days: 1 }),
       now: later(60_000),
     });
-    const socket = fakeSocket();
-    const conn = room.connect(socket.socket);
-    conn.receive(grantFrame(forged));
+    // behind a join, as any device's grants come: before one the room reads nothing
+    const probe = await secureProbe(dialTo(room).dial, createIdentity(seed(97)).unwrap());
+    probe.join();
+    probe.send(grantFrame(forged));
+    // and one carried beside a record the issuer did sign, which by itself would be believed
+    const real = splitGrant(reader.grants.wire(reader.identity.peerId) ?? forged).unwrap();
+    probe.send(grantFrame(joinGrant([...real, ...splitGrant(forged).unwrap()])));
+    await tick(40);
+    const held = grants.wire(reader.identity.peerId);
+    expect(held).toEqual(reader.grants.wire(reader.identity.peerId));
     await write(author, "a2", "acme two", ACME);
-    expect(await until(() => bodyOf(reader, "a2") === "acme two")).toBe(true);
+    expect(await until(() => relayNoteBody(reader, "a2") === "acme two")).toBe(true);
 
     await ta.stop();
     await tr.stop();
@@ -307,7 +318,7 @@ describe("revocation at the room (D40)", () => {
     const tr = relayTransport({ dial: dialTo(room).dial, reconnectMs: 10 });
     await tr.start(reader.context);
     await tr.whenReady();
-    expect(await until(() => bodyOf(reader, "g1") === "globex one")).toBe(true);
+    expect(await until(() => relayNoteBody(reader, "g1") === "globex one")).toBe(true);
     return { room, author, ta, reader, tr };
   };
 
@@ -315,27 +326,32 @@ describe("revocation at the room (D40)", () => {
     partitions: readonly PartitionKey[],
     at: number,
     device: ReturnType<typeof peer>,
-  ) => mintFor(device.identity, "acct_reader", { partitions, now: later(at) });
+  ) =>
+    createRelayGrant(device.identity, "acct_reader", {
+      partitions,
+      now: later(at),
+      replaces: device.grants.wire(device.identity.peerId),
+    });
 
   test("a narrower grant closes the reader's socket; after it re-joins, nothing of the dropped partition reaches it", async () => {
     const { room, author, ta, reader, tr } = await caughtUpReader();
     // the authority re-issues the reader's grant without globex; it travels to the room
     author.grants.register(narrowed([ACME], 1000, reader)).unwrap();
     expect(
-      await until(() => reader.grants.grantFor(reader.identity.peerId)?.partitions.length === 1),
+      await until(() => reader.grants.get(reader.identity.peerId)?.partitions.length === 1),
     ).toBe(true);
     await write(author, "g2", "globex after", GLOBEX);
     await write(author, "a2", "acme after", ACME);
-    expect(await until(() => bodyOf(reader, "a2") === "acme after")).toBe(true);
+    expect(await until(() => relayNoteBody(reader, "a2") === "acme after")).toBe(true);
     await tick(50);
-    expect(bodyOf(reader, "g2")).toBeUndefined();
+    expect(relayNoteBody(reader, "g2")).toBeUndefined();
     // the only globex event it holds is the one written before the cut
     const globex = (await reader.engine.eventsSince(new Map()))
       .unwrap()
       .filter((e) => e.event.partition === GLOBEX);
     expect(globex).toHaveLength(1);
     // what it read before the cut it keeps: no scheme undoes a read
-    expect(bodyOf(reader, "g1")).toBe("globex one");
+    expect(relayNoteBody(reader, "g1")).toBe("globex one");
 
     await ta.stop();
     await tr.stop();
@@ -348,21 +364,25 @@ describe("revocation at the room (D40)", () => {
 
     const first = fakeSocket();
     const one = room.connect(first.socket);
-    one.receive(signedJoin(device, challengeOf(first)));
-    one.receive(grantFrame(mintFor(device, "acct_d", { partitions: [ACME, GLOBEX] })));
+    one.receive(signedJoin(device, relayChallenge(first)));
+    const wide = createRelayGrant(device, "acct_d", { partitions: [ACME, GLOBEX] });
+    one.receive(grantFrame(wide));
     await tick(20);
     expect(first.ofKind("hello")).toHaveLength(1);
-    one.receive(grantFrame(mintFor(device, "acct_d", { partitions: [ACME], now: later(1000) })));
+    const narrow = { partitions: [ACME], now: later(1000), replaces: wide };
+    one.receive(grantFrame(createRelayGrant(device, "acct_d", narrow)));
     expect(first.ofKind("error").map((f) => f.code)).toEqual([REVOKED]);
 
     const second = fakeSocket();
     const two = room.connect(second.socket);
-    two.receive(signedJoin(device, challengeOf(second)));
+    two.receive(signedJoin(device, relayChallenge(second)));
     await tick(20);
     // seated straight away under the grant the room already holds
     expect(second.ofKind("hello")).toHaveLength(1);
     two.receive(
-      grantFrame(mintFor(device, "acct_d", { partitions: [ACME, GLOBEX], now: later(2000) })),
+      grantFrame(
+        createRelayGrant(device, "acct_d", { partitions: [ACME, GLOBEX], now: later(2000) }),
+      ),
     );
     expect(second.ofKind("error").map((f) => f.code)).toEqual([REGRANTED]);
     room.close();
@@ -378,15 +398,18 @@ describe("revocation at the room (D40)", () => {
     const tr = relayTransport({ dial: dialTo(room).dial, reconnectMs: 10 });
     await tr.start(reader.context);
     await tr.whenReady();
-    expect(await until(() => bodyOf(reader, "a1") === "acme one")).toBe(true);
-    expect(bodyOf(reader, "g1")).toBeUndefined();
+    expect(await until(() => relayNoteBody(reader, "a1") === "acme one")).toBe(true);
+    expect(relayNoteBody(reader, "g1")).toBeUndefined();
 
     author.grants
       .register(
-        mintFor(reader.identity, "acct_reader", { partitions: [ACME, GLOBEX], now: later(1000) }),
+        createRelayGrant(reader.identity, "acct_reader", {
+          partitions: [ACME, GLOBEX],
+          now: later(1000),
+        }),
       )
       .unwrap();
-    expect(await until(() => bodyOf(reader, "g1") === "globex one")).toBe(true);
+    expect(await until(() => relayNoteBody(reader, "g1") === "globex one")).toBe(true);
 
     await ta.stop();
     await tr.stop();
@@ -402,14 +425,14 @@ describe("revocation at the room (D40)", () => {
     await tr.start(reader.context);
     await tr.whenReady();
     await write(author, "a1", "acme one", ACME);
-    expect(await until(() => bodyOf(reader, "a1") === "acme one")).toBe(true);
+    expect(await until(() => relayNoteBody(reader, "a1") === "acme one")).toBe(true);
 
     // a day and a minute on: the author's own grant is past too, but its write still reaches the
     // room — the gate is on reading, and this socket's ticket has run out
     now = T0.add({ hours: 24, minutes: 1 });
     await write(author, "a2", "acme two", ACME);
     await tick(80);
-    expect(bodyOf(reader, "a2")).toBeUndefined();
+    expect(relayNoteBody(reader, "a2")).toBeUndefined();
 
     await ta.stop();
     await tr.stop();
@@ -425,20 +448,20 @@ describe("revocation at the room (D40)", () => {
     await tr.start(reader.context);
     await tr.whenReady();
     await write(author, "a1", "acme one", ACME);
-    expect(await until(() => bodyOf(reader, "a1") === "acme one")).toBe(true);
+    expect(await until(() => relayNoteBody(reader, "a1") === "acme one")).toBe(true);
 
     // 23 hours on, both renew for a fresh day, naming the same partitions; the reader's travels
     // to the room on its own socket
     now = T0.add({ hours: 23 });
-    reader.grants.register(mintFor(reader.identity, "acct_reader", { now })).unwrap();
-    author.grants.register(mintFor(author.identity, "acct_author", { now })).unwrap();
+    reader.grants.register(createRelayGrant(reader.identity, "acct_reader", { now })).unwrap();
+    author.grants.register(createRelayGrant(author.identity, "acct_author", { now })).unwrap();
     await tick(40);
 
     // past the first grant's expiry: the reconnect delay is longer than the wait below, so a
     // hang-up would show as a missed write
     now = T0.add({ hours: 24, minutes: 1 });
     await write(author, "a2", "acme two", ACME);
-    expect(await until(() => bodyOf(reader, "a2") === "acme two", 400)).toBe(true);
+    expect(await until(() => relayNoteBody(reader, "a2") === "acme two", 400)).toBe(true);
 
     await ta.stop();
     await tr.stop();

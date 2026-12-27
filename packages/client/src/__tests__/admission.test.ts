@@ -26,7 +26,7 @@ const facts = (holding: Readonly<Record<string, number>>, ours = 0): AdmissionFa
       Object.entries(holding).map(([digit, at]) => [peer(digit), new Map([[author, seq(at)]])]),
     ),
   held: () => new Map([[author, seq(ours)]]),
-  partitionsOf: () => ["org:acme"],
+  grantedPartitions: () => ["org:acme"],
   self,
 });
 
@@ -66,6 +66,13 @@ describe("holding a radio to its budget", () => {
     // the two peers with events for us are never the ones dropped
     expect(digits(cut)).not.toContain("a");
     expect(digits(cut)).not.toContain("b");
+  });
+
+  test("over budget, the one that has only just come stays, though nothing speaks for it", () => {
+    for (let turn = 0; turn < 20; turn += 1) {
+      const { transport } = radio(["a", "b", "c", "d"], 3);
+      expect(digits(enforceBudget(transport, facts({ a: 5 })))).not.toContain("d");
+    }
   });
 
   test("it drops exactly down to the budget and no further", () => {

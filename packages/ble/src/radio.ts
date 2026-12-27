@@ -1,3 +1,5 @@
+import type { Pace } from "./pace.js";
+
 /**
  * The radio this transport needs, and nothing more.
  *
@@ -49,18 +51,30 @@ export interface BleSubscribers {
 
 export type Unsubscribe = () => void;
 
+/** Android's names for how hard a radio works at it. An iPhone chooses by itself. */
+export type RadioMode = "lowPower" | "balanced" | "lowLatency";
+
 /**
  * Both roles, because a phone-to-phone mesh needs both in one process: a device advertises so it
  * can be found and scans so it can find, and which of the two carries a given frame depends only
  * on which end dialled.
  */
 export interface BleRadio {
+  /**
+   * Says that this device is here; said again, it takes the place of what was in the air. `mode`:
+   * how often, on a platform that lets an app choose.
+   */
   readonly startAdvertising: (options: {
+    readonly mode?: RadioMode;
     readonly serviceUuids: readonly string[];
     readonly localName?: string;
     readonly serviceDataBase64?: Readonly<Record<string, Base64>>;
   }) => Promise<void>;
   readonly stopAdvertising: () => Promise<void>;
+  /**
+   * Refuses the write of a central that is not subscribed: one that was connected before this app
+   * started again hears nothing that is said to it, and dials again where a write fails.
+   */
   readonly publishServices: (spec: {
     readonly services: readonly {
       readonly uuid: string;
@@ -68,8 +82,15 @@ export interface BleRadio {
     }[];
   }) => Promise<void>;
   readonly unpublishServices: () => Promise<void>;
-  readonly startScan: (options?: { readonly serviceUuids?: readonly string[] }) => Promise<void>;
+  /** `scanMode`: how much of the time it listens, on a platform that lets an app choose. */
+  readonly startScan: (options?: {
+    readonly serviceUuids?: readonly string[];
+    readonly scanMode?: RadioMode;
+  }) => Promise<void>;
   readonly stopScan: () => Promise<void>;
+  /** Lets go of a central that dialled this device: its writes are refused, and it hears of it there. */
+  readonly refuse?: (centralId: string) => Promise<void>;
+  /** Rejects where the peripheral did not answer in time; one just heard answers in a second or two. */
   readonly connect: (peripheralId: string) => Promise<BleConnected>;
   readonly disconnect: (connectionId: string) => Promise<void>;
   readonly discoverServices: (connectionId: string) => Promise<void>;
@@ -86,16 +107,27 @@ export interface BleRadio {
     valueBase64: Base64,
     writeType?: "withResponse" | "withoutResponse",
   ) => Promise<void>;
-  /** Peripheral → its subscribers. There is no response to wait on; backpressure is the module's. */
+  /**
+   * Peripheral → its subscribers, or only the ones named. There is no response to wait on;
+   * backpressure is the module's.
+   */
   readonly setCharacteristicValue: (
     serviceUuid: string,
     characteristicUuid: string,
     valueBase64: Base64,
     notifySubscribers?: boolean,
+    centralIds?: readonly string[],
   ) => Promise<void>;
+  /**
+   * Has the two radios of a dialled connection meet more often, or less, on a platform that lets
+   * the dialler choose: Android does, and an iPhone chooses by itself.
+   */
+  readonly pace?: (connectionId: string, pace: Pace) => Promise<void>;
   /** Negotiates upward where the platform allows it; the agreed value is what sizing must use. */
   readonly requestMtu?: (connectionId: string, mtu: number) => Promise<number>;
 
+  /** How the adapter stands now, in the words of {@link BleRadio.onAdapterStateChanged}. */
+  readonly state?: () => Promise<string>;
   readonly onScanResult: (cb: (event: BleAdvertisement) => void) => Unsubscribe;
   readonly onConnectionStateChanged: (
     cb: (event: { readonly connectionId: string; readonly state: string }) => void,
@@ -157,9 +189,10 @@ export const writeLimit = (mtu: number | undefined): number =>
 /**
  * A subscriber's own stated limit, which is **already a payload length and not an MTU** — iOS
  * reports what a notification may carry, with ATT's bytes taken off for you. Subtracting them
- * again is three bytes of every notification spent on nothing.
+ * again is three bytes of every notification spent on nothing. No value is longer than an attribute
+ * may be, though: past that Android refuses it, and the link was ended for it.
  */
 export const subscriberLimit = (maximumUpdateValueLength: number | undefined): number =>
   maximumUpdateValueLength === undefined
     ? MINIMUM_PAYLOAD
-    : Math.max(MINIMUM_PAYLOAD, maximumUpdateValueLength);
+    : Math.min(ATT_MAX_ATTRIBUTE_LENGTH, Math.max(MINIMUM_PAYLOAD, maximumUpdateValueLength));

@@ -45,7 +45,7 @@ export interface ReadableMesh {
   readonly routes: Pick<Mesh["routes"], "onChange" | "all">;
   readonly grants: Pick<
     Mesh["grants"],
-    "all" | "expiring" | "grantFor" | "onRegistered" | "onForgotten"
+    "all" | "expiring" | "get" | "onRegistered" | "onForgotten"
   >;
   readonly auth: Pick<Mesh["auth"], "subscribe" | "principal" | "status">;
   readonly status: Pick<Mesh["status"], "get">;
@@ -53,6 +53,7 @@ export interface ReadableMesh {
   readonly inspect: Mesh["inspect"];
   readonly recovery: Pick<Mesh["recovery"], "list" | "explain" | "stranded">;
   readonly accounts: Pick<Mesh["accounts"], "disputes">;
+  readonly corrections: Pick<Mesh["corrections"], "mine">;
   readonly schema: Mesh["schema"];
   readonly running: Mesh["running"];
   readonly settled: Mesh["settled"];
@@ -64,6 +65,15 @@ export const NEAR = id("2");
 export const THREE = parseSeqNum(3).unwrap();
 export const SEVEN = parseSeqNum(7).unwrap();
 export const AT = Temporal.Instant.fromEpochMilliseconds(1_726_000_000_000);
+
+/** One write of this device's that an authority overruled. */
+export const OVERRULED = {
+  event: `${SELF}-3`,
+  table: "notes",
+  key: "n1",
+  reason: "changed by the office",
+  detail: null,
+};
 
 /** A hub that also says how many listeners it is holding, which is the thing under test. */
 export const counted = <L extends (...args: never[]) => void>() => {
@@ -125,7 +135,7 @@ export const harness = () => {
     grants: {
       all: () => [],
       expiring: () => [],
-      grantFor: () => undefined,
+      get: () => undefined,
       onRegistered: registered.subscribe,
       onForgotten: forgotten.subscribe,
     },
@@ -136,6 +146,7 @@ export const harness = () => {
     },
     status: { get: () => ({ health: "local-ready", sources: new Map() }) },
     peers: { graph: () => ({ self: SELF, edges: [], silent: [] }) },
+    corrections: { mine: () => [OVERRULED] },
     inspect: {
       handles: () => ({ observers: 0, subscriptions: 0, operations: 0, fetches: 0, links: 0 }),
       verify: () => Promise.resolve(Result.ok(undefined)),

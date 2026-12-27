@@ -8,7 +8,7 @@ import type { Peer } from "./fixtures.js";
 import { bridgeFramedLink } from "../bridge.js";
 import { decodeFrame } from "../frame.js";
 import { loopbackPair } from "../link.js";
-import { ACME, GLOBEX, T0, bodyOf, peer, write } from "./fixtures.js";
+import { ACME, GLOBEX, T0, peerNoteBody, peer, write } from "./fixtures.js";
 
 /**
  * A holder and a device on one loopback, the device's link asking with `interest`; every cursors
@@ -57,13 +57,13 @@ describe("a peer link asking for more than its cursors are scoped to (D23, O13)"
     const acme = { partitions: [ACME] };
     await device.engine.installSnapshot(holder.engine.snapshot({ interest: acme }));
     expect(device.engine.coverage().scope).toBe(interestText(acme));
-    expect(bodyOf(device, "g1")).toBeUndefined();
+    expect(peerNoteBody(device, "g1")).toBeUndefined();
 
     // widened: a link asking for everything would otherwise answer the cursor at 3 with nothing
     const wide = link(holder, device);
     await wide.settle();
     expect(wide.asked[0]).toBe(0);
-    expect(bodyOf(device, "g1")).toBe("globex");
+    expect(peerNoteBody(device, "g1")).toBe("globex");
     wide.close();
 
     // narrowing back is free: a link asking for acme alone keeps the cursor
@@ -80,22 +80,22 @@ describe("a peer link asking for more than its cursors are scoped to (D23, O13)"
 
     const windowed = { partitions: [ACME], window: { newest: 1 } };
     await device.engine.installSnapshot(holder.engine.snapshot({ interest: windowed }));
-    expect(bodyOf(device, "n3")).toBe("body n3");
-    expect(bodyOf(device, "n1")).toBeUndefined();
+    expect(peerNoteBody(device, "n3")).toBe("body n3");
+    expect(peerNoteBody(device, "n1")).toBeUndefined();
 
     // no more than the window asked for: the cursor is kept, and nothing below it is sent
     const same = link(holder, device, windowed);
     await same.settle();
     expect(same.asked.length).toBeGreaterThan(0);
     expect(same.asked.every((size) => size > 0)).toBe(true);
-    expect(bodyOf(device, "n1")).toBeUndefined();
+    expect(peerNoteBody(device, "n1")).toBeUndefined();
     same.close();
 
     // the whole partition now: the window's coverage claims nothing about n1 and n2
     const whole = link(holder, device, { partitions: [ACME] });
     await whole.settle();
-    expect(bodyOf(device, "n1")).toBe("body n1");
-    expect(bodyOf(device, "n2")).toBe("body n2");
+    expect(peerNoteBody(device, "n1")).toBe("body n1");
+    expect(peerNoteBody(device, "n2")).toBe("body n2");
     whole.close();
   });
 });

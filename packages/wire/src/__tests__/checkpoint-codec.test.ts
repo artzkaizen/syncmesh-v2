@@ -1,5 +1,5 @@
 import {
-  hlcOf,
+  createHlc,
   parseAdapterId,
   parseLineageId,
   parsePeerId,
@@ -51,7 +51,7 @@ const CHECKPOINT: DocCheckpoint = {
   version: Uint8Array.of(1, 2, 3),
   snapshot: { hash: "cd".repeat(32), size: 12_345 },
   derived: row({ title: "Q3", wordCount: 812 }),
-  at: hlcOf(1_700_000_000_000, 2),
+  at: createHlc(1_700_000_000_000, 2),
 };
 
 describe("DocCheckpoint (RFC-0023 §5.5)", () => {

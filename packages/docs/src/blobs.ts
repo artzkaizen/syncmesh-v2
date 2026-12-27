@@ -109,11 +109,15 @@ export function withBlobs(engine: DocsEngine, blobs: DocBlobs | undefined): Docs
       const tail = await engine.docTail(address);
       return tail.isErr() ? tail : Result.ok(await resolveTail(tail.value, blobs));
     },
-    docLogOf: engine.docLogOf,
+    docEntries: engine.docEntries,
     docLineageLog: engine.docLineageLog,
     coverDoc: engine.coverDoc,
     docHeads: engine.docHeads,
+    docHead: engine.docHead,
     state: engine.state,
+    read: engine.read,
+    holdRows: engine.holdRows,
+    ...(engine["~rows"] !== undefined && { "~rows": engine["~rows"] }),
     cursors: engine.cursors,
     mayEditDoc: engine.mayEditDoc,
     writeDerived: engine.writeDerived,

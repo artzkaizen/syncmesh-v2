@@ -1,0 +1,68 @@
+bun test v1.5.0 (9749a871a)
+plan/tool/offline-probe.test.ts:
+V1 write at +10 min: "ok"
+V1 write at +45 min (access ended at +30): "ok"
+V1 can(notes.insert) at +45: true
+V1 rows still readable: ["n1:draft","n2:draft"]
+V2 tablet meets phone at +45: {"caught":"ok","aside":[]}
+V2 tablet rows: ["n1:draft"]
+V2 renew on the key holder at +45: "ok"
+V2 tablet meets phone again, holding the renewed access: {"caught":"ok","aside":[]}
+V2 tablet rows: ["n1:draft"]
+V2 phone write after renewal: "ok"
+V3 phone's access ends: "2023-11-14T22:43:20Z"
+V3 tablet holds the phone's access: true
+V3 renew on the key holder at +20: true
+V3 tablet's copy of the phone's access now ends: "2023-11-15T22:33:20Z"
+V3 phone's own access now ends: "2023-11-15T22:33:20Z"
+V3 phone write at +45, never having met the key holder: "ok"
+V3 key holder rows: ["n1:draft"]
+V4 withdrawal written on the key holder at +10: "ok"
+V4 A writes at +20, not having heard: "ok"
+V4 B meets A before hearing: {"caught":"ok","aside":[]}
+V4 B rows: ["after:draft","before:draft"]
+V4 B meets the key holder: {"caught":"ok","aside":["from:GrantRevoked","from:GrantRevoked"]}
+V4 B rows after hearing: ["before:draft"]
+V4 key holder rows: ["before:draft"]
+V4 A meets B again: {"caught":"ok","aside":[]}
+V4 A rows after hearing: ["before:draft"]
+V4 A writes after hearing: "refused: GrantRevoked"
+V4 after the key holder's correction: A, B, key holder: [["before:draft"],["before:draft"],["before:draft"]]
+V5 A: draft -> approved: "ok"
+V5 B: draft -> rejected: "ok"
+V5 A meets B: {"caught":"ok","aside":["to:PolicyDenied","from:PolicyDenied"]}
+V5 rows A: ["n1:approved"]
+V5 rows B: ["n1:rejected"]
+V5 key holder meets A: {"caught":"ok","aside":[]}
+V5 key holder meets B: {"caught":"ok","aside":["to:PolicyDenied","from:PolicyDenied"]}
+V5 rows key holder: ["n1:approved"]
+V5 A meets key holder again: {"caught":"ok","aside":["to:PolicyDenied"]}
+V5 rows A at the end: ["n1:approved"]
+V5 rows B at the end: ["n1:approved"]
+V5 after the key holder's correction: A, B, key holder: [["n1:approved"],["n1:approved"],["n1:approved"]]
+V6 key holder now holds A as: "member"
+V6 A deletes at +20 with its old access: "ok"
+V6 rows A: []
+V6 A meets the key holder: {"caught":"ok","aside":["to:PolicyDenied"]}
+V6 rows key holder: ["n1:draft"]
+V6 A meets the key holder again, holding the newer access: {"caught":"ok","aside":[]}
+V6 rows A at the end: ["n1:draft"]
+V6 rows key holder at the end: ["n1:draft"]
+V6 after the key holder's correction: A, key holder: [["n1:draft"],["n1:draft"]]
+V5b A closes the task: "ok"
+V5b B edits the body, still seeing it open: "ok"
+V5b A meets B: {"caught":"ok","aside":["from:PolicyDenied"]}
+V5b rows A: ["t1:closed:first"]
+V5b rows B: ["t1:closed:edited"]
+V5b key holder meets A then B: [{"caught":"ok","aside":[]},{"caught":"ok","aside":["to:PolicyDenied"]}]
+V5b rows key holder: ["t1:closed:first"]
+V5b after the key holder's correction: A, B, key holder: [["t1:closed:first"],["t1:closed:first"],["t1:closed:first"]]
+V5b a third device meets B first, then A: [{"caught":"ok","aside":["to:PolicyDenied","to:PolicyDenied"]},{"caught":"ok","aside":[]}]
+V5b rows third device: ["t1:closed:first"]
+V7 B edits A's post: "refused: PolicyDenied"
+V7 B edits A's post and writes itself in as author: "refused: PolicyDenied"
+V7 key holder meets B: {"caught":"ok","aside":[]}
+V7 rows key holder: ["p1:A's post:by A"]
+ 8 pass
+ 0 fail
+Ran 8 tests across 1 file. [616.00ms]

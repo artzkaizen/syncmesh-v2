@@ -170,6 +170,7 @@ function storeOver(
     append: (entry) => keepBelow(() => appendAll(memory, disk, [entry])),
     appendBatch: (entries) => keepBelow(() => appendAll(memory, disk, entries)),
     has: (id) => memory.has(id),
+    stamped: (stamps) => memory.stamped(stamps),
     all: () => memory.all(),
     stranded: (mine) => memory.stranded(mine),
     allSince: (cursors, scope) => memory.allSince(cursors, scope),

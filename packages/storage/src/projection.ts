@@ -2,13 +2,17 @@ import type { DerivedRow, DocColumnBytes, RowWrite, WriteKeys } from "@syncmesh/
 import type { Table } from "@syncmesh/schema";
 
 import { counterValue, isVisible } from "@syncmesh/kernel";
+import { PARTITION_COLUMN } from "@syncmesh/schema";
 
-import type { SqlDriver } from "./driver.js";
+import type { SqlDriver, SqlValue } from "./driver.js";
 import type { RowSync } from "./row-sync.js";
 
 import { driverDialect } from "./dialect.js";
 import { folding } from "./guard.js";
-import { tableColumns, quote, valueColumns } from "./identifiers.js";
+import { columnSql, pgRelation, tableColumns, quote, valueColumns } from "./identifiers.js";
+import { insertRows } from "./many-rows.js";
+import { partitionPlace } from "./partition-place.js";
+import { rowKeySql } from "./row-key.js";
 
 /** A cell in the form the column's SQL type holds it on SQLite — what the fold writes and what a compiled rule compares against. */
 
@@ -36,15 +40,16 @@ export interface Projection {
 
 export interface ProjectionOptions {
   /**
-   * Keeps the row-sync table in step with every fold, so `syncOf(table)` is a column a query
+   * Keeps the row-sync table in step with every fold, so `rowSyncState(table)` is a column a query
    * joins rather than a lookup an app correlates by hand (book ch. 10). Absent, the table is
-   * left alone and a query that selects `syncOf` finds nothing.
+   * left alone and a query that selects `rowSyncState` finds nothing.
    */
   readonly rowSync?: RowSync;
   /**
-   * The column that receives each row's partition key. Default `_partition` — what `tableDdl`
-   * creates on a device. `false` when your table has no such column: the key is then only in
-   * the sidecar, and reads cannot be pinned to an instance.
+   * The hidden column that receives each row's partition key, for a table that keeps none of its
+   * own. Default `_partition` — what `tableDdl` creates on a device. `false` when your table has
+   * no such column: the key is then only in the sidecar, and reads cannot be pinned to an
+   * instance. A table declared with its own column for the partition's id is written there.
    */
   readonly partitionColumn?: string | false;
 }
@@ -62,22 +67,25 @@ export function tablesProjection(
   options: ProjectionOptions = {},
 ): Projection {
   const dialect = driverDialect(driver);
-  const partitionColumn = options.partitionColumn ?? "_partition";
+  const hidden = options.partitionColumn ?? PARTITION_COLUMN;
   const byName = new Map(tables.map((t) => [String(t.name), t]));
+  const relation = (table: Table) =>
+    dialect.name === "postgres" ? pgRelation(table) : quote(table.name);
   const statements = new Map(
     tables.map((table) => {
       const columns = valueColumns(table);
-      const names = columns.map(([, name]) => quote(name));
-      // the partition column is the mesh's own, never a schema column: quoted like one
-      if (partitionColumn !== false) names.push(`"${partitionColumn.replaceAll('"', '""')}"`);
+      const names = columns.map(([, , , sql]) => sql);
+      // the partition column is never a schema column: the hidden one, or the app's own for the id
+      const place = partitionPlace(table, { dialect: dialect.name, hidden });
+      if (place !== undefined) names.push(...place.columns);
       const pk = table.columnNames[table.primaryKey];
-      const key = pk === undefined ? '"id"' : quote(pk);
+      const key = rowKeySql(table, dialect.name);
       const updates = names.map((n) => `${n} = excluded.${n}`).join(", ");
       const marks = names
         .map((_, i) => dialect.placeholder(i + 1, columns[i]?.[2].def.kind))
         .join(", ");
-      const upsert = `INSERT INTO ${quote(table.name)} (${names.join(", ")}) VALUES (${marks}) ON CONFLICT(${key}) DO UPDATE SET ${updates}`;
-      const remove = `DELETE FROM ${quote(table.name)} WHERE ${key} = ${dialect.placeholder(1)}`;
+      const upsert = `INSERT INTO ${relation(table)} (${names.join(", ")}) VALUES (${marks}) ON CONFLICT(${key.columns.join(", ")}) DO UPDATE SET ${updates}`;
+      const remove = `DELETE FROM ${relation(table)} WHERE ${key.is(dialect.placeholder(1))}`;
       const derived = new Map(
         tableColumns(table)
           .filter(([, , column]) => column.def.derived !== undefined)
@@ -86,12 +94,26 @@ export function tablesProjection(
       const documents = new Map(
         tableColumns(table)
           .filter(([, , column]) => column.def.doc !== undefined)
-          .map(([, name, column]) => [
+          .map(([, name, column, sql]) => [
             name,
-            `UPDATE ${quote(table.name)} SET ${quote(name)} = ${dialect.placeholder(1, column.def.kind)} WHERE ${key} = ${dialect.placeholder(2)}`,
+            `UPDATE ${relation(table)} SET ${sql} = ${dialect.placeholder(1, column.def.kind)} WHERE ${key.is(dialect.placeholder(2))}`,
           ]),
       );
-      return [String(table.name), { columns, upsert, remove, key, derived, documents }] as const;
+      return [
+        String(table.name),
+        {
+          table,
+          columns,
+          upsert,
+          remove,
+          key,
+          pk,
+          place,
+          derived,
+          documents,
+          target: relation(table),
+        },
+      ] as const;
     }),
   );
   const rowSync = options.rowSync;
@@ -99,22 +121,30 @@ export function tablesProjection(
     apply: async (rows) => {
       // the same commit the rows land in: a query cannot see a row without its sync state
       await rowSync?.apply(rows);
+      // per table, one multi-row upsert for what is visible: a round trip per chunk, not per row
+      const upserts = new Map<string, SqlValue[][]>();
       for (const { table, key, record } of rows) {
         const plan = statements.get(String(table));
         if (plan === undefined) continue;
-        if (!isVisible(record)) {
+        // a record whose insert has not arrived holds no key column: an edit folded ahead of
+        // its row has nothing to be a row of yet, and lands with the insert, already merged
+        const inserted = plan.pk === undefined || record.cells.has(plan.pk);
+        if (!isVisible(record) || !inserted) {
           await driver.run(plan.remove, [String(key)]);
           continue;
         }
         const values = plan.columns.map(([, name, column]) => {
           const held = record.cells.get(name)?.value ?? null;
-          // a counter cell stores per-author totals; the app's table holds the read — their sum
+          // a counter cell stores individual increments; the app's table holds the read — their sum
           const value = column.def.merge === "counter" && held !== null ? counterValue(held) : held;
           return dialect.cell(column.def.kind, value);
         });
-        if (partitionColumn !== false) values.push(record.partition ?? null);
-        await driver.run(plan.upsert, values);
+        if (plan.place !== undefined) values.push(...plan.place.held(record.partition));
+        const held = upserts.get(plan.upsert);
+        if (held === undefined) upserts.set(plan.upsert, [values]);
+        else held.push(values);
       }
+      for (const [upsert, values] of upserts) await insertRows(driver, upsert, values);
     },
     derive: async (rows) => {
       for (const { table, key, values } of rows) {
@@ -127,11 +157,11 @@ export function tablesProjection(
         const assignments = set
           .map(
             ([name, column], i) =>
-              `${quote(name)} = ${dialect.placeholder(i + 1, column.def.kind)}`,
+              `${columnSql(plan.table, name)} = ${dialect.placeholder(i + 1, column.def.kind)}`,
           )
           .join(", ");
         await driver.run(
-          `UPDATE ${quote(table)} SET ${assignments} WHERE ${plan.key} = ${dialect.placeholder(set.length + 1)}`,
+          `UPDATE ${plan.target} SET ${assignments} WHERE ${plan.key.is(dialect.placeholder(set.length + 1))}`,
           [...set.map(([, column, value]) => dialect.cell(column.def.kind, value)), String(key)],
         );
       }
@@ -144,7 +174,7 @@ export function tablesProjection(
     },
     clear: async () => {
       await rowSync?.clear();
-      for (const table of byName.values()) await driver.run(`DELETE FROM ${quote(table.name)}`);
+      for (const table of byName.values()) await driver.run(`DELETE FROM ${relation(table)}`);
     },
     remove: async (keys) => {
       await rowSync?.remove(keys);

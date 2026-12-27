@@ -43,7 +43,7 @@ const schema = syncSchema({
     },
   },
 });
-const validate = createValidator({ schema, grantFor: null, docs: DOCS });
+const validate = createValidator({ schema, getGrant: null, docs: DOCS });
 /** The same table before `title` was derived: an app write to it is an ordinary cell. */
 const before = syncSchema({
   tables: {
@@ -130,7 +130,7 @@ describe("a derived column is never written as a value", () => {
   test("a row written before the column was derived still folds on a replica that derives it", async () => {
     const old = setup(PEER_B, 100, {
       docs: DOCS,
-      validate: createValidator({ schema: before, grantFor: null, docs: DOCS }),
+      validate: createValidator({ schema: before, getGrant: null, docs: DOCS }),
     });
     const current = setup(PEER_A, 100, { docs: DOCS, validate });
     (

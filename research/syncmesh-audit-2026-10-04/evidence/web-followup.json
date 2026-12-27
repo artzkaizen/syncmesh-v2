@@ -1,0 +1,116 @@
+[
+  {
+    "url": "https://raw.githubusercontent.com/livestorejs/livestore/docs/stable/docs/src/content/docs/patterns/auth.mdx",
+    "retrieved_utc": "2026-10-04T20:18:35Z",
+    "status": 200,
+    "final_url": "https://raw.githubusercontent.com/livestorejs/livestore/docs/stable/docs/src/content/docs/patterns/auth.mdx",
+    "content_type": "text/plain; charset=utf-8",
+    "sha256": "be94b2693671b9acf47f4799dbd26ab16b576bd126349edc65ed7877c3d3c384",
+    "bytes": 4653,
+    "text_chars": 4516,
+    "links": [],
+    "text_file": "/tmp/syncmesh-audit-web/de1a2f622fb0c9e276c2.txt"
+  },
+  {
+    "url": "https://www.instantdb.com/essays/instant_team_joins_openai",
+    "retrieved_utc": "2026-10-04T20:18:35Z",
+    "status": 200,
+    "final_url": "https://www.instantdb.com/essays/instant_team_joins_openai",
+    "content_type": "text/html; charset=utf-8",
+    "sha256": "dd71fdca7525420669d1a18ef6c51098871cd4721905a9a4b103bcea14557391",
+    "bytes": 37328,
+    "text_chars": 2687,
+    "links": [
+      "https://discord.com/invite/VU53p7uQcE",
+      "https://github.com/instantdb/instant",
+      "https://news.ycombinator.com/item",
+      "https://twitter.com/instant_db",
+      "https://www.instantdb.com/",
+      "https://www.instantdb.com/about",
+      "https://www.instantdb.com/dash",
+      "https://www.instantdb.com/docs",
+      "https://www.instantdb.com/docs/self-hosting",
+      "https://www.instantdb.com/essays",
+      "https://www.instantdb.com/essays/instant_team_joins_openai",
+      "https://www.instantdb.com/essays/next_firebase",
+      "https://www.instantdb.com/examples",
+      "https://www.instantdb.com/hiring",
+      "https://www.instantdb.com/privacy",
+      "https://www.instantdb.com/product/admin-sdk",
+      "https://www.instantdb.com/product/auth",
+      "https://www.instantdb.com/product/database",
+      "https://www.instantdb.com/product/storage",
+      "https://www.instantdb.com/product/sync",
+      "https://www.instantdb.com/recipes",
+      "https://www.instantdb.com/terms",
+      "https://www.instantdb.com/tutorial",
+      "https://x.com/instant_db",
+      "https://x.com/stopachka/status/1702766068102574323"
+    ],
+    "text_file": "/tmp/syncmesh-audit-web/d415fb5e64f5e91a674f.txt"
+  },
+  {
+    "url": "https://api.github.com/repos/livestorejs/livestore/issues/1532/comments",
+    "retrieved_utc": "2026-10-04T20:18:35Z",
+    "status": 200,
+    "links": [],
+    "sha256": "81216d49dda1fc8c795a29903e23735972221e4ec99f34d2eea90069955cfbf1",
+    "text_file": "/tmp/syncmesh-audit-web/5fc9a68723d8621d6cad.json",
+    "bytes": 7162
+  },
+  {
+    "url": "https://api.github.com/repos/livestorejs/livestore/issues/1652/comments",
+    "retrieved_utc": "2026-10-04T20:18:35Z",
+    "status": 200,
+    "links": [],
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "text_file": "/tmp/syncmesh-audit-web/6c6650a8ae020ee7f019.json",
+    "bytes": 2
+  },
+  {
+    "url": "https://api.github.com/repos/garden-co/jazz/issues/3930/comments",
+    "retrieved_utc": "2026-10-04T20:18:35Z",
+    "status": 200,
+    "links": [],
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "text_file": "/tmp/syncmesh-audit-web/c6e1d395dffd711113ec.json",
+    "bytes": 2
+  },
+  {
+    "url": "https://api.github.com/repos/electric-sql/electric/issues/4058/comments",
+    "retrieved_utc": "2026-10-04T20:18:35Z",
+    "status": 200,
+    "links": [],
+    "sha256": "37aee535cd7ea9f1c1b539893b8a7def29b0819202f0557a3094e14eecb91f57",
+    "text_file": "/tmp/syncmesh-audit-web/d3fa8aeb9426171c4f53.json",
+    "bytes": 9717
+  },
+  {
+    "url": "https://api.github.com/repos/powersync-ja/powersync-js/issues/1077/comments",
+    "retrieved_utc": "2026-10-04T20:18:35Z",
+    "status": 200,
+    "links": [],
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "text_file": "/tmp/syncmesh-audit-web/ca4b83cf6d4d55de01d4.json",
+    "bytes": 2
+  },
+  {
+    "url": "https://hn.algolia.com/api/v1/search?query=local%20first%20sync&tags=story&hitsPerPage=5",
+    "retrieved_utc": "2026-10-04T20:18:35Z",
+    "status": 200,
+    "final_url": "https://hn.algolia.com/api/v1/search?query=local%20first%20sync&tags=story&hitsPerPage=5",
+    "content_type": "application/json",
+    "sha256": "7382c2a9e0c26484bf370d8230f1abbaeae720e511b343fe1d07947c27545291",
+    "bytes": 11973,
+    "text_chars": 10118,
+    "links": [
+      "https://hn.algolia.com/api/v1/\\\"https:/museapp.com/\\\"",
+      "https://hn.algolia.com/api/v1/\\\"https:/museapp.com/podcast/56-sync/\\\"",
+      "https://hn.algolia.com/api/v1/\\\"https:/news.ycombinator.com/item",
+      "https://hn.algolia.com/api/v1/\\\"https:/www.inkandswitch.com/local-first/\\\"",
+      "https://hn.algolia.com/api/v1/\\\"https:/www.inkandswitch.com/pushpin/\\\"",
+      "https://hn.algolia.com/api/v1/\\\"https:/www.inkandswitch.com/slow-software/\\\""
+    ],
+    "text_file": "/tmp/syncmesh-audit-web/bb5b36f9612c03c39d71.txt"
+  }
+]

@@ -2,8 +2,8 @@ import type { CellValue, ColumnName, PartitionKey, Row, RowKey } from "@syncmesh
 import type { Table } from "@syncmesh/schema";
 
 import { parsePartitionKey } from "@syncmesh/kernel";
-import { Result } from "@syncmesh/result";
-import { rowKeyText } from "@syncmesh/schema";
+import { Result, panic } from "@syncmesh/result";
+import { databaseName, rowKeyText } from "@syncmesh/schema";
 
 import type { SourceRow } from "./source.js";
 
@@ -33,6 +33,17 @@ export interface ChangeMapping {
 
 /** Keyed by the database's own table name. A table absent from here never leaves the database. */
 export type ChangeMappings = Readonly<Record<string, ChangeMapping>>;
+
+/** Index only the selected PostgreSQL relations. Each collection retains its replication ID. */
+export function changeMappings(selected: readonly ChangeMapping[]): ChangeMappings {
+  const mappings = new Map<string, ChangeMapping>();
+  for (const mapping of selected) {
+    const name = databaseName(mapping.collection);
+    if (mappings.has(name)) panic("Duplicate change mapping for " + name);
+    mappings.set(name, mapping);
+  }
+  return Object.fromEntries(mappings);
+}
 
 /**
  * The source's row as the collection's cells: every column the manifest declares, and nothing
@@ -77,7 +88,7 @@ export function meshKey(collection: Table, row: SourceRow): Result<RowKey, RowUn
  * silently dropping it leaves the database holding a row the mesh will never hear about again,
  * and no later change can repair that because CDC only ever carries what changed next.
  */
-export function partitionOf(
+export function resolvePartition(
   table: string,
   key: RowKey,
   mapping: ChangeMapping,

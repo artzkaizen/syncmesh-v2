@@ -6,7 +6,7 @@ import { StoreFailure } from "@syncmesh/engine";
 import { Result } from "@syncmesh/result";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import {
-  hashOf,
+  blobHash,
   memoryBlobHomes,
   memoryBlobLedger,
   memoryBlobStore,
@@ -28,7 +28,7 @@ import {
   ACME,
   GLOBEX,
   T0,
-  entryOf,
+  decodeTestEntry,
   fakeSocket,
   filled,
   peer,
@@ -67,16 +67,16 @@ const blobRoom = async (
     conn,
     later: (by: Temporal.Duration) => void (clock = addToInstant(clock, by)),
     put: async (bytes: Uint8Array, partition = ACME) => {
-      conn.receive(blobPutFrame(hashOf(bytes), bytes, partition));
+      conn.receive(blobPutFrame(blobHash(bytes), bytes, partition));
       await tick();
     },
     get: async (bytes: Uint8Array) => {
-      conn.receive(blobGetFrame(hashOf(bytes)));
+      conn.receive(blobGetFrame(blobHash(bytes)));
       await tick();
     },
     /** A row whose cell carries the hash: the only reference a relay can see. */
     reference: async (bytes: Uint8Array, id: string) => {
-      conn.receive(eventFrame(await write(author, id, hashOf(bytes))));
+      conn.receive(eventFrame(await write(author, id, blobHash(bytes))));
       await tick();
     },
     /** The author deletes the row: the relay sees the delete and nothing else about it. */
@@ -103,9 +103,9 @@ describe("the blob sweep (D18)", () => {
     await r.put(young);
     await r.room.sweep();
 
-    expect(await r.blobs.has(hashOf(orphan))).toBe(false);
-    expect(await r.blobs.has(hashOf(named))).toBe(true);
-    expect(await r.blobs.has(hashOf(young))).toBe(true);
+    expect(await r.blobs.has(blobHash(orphan))).toBe(false);
+    expect(await r.blobs.has(blobHash(named))).toBe(true);
+    expect(await r.blobs.has(blobHash(young))).toBe(true);
     r.room.close();
   });
 
@@ -116,15 +116,15 @@ describe("the blob sweep (D18)", () => {
     r.later(DAY);
     await r.room.sweep();
 
-    const gone = await r.blobs.get(hashOf(photo));
+    const gone = await r.blobs.get(blobHash(photo));
     expect(gone.isErr() && gone.error._tag).toBe("BlobNotFound");
     await r.get(photo);
-    expect(r.s.ofKind("blob-missing").map((f) => f.hash)).toEqual([hashOf(photo)]);
+    expect(r.s.ofKind("blob-missing").map((f) => f.hash)).toEqual([blobHash(photo)]);
 
     // anyone still holding the bytes can put them back, because the name is the content
     await r.put(photo);
     await r.get(photo);
-    expect(r.s.ofKind("blob").map((f) => f.hash)).toEqual([hashOf(photo)]);
+    expect(r.s.ofKind("blob").map((f) => f.hash)).toEqual([blobHash(photo)]);
     expect(r.s.ofKind("blob-stored")).toHaveLength(2);
     r.room.close();
   });
@@ -147,7 +147,7 @@ describe("the blob sweep (D18)", () => {
     await r.room.sweep();
     r.later(DAY);
     await r.room.sweep();
-    expect(await r.blobs.has(hashOf(photo))).toBe(true);
+    expect(await r.blobs.has(blobHash(photo))).toBe(true);
     r.room.close();
   });
 
@@ -156,7 +156,7 @@ describe("the blob sweep (D18)", () => {
     const store = memoryBlobStore();
     const photo = filled(6, 32);
     // an earlier run stored these, and the event that named them is no longer in the log
-    (await store.putAt(hashOf(photo), photo)).unwrap();
+    (await store.putAt(blobHash(photo), photo)).unwrap();
     const keeper = createBlobKeeper({
       homes: memoryBlobHomes(),
       store,
@@ -164,10 +164,10 @@ describe("the blob sweep (D18)", () => {
       keepUnreferencedFor: DAY,
       now: () => clock,
     });
-    (await keeper.put(hashOf(photo), photo, ACME)).unwrap();
+    (await keeper.put(blobHash(photo), photo, ACME)).unwrap();
     clock = addToInstant(clock, DAY);
     expect((await keeper.sweep()).swept).toBe(0);
-    expect(await store.has(hashOf(photo))).toBe(true);
+    expect(await store.has(blobHash(photo))).toBe(true);
   });
 
   test("a blob whose delete fails stays held and billed, is counted, and goes on the next pass", async () => {
@@ -187,15 +187,15 @@ describe("the blob sweep (D18)", () => {
       now: () => clock,
     });
     const [a, b] = [filled(1, 8), filled(2, 8)];
-    (await keeper.put(hashOf(a), a, ACME)).unwrap();
+    (await keeper.put(blobHash(a), a, ACME)).unwrap();
     clock = addToInstant(clock, DAY);
     expect(await keeper.sweep()).toMatchObject({ swept: 0, failed: 1, held: 1, heldBytes: 8 });
-    expect(await store.has(hashOf(a))).toBe(true);
+    expect(await store.has(blobHash(a))).toBe(true);
     // still billed: the budget is as full as the disk is
-    expect((await keeper.put(hashOf(b), b, ACME)).isErr()).toBe(true);
+    expect((await keeper.put(blobHash(b), b, ACME)).isErr()).toBe(true);
     failing = false;
     expect(await keeper.sweep()).toMatchObject({ swept: 1, failed: 0, held: 0 });
-    expect(await store.has(hashOf(a))).toBe(false);
+    expect(await store.has(blobHash(a))).toBe(false);
   });
 
   test("a sealed event keeps the blobs of its partition and of none; another partition's still go", async () => {
@@ -209,10 +209,10 @@ describe("the blob sweep (D18)", () => {
       now: () => clock,
     });
     const [mine, unpinned, theirs] = [filled(9, 8), filled(10, 8), filled(11, 8)];
-    (await keeper.put(hashOf(mine), mine, ACME)).unwrap();
-    (await keeper.put(hashOf(unpinned), unpinned, undefined)).unwrap();
-    (await keeper.put(hashOf(theirs), theirs, GLOBEX)).unwrap();
-    const plain = entryOf(await write(peer(41, "acct_b"), "s1", "anything", ACME)).event;
+    (await keeper.put(blobHash(mine), mine, ACME)).unwrap();
+    (await keeper.put(blobHash(unpinned), unpinned, undefined)).unwrap();
+    (await keeper.put(blobHash(theirs), theirs, GLOBEX)).unwrap();
+    const plain = decodeTestEntry(await write(peer(41, "acct_b"), "s1", "anything", ACME)).event;
     keeper.note({ ...plain, changes: [], sealed: true } satisfies SyncEvent);
     clock = addToInstant(clock, DAY);
     const report = await keeper.sweep();
@@ -225,9 +225,9 @@ describe("the blob sweep (D18)", () => {
       sealed: 2,
       failed: 0,
     });
-    expect(await store.has(hashOf(mine))).toBe(true);
-    expect(await store.has(hashOf(unpinned))).toBe(true);
-    expect(await store.has(hashOf(theirs))).toBe(false);
+    expect(await store.has(blobHash(mine))).toBe(true);
+    expect(await store.has(blobHash(unpinned))).toBe(true);
+    expect(await store.has(blobHash(theirs))).toBe(false);
   });
 
   test("a sealed event in no partition keeps every blob", async () => {
@@ -241,13 +241,13 @@ describe("the blob sweep (D18)", () => {
       now: () => clock,
     });
     const photo = filled(12, 8);
-    (await keeper.put(hashOf(photo), photo, GLOBEX)).unwrap();
-    const plain = entryOf(await write(peer(41, "acct_b"), "s1", "anything")).event;
+    (await keeper.put(blobHash(photo), photo, GLOBEX)).unwrap();
+    const plain = decodeTestEntry(await write(peer(41, "acct_b"), "s1", "anything")).event;
     const { partition: _, ...unpartitioned } = plain;
     keeper.note({ ...unpartitioned, changes: [], sealed: true } satisfies SyncEvent);
     clock = addToInstant(clock, DAY);
     expect((await keeper.sweep()).swept).toBe(0);
-    expect(await store.has(hashOf(photo))).toBe(true);
+    expect(await store.has(blobHash(photo))).toBe(true);
   });
 
   test("a reference is a hash-shaped string at any depth of a cell", async () => {
@@ -261,9 +261,9 @@ describe("the blob sweep (D18)", () => {
       now: () => clock,
     });
     const photo = filled(4, 8);
-    const hash = hashOf(photo);
+    const hash = blobHash(photo);
     (await keeper.put(hash, photo, undefined)).unwrap();
-    const plain = entryOf(await write(peer(42, "acct_c"), "j1", "x")).event;
+    const plain = decodeTestEntry(await write(peer(42, "acct_c"), "j1", "x")).event;
     const first = plain.changes[0];
     if (first?.kind !== "insert") throw new Error("the fixture write is an insert");
     const column = [...first.row.keys()].at(-1);
@@ -285,10 +285,10 @@ describe("a room that keeps no blobs", () => {
     conn.receive(joinFrame([1], peer(43, "acct_d").identity.peerId, new Map()));
     await tick();
     const photo = filled(8, 16);
-    conn.receive(blobPutFrame(hashOf(photo), photo, ACME));
+    conn.receive(blobPutFrame(blobHash(photo), photo, ACME));
     await tick();
     expect(s.ofKind("blob-refused")).toEqual([
-      { kind: "blob-refused", hash: hashOf(photo), code: "no-store", limit: 0, used: 0 },
+      { kind: "blob-refused", hash: blobHash(photo), code: "no-store", limit: 0, used: 0 },
     ]);
     expect(s.ofKind("blob-stored")).toEqual([]);
     expect(s.closedWith).toEqual([]);
@@ -307,26 +307,26 @@ describe("per-partition blob quotas (D18)", () => {
     const [refused] = r.s.ofKind("blob-refused");
     expect(refused).toEqual({
       kind: "blob-refused",
-      hash: hashOf(second),
+      hash: blobHash(second),
       code: "quota",
       limit: 40,
       used: 30,
       partition: ACME,
     });
-    expect(await r.blobs.has(hashOf(second))).toBe(false);
+    expect(await r.blobs.has(blobHash(second))).toBe(false);
     // a refusal is an answer, not a hang-up: the socket is still the putter's
     expect(r.s.ofKind("error")).toEqual([]);
     expect(r.s.closedWith).toEqual([]);
 
     // another partition has its own budget
     await r.put(second, GLOBEX);
-    expect(await r.blobs.has(hashOf(second))).toBe(true);
+    expect(await r.blobs.has(blobHash(second))).toBe(true);
     // and bytes already held are stored once and billed once, even into a full partition
     await r.put(first);
     expect(r.s.ofKind("blob-stored").map((f) => f.hash)).toEqual([
-      hashOf(first),
-      hashOf(second),
-      hashOf(first),
+      blobHash(first),
+      blobHash(second),
+      blobHash(first),
     ]);
     r.room.close();
   });
@@ -343,10 +343,10 @@ describe("per-partition blob quotas (D18)", () => {
       now: () => clock,
     });
     const [a, b, c] = [filled(1, 4), filled(2, 4), filled(3, 4)];
-    (await keeper.put(hashOf(a), a, ACME)).unwrap();
-    (await keeper.put(hashOf(b), b, ACME)).unwrap(); // evicts a: only b's 4 bytes are held
+    (await keeper.put(blobHash(a), a, ACME)).unwrap();
+    (await keeper.put(blobHash(b), b, ACME)).unwrap(); // evicts a: only b's 4 bytes are held
     clock = addToInstant(clock, HOUR);
-    expect((await keeper.put(hashOf(c), c, ACME)).isOk()).toBe(true);
+    expect((await keeper.put(blobHash(c), c, ACME)).isOk()).toBe(true);
   });
 
   test("the same bytes put twice at once are billed once", async () => {
@@ -361,11 +361,11 @@ describe("per-partition blob quotas (D18)", () => {
     });
     const [a, b] = [filled(1, 6), filled(2, 6)];
     const twice = await Promise.all([
-      keeper.put(hashOf(a), a, ACME),
-      keeper.put(hashOf(a), a, ACME),
+      keeper.put(blobHash(a), a, ACME),
+      keeper.put(blobHash(a), a, ACME),
     ]);
     expect(twice.every((put) => put.isOk())).toBe(true);
-    expect((await keeper.put(hashOf(b), b, ACME)).isOk()).toBe(true);
+    expect((await keeper.put(blobHash(b), b, ACME)).isOk()).toBe(true);
   });
 
   test("a swept blob gives its partition its bytes back", async () => {
@@ -387,16 +387,16 @@ describe("references follow rows, across trims and restarts (gaps U18)", () => {
     await r.reference(photo, "n1");
     r.later(DAY);
     await r.room.sweep();
-    expect(await r.blobs.has(hashOf(photo))).toBe(true); // a live row names it
+    expect(await r.blobs.has(blobHash(photo))).toBe(true); // a live row names it
 
     await r.unreference("n1");
     r.later(HOUR);
     await r.room.sweep();
     // a day since its put, an hour since its delete: an offline write may still bring the row back
-    expect(await r.blobs.has(hashOf(photo))).toBe(true);
+    expect(await r.blobs.has(blobHash(photo))).toBe(true);
     r.later(DAY);
     await r.room.sweep();
-    expect(await r.blobs.has(hashOf(photo))).toBe(false);
+    expect(await r.blobs.has(blobHash(photo))).toBe(false);
     r.room.close();
   });
 
@@ -411,7 +411,7 @@ describe("references follow rows, across trims and restarts (gaps U18)", () => {
     r.later(DAY);
     r.later(DAY);
     await r.room.sweep();
-    expect(await r.blobs.has(hashOf(photo))).toBe(true);
+    expect(await r.blobs.has(blobHash(photo))).toBe(true);
     r.room.close();
   });
 
@@ -446,8 +446,8 @@ describe("references follow rows, across trims and restarts (gaps U18)", () => {
     expect(second.s.ofKind("blob-refused").map((f) => f.code)).toEqual(["quota"]);
     second.later(DAY);
     await second.room.sweep();
-    expect(await second.blobs.has(hashOf(photo))).toBe(true); // the trimmed insert's row is live
-    expect(await second.blobs.has(hashOf(orphan))).toBe(false); // a day since the room opened
+    expect(await second.blobs.has(blobHash(photo))).toBe(true); // the trimmed insert's row is live
+    expect(await second.blobs.has(blobHash(orphan))).toBe(false); // a day since the room opened
     second.room.close();
   });
 
@@ -477,10 +477,10 @@ describe("references follow rows, across trims and restarts (gaps U18)", () => {
       }
       r.later(HOUR);
       await r.room.sweep();
-      present.push(await r.blobs.has(hashOf(orphan)), await r.blobs.has(hashOf(photo)));
+      present.push(await r.blobs.has(blobHash(orphan)), await r.blobs.has(blobHash(photo)));
       r.later(twentyHours);
       clock = r.clock();
-      expect(await r.blobs.has(hashOf(kept))).toBe(true); // a live row still names it
+      expect(await r.blobs.has(blobHash(kept))).toBe(true); // a live row still names it
       r.room.close();
     }
     // 1 h, 22 h and 43 h after the put and the delete: gone a day after them, whatever the reopens
@@ -491,10 +491,10 @@ describe("references follow rows, across trims and restarts (gaps U18)", () => {
     let clock = T0;
     const store = memoryBlobStore();
     const photo = filled(18, 8);
-    (await store.putAt(hashOf(photo), photo)).unwrap();
+    (await store.putAt(blobHash(photo), photo)).unwrap();
     const ledger: BlobLedger = {
       ...memoryBlobLedger(),
-      stored: () => Promise.resolve(Result.ok(new Map([[hashOf(photo), photo.byteLength]]))),
+      stored: () => Promise.resolve(Result.ok(new Map([[blobHash(photo), photo.byteLength]]))),
     };
     const keeper = createBlobKeeper({
       homes: memoryBlobHomes(),
@@ -516,7 +516,7 @@ describe("references follow rows, across trims and restarts (gaps U18)", () => {
       sealed: 0,
       failed: 0,
     });
-    expect(await store.has(hashOf(photo))).toBe(true);
+    expect(await store.has(blobHash(photo))).toBe(true);
   });
 
   test("a trim waits for the ledger: one that cannot save holds the floor where it was", async () => {

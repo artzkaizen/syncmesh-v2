@@ -38,6 +38,9 @@ export interface Entry {
   flushed: Uint8Array;
   /** Local updates exported ahead of a remote apply, waiting for the next flush. */
   readonly stash: Uint8Array[];
+  /** A protected replica keeps exported parts until the append settles. */
+  readonly pending?: Set<readonly Uint8Array[]>;
+  readonly canFlush?: () => boolean;
   /**
    * The doc-log entries of its lineage the replica was given — loaded, delivered, or its own
    * flushes coming back — whether the adapter took them or not: what derived values computed
@@ -226,9 +229,12 @@ export async function flush(
   derive?: Derive<unknown>,
   blobs?: DocBlobs,
 ): Promise<Result<SyncEvent | undefined, FlushError>> {
+  if (entry.canFlush && !entry.canFlush())
+    return Result.err(new HandleInvalidated({ message: "Document permission ended" }));
   const parts = exportBurst(engine, address, entry);
   if (parts.isErr()) return parts;
   if (parts.value.length === 0) return Result.ok(undefined);
+  entry.pending?.add(parts.value);
   const partition = getRecord(engine.state(), address.table, address.key)?.partition;
   const derived = derive?.(entry.doc);
   const changes = await burstChanges(address, entry, parts.value, blobs, partition);
@@ -240,6 +246,12 @@ export async function flush(
     },
     {
       ...partitionOption(partition),
+      ...(entry.canFlush && {
+        beforeAppend: () => {
+          if (entry.status === "invalidated" || !entry.canFlush?.())
+            throw new HandleInvalidated({ message: "Document permission ended before append" });
+        },
+      }),
       ...(derived !== undefined && {
         derived: [{ table: address.table, key: address.key, values: derived }],
       }),
@@ -251,6 +263,7 @@ export async function flush(
       new FlushRefused({ message: "the engine refused the flush", cause: written.error }),
     );
   }
+  entry.pending?.delete(parts.value);
   return Result.ok(written.value);
 }
 

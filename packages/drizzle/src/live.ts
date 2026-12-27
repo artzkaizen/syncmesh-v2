@@ -1,10 +1,10 @@
-import type { Engine } from "@syncmesh/engine";
+import type { Engine, FoldBatch } from "@syncmesh/engine";
 import type { SQLWrapper } from "drizzle-orm";
 
 import type { LiveChange, LiveDiff } from "./patch.js";
 
 import { replaceEqualDeep } from "./equal.js";
-import { diffOf, patchWindow, stateOf } from "./patch.js";
+import { rowDiff, patchWindow, indexRows } from "./patch.js";
 import { ROW_SYNC_TABLE } from "./sync-of.js";
 import { queryIdentity, queryTables } from "./tree.js";
 import { keyOfRows, windowPlan } from "./window.js";
@@ -113,11 +113,11 @@ const mergeRows = <T>(
   current: readonly T[],
   before: ReadonlyMap<string, T>,
   fresh: readonly T[],
-  keyOf: ((row: T) => string) | undefined,
+  rowKey: ((row: T) => string) | undefined,
 ): readonly T[] => {
-  if (keyOf === undefined) return replaceEqualDeep(current, fresh);
+  if (rowKey === undefined) return replaceEqualDeep(current, fresh);
   const rows = fresh.map((row) => {
-    const was = before.get(keyOf(row));
+    const was = before.get(rowKey(row));
     return was === undefined ? row : replaceEqualDeep(was, row);
   });
   const same = rows.length === current.length && rows.every((row, at) => row === current[at]);
@@ -140,16 +140,24 @@ export type LiveSource = Pick<Engine, "onFoldBatch" | "onAcknowledge">;
  * Two queries asking the same question share one subscription and one re-run, refcounted by
  * `release` — two components rendering the same list used to run the same SQL twice per fold.
  */
-export const createLive = (engine: LiveSource) => {
+export const createLive = (
+  engine: LiveSource,
+  route?: (
+    query: SQLWrapper,
+    table: string | undefined,
+    listen: (batch: FoldBatch) => void,
+  ) => () => void,
+  relations?: ReadonlyMap<string, string>,
+) => {
   const shared = new Map<string, { readonly live: Live<never>; refs: number }>();
 
   const build = <T>(query: Runnable<T>, rebuild: (() => Runnable<T>) | undefined): Live<T> => {
     const touched = queryTables(query);
     // the row-sync table appears in raw SQL rather than as a Drizzle table, so the walk cannot
-    // see it; the query's own text is what says whether a `syncOf` column was selected
+    // see it; the query's own text is what says whether a `rowSyncState` column was selected
     const sql = queryIdentity(query);
     const plan = rebuild === undefined ? undefined : windowPlan(query, rebuild);
-    const keyOf = keyOfRows(query);
+    const rowKey = keyOfRows(query);
     const listeners = new Set<LiveListener<T>>();
     let current: readonly T[] | undefined;
     let snap: LiveSnapshot<T> = {
@@ -162,8 +170,8 @@ export const createLive = (engine: LiveSource) => {
     const held = (): ReadonlyMap<string, T> => (snap.answered ? snap.state : NONE);
 
     const publish = (rows: readonly T[], changes: readonly LiveChange<T>[] | undefined): void => {
-      const state = stateOf(rows, keyOf);
-      const diff = diffOf(held(), state);
+      const state = indexRows(rows, rowKey);
+      const diff = rowDiff(held(), state);
       snap = { answered: true, data: rows, state, diff, error: undefined, status: "success" };
       for (const listener of listeners) listener(rows, changes);
     };
@@ -183,7 +191,7 @@ export const createLive = (engine: LiveSource) => {
         for (const listener of listeners) listener(snap.data, undefined);
         throw error;
       }
-      const rows = current === undefined ? fresh : mergeRows(current, held(), fresh, keyOf);
+      const rows = current === undefined ? fresh : mergeRows(current, held(), fresh, rowKey);
       const changed = rows !== current || snap.status !== "success";
       current = rows;
       if (changed) publish(rows, undefined);
@@ -256,12 +264,12 @@ export const createLive = (engine: LiveSource) => {
       schedule();
     });
 
-    const off = engine.onFoldBatch((batch) => {
+    const listen = (batch: FoldBatch) => {
       let mine = false;
       let foreign = false;
       let keys: ReadonlySet<string> | undefined;
       for (const table of batch.writeTables) {
-        const name = String(table);
+        const name = relations?.get(table) ?? String(table);
         if (!touched.has(name)) continue;
         mine = true;
         // a write to another table this query reads — the one a read rule joins against — can
@@ -272,10 +280,14 @@ export const createLive = (engine: LiveSource) => {
         else keys = written;
       }
       if (mine) wake(foreign ? undefined : keys);
-    });
+    };
+    const off =
+      route && plan && touched.size === 1 && touched.has(plan.table)
+        ? route(query, plan.table, listen)
+        : engine.onFoldBatch(listen);
     /**
      * An acknowledgement touches no row, so no fold names it — but it does change what a
-     * `syncOf` column reads. Only a query that selected one subscribes, which is what makes
+     * `rowSyncState` column reads. Only a query that selected one subscribes, which is what makes
      * this opt-in per query: a report or a picker never re-runs on an ack at all.
      */
     const offAck = sql.includes(ROW_SYNC_TABLE)
@@ -297,15 +309,6 @@ export const createLive = (engine: LiveSource) => {
     };
   };
 
-  const drop = (id: string): void => {
-    const held = shared.get(id);
-    if (held === undefined) return;
-    held.refs -= 1;
-    if (held.refs > 0) return;
-    shared.delete(id);
-    held.live.release();
-  };
-
   /* oxlint-disable anti-slop/no-chained-type-assertions -- one shared map cannot be typed per query, and no narrower type spans two different ones; the key is what fixes the row shape */
   return <T>(source: LiveQuery<T>): Live<T> => {
     /* oxlint-disable-next-line anti-slop/no-runtime-typeof -- a Drizzle builder is an object and never a function, so this *is* the parse: it tells the question from the way to ask it again without either having to carry a tag */
@@ -318,12 +321,26 @@ export const createLive = (engine: LiveSource) => {
       held.refs += 1;
       // SAFETY: the map is keyed by the query's own chunk tree, which is exactly what fixes the row shape — only a caller asking the identical question reads this entry back
       const live = held.live as unknown as Live<T>;
-      return { ...live, release: () => drop(id) };
+      return { ...live, release: drop(shared, id) };
     }
     const live = build(query, rebuild);
     // SAFETY: erased on the way in and restored on the way out under the same key; the entry is unreachable except through that key
     shared.set(id, { live: live as unknown as Live<never>, refs: 1 });
-    return { ...live, release: () => drop(id) };
+    return { ...live, release: drop(shared, id) };
   };
   /* oxlint-enable anti-slop/no-chained-type-assertions */
+};
+
+const drop = (shared: Map<string, { readonly live: Live<never>; refs: number }>, id: string) => {
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const held = shared.get(id);
+    if (held === undefined) return;
+    held.refs -= 1;
+    if (held.refs > 0) return;
+    shared.delete(id);
+    held.live.release();
+  };
 };

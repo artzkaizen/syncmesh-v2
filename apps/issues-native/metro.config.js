@@ -37,18 +37,7 @@ config.resolver.unstable_conditionNames = ["require", "import", "react-native"];
  * it is confined to relative requests that do not resolve on their own: a real `.js` file still
  * wins, so nothing that works today is redirected.
  */
-/**
- * The adapters this platform cannot have, stubbed rather than resolved.
- *
- * `@syncmesh/client` reaches for a Bun or Node SQLite adapter only when no driver was passed, and
- * this app always passes one — but Metro resolves a dynamic import whether or not the branch can
- * run, and those adapters import `node:fs` and `bun:sqlite`. An empty module is the truthful
- * stand-in: the code path is unreachable here, so what it would have imported is nothing.
- */
-const ABSENT = new Set(["@syncmesh/sqlite-bun", "@syncmesh/sqlite-node"]);
-
 const sourceExtensions = (context, moduleName, platform) => {
-  if (ABSENT.has(moduleName)) return { type: "empty" };
   if (moduleName.startsWith(".") && moduleName.endsWith(".js")) {
     try {
       return context.resolveRequest(context, moduleName, platform);

@@ -111,7 +111,7 @@ describe("the inspector across the port", () => {
     a.mesh.operations.onChange(() => undefined);
     a.mesh.on(ACME).unwrap();
     await settled();
-    // five: the three this tab asked for, plus `grant` and `auth`, which `connectMesh` holds for
+    // five: the three this tab asked for, plus `grant` and `auth`, which `followerMesh` holds for
     // the life of the link — the first invalidates a cached answer as well as notifying, and the
     // second *is* a cache, because a handler reads the principal synchronously
     expect(host.census().topics).toBe(5);

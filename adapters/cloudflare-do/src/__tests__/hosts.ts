@@ -26,7 +26,7 @@ interface Delivery {
 /** One accepted socket as both ends see it: the object's hibernatable half, and a client's dial. */
 function dialOne(to: Delivery): RelayDial {
   const frames = new Set<(frame: Uint8Array) => void>();
-  const closes = new Set<() => void>();
+  const closes = new Set<(reason?: string) => void>();
   let attachment: Uint8Array | null = null;
   let state = OPEN;
   // the room speaks first (D33) and the client subscribes after `dial()` returns: what was sent
@@ -45,16 +45,16 @@ function dialOne(to: Delivery): RelayDial {
       }
       for (const cb of [...frames]) cb(data);
     },
-    close: () => shut(),
+    close: (_code, reason) => shut(reason),
     serializeAttachment: (value) => void (attachment = value),
     deserializeAttachment: () => attachment,
   };
 
-  const shut = (): void => {
+  const shut = (reason?: string): void => {
     if (state === CLOSED) return;
     state = CLOSED;
     to.leave(server);
-    for (const cb of [...closes]) cb();
+    for (const cb of [...closes]) cb(reason);
   };
 
   to.join(server);

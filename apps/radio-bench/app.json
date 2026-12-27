@@ -1,0 +1,17 @@
+{
+  "expo": {
+    "name": "Radio bench",
+    "slug": "syncmesh-radio-bench",
+    "version": "0.0.0",
+    "scheme": "syncmesh-radio-bench",
+    "orientation": "portrait",
+    "ios": { "bundleIdentifier": "dev.syncmesh.radiobench", "appleTeamId": "4RS97TDH36" },
+    "android": { "package": "dev.syncmesh.radiobench" },
+    "plugins": [
+      "expo-sqlite",
+      "expo-secure-store",
+      "react-native-quick-crypto",
+      ["syncmesh/expo", { "reason": "Finds the phone beside this one, to test the radios." }]
+    ]
+  }
+}

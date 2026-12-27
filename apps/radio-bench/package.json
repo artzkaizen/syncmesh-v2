@@ -1,0 +1,36 @@
+{
+  "name": "@syncmesh/radio-bench",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Two phones and nothing else: whether their radios find each other, and what each radio costs",
+  "main": "index.ts",
+  "scripts": {
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "start": "expo start"
+  },
+  "dependencies": {
+    "@syncmesh/react-native": "workspace:*",
+    "@syncmesh/rn-ble": "^0.2.0",
+    "@syncmesh/rn-phone": "workspace:*",
+    "drizzle-orm": "^1.0.0-rc.4",
+    "expo": "~57.0.34",
+    "expo-crypto": "~57.0.3",
+    "expo-file-system": "~57.0.7",
+    "expo-network": "~57.0.2",
+    "expo-secure-store": "~57.0.2",
+    "expo-sqlite": "~57.0.3",
+    "react": "19.2.3",
+    "react-native": "0.86.3",
+    "react-native-nitro-modules": "^0.37.1",
+    "react-native-quick-crypto": "^1.1.7",
+    "syncmesh": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@syncmesh/config": "workspace:*",
+    "@types/react": "~19.2.0",
+    "babel-preset-expo": "~57.0.6",
+    "typescript": "catalog:"
+  }
+}

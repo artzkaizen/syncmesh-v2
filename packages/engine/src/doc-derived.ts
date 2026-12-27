@@ -34,7 +34,7 @@ export function coversTail(
 ): Promise<Result<boolean, StoreFailure>> {
   const included = new Set(includes.map(docEntryId));
   return docStore
-    .entriesOf(doc)
+    .readEntries(doc)
     .then((read) =>
       read.map((entries) =>
         entries.every(

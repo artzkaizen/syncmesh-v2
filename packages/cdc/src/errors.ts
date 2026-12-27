@@ -75,9 +75,8 @@ export class RowUnreadable extends TaggedError("RowUnreadable")<{
 }> {}
 
 /**
- * The engine refused the event, or could not store it. Carries the verdict as itself, because
- * `PolicyDenied` on a CDC collection means something specific: the rules do not let the
- * authority write the table it is supposed to be projecting.
+ * The engine refused the event, or could not store it. Carries the verdict as itself: a
+ * `PolicyDenied` here says this node is not the mesh's authority, whose own writes no rule binds.
  */
 export class EventRefused extends TaggedError("EventRefused")<{
   source: string;

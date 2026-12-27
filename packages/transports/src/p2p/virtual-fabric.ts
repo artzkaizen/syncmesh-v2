@@ -16,7 +16,11 @@ import type { P2pFabric, P2pPeer, P2pProtocol } from "./fabric.js";
 
 export interface VirtualFabric {
   /** A fabric for one device. `hears` names the devices whose service it is reported. */
-  readonly fabricFor: (name: string, protocol: P2pProtocol, hears?: readonly string[]) => P2pFabric;
+  readonly createFabric: (
+    name: string,
+    protocol: P2pProtocol,
+    hears?: readonly string[],
+  ) => P2pFabric;
   readonly settle: () => Promise<void>;
   /** The next `count` writes vanish in transit — written successfully, never delivered. */
   readonly drop: (count: number) => void;
@@ -134,7 +138,7 @@ export function virtualFabric(): VirtualFabric {
   };
 
   return {
-    fabricFor: (name, protocol, hears) => {
+    createFabric: (name, protocol, hears) => {
       const device: Device = {
         name,
         protocol,

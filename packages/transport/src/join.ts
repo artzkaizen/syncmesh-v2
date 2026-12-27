@@ -1,5 +1,5 @@
-import type { Coverage, Cursors, Engine, Interest, Snapshot } from "@syncmesh/engine";
-import type { KeyedRecord, LineageCellRefused, PeerId, SeqNum } from "@syncmesh/kernel";
+import type { Coverage, Cursors, Engine, Interest, Snapshot, StoreFailure } from "@syncmesh/engine";
+import type { KeyedRecord, LineageCellRefused, PeerId } from "@syncmesh/kernel";
 
 import { narrows, scopeFrom } from "@syncmesh/engine";
 import {
@@ -14,6 +14,7 @@ import type { SnapshotDocs, SnapshotDocsFailed } from "./join-docs.js";
 import type { SnapshotFrame } from "./snap-frame.js";
 import type { Withheld } from "./withheld.js";
 
+import { boundedPositions, offerChanged } from "./below-floor.js";
 import { adoptAfterDocs, carriedDocs, fittedPage, servedDocs } from "./join-docs.js";
 import { snapAckFrame, snapChunkFrame, snapManifestFrame, snapRequestFrame } from "./snap-frame.js";
 import { servable } from "./withheld.js";
@@ -67,10 +68,10 @@ export interface JoinDeps {
   readonly rowsPerChunk?: number;
   readonly onSnapshot?: (installed: SnapshotInstalled) => void;
   /**
-   * A snapshot every page of which arrived, refused whole by the engine — it holds a lineage cell
-   * of a rule this build does not run (RFC-0023 §16.1). Nothing was installed or adopted.
+   * The engine could not read its refused writes or found an unsupported lineage rule
+   * (RFC-0023 §16.1). No coverage was adopted.
    */
-  readonly onRefused?: (refused: LineageCellRefused) => void;
+  readonly onRefused?: (refused: LineageCellRefused | StoreFailure) => void;
   /**
    * The document runtime behind `docs` rejected serving or installing a snapshot's documents. The
    * exchange goes on without them: a page served is sent with none and marked incomplete, and an
@@ -114,9 +115,9 @@ export interface JoinDeps {
  * What an install answering one request may adopt, decided by whoever asked (D46).
  *
  * `adoptUnvouched` is the one choice the two original callers make. A request prompted by a
- * peer's compaction floor adds `floor`: the authors this device is below and the floor the peer
- * claimed for each. Then an unvouched install, where allowed at all, adopts per author at most
- * that floor, for those authors only; a vouched one adopts what the certificate signs, as any
+ * peer's compaction floor adds `floor`, the maximum positions this request can adopt without
+ * a certificate. These default to the missing floors. An operator can approve an exact snapshot
+ * offer instead. An unvouched install is capped per author at those positions only; a vouched one adopts what the certificate signs, as any
  * vouched install does; and on a schema with document columns nothing is adopted unless every page
  * carried a checkpoint for each of its documents and each installed (E30 P5): rows alone do not
  * stand for the doc updates the floor removed.
@@ -124,6 +125,8 @@ export interface JoinDeps {
 export interface JoinPolicy {
   readonly adoptUnvouched: boolean;
   readonly floor?: Cursors;
+  /** A changed provisional offer requires another decision before any coverage moves. */
+  readonly exactOffer?: boolean;
   /** Told what the install came to; never called for an exchange still open when the session ends. */
   readonly settled?: (outcome: JoinOutcome) => void;
 }
@@ -135,8 +138,10 @@ export type JoinOutcome =
       readonly installed: SnapshotInstalled;
       /** Whether a certificate from `trust` matched the rows. */
       readonly vouched: boolean;
+      /** Positions this provisional snapshot claimed, before any cap the receiver imposed. */
+      readonly offered?: Cursors;
     }
-  | { readonly kind: "refused"; readonly refused: LineageCellRefused };
+  | { readonly kind: "refused"; readonly refused: LineageCellRefused | StoreFailure };
 
 /** A join in progress: what was promised, and the pages that have arrived so far. */
 interface Incoming {
@@ -280,11 +285,11 @@ export function createJoinExchange(deps: JoinDeps): JoinExchange {
     const pages = inOrder(held);
     const rows = pages.flatMap((page) => [...page.rows]);
     const carried = carriedDocs(pages, deps.docs !== undefined);
-    const signed = certified(held, rows);
+    const signed = certified(trust, held, rows);
     const vouched = signed !== undefined;
     // every page said it holds a checkpoint for each of its documents: those, installed, stand
     // for the doc updates a floor removed, and the coverage may be adopted after them (E30 P5)
-    const wanted = adopted(held, signed, engine.hasDocColumns() && !carried.complete);
+    const wanted = adopted(held, signed, engine.hasDocColumns() && !carried.complete, engine);
     // below a floor, documents gate the adoption: it waits on their checkpoints
     const gated = wanted !== undefined && held.policy.floor !== undefined && engine.hasDocColumns();
     const installed = await installRows(held, gated ? undefined : wanted, rows);
@@ -298,11 +303,19 @@ export function createJoinExchange(deps: JoinDeps): JoinExchange {
     const adoption = await adoptAfterDocs(deps, rows, carried, gated, () =>
       installRows(held, wanted, []),
     );
-    if (adoption.isErr()) deps.onRefused?.(adoption.error);
+    if (adoption.isErr()) {
+      held.policy.settled?.({ kind: "refused", refused: adoption.error });
+      return deps.onRefused?.(adoption.error);
+    }
     const plain = { rows: installed.value.rows, provisional: !vouched };
     const report = held.scope === undefined ? plain : { ...plain, scope: held.scope };
     onSnapshot?.(report);
-    held.policy.settled?.({ kind: "installed", installed: report, vouched });
+    held.policy.settled?.({
+      kind: "installed",
+      installed: report,
+      vouched,
+      ...(!vouched && { offered: held.at }),
+    });
   };
 
   /** Installs `rows`, adopting `synced` after them when given and this device's own coverage when not. */
@@ -320,26 +333,6 @@ export function createJoinExchange(deps: JoinDeps): JoinExchange {
     const snapshot: Snapshot =
       synced !== undefined && held.scope !== undefined ? { ...base, scope: held.scope } : base;
     return engine.installSnapshot(snapshot);
-  };
-
-  /**
-   * The coverage the authority signed for exactly this state, or `undefined` when nothing vouches
-   * for it. Both halves have to hold: the signature is the issuer's, and the rows hash to what it
-   * covers — a relayed certificate over altered rows fails the second even though it passes the
-   * first.
-   */
-  const certified = (
-    held: Incoming,
-    rows: readonly KeyedRecord[],
-  ): ReadonlyMap<PeerId, number> | undefined => {
-    if (held.certificate === undefined || trust === undefined) return undefined;
-    const hashed = rows.map((row) => ({
-      table: String(row.table),
-      key: String(row.key),
-      record: encodeRecord(row.record),
-    }));
-    const verified = verifyCheckpoint(held.certificate, trust, hashed);
-    return verified.isOk() ? verified.value.coverage : undefined;
   };
 
   const onAck = (frame: Extract<SnapshotFrame, { kind: "snap-ack" }>): void => {
@@ -393,24 +386,14 @@ const adopted = (
   held: Incoming,
   signed: ReadonlyMap<PeerId, number> | undefined,
   docs: boolean,
+  engine: Engine,
 ): Cursors | undefined => {
   const { policy, at } = held;
   if (policy.floor !== undefined && docs) return undefined;
-  if (signed !== undefined) return lower(at, signed);
+  if (signed !== undefined) return boundedPositions(at, signed);
   if (!policy.adoptUnvouched) return undefined;
-  return policy.floor === undefined ? at : lower(at, policy.floor);
-};
-
-/** Per author named by `cap`, the lower of `at` and `cap`; an author either leaves out is dropped. */
-const lower = (at: Cursors, cap: ReadonlyMap<PeerId, number>): Cursors => {
-  const bounded = new Map<PeerId, SeqNum>();
-  for (const [author, limit] of cap) {
-    const claimed = at.get(author) ?? 0;
-    // SAFETY: the lower of two sequence numbers is one of them
-    const capped = (claimed < limit ? claimed : limit) as SeqNum;
-    if (capped > 0) bounded.set(author, capped);
-  }
-  return bounded;
+  if (policy.exactOffer && offerChanged(engine, policy.floor, at)) return undefined;
+  return policy.floor === undefined ? at : boundedPositions(at, policy.floor);
 };
 
 /**
@@ -427,4 +410,25 @@ const heldScope = (own: Coverage, asked: Interest | undefined, snapshot: Snapsho
   const held = scopeFrom(own.scope).interest;
   if (held?.window === undefined && narrows(asked, held)) return snapshot;
   return { ...snapshot, coverage: { synced: new Map(), local: new Map() } };
+};
+
+/**
+ * The coverage the authority signed for exactly this state, or `undefined` when nothing vouches
+ * for it. Both halves have to hold: the signature is the issuer's, and the rows hash to what it
+ * covers — a relayed certificate over altered rows fails the second even though it passes the
+ * first.
+ */
+const certified = (
+  trust: PeerId | undefined,
+  held: Incoming,
+  rows: readonly KeyedRecord[],
+): ReadonlyMap<PeerId, number> | undefined => {
+  if (held.certificate === undefined || trust === undefined) return undefined;
+  const hashed = rows.map((row) => ({
+    table: String(row.table),
+    key: String(row.key),
+    record: encodeRecord(row.record),
+  }));
+  const verified = verifyCheckpoint(held.certificate, trust, hashed);
+  return verified.isOk() ? verified.value.coverage : undefined;
 };

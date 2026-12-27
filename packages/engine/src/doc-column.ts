@@ -70,7 +70,7 @@ export function docColumnWrites(
   return Result.gen(async function* () {
     const writes: DocColumnBytes[] = [];
     for (const doc of addresses) {
-      const held = yield* Result.await(store.snapshotOf(doc));
+      const held = yield* Result.await(store.readSnapshot(doc));
       const current = held !== undefined && held.lineage === winner(doc) ? held.bytes : undefined;
       writes.push({ ...doc, ...(current !== undefined && { bytes: current }) });
     }

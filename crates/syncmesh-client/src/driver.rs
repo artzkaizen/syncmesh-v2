@@ -34,7 +34,8 @@ pub enum LinkCommand {
     Grants(Vec<Vec<u8>>),
     /// A plaintext relay or session frame to seal and send — a blob get, say.
     RawFrame(Vec<u8>),
-    /// A `blob-put` frame for `hash`; the link says when it could not leave.
+    /// A `blob-put` frame for `hash`; the link says when it could not leave, and keeps it until a
+    /// relay answers or the socket it left on says nothing for `BLOB_ANSWER_WAIT`.
     BlobPut {
         hash: String,
         frame: Vec<u8>,
@@ -71,10 +72,19 @@ pub enum LinkEvent {
     },
     PeerHeard(PeerId),
     Dropped(String),
+    /// The key holder's verified answer to one of this device's own writes.
+    Answered(syncmesh_core::answer::Answer),
+    /// The server speaks only protocol versions past this build's: `update-needed`.
+    UpdateNeeded(Vec<u64>),
     /// The room refused the join with `retention`; the link holds off below this floor (gaps U37).
     BelowFloor(Cursors),
     /// The relay's floor issue is over.
     FloorCleared,
+    /// A peer's floor, passed on by the room, that this device is below (gaps U52).
+    BelowPeerFloor {
+        peer: PeerId,
+        floor: Cursors,
+    },
     /// Permanent; the task ends after this.
     Refused(String),
     /// The socket ended, and why the link thinks so where it was the one to hang up.
@@ -97,8 +107,11 @@ impl LinkEvent {
             Action::BlobPutUnsent { hash } => LinkEvent::BlobPutUnsent { hash },
             Action::PeerHeard(peer) => LinkEvent::PeerHeard(peer),
             Action::Dropped(why) => LinkEvent::Dropped(why),
+            Action::Answered(answer) => LinkEvent::Answered(answer),
+            Action::UpdateNeeded { versions } => LinkEvent::UpdateNeeded(versions),
             Action::BelowFloor { floor } => LinkEvent::BelowFloor(floor),
             Action::FloorCleared => LinkEvent::FloorCleared,
+            Action::BelowPeerFloor { peer, floor } => LinkEvent::BelowPeerFloor { peer, floor },
             Action::Refused { reason } => LinkEvent::Refused(reason),
             Action::Send(_) | Action::Close { .. } | Action::Redial { .. } => return None,
         })
@@ -144,14 +157,14 @@ fn apply(link: &mut RelayLink, engine: &Arc<Mutex<Engine>>, command: LinkCommand
         LinkCommand::Presence(wire) => link.send_presence(&wire),
         LinkCommand::Grants(wires) => link.send_grants(wires),
         LinkCommand::RawFrame(plain) => link.send_raw_frame(plain),
-        LinkCommand::BlobPut { hash, frame } => link.send_blob_put(hash, frame),
+        LinkCommand::BlobPut { hash, frame } => link.send_blob_put(hash, frame, now_ms()),
         LinkCommand::RemoteFold => {
             let engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
             link.on_remote_fold(&engine)
         }
         LinkCommand::Resync => {
             let engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
-            link.resync(&engine)
+            link.resync(&engine, now_ms())
         }
         LinkCommand::Wake => link.wake(),
         LinkCommand::Stop => link.stop(),
@@ -226,7 +239,8 @@ pub async fn run_link(
                     }
                     // pings are answered by the socket itself; text is noise on a binary protocol
                     Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Text(_) | Message::Frame(_))) => Vec::new(),
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break "the socket closed".to_owned(),
+                    Some(Ok(Message::Close(Some(frame))))=>break frame.reason.to_string(),
+                    Some(Ok(Message::Close(None))) | Some(Err(_)) | None => break "the socket closed".to_owned(),
                 },
                 command = commands.recv() => match command {
                     Some(LinkCommand::Stop) | None => {
@@ -253,11 +267,11 @@ pub async fn run_link(
                 break reason;
             }
         };
-        let _ = events.send(LinkEvent::Closed(closed_for)).await;
+        let _ = events.send(LinkEvent::Closed(closed_for.clone())).await;
         if stopping {
             return;
         }
-        let asked = report(link.on_closed(now_ms()), &events).await;
+        let asked = report(link.on_closed_with_reason(now_ms(), &closed_for), &events).await;
         match asked.redial {
             Some(after) => wait_ms = Some(after),
             None if link.is_holding() => wait_ms = None,
@@ -482,7 +496,7 @@ where
 }
 
 /// A medium that keeps message boundaries; pair it with [`crate::peer::Framing::Messages`], or
-/// [`crate::peer::Framing::Fragments`] when each message is one BLE write.
+/// [`crate::peer::Framing::BleCentral`] or [`crate::peer::Framing::BlePeripheral`] for GATT packets.
 #[derive(Debug)]
 pub struct MessageMedium<T> {
     inner: T,

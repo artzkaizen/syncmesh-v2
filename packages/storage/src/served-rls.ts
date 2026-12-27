@@ -1,10 +1,12 @@
 import type { Principal, ValidatorSchema } from "@syncmesh/engine";
 import type { PolicyNode } from "@syncmesh/policy";
 
+import { postgresSource } from "@syncmesh/schema";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 
 import type { PrincipalSource, PrincipalStatement } from "./rls.js";
 
+import { storedName } from "./identifiers.js";
 import { SERVED_OPEN_POLICY, policyPredicate, rulePredicate, str } from "./rls.js";
 import {
   SERVED,
@@ -39,14 +41,6 @@ export { SERVED, servedView } from "./served-ddl.js";
  * login that is a member of the read role alone; going back to that login gains nothing.
  */
 
-/** `mail` → `"public"."mail"`, `crm.mail` → `"crm"."mail"`: a manifest name as the table it names. */
-const qualified = (name: string) => {
-  const dot = name.indexOf(".");
-  const schema = dot < 0 ? "public" : name.slice(0, dot);
-  const table = `${ident(schema)}.${ident(dot < 0 ? name : name.slice(dot + 1))}`;
-  return { schema, table };
-};
-
 /** The principal as a served policy reads it: from this transaction's row, once per statement. */
 const PRINCIPAL = `(SELECT ${ident(SERVED)}."principal"())`;
 
@@ -63,7 +57,7 @@ export interface ServedManifest {
     readonly sync?: "window";
     readonly fields?: Readonly<Record<string, PolicyNode>>;
   })[];
-  readonly rolesFor: ValidatorSchema["rolesFor"];
+  readonly kindRoles: ValidatorSchema["kindRoles"];
 }
 
 export interface ServedReadDdlOptions {
@@ -178,7 +172,10 @@ export function servedReadDdl(
   const served = schema.entries.filter(
     (entry) => entry.sync === "window" && entry.allow !== undefined,
   );
-  const tables = served.map((entry) => qualified(entry.table.name));
+  const tables = served.map((entry) => {
+    const { schema, name } = postgresSource(entry.table);
+    return { schema, table: `${ident(schema)}.${ident(name)}` };
+  });
   const views = served.flatMap((entry) =>
     servedView(entry) === undefined ? [] : [viewName(entry.table.name)],
   );
@@ -201,7 +198,7 @@ export function servedReadDdl(
   for (const [n, entry] of served.entries()) {
     const name = tables[n];
     if (name === undefined || entry.allow === undefined) continue;
-    const roles = schema.rolesFor(entry.partition);
+    const roles = schema.kindRoles(entry.partition);
     const rule = policyPredicate(entry.table, roles, entry.allow, SERVED_PRINCIPAL);
     const view = servedView(entry) === undefined ? undefined : viewName(entry.table.name);
     statements.push(
@@ -227,7 +224,7 @@ export function servedReadDdl(
     if (view === undefined) continue;
     const hidden = Object.fromEntries(
       Object.entries(entry.fields ?? {}).map(([key, field]) => [
-        String(entry.table.columnNames[key] ?? key),
+        storedName(entry.table, entry.table.columnNames[key] ?? key),
         rulePredicate(entry.table, roles, field, SERVED_PRINCIPAL),
       ]),
     );

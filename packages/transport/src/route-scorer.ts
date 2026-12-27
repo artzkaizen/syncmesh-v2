@@ -40,6 +40,9 @@ const COSTLY_SMALL = 700;
 /** The same trade with someone waiting on it: still worse than any cheap open link, not fatal. */
 const COSTLY_SMALL_URGENT = 300;
 
+/** More than any wait a free link could cost: money is not spent while one is there. */
+const METERED = 1_000_000;
+
 /** Heavy enough that any open link outranks a sleeping radio, light enough to stay routable. */
 const DORMANT = 800;
 
@@ -84,6 +87,14 @@ export interface RouteCandidate {
   readonly bandwidthBps: number;
   /** Costs power out of proportion to the bytes it moves — an expensive radio, not a slow one. */
   readonly costly?: boolean;
+  /** Each byte costs somebody money: any free link goes first, however slow. */
+  readonly metered?: boolean;
+  /** How long an answer takes, in milliseconds, where the medium says: only where measuring begins. */
+  readonly delayMs?: number;
+  /** How long something small takes over it now, in milliseconds, as measured. */
+  readonly arrivesMs?: number;
+  /** It carries nothing for now, and says so: like a link that stopped answering, without the wait. */
+  readonly suspended?: boolean;
   /** The radio is down. Small traffic must not be what wakes it. */
   readonly dormant?: boolean;
   /**
@@ -203,10 +214,13 @@ export function scoreRoute(candidate: RouteCandidate, message: RouteMessage): nu
   const worth = message.bytes >= WORTH_THE_POWER;
   const waking = candidate.dormant === true && !worth;
   if (waking && message.cls === KIND.presence) return UNROUTABLE;
-  const seconds = (message.bytes * BITS_PER_BYTE) / Math.max(candidate.bandwidthBps, 1);
+  const seconds =
+    (message.bytes * BITS_PER_BYTE) / Math.max(candidate.bandwidthBps, 1) +
+    (candidate.arrivesMs ?? 0) / 1000;
   const energy = candidate.costly === true && !worth ? energyOf(message.cls) : 0;
   const score = BASE + (candidate.direct ? DIRECT : 0) - seconds * PER_SECOND - energy;
-  return routable(score - (waking ? DORMANT : 0));
+  const paid = candidate.metered === true ? METERED : 0;
+  return routable(score - paid - (waking ? DORMANT : 0));
 }
 
 /**

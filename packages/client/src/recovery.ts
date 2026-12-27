@@ -11,13 +11,7 @@ import type {
 import type { EventId, PeerId } from "@syncmesh/kernel";
 import type { PolicyStep } from "@syncmesh/policy";
 import type { Result as ResultType } from "@syncmesh/result";
-import type {
-  Accepted,
-  BelowFloor,
-  Rejoins,
-  SnapshotInstalled,
-  Transport,
-} from "@syncmesh/transport";
+import type { BelowFloor, Rejoins, SnapshotInstalled, Transport } from "@syncmesh/transport";
 
 import { CAPABILITY_VERDICTS } from "@syncmesh/engine";
 import { ruleText } from "@syncmesh/policy";
@@ -127,9 +121,11 @@ export interface RecoveryView {
    * Takes the peer's state although nothing vouched for it, adopting per author at most the floor
    * it claimed (D46). Deliberately a call someone makes: in a mesh with no `trust`, a peer lying
    * about its floor and its rows could otherwise make this device stop fetching an author's real
-   * events. `"deferred"` when no session to that peer is open: the next one asks.
+   * events. Pass the issue's exact `offered` map as a second argument only to approve the
+   * later snapshot positions, including other authors named by that offer. This skips fetching the intervening events. A stale offer
+   * returns `"nothing-to-accept"`. Without a live session the request is deferred.
    */
-  readonly acceptState: (peer: PeerId) => Accepted;
+  readonly acceptState: Rejoins["accept"];
   /**
    * Runs of events this device's log held and a read found gone — a page the disk lost (D39) — and
    * where getting each back stands. The mesh rejoins on its own: once a linked peer's cursors say
@@ -221,6 +217,12 @@ const nextStep = (issue: RecoveryIssue): string => {
       return "The author's grant does not cover this instance: widen it, or leave the write where it is.";
     case "PolicyDenied":
       return issue.policy === undefined ? REFUSED_BY_RULES : policyNext(issue.policy);
+    case "CheckRefused":
+      return "The row would break its table's check. No access and no later rule lets it in: write a row the check holds for.";
+    case "RowWithheld":
+      return "The row was erased, or is restricted: nothing written to it is taken until that is lifted.";
+    case "RulesUnreadable":
+      return "This build cannot judge the rules published here: update the app, and this folds then.";
     case "TableDropped":
       return `${issue.author.slice(0, 8)} is on an older build that still writes a table this build dropped: upgrade that device. Nothing here will fold it.`;
     default:
@@ -320,7 +322,7 @@ export function openRecovery(engine: Engine, deps?: RecoveryDeps): RecoveryView 
     run: () => engine.retryQuarantined(),
     belowFloor: () => deps?.rejoins?.issues() ?? [],
     onBelowFloor: (listener) => deps?.rejoins?.onChange(listener) ?? (() => undefined),
-    acceptState: (peer) => deps?.rejoins?.accept(peer) ?? "nothing-to-accept",
+    acceptState: (peer, through) => deps?.rejoins?.accept(peer, through) ?? "nothing-to-accept",
     torn: () => deps?.torn?.list() ?? [],
     onTorn: (listener) => deps?.torn?.onChange(listener) ?? (() => undefined),
     acceptTorn: (run) => deps?.torn?.accept(run) ?? Promise.resolve(false),

@@ -3,12 +3,8 @@ import { Link, Outlet, createRootRoute } from "@tanstack/react-router";
 import { BUTTON, COLOR, FONT, SPACE, TEXT } from "../app/ui.js";
 
 /**
- * The root of the tree, and deliberately almost empty.
- *
- * There is no document to render here — this app is mounted into an `index.html` that already
- * carries its reset and its `#root`, and the replica is opened and held above the router in
- * `app/main.tsx`. What the root owns is the one thing no child route can: the answer for a URL
- * that names nothing at all.
+ * The root: an outlet, and what an address nothing answers to says. The page around it is
+ * `index.html`, and the client is opened in `main.tsx`.
  */
 export const Route = createRootRoute({ component: Outlet, notFoundComponent: NoSuchPage });
 

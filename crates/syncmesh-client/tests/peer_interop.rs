@@ -6,7 +6,7 @@
 //! `@syncmesh/lan-node`), which the Rust device dials over TCP and speaks the length-framed sealed
 //! link to; `… ble` is the real BLE link (`bleLink`, its fragments and reassembly) as the
 //! peripheral, its characteristic carried one length-prefixed packet at a time over a socket, which
-//! the Rust device speaks [`Framing::Fragments`] to. Skipped, with a note, where `bun` is missing.
+//! the Rust device speaks [`Framing::BleCentral`] to. Skipped, with a note, where `bun` is missing.
 
 #![cfg(feature = "tokio")]
 
@@ -445,5 +445,13 @@ async fn a_rust_device_and_a_typescript_device_converge_over_ble_fragments() {
     let ts = Typescript::start(&bun, "ble").await;
     let socket = TcpStream::connect(("127.0.0.1", ts.port)).await.unwrap();
     let gatt = Gatt { socket };
-    converge(ts, gatt, Framing::fragments(BLE_LIMIT), None).await;
+    converge(
+        ts,
+        gatt,
+        Framing::BleCentral {
+            write_limit: BLE_LIMIT,
+        },
+        None,
+    )
+    .await;
 }

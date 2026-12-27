@@ -1,11 +1,20 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
-import { dismiss, onToasts, toasts } from "../overrule.js";
+import { announce, dismiss, onToasts, overruledBy, toasts } from "../overrule.js";
+import { client } from "./sync.js";
 import { BUTTON, COLOR, HAIRLINE, RADIUS, SPACE, TEXT } from "./ui.js";
 
 /** The lines the app is saying over the screen, bottom right; each goes by itself or on its ×. */
 export function Toasts() {
   const shown = useSyncExternalStore(onToasts, toasts);
+  useEffect(
+    () =>
+      client.writes.onCorrected((write) => {
+        const because = write.status().reason?.message;
+        if (because !== undefined) announce(write.id, overruledBy(because));
+      }),
+    [],
+  );
   if (shown.length === 0) return null;
   return (
     <div

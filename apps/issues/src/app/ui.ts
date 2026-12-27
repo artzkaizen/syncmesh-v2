@@ -1,34 +1,17 @@
 import type { CSSProperties } from "react";
 
-import { COLOR, RADIUS, SEVERITY_COLOR, SPACE, TEXT } from "@syncmesh/devtools/react";
-import { Temporal } from "@syncmesh/temporal";
+import { COLOR, RADIUS, SEVERITY_COLOR, SPACE, TEXT } from "syncmesh/devtools";
 
 import type { IssueStatus } from "../domain.js";
 
 import { PRIORITY_NAME } from "../domain.js";
-import { instantOf } from "../time.js";
 
 /**
- * The app's surface, borrowed from the inspector rather than invented beside it.
- *
- * `@syncmesh/devtools` already publishes a palette and a type scale that were argued over — near
- * black, hairline borders at 7% white, four accents and nothing else coloured — and the panel is
- * going to be open on top of this app half the time it is being looked at. A second dark theme,
- * two shades off, would read as two products stitched together; importing the first one means the
- * inspector docks into the page and the seam disappears. So there are no colour literals below
- * this file except the ones the *data* carries — a team's colour, a label's colour, a person's
- * avatar — which are the workspace's and not the chrome's.
+ * The palette and the type scale, taken from `syncmesh/devtools`, and the few shapes this app
+ * repeats.
  */
 
-export {
-  COLOR,
-  FONT,
-  RADIUS,
-  SEVERITY_COLOR,
-  SEVERITY_TINT,
-  SPACE,
-  TEXT,
-} from "@syncmesh/devtools/react";
+export { COLOR, FONT, RADIUS, SEVERITY_COLOR, SEVERITY_TINT, SPACE, TEXT } from "syncmesh/devtools";
 
 /** A row height that fits a title, a badge strip and nothing else — Linear's density, near enough. */
 export const ROW_HEIGHT = 38;
@@ -117,14 +100,14 @@ export const priorityName = (priority: number): string =>
  * person expects ("7d", not "6.8d") is a property of the unit, which a duration knows and a
  * number does not.
  */
-export function ago(when: Date, now: Temporal.Instant = Temporal.Now.instant()): string {
-  const elapsed = now.since(instantOf(when));
-  const minutes = Math.round(elapsed.total("minutes"));
+export function ago(when: Date, now: Date = new Date()): string {
+  const elapsed = (now.getTime() - when.getTime()) / 60_000;
+  const minutes = Math.round(elapsed);
   if (minutes < 1) return "now";
   if (minutes < 60) return `${String(minutes)}m`;
-  const hours = Math.round(elapsed.total("hours"));
+  const hours = Math.round(elapsed / 60);
   if (hours < 24) return `${String(hours)}h`;
-  const days = Math.round(elapsed.total("days"));
+  const days = Math.round(elapsed / 1_440);
   return days < 30 ? `${String(days)}d` : `${String(Math.round(days / 30))}mo`;
 }
 

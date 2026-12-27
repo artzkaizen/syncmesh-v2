@@ -1,7 +1,7 @@
 import type { Transport } from "@syncmesh/transport";
 
 import { createHub, type TelemetryEvent } from "@syncmesh/engine";
-import { local, syncSchema, t } from "@syncmesh/schema";
+import { deviceOnly, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { memoryBlobStore } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
@@ -223,7 +223,10 @@ describe("follow: one listener rather than three", () => {
         schema: syncSchema({
           // a local table: this write never has to travel to be worth measuring
           tables: {
-            notes: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: local },
+            notes: {
+              columns: { id: t.text().primaryKey(), body: t.text() },
+              partition: deviceOnly,
+            },
           },
         }),
         identity: device,

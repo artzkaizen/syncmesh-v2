@@ -6,7 +6,16 @@ import { startCapture } from "../capture.js";
 import { manualChangeSource } from "../manual.js";
 import { parseWatermark } from "../source.js";
 import { storedWatermark } from "../watermark.js";
-import { ACME, GLOBEX, TASKS, authority, mappings, peerAt, rowsOf, until } from "./fixtures.js";
+import {
+  ACME,
+  GLOBEX,
+  TASKS,
+  authority,
+  mappings,
+  peerAt,
+  partitionRows,
+  until,
+} from "./fixtures.js";
 
 const existing: readonly SourceRow[] = [
   { id: "t1", orgId: "acme", title: "already there", ownerId: "acct_alice" },
@@ -59,7 +68,7 @@ describe("backfill", () => {
     running.stop();
     await running.done;
 
-    expect(rowsOf(engine, ACME, TASKS)).toEqual([
+    expect(partitionRows(engine, ACME, TASKS)).toEqual([
       ["t1", { id: "t1", orgId: "acme", title: "changed after the read", ownerId: "acct_alice" }],
       ["t2", { id: "t2", orgId: "acme", title: "also there", ownerId: "acct_alice" }],
     ]);

@@ -1,6 +1,7 @@
 import type { SAHPoolUtil } from "@sqlite.org/sqlite-wasm";
 
 import { Result, TaggedError } from "@syncmesh/result";
+import { consoleWarning } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { OptionalVfs, VfsOptions, WasmStorage } from "./vfs.js";
@@ -453,8 +454,8 @@ export const releaseWhenIdle = (directory: string, release: () => void) => {
 
 /** A give-back that throws with no caller left to answer, said instead of dropped. */
 const said = (directory: string, what: string, giveBack: () => void) => {
-  const given = Result.try({ try: giveBack, catch: (cause) => cause });
-  if (given.isErr()) console.warn(`[syncmesh] the OPFS pool in ${directory} ${what}`, given.error);
+  const why = `the OPFS pool in ${directory} ${what}`;
+  Result.try({ try: giveBack, catch: (cause) => consoleWarning("storage.notice", why, cause) });
 };
 
 async function takePool(

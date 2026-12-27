@@ -1,6 +1,8 @@
 import { append, oplog, values, type OpLog } from "@syncmesh/docs/testing";
+import { revokeDevice } from "@syncmesh/engine";
 import { createLink } from "@syncmesh/engine";
 import { parsePartitionKey, type Procedure, type RowKey } from "@syncmesh/kernel";
+import { loro } from "@syncmesh/loro";
 import { relayTransport, startRelay, webSocketDial } from "@syncmesh/relay";
 import { drizzleTable, from, partition, syncSchema, type DocumentAdapter } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
@@ -9,10 +11,13 @@ import { Temporal } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 import { blob, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { LoroDoc } from "loro-crdt";
+import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { createAccessVersion } from "../access-version.js";
 import { createSnapshotDocs } from "../documents.js";
 import { createMesh } from "../mesh.js";
 import { sqlite } from "../options.js";
@@ -255,3 +260,157 @@ function parseBlobHash(hash: string | undefined) {
 function panicked(): never {
   throw new Error("the mesh was opened with documents, so it has a runtime");
 }
+
+test("a workspace loses document, search and blob access together on handover", async () => {
+  const identity = createIdentity(new Uint8Array(32).fill(22)).unwrap();
+  const driver = bunSqliteDriver(":memory:");
+  const blobs = (await sqlBlobStore(driver)).unwrap();
+  const s = schema();
+  const mesh = (
+    await createMesh({
+      schema: s,
+      identity,
+      trust: { issuer: identity.peerId, authority: identity.peerId, issuerKey: identity },
+      storage: sqlite({ driver, blobs }),
+      documents: { adapters: [oplog()] },
+    })
+  ).unwrap();
+  try {
+    mesh.grants
+      .issue({
+        device: identity.peerId,
+        account: "a",
+        partitions: [W1],
+        validFor: Temporal.Duration.from({ hours: 1 }),
+      })
+      .unwrap();
+    const { name: table, columnNames } = s.tables.notes;
+    const address = { table, key: N1, column: columnNames.content };
+    (
+      await mesh.engine.mutate(
+        CREATE,
+        (tx) => tx.insert(table, N1, new Map([[columnNames.id, "n1"]])),
+        { partition: W1 },
+      )
+    ).unwrap();
+    const hash = (await blobs.put(new Uint8Array([5]))).unwrap();
+    const session = mesh
+      .workspace({
+        partition: W1,
+        account: "a",
+        allowsBlob: (id) => id === hash,
+      })
+      .unwrap();
+    const handle = await session.document<OpLog>(address);
+    handle.edit((doc) => append(doc, "private"));
+    (await handle.flush()).unwrap();
+    expect(handle.read(values)).toEqual(["private"]);
+    expect((await session.fetch(hash)).unwrap()).toEqual(new Uint8Array([5]));
+    const search = Promise.withResolvers<string>();
+    const pending = session.run(() => search.promise);
+    session.lock();
+    search.resolve("secret");
+    await assert.rejects(pending, /access ended/);
+    expect(() => handle.read(values)).toThrow();
+    expect(() => handle.edit((doc) => append(doc, "stale"))).toThrow();
+    await assert.rejects(session.fetch(hash));
+    expect((await blobs.get(hash)).isOk()).toBe(true);
+  } finally {
+    await mesh.stop();
+  }
+});
+
+for (const lock of ["external", "manual", "native", "inflight", "closing"] as const)
+  test("protected Loro edits stay local on " + lock + " lock", async () => {
+    const adapter = loro();
+    const s = syncSchema({
+      tables: {
+        notes: drizzleTable(notes, {
+          partition: workspace,
+          merge: { content: { id: "loro@1" } satisfies DocumentAdapter<LoroDoc> },
+          allow: ({ allow }) => ({ $default: allow }),
+        }),
+      },
+    });
+    const identity = createIdentity(new Uint8Array(32).fill(13)).unwrap();
+    const mesh = (
+      await createMesh({
+        identity,
+        schema: s,
+        storage: sqlite({ driver: bunSqliteDriver(":memory:") }),
+        trust: { issuer: identity.peerId, authority: identity.peerId, issuerKey: identity },
+        documents: { adapters: [adapter], pacing: FAST },
+      })
+    ).unwrap();
+    try {
+      mesh.grants
+        .issue({
+          account: "a",
+          device: identity.peerId,
+          partitions: [W1],
+          validFor: Temporal.Duration.from({ hours: 1 }),
+        })
+        .unwrap();
+      const { name: table, columnNames } = s.tables.notes;
+      const address = { table, key: N1, column: columnNames.content };
+      (
+        await mesh.engine.mutate(
+          CREATE,
+          (tx) =>
+            tx.insert(
+              table,
+              N1,
+              new Map([
+                [columnNames.id, "n1"],
+                [columnNames.title, ""],
+              ]),
+            ),
+          { partition: W1 },
+        )
+      ).unwrap();
+      const access = createAccessVersion(async () => "1");
+      await access.refresh();
+      const pending: Uint8Array[] = [];
+      const session = mesh
+        .workspace({
+          partition: W1,
+          account: "a",
+          access,
+          onPendingDocument: (draft) => pending.push(...draft.updates),
+        })
+        .unwrap();
+      const h = await session.document<LoroDoc>(address);
+      const sent: string[] = [];
+      mesh.engine.onOutbound((e) => sent.push(e.procedure));
+      h.edit((doc) => {
+        doc.getText("body").insert(0, "pending");
+        doc.commit();
+      });
+      if (lock === "native")
+        (
+          await revokeDevice(mesh.engine, {
+            device: identity.peerId,
+            partition: W1,
+            reason: "removed",
+          })
+        ).unwrap();
+      else if (lock === "inflight") {
+        const flushing = h.flush();
+        session.lock();
+        await assert.rejects(flushing);
+      } else if (lock === "closing") {
+        h.close();
+        access.invalidate();
+      } else if (lock === "manual") session.lock();
+      else access.invalidate();
+      await Bun.sleep(35);
+      expect(session.available()).toBe(false);
+      expect(sent).not.toContain("_docs.edit");
+      expect((await mesh.engine.docLog()).unwrap()).toHaveLength(0);
+      const draft = new LoroDoc();
+      draft.importBatch(pending);
+      expect(draft.getText("body").toString()).toBe("pending");
+    } finally {
+      await mesh.stop();
+    }
+  });

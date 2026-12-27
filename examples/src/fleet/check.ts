@@ -73,7 +73,7 @@ try {
   // shows it
   const peers = names.map((name) => identityNamed(`device:${name}`).peerId);
   const lacks = (peer: (typeof peers)[number]) =>
-    phones.some((mesh) => mesh.grants.grantFor(peer) === undefined);
+    phones.some((mesh) => mesh.grants.get(peer) === undefined);
   const spread = await until(async () => {
     if (!(await until(() => peers.every((peer) => !lacks(peer)), 5_000))) {
       for (const [n, peer] of peers.entries())
@@ -89,7 +89,7 @@ try {
   for (const [n, mesh] of phones.entries()) {
     const missing = names.filter((name) => {
       const peer = identityNamed(`device:${name}`).peerId;
-      return mesh.grants.grantFor(peer) === undefined;
+      return mesh.grants.get(peer) === undefined;
     });
     if (missing.length > 0)
       console.log(`      ${names[n]} holds no grant for ${missing.join(", ")}`);

@@ -2,6 +2,7 @@ import type { PeerId, SeqNum } from "@syncmesh/kernel";
 
 import { Result } from "@syncmesh/result";
 
+import type { Logger } from "./log.js";
 import type { EventStore, StoreFailure } from "./store.js";
 
 /**
@@ -85,3 +86,20 @@ export const adoptOwnPosition = async (
       : { kind: "collided", room, held: last.value },
   );
 };
+
+/**
+ * `adopt`, saying a `resumed` position on the log: a key that came back over a store holding
+ * none of what it signed is a store that was lost or replaced, and that is never silent.
+ */
+export const saidResumed =
+  (log: Logger, adopt: (room: SeqNum) => Promise<Result<OwnPosition, StoreFailure>>) =>
+  async (room: SeqNum): Promise<Result<OwnPosition, StoreFailure>> => {
+    const position = await adopt(room);
+    if (position.isOk() && position.value.kind === "resumed")
+      log.warn(
+        "mesh.store.empty",
+        `this node's store held none of the ${String(room)} writes a room holds under its key: the store was lost or replaced, and the node takes them back from the room`,
+        { fields: { events: Number(room) } },
+      );
+    return position;
+  };

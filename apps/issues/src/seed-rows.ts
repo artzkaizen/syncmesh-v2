@@ -1,7 +1,3 @@
-import type { Temporal } from "@syncmesh/temporal";
-
-import { panic } from "@syncmesh/result";
-
 import type {
   activity,
   comment,
@@ -13,7 +9,7 @@ import type {
   team,
 } from "./tables.js";
 
-import { ISSUE_STATUS } from "./domain.js";
+import { ISSUE_STATUS, WORKSPACE_ID } from "./domain.js";
 import { sequence } from "./rank.js";
 import {
   ACTIONS,
@@ -26,7 +22,6 @@ import {
   TEAMS,
   THINGS,
 } from "./seed-data.js";
-import { at } from "./time.js";
 
 /**
  * The rows a seeded workspace is made of, built and nothing else — no handle, no database, no
@@ -57,19 +52,24 @@ export const generator = (state: number) => () => {
   return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
 };
 
-export const draftWith = (seed: number, now: Temporal.Instant, speaker: string): Draft => {
+export const draftWith = (seed: number, now: Date, speaker: string): Draft => {
   const random = generator(seed);
   return {
     random,
-    pick: (from) => from[Math.floor(random() * from.length)] ?? panic("seed: nothing to pick from"),
+    pick: (from) => {
+      const picked = from[Math.floor(random() * from.length)];
+      if (picked === undefined) throw new Error("seed: nothing to pick from");
+      return picked;
+    },
     chance: (odds) => random() < odds,
-    ago: (days) => at(now.subtract({ hours: Math.round(days * 24) })),
+    ago: (days) => new Date(now.getTime() - Math.round(days * 24) * 3_600_000),
     speaker,
   };
 };
 
 export const teamRows = (): (typeof team.$inferInsert)[] =>
   TEAMS.map(({ key, name, color }) => ({
+    workspaceId: WORKSPACE_ID,
     id: `team-${key.toLowerCase()}`,
     key,
     name,
@@ -77,8 +77,9 @@ export const teamRows = (): (typeof team.$inferInsert)[] =>
     archivedAt: null,
   }));
 
-export const memberRows = (): (typeof member.$inferInsert)[] =>
+export const memberRows = (): (typeof member.$inferSelect)[] =>
   PEOPLE.map(({ name, handle, color }) => ({
+    workspaceId: WORKSPACE_ID,
     id: `acct_${handle}`,
     name,
     handle,
@@ -91,6 +92,7 @@ export const labelRows = (
   teamIds: Readonly<Record<string, string>>,
 ): (typeof label.$inferInsert)[] =>
   LABELS.map(({ name, color, team: owner }) => ({
+    workspaceId: WORKSPACE_ID,
     id: `label-${name}`,
     name,
     color,
@@ -104,6 +106,7 @@ export const projectRows = (
 ): (typeof project.$inferInsert)[] => {
   const ranks = sequence(PROJECTS.length);
   return PROJECTS.map((p, index) => ({
+    workspaceId: WORKSPACE_ID,
     id: `project-${index + 1}`,
     teamId: teamIds[p.team] ?? "",
     name: p.name,
@@ -133,8 +136,9 @@ export function issueRows(
     const scoped = chance(0.55);
     const inTeam = projects.filter((p) => p.teamId === teamId);
     return {
+      workspaceId: WORKSPACE_ID,
       id: `issue-${String(index + 1).padStart(3, "0")}`,
-      // every fourth issue is left waiting on an authority, which is what a devtool wants to see
+      // every fourth issue has none yet, as one filed a moment ago has none
       number: index % 4 === 3 ? null : Math.floor(index / TEAMS.length) + 1,
       teamId,
       projectId: scoped && inTeam.length > 0 ? (pick(inTeam).id ?? null) : null,
@@ -166,6 +170,7 @@ export const tagRows = (
     labels
       .filter((one) => (one.teamId === null || one.teamId === row.teamId) && draft.chance(0.16))
       .map((one) => ({
+        workspaceId: WORKSPACE_ID,
         id: `${row.id}:${one.id}`,
         issueId: row.id,
         labelId: one.id,
@@ -180,6 +185,7 @@ export const commentRows = (
 ): (typeof comment.$inferInsert)[] =>
   issues.flatMap((row) =>
     Array.from({ length: Math.floor(draft.random() * 4) }, (_, turn) => ({
+      workspaceId: WORKSPACE_ID,
       id: `${row.id}:c${turn}`,
       issueId: row.id,
       authorId: draft.speaker,
@@ -197,6 +203,7 @@ export const reactionRows = (draft: Draft, comments: readonly (typeof comment.$i
     .map((one) => {
       const emoji = draft.pick(EMOJI);
       return {
+        workspaceId: WORKSPACE_ID,
         id: `${draft.speaker}:comment:${one.id}:${emoji}`,
         subject: "comment",
         subjectId: one.id,
@@ -214,6 +221,7 @@ export const feedRows = (
 ): (typeof activity.$inferInsert)[] =>
   issues.flatMap((row) => {
     const line = (suffix: string, kind: string, from: string | null, to: string | null) => ({
+      workspaceId: WORKSPACE_ID,
       id: `${row.id}:${suffix}`,
       issueId: row.id,
       actorId: row.assigneeId ?? row.creatorId,

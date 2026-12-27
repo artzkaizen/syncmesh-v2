@@ -29,7 +29,7 @@ export interface ConnectScope {
  * brokered.
  *
  * @example
- * // rendezvous-worker.ts — the SharedWorker entry
+ * // the SharedWorker entry
  * broker(globalThis);
  */
 export function broker(scope: ConnectScope): void {

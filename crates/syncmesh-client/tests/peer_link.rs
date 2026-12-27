@@ -5,15 +5,22 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use syncmesh_client::peer::{DEFAULT_KEEPALIVE_MS, NOT_ADMITTED, QUIET, UNPINNED};
+use syncmesh_client::peer::{
+    DEFAULT_KEEPALIVE_MS, NOT_ADMITTED, OLDER_PEER, QUIET, UNPINNED, UPDATE_NEEDED,
+};
 use syncmesh_client::{
     Engine, EngineOptions, Framing, GrantRegistry, JoinOutcome, Manifest, MemoryEventStore,
     MemoryStateStore, PeerAction, PeerLink, PeerOptions, PeerSession, Rejoins, SessionOptions,
     ValidatorOptions,
 };
+use syncmesh_core::envelope::envelope;
 use syncmesh_core::event::{Change, PartitionKey, PeerId};
-use syncmesh_core::frames::{Frame, decode_frame, event_frame, grant_frame};
-use syncmesh_core::grant::{GrantRequest, issue_grant};
+use syncmesh_core::event_codec::encode_event_core_with;
+use syncmesh_core::frames::{
+    Alive, Frame, PROTOCOL_VERSION, alive_frame, cursors_frame, decode_frame, event_frame,
+    grant_frame,
+};
+use syncmesh_core::grant::{GrantRequest, issue_grant, parse_grant};
 use syncmesh_core::identity::Identity;
 use syncmesh_core::record::{CellValue, Row};
 
@@ -78,6 +85,7 @@ impl End {
     }
 
     fn over(engine: Engine, n: u8, options: PeerOptions) -> End {
+        let peripheral = matches!(options.framing, Framing::BlePeripheral { .. });
         let (link, actions) = PeerLink::open(identity(n), options, NOW);
         let mut end = End {
             engine,
@@ -88,7 +96,9 @@ impl End {
             hello: Vec::new(),
         };
         end.take(actions);
-        end.hello = end.wire.first().cloned().expect("a hello first");
+        if !peripheral {
+            end.hello = end.wire.first().cloned().expect("a hello first");
+        }
         end
     }
 
@@ -190,6 +200,45 @@ fn two_devices_converge_over_a_message_medium() {
 }
 
 #[test]
+fn tagged_ble_accounts_for_the_tag_and_filters_other_connections() {
+    let mut central = End::open(1, options(Framing::BleCentral { write_limit: 40 }));
+    let mut peripheral = End::open(2, options(Framing::BlePeripheral { write_limit: 40 }));
+    assert!(peripheral.wire.is_empty());
+    let tag = central.hello[..4].to_vec();
+    assert!(
+        central
+            .wire
+            .iter()
+            .all(|p| p.starts_with(&tag) && p.len() <= 40)
+    );
+    deliver(&mut central, &mut peripheral, false);
+    assert!(!peripheral.wire.is_empty());
+    for unit in &peripheral.wire {
+        assert!(unit.starts_with(&tag) && unit.len() <= 40);
+        let mut foreign = unit.clone();
+        foreign[0] ^= 1;
+        assert!(
+            central
+                .link
+                .on_bytes(&mut central.engine, &foreign, NOW)
+                .is_empty()
+        );
+    }
+    assert!(!central.link.is_established());
+    pump(&mut central, &mut peripheral, false);
+    assert!(central.link.is_established() && peripheral.link.is_established());
+    let entry = write(&mut peripheral.engine, "p1", "from the peripheral");
+    let actions = peripheral.link.on_local_write(&entry);
+    peripheral.take(actions);
+    peripheral.wire.reverse();
+    pump(&mut central, &mut peripheral, false);
+    assert_eq!(
+        body(&central.engine, "p1"),
+        Some(CellValue::text("from the peripheral"))
+    );
+}
+
+#[test]
 fn two_devices_converge_over_ble_fragments_no_wider_than_a_write() {
     let mut a = End::open(1, options(Framing::fragments(40)));
     let mut b = End::open(2, options(Framing::fragments(40)));
@@ -255,6 +304,233 @@ fn the_door_refuses_a_proved_peer_it_does_not_admit() {
             .iter()
             .any(|f| matches!(f, PeerAction::Refused { reason, .. } if reason == NOT_ADMITTED))
     );
+}
+
+fn granted(issuer: &Identity, devices: &[u8]) -> Arc<Mutex<GrantRegistry>> {
+    let mut registry = GrantRegistry::new(issuer.peer_id().clone());
+    for device in devices {
+        let wire = issue_grant(
+            issuer,
+            &GrantRequest {
+                account: format!("acct_{device}"),
+                device: identity(*device).peer_id().clone(),
+                role: Some("member".to_owned()),
+                partitions: vec![PartitionKey::parse("org:acme").unwrap()],
+                claims: std::collections::BTreeMap::new(),
+                keys: Vec::new(),
+                valid_for_ms: 86_400_000,
+                now_ms: NOW,
+            },
+        );
+        registry.register(&wire, NOW).unwrap();
+    }
+    Arc::new(Mutex::new(registry))
+}
+
+/// A door that admits whoever `held` has a grant for.
+fn granted_door(held: &Arc<Mutex<GrantRegistry>>) -> PeerOptions {
+    let known = held.clone();
+    PeerOptions {
+        admits: Some(Box::new(move |peer: &PeerId| {
+            known.lock().unwrap().get(peer, NOW).is_some()
+        })),
+        session: SessionOptions {
+            grants: Some(held.clone()),
+            ..SessionOptions::default()
+        },
+        ..PeerOptions::default()
+    }
+}
+
+/// A grant reaches a device only over a link its door admitted, so a peer the door has not heard
+/// of presents its own.
+#[test]
+fn a_door_that_has_not_heard_of_a_peer_takes_the_grant_it_presents() {
+    let issuer = identity(9);
+    let (ours, theirs) = (granted(&issuer, &[1]), granted(&issuer, &[2]));
+    let mut a = End::open(1, granted_door(&ours));
+    let mut b = End::open(2, granted_door(&theirs));
+    write(&mut b.engine, "b1", "behind the door");
+    cross(&mut a, &mut b);
+    assert!(a.closed.is_none() && b.closed.is_none());
+    assert!(
+        ours.lock()
+            .unwrap()
+            .get(identity(2).peer_id(), NOW)
+            .is_some()
+    );
+    assert_eq!(
+        body(&a.engine, "b1"),
+        Some(CellValue::text("behind the door"))
+    );
+}
+
+#[test]
+fn a_stranger_that_asks_to_be_let_in_is_heard_and_then_hung_up_on() {
+    let held = granted(&identity(9), &[1]);
+    let mut a = End::open(1, granted_door(&held));
+    let mut stranger = End::open(
+        2,
+        PeerOptions {
+            asks: Some("Bob's phone".to_owned()),
+            ..PeerOptions::default()
+        },
+    );
+    cross(&mut a, &mut stranger);
+    assert!(a.facts.contains(&PeerAction::GrantRequest {
+        peer_id: identity(2).peer_id().clone(),
+        invite: Some("Bob's phone".to_owned()),
+    }));
+    assert!(a.closed.is_none(), "it may still present a grant");
+    let actions = a.link.on_tick(&a.engine, NOW + 1_000);
+    a.take(actions);
+    assert_eq!(a.closed.as_deref(), Some(NOT_ADMITTED));
+    assert!(!a.link.is_established());
+}
+
+/// What each end wrote reaches the other, close or no close: a medium delivers what was written
+/// before it was hung up on. Run until neither has anything left to say.
+fn cross(a: &mut End, b: &mut End) {
+    for _ in 0..200 {
+        let (from_a, from_b) = (std::mem::take(&mut a.wire), std::mem::take(&mut b.wire));
+        if from_a.is_empty() && from_b.is_empty() {
+            return;
+        }
+        for unit in from_a {
+            let actions = b.link.on_bytes(&mut b.engine, &unit, NOW);
+            b.take(actions);
+        }
+        for unit in from_b {
+            let actions = a.link.on_bytes(&mut a.engine, &unit, NOW);
+            a.take(actions);
+        }
+    }
+    panic!("the two ends never went quiet");
+}
+
+fn speaking(version: u64) -> PeerOptions {
+    PeerOptions {
+        version,
+        ..PeerOptions::default()
+    }
+}
+
+fn refused_for(end: &End, why: &str) -> bool {
+    end.facts
+        .iter()
+        .any(|f| matches!(f, PeerAction::Refused { reason, .. } if reason == why))
+}
+
+fn outdated(end: &End) -> Vec<u64> {
+    end.facts
+        .iter()
+        .filter_map(|f| match f {
+            PeerAction::Outdated { version, .. } => Some(*version),
+            _ => None,
+        })
+        .collect()
+}
+
+/// plan/api-redesign.md, 15.0 part 1: one protocol version, said by both ends before anything
+/// else is read. Another version ends the link on both sides, and the older one is told.
+#[test]
+fn an_older_device_and_a_newer_one_both_end_the_link_and_only_the_older_needs_an_update() {
+    let mut older = End::open(1, speaking(PROTOCOL_VERSION));
+    let mut newer = End::open(2, speaking(PROTOCOL_VERSION + 1));
+    write(&mut older.engine, "a1", "from the older build");
+    write(&mut newer.engine, "b1", "from the newer build");
+    cross(&mut older, &mut newer);
+    assert_eq!(older.closed.as_deref(), Some(UPDATE_NEEDED));
+    assert_eq!(newer.closed.as_deref(), Some(OLDER_PEER));
+    assert_eq!(outdated(&older), vec![PROTOCOL_VERSION + 1]);
+    assert_eq!(outdated(&newer), Vec::<u64>::new());
+    assert!(refused_for(&older, UPDATE_NEEDED) && refused_for(&newer, OLDER_PEER));
+    assert!(older.link.is_closed() && newer.link.is_closed());
+    // nothing of either build's log was read by the other's rules
+    assert_eq!(body(&older.engine, "b1"), None);
+    assert_eq!(body(&newer.engine, "a1"), None);
+}
+
+#[test]
+fn a_newer_peer_the_door_would_not_admit_is_refused_with_no_word_of_an_update() {
+    let door = PeerOptions {
+        admits: Some(Box::new(|peer: &PeerId| peer != identity(2).peer_id())),
+        ..speaking(PROTOCOL_VERSION)
+    };
+    let mut a = End::open(1, door);
+    let mut stranger = End::open(2, speaking(PROTOCOL_VERSION + 4));
+    cross(&mut a, &mut stranger);
+    // the door answered first: whatever number the stranger claims is never believed
+    assert_eq!(a.closed.as_deref(), Some(NOT_ADMITTED));
+    assert_eq!(
+        outdated(&a),
+        Vec::<u64>::new(),
+        "a stranger claims any number"
+    );
+}
+
+#[test]
+fn a_peer_that_never_opened_the_session_is_left_as_it_was_before_the_exchange() {
+    let mut a = End::open(1, PeerOptions::default());
+    let b = End::open(2, PeerOptions::default());
+    // its hello arrives and ours never reached it: it seals nothing under the session
+    let actions = a.link.on_bytes(&mut a.engine, &b.hello, NOW);
+    a.take(actions);
+    // nothing waits on its version: the link's own liveness is what finds a link nothing crosses
+    let actions = a.link.on_tick(&a.engine, NOW + 1_000);
+    a.take(actions);
+    assert!(a.closed.is_none(), "{:?}", a.closed);
+    assert!(
+        !a.facts
+            .iter()
+            .any(|f| matches!(f, PeerAction::Refused { .. })),
+        "{:?}",
+        a.facts
+    );
+}
+
+#[test]
+fn a_far_side_whose_version_was_not_heard_is_not_hung_up_on() {
+    let mut a = End::open(1, PeerOptions::default());
+    let mut b = End::open(2, PeerOptions::default());
+    write(&mut b.engine, "b1", "sealed behind a version that was lost");
+    let b_hello = std::mem::take(&mut b.wire).remove(0);
+    let a_hello = std::mem::take(&mut a.wire).remove(0);
+    let actions = a.link.on_bytes(&mut a.engine, &b_hello, NOW);
+    a.take(actions);
+    let actions = b.link.on_bytes(&mut b.engine, &a_hello, NOW);
+    b.take(actions);
+    // b's version is the first unit it sealed: sessions that start over while frames are in
+    // flight lose one, and what arrives first is whatever the session says next
+    let mut said = std::mem::take(&mut b.wire);
+    said.remove(0);
+    for unit in said {
+        let actions = a.link.on_bytes(&mut a.engine, &unit, NOW);
+        a.take(actions);
+    }
+    assert!(a.closed.is_none(), "{:?}", a.closed);
+    assert!(
+        !a.facts
+            .iter()
+            .any(|f| matches!(f, PeerAction::Refused { .. }))
+    );
+    // the session goes on as it did before the exchange
+    pump(&mut a, &mut b, false);
+    assert!(body(&a.engine, "b1").is_some());
+}
+
+#[test]
+fn a_peer_that_restarts_as_a_newer_build_ends_the_session_it_had() {
+    let mut a = End::open(1, PeerOptions::default());
+    let mut b = End::open(2, PeerOptions::default());
+    pump(&mut a, &mut b, false);
+    assert!(a.link.is_established() && b.link.is_established());
+    let engine = std::mem::replace(&mut b.engine, engine(2));
+    let mut b = End::over(engine, 2, speaking(PROTOCOL_VERSION + 2));
+    cross(&mut a, &mut b);
+    assert_eq!(outdated(&a), vec![PROTOCOL_VERSION + 2]);
+    assert_eq!(a.closed.as_deref(), Some(UPDATE_NEEDED));
+    assert_eq!(b.closed.as_deref(), Some(OLDER_PEER));
 }
 
 #[test]
@@ -736,12 +1012,15 @@ fn a_device_below_its_peers_floor_is_told_and_installs_state_once_it_consents() 
     let opened_b = b.link.on_bytes(&mut b.engine, &c_hello.remove(0), NOW);
     let (_, ask) = b.link.request_snapshot(None, true);
     b.take(opened_b);
-    // the snapshot request leaves before b's cursors reach c
-    let cursors = std::mem::take(&mut b.wire);
+    // the snapshot request leaves before b's cursors reach c, and behind b's protocol version,
+    // which is the first thing b seals
+    let mut cursors = std::mem::take(&mut b.wire);
+    b.wire.push(cursors.remove(0));
     b.take(ask);
     b.wire.extend(cursors);
     c.take(opened);
-    c.wire.retain(|_| false);
+    // c's cursors never leave; its protocol version, the first thing it sealed, does
+    c.wire.truncate(1);
     pump(&mut b, &mut c, false);
     let floor = b.engine.floor();
     assert_eq!(floor.get(identity(3).peer_id()).map(|s| s.get()), Some(2));
@@ -842,4 +1121,202 @@ fn an_announced_length_past_the_cap_ends_the_link() {
         "{actions:?}"
     );
     assert!(a.link.is_closed());
+}
+
+fn access(issuer: &Identity, device: u8, partitions: &[&PartitionKey]) -> Vec<u8> {
+    issue_grant(
+        issuer,
+        &GrantRequest {
+            account: format!("acct_{device}"),
+            device: identity(device).peer_id().clone(),
+            role: Some("member".to_owned()),
+            partitions: partitions.iter().map(|p| (*p).clone()).collect(),
+            claims: std::collections::BTreeMap::new(),
+            keys: Vec::new(),
+            valid_for_ms: 86_400_000,
+            now_ms: NOW,
+        },
+    )
+}
+
+/// The partitions each grant frame among `actions` names, by the account it is of.
+fn disclosed(actions: &[PeerAction], issuer: &Identity) -> Vec<(String, Vec<String>)> {
+    sent(actions)
+        .iter()
+        .filter_map(|bytes| match decode_frame(bytes).expect("a frame") {
+            Frame::Grant { wire } => {
+                let grant = parse_grant(&wire, issuer.peer_id()).expect("a grant").value;
+                let named = grant
+                    .entries
+                    .iter()
+                    .map(|e| e.partition.as_str().to_owned());
+                Some((grant.account.clone(), named.collect()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A device outside a sealed partition carries its events unread (D40), and hands on with them
+/// the author's record for that partition and no other: `sealed-carriage.test.ts` in Rust.
+#[test]
+fn a_sealed_event_is_carried_with_its_authors_record_for_that_partition() {
+    let issuer = identity(100);
+    let [acme, globex] = ["org:acme", "org:globex"].map(|p| PartitionKey::parse(p).unwrap());
+    let author = identity(1);
+    // an event as its author sent it: the partition in the clear, the content opaque
+    let mut plain = engine(1);
+    let written = plain
+        .mutate("notes.create", vec![note("g1", "x")], Some(globex.clone()))
+        .unwrap()
+        .entry;
+    let core = encode_event_core_with(&written.event, Some(vec![7; 24]));
+    let sealed = envelope(&core, &author.sign(&core));
+
+    let registry = Arc::new(Mutex::new(GrantRegistry::new(issuer.peer_id().clone())));
+    for wire in [
+        access(&issuer, 1, &[&acme, &globex]),
+        access(&issuer, 2, &[&acme]),
+        access(&issuer, 3, &[]),
+        access(&issuer, 5, &[&globex]),
+    ] {
+        registry.lock().unwrap().register(&wire, NOW).unwrap();
+    }
+    let mut carrier = engine(2);
+    let options = || SessionOptions {
+        grants: Some(registry.clone()),
+        ..SessionOptions::default()
+    };
+    // another carrier, in no partition at all: it is told of nobody before anything is carried
+    let (mut onward, opened) = session(&carrier, 2, 3, options());
+    assert_eq!(disclosed(&opened, &issuer), vec![("acct_3".into(), vec![])]);
+
+    let (mut inward, _) = session(&carrier, 2, 1, options());
+    inward.on_frame(&mut carrier, &event_frame(&sealed), NOW);
+    assert_eq!(carrier.coverage().synced.len(), 1, "it is held, unread");
+    let theirs = cursors_frame(identity(3).peer_id(), &[], None, None, None);
+    let answered = onward.on_frame(&mut carrier, &theirs, NOW);
+    let wanted = vec![("acct_1".to_owned(), vec!["org:globex".to_owned()])];
+    assert_eq!(disclosed(&answered, &issuer), wanted);
+    let order = kinds(&answered);
+    let at = |kind| order.iter().position(|k| *k == kind).expect(kind);
+    assert!(at("grant") < at("event"), "{order:?}");
+
+    // a newer one follows it, and one of a member who wrote nothing does not
+    let [moved, silent] = [
+        access(&issuer, 1, &[&globex]),
+        access(&issuer, 5, &[&globex]),
+    ];
+    assert_eq!(
+        disclosed(&onward.send_grants(&[moved, silent]), &issuer),
+        wanted
+    );
+}
+
+/// The authority writes to everybody in no partition, so everybody is told which device it is.
+#[test]
+fn a_peer_that_shares_nothing_with_the_authority_is_sent_the_record_that_names_no_partition() {
+    let issuer = identity(100);
+    let acme = PartitionKey::parse("org:acme").unwrap();
+    let registry = Arc::new(Mutex::new(GrantRegistry::new(issuer.peer_id().clone())));
+    for wire in [
+        access(&issuer, 9, &[&acme]),
+        access(&issuer, 2, &[&acme]),
+        access(&issuer, 3, &[]),
+    ] {
+        registry.lock().unwrap().register(&wire, NOW).unwrap();
+    }
+    let device = Engine::open(
+        identity(2),
+        Box::new(MemoryEventStore::new()),
+        None,
+        EngineOptions {
+            key_holder: Some(identity(9).peer_id().clone()),
+            ..EngineOptions::default()
+        },
+    )
+    .unwrap();
+    let options = SessionOptions {
+        grants: Some(registry),
+        ..SessionOptions::default()
+    };
+    let (_, opened) = session(&device, 2, 3, options);
+    let mut told = disclosed(&opened, &issuer);
+    told.sort();
+    assert_eq!(
+        told,
+        vec![("acct_3".into(), vec![]), ("acct_9".into(), vec![])]
+    );
+}
+
+/// Writes `count` notes on `a` and offers each to the link, with nothing delivered meanwhile.
+fn burst(a: &mut End, count: usize) {
+    for n in 0..count {
+        let entry = write(&mut a.engine, &format!("burst{n}"), "Buy milk");
+        let actions = a.link.on_local_write(&entry);
+        a.take(actions);
+    }
+}
+
+/// Like [`pump`], one unit at a time, so every confirmation is read with the rest still under way.
+fn pump_and_count(a: &mut End, b: &mut End) -> usize {
+    let mut from_a = 0;
+    while !(a.wire.is_empty() && b.wire.is_empty()) {
+        if !a.wire.is_empty() {
+            let unit = a.wire.remove(0);
+            from_a += 1;
+            let actions = b.link.on_bytes(&mut b.engine, &unit, NOW);
+            b.take(actions);
+        }
+        for unit in std::mem::take(&mut b.wire) {
+            let actions = a.link.on_bytes(&mut a.engine, &unit, NOW);
+            a.take(actions);
+        }
+        assert!(from_a < 10_000, "the two ends never went quiet");
+    }
+    from_a
+}
+
+#[test]
+fn a_burst_leaves_once_and_not_again_at_every_confirmation() {
+    let mut a = End::open(1, options(Framing::Messages));
+    let mut b = End::open(2, options(Framing::Messages));
+    pump(&mut a, &mut b, false);
+    burst(&mut a, 100);
+    let sent = pump_and_count(&mut a, &mut b);
+    assert!(body(&b.engine, "burst99").is_some());
+    // a hundred notes, and what answers each confirmation; it was over five thousand
+    assert!(sent <= 250, "{sent} units for a hundred notes");
+}
+
+#[test]
+fn the_last_of_a_burst_lost_on_the_way_is_sent_again_on_a_quiet_link() {
+    let mut a = End::open(1, options(Framing::Messages));
+    let mut b = End::open(2, options(Framing::Messages));
+    pump(&mut a, &mut b, false);
+    burst(&mut a, 3);
+    a.wire.pop().expect("the last note");
+    pump(&mut a, &mut b, false);
+    assert!(body(&b.engine, "burst2").is_none());
+    let later = NOW + DEFAULT_KEEPALIVE_MS as i64;
+    let actions = a.link.on_tick(&a.engine, later);
+    a.take(actions);
+    pump(&mut a, &mut b, false);
+    assert!(body(&b.engine, "burst2").is_some());
+}
+
+#[test]
+fn a_link_is_told_that_what_it_sent_arrived() {
+    let mut engine = engine(1);
+    let (mut session, _) = PeerSession::open(
+        identity(1),
+        identity(2).peer_id().clone(),
+        SessionOptions::default(),
+        &engine,
+    );
+    let said = session.on_frame(&mut engine, &alive_frame(&Alive::Ask(7)), NOW);
+    assert_eq!(
+        said,
+        vec![PeerAction::Send(alive_frame(&Alive::Arrived(7)))]
+    );
 }

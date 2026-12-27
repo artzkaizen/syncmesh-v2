@@ -1,10 +1,10 @@
 import { createPlaintextVault } from "@syncmesh/client";
-import { createServer, sqlite } from "@syncmesh/orpc";
+import { createServer, sqlite } from "@syncmesh/procedures";
 import { postgresFanout } from "@syncmesh/relay";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { mkdirSync } from "node:fs";
 
-import { roundsSchema } from "../rounds/schema.js";
+import { notesSchema } from "../notes.js";
 import { fanoutConnection } from "./postgres.js";
 
 const port = Number(Bun.env.PORT ?? 5198);
@@ -21,7 +21,7 @@ mkdirSync(dataDir, { recursive: true }); // the driver opens a file; it does not
 const fanout = await fanoutConnection(url);
 const server = await createServer({
   // the manifest's partition half is all a pure-custody node reads: it holds rooms, not rows
-  schema: roundsSchema(),
+  schema: notesSchema(),
   storage: sqlite({ driver: bunSqliteDriver(`${dataDir}/node.db`) }),
   // a container has no keystore: the instance's own key sits in its volume in plaintext, and every
   // boot says so. A deployment that has a secret manager passes `createSecretStoreVault` over it
@@ -44,7 +44,7 @@ const server = await createServer({
 console.log(`${name} serving ${server.serving?.url ?? port}, fanning out over ${url}`);
 
 const stop = async (): Promise<void> => {
-  await server.stop();
+  await server.close();
   await fanout.close();
   process.exit(0);
 };

@@ -26,7 +26,7 @@ export type LineageId = Brand<string, "LineageId">;
  * The adapter a doc column is merged by, as `name@major` — `"loro@1"`. The major is the
  * compatibility contract (RFC-0023 §10): a new one is a new column, never an in-place upgrade.
  */
-export type AdapterId = Brand<string, "AdapterId">;
+export type AdapterId = Brand<`${string}@${number}`, "AdapterId">;
 
 export class InvalidDocId extends TaggedError("InvalidDocId")<{
   input: string;

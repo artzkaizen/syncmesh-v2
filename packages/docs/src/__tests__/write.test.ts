@@ -50,7 +50,7 @@ const schema = syncSchema({
     },
   },
 });
-const validate = createValidator({ schema, grantFor: null, docs: DOCS });
+const validate = createValidator({ schema, getGrant: null, docs: DOCS });
 const FAST = {
   idle: Temporal.Duration.from({ milliseconds: 5 }),
   max: Temporal.Duration.from({ milliseconds: 20 }),
@@ -127,7 +127,7 @@ const FAR = Temporal.Instant.fromEpochMilliseconds(1_800_000_000_000);
 const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A snapshot of a fresh `oplog@1` document holding `words`. */
-function snapshotOf(...words: readonly string[]) {
+function readSnapshot(...words: readonly string[]) {
   const adapter = oplog();
   const doc = adapter.create(99n);
   for (const word of words) append(doc, word);
@@ -207,7 +207,7 @@ describe("a write of rows and documents is one event (RFC-0023 §4.3)", () => {
     await insertNote(a);
     const written = await a.documents.mutate(EDIT, (_tx, docs) => {
       docs.change<OpLog>(DOC, (doc) => append(doc, "edit"));
-      docs.replace(DOC, snapshotOf("replace"));
+      docs.replace(DOC, readSnapshot("replace"));
     });
     expect(written.isErr() && written.error._tag).toBe("DocWriteConflict");
     expect((await a.engine.docLog()).unwrap()).toEqual([]);
@@ -222,7 +222,7 @@ describe("replace() starts a new lineage (RFC-0023 §5.3)", () => {
     const open = (await a.documents.open<OpLog>(DOC)).unwrap();
     append(open.value, "draft");
     (await open.flush()).unwrap();
-    const event = (await a.documents.replace(DOC, snapshotOf("template"))).unwrap();
+    const event = (await a.documents.replace(DOC, readSnapshot("template"))).unwrap();
     const genesis = event.changes[0];
     expect(genesis?.kind === "doc" && genesis.genesis).toBe(true);
     expect(open.status()).toBe("invalidated");
@@ -236,7 +236,7 @@ describe("replace() starts a new lineage (RFC-0023 §5.3)", () => {
     await insertNote(a);
     const garbage = await a.documents.replace(DOC, new TextEncoder().encode("not oplog"));
     expect(garbage.isErr() && garbage.error._tag).toBe("UpdateRejected");
-    const big = await a.documents.replace(DOC, snapshotOf("x".repeat(200)));
+    const big = await a.documents.replace(DOC, readSnapshot("x".repeat(200)));
     expect(big.isErr() && big.error._tag).toBe("UpdateTooLarge");
     expect((await a.engine.docLog()).unwrap()).toEqual([]);
   });
@@ -248,8 +248,8 @@ describe("a lineage that lost is listed, read and brought back (RFC-0023 §5.3)"
     const b = node(10);
     await insertNote(a);
     await deliver(a, b);
-    (await a.documents.replace(DOC, snapshotOf("ada's"))).unwrap();
-    (await b.documents.replace(DOC, snapshotOf("bo's"))).unwrap();
+    (await a.documents.replace(DOC, readSnapshot("ada's"))).unwrap();
+    (await b.documents.replace(DOC, readSnapshot("bo's"))).unwrap();
     // bo keeps typing on his own lineage before he hears of ada's
     (
       await b.documents.mutate(EDIT, (_tx, docs) =>
@@ -344,7 +344,7 @@ describe("a lineage whose events compaction took (RFC-0023 §5.3, §8.3)", () =>
     (await link.catchUp()).unwrap();
     (await a.documents.materialise(DOC)).unwrap();
     expect((await a.engine.compact({ now: FAR })).unwrap().removed).toBe(2);
-    (await a.documents.replace(DOC, snapshotOf("new"))).unwrap();
+    (await a.documents.replace(DOC, readSnapshot("new"))).unwrap();
     return a;
   };
 

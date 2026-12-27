@@ -38,7 +38,7 @@ export interface RemoteControlsMesh {
   readonly inspect: RemoteInspect;
 }
 
-const refusalFor =
+const sqlRefusal =
   (transport: string, action: "force" | "release") =>
   (cause: unknown): ControlRefused =>
     new ControlRefused({
@@ -72,7 +72,7 @@ export function createRemoteControls(mesh: RemoteControlsMesh): DevtoolsControls
     const answer = await inspect
       .read(action, args)
       .catch((cause: unknown) => ({ ok: false as const, error: { _tag: "@lost", cause } }));
-    const outcome = uncarry<void, ControlRefused>(answer, refusalFor(name, action));
+    const outcome = uncarry<void, ControlRefused>(answer, sqlRefusal(name, action));
     if (outcome.isErr()) return outcome;
     return Result.ok(undefined);
   };

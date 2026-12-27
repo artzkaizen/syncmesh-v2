@@ -4,7 +4,7 @@ import { Temporal } from "@syncmesh/temporal";
 import { createGrantRegistry, createIdentity, issueGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
 
-import { createAdmissionGate } from "../gate.js";
+import { createAdmissionGate, oneSeatPerPeer } from "../gate.js";
 
 const issuer = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 50 + i)).unwrap();
 const member = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 90 + i)).unwrap();
@@ -72,17 +72,13 @@ describe("the admission gate — the door, derived from grants (book ch. 14)", (
   });
 
   /**
-   * The cost of the default, pinned so it is a decision rather than a surprise.
-   *
-   * A grant reaches a device as data, and the bridge trades grants only after this has admitted
-   * the link — so a pair that has never been introduced is refused here on both rungs, forever,
-   * however many times they see each other. That is why BLE between two phones works only once
-   * they have both been on a relay, and it is the same for the local network and both Wi-Fi
-   * radios. `requesting` is the corridor meant to break it, and nothing sets it yet.
+   * A pair let in by the same key that never met: neither holds the other's grant yet. A refusal
+   * before the dial is one the peer could never answer, so the dial is spent, and the proven rung
+   * still refuses whoever then presents nothing.
    */
-  test("an unintroduced pair is refused at both rungs, which is why first contact needs a relay", async () => {
+  test("an unintroduced peer is worth one dial, and nothing more until it presents a grant", async () => {
     const gate = createAdmissionGate({ grants: registry(), partitions: () => ["org:acme"] });
-    expect(await gate.admit({ ...ask(stranger.peerId), stage: "dial" })).toBe("deny");
+    expect(await gate.admit({ ...ask(stranger.peerId), stage: "dial" })).toBe("allow");
     expect(await gate.admit({ ...ask(stranger.peerId), stage: "proven" })).toBe("deny");
   });
 
@@ -151,5 +147,37 @@ describe("the admission gate — the door, derived from grants (book ch. 14)", (
       within: Temporal.Duration.from({ milliseconds: 20 }),
     });
     expect(await hung.admit(ask(member.peerId))).toBe("deny");
+  });
+});
+
+describe("one question for each peer", () => {
+  const door = (answers: (stage: string | undefined) => boolean) => {
+    const asked: (string | undefined)[] = [];
+    const admits = oneSeatPerPeer(
+      async ({ stage }) => {
+        asked.push(stage);
+        await Bun.sleep(1);
+        return answers(stage);
+      },
+      () => false,
+    );
+    const asks = (stage: "dial" | "proven") =>
+      admits({ peer: member.peerId, stage, transport: "ble" });
+    return { asked, asks };
+  };
+
+  test("two links that prove one peer ask once, also where the second comes right after the answer", async () => {
+    const { asked, asks } = door(() => true);
+    expect(await Promise.all([asks("proven"), asks("proven")])).toEqual([true, true]);
+    expect(await asks("proven")).toBe(true);
+    expect(asked).toHaveLength(1);
+    await Bun.sleep(5);
+    await asks("proven");
+    expect(asked).toHaveLength(2);
+  });
+
+  test("a yes to somebody's claim lets nobody in who proved it and is refused", async () => {
+    const { asks } = door((stage) => stage === "dial");
+    expect(await Promise.all([asks("dial"), asks("proven")])).toEqual([true, false]);
   });
 });

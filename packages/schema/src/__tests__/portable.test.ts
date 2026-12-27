@@ -3,10 +3,10 @@ import { z } from "zod";
 
 import { t } from "../column.js";
 import { syncSchema } from "../manifest.js";
-import { flat, partition } from "../partition.js";
+import { unranked, partition } from "../partition.js";
 import { portableSchema } from "../portable.js";
 
-const team = partition("team", { roles: flat("lead", "ops") });
+const team = partition("team", { roles: unranked("lead", "ops") });
 
 const schema = syncSchema({
   dropped: ["memos"],
@@ -86,6 +86,9 @@ describe("the manifest as a port reads it (gap U3)", () => {
       "_revocations",
       "_links",
       "_cdc",
+      "_withheld",
+      "_moves",
+      "_placed",
     ]);
     expect(portable.reserved["_policy"]?.columns["grace"]?.nullable).toBe(true);
     // JSON is the format: what is written reads back as itself
@@ -128,51 +131,54 @@ describe("the manifest as a port reads it (gap U3)", () => {
         },
       },
     });
-    const schemaOf = (column: string) => {
+    const columnSchema = (column: string) => {
       const { $schema: _, ...rest } =
         portableSchema(loose).tables["loose"]?.columns[column]?.checkSchema ?? {};
       return rest;
     };
     // the i flag says "AB" passes, and a pattern of `^ab$` would refuse it
-    expect(schemaOf("folded")).toEqual({ type: "string" });
+    expect(columnSchema("folded")).toEqual({ type: "string" });
     // a catch, a preprocess and a coerce each take any value the function takes
-    expect(schemaOf("caught")).toEqual({});
-    expect(schemaOf("preprocessed")).toEqual({});
-    expect(schemaOf("coerced")).toEqual({});
+    expect(columnSchema("caught")).toEqual({});
+    expect(columnSchema("preprocessed")).toEqual({});
+    expect(columnSchema("coerced")).toEqual({});
     // the length is measured after the trim: "  abc  " passes
-    expect(schemaOf("trimmed")).toEqual({ type: "string" });
+    expect(columnSchema("trimmed")).toEqual({ type: "string" });
     // "😀😀" is four UTF-16 units and two code points
-    expect(schemaOf("long")).toEqual({ type: "string", minLength: 2, maxLength: 9 });
-    expect(schemaOf("step")).toEqual({ type: "number" });
-    expect(schemaOf("nested")).toEqual({
+    expect(columnSchema("long")).toEqual({ type: "string", minLength: 2, maxLength: 9 });
+    expect(columnSchema("step")).toEqual({ type: "number" });
+    expect(columnSchema("nested")).toEqual({
       type: "object",
       properties: { tag: { type: "string" }, n: {} },
       required: ["tag"],
     });
     // without `u` a `.` and a negated class match half of "😀", so `^.{2}$` passes it
-    expect(schemaOf("dotted")).toEqual({ type: "string" });
-    expect(schemaOf("negated")).toEqual({ type: "string" });
+    expect(columnSchema("dotted")).toEqual({ type: "string" });
+    expect(columnSchema("negated")).toEqual({ type: "string" });
     // a port's `\b` knows "é" is a letter; JavaScript's does not, and passes "aé"
-    expect(schemaOf("bounded")).toEqual({ type: "string" });
+    expect(columnSchema("bounded")).toEqual({ type: "string" });
     // a backreference is JavaScript's own: a port's engine cannot compile it
-    expect(schemaOf("named")).toEqual({ type: "string" });
+    expect(columnSchema("named")).toEqual({ type: "string" });
     // with `u`, and as a `*` run, a pattern takes the same strings in a port
-    expect(schemaOf("unicode")).toEqual({ type: "string", pattern: `^${DOT}{2}$` });
-    expect(schemaOf("run")).toEqual({ type: "string", pattern: "^a[^b]*b$" });
+    expect(columnSchema("unicode")).toEqual({ type: "string", pattern: `^${DOT}{2}$` });
+    expect(columnSchema("run")).toEqual({ type: "string", pattern: "^a[^b]*b$" });
     // a port's `\D`, `\s` are Unicode's, and a lookahead skips the crate's translation:
     // "٣" passes JavaScript's `\D`, so each shorthand travels as the set JavaScript means
-    expect(schemaOf("looked")).toEqual({ type: "string", pattern: `^(?!x)[^0-9]*[${SPACE}]*$` });
-    expect(schemaOf("classed")).toEqual({ type: "string", pattern: `^[A-Za-z0-9_${SPACE}]*$` });
+    expect(columnSchema("looked")).toEqual({
+      type: "string",
+      pattern: `^(?!x)[^0-9]*[${SPACE}]*$`,
+    });
+    expect(columnSchema("classed")).toEqual({ type: "string", pattern: `^[A-Za-z0-9_${SPACE}]*$` });
     // a negated shorthand cannot be spelled inside a class, and `{,2}` is JavaScript's literal
-    expect(schemaOf("unclassed")).toEqual({ type: "string" });
-    expect(schemaOf("counted")).toEqual({ type: "string" });
+    expect(columnSchema("unclassed")).toEqual({ type: "string" });
+    expect(columnSchema("counted")).toEqual({ type: "string" });
     // a template literal's own pattern and a loose record's key patterns are read alike
-    expect(schemaOf("templated")).toEqual({ type: "string" });
+    expect(columnSchema("templated")).toEqual({ type: "string" });
     // without `u` a range over the surrogates takes either half of "😀" alone, so `^[ -\uffff]{2}$`
     // passes it; a code-point engine reads the range without them and would refuse it
-    expect(schemaOf("spanned")).toEqual({ type: "string" });
-    expect(schemaOf("ranged")).toEqual({ type: "string", pattern: "^[\u4e00-\u9fff]{2}$" });
-    expect(schemaOf("keyed")).toEqual({
+    expect(columnSchema("spanned")).toEqual({ type: "string" });
+    expect(columnSchema("ranged")).toEqual({ type: "string", pattern: "^[\u4e00-\u9fff]{2}$" });
+    expect(columnSchema("keyed")).toEqual({
       type: "object",
       patternProperties: { "^[A-Za-z0-9_]+$": { type: "number" } },
     });

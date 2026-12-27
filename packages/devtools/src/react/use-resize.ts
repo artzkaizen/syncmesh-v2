@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import type { Dock } from "../state.js";
 
-import { windowOf } from "../dom.js";
+import { browserWindow } from "../dom.js";
 import { clampSize, sizeFromPointer } from "../state.js";
 
 /**
@@ -40,7 +40,7 @@ const extent = (dock: Dock, view: Window) =>
 export function useViewportExtent(dock: Dock): number | undefined {
   const [measured, setMeasured] = useState<number | undefined>(undefined);
   useEffect(() => {
-    const view = windowOf();
+    const view = browserWindow();
     if (view === undefined) return;
     const measure = () => setMeasured(extent(dock, view));
     measure();
@@ -62,7 +62,7 @@ export function useResize(dock: Dock, size: number, onSize: (size: number) => vo
 
   const onPointerMove = useCallback(
     (event: PointerEvent<HTMLElement>) => {
-      const view = windowOf();
+      const view = browserWindow();
       if (!dragging || view === undefined) return;
       const pointer = dock === "bottom" ? event.clientY : event.clientX;
       onSize(sizeFromPointer(pointer, extent(dock, view)));
@@ -81,7 +81,7 @@ export function useResize(dock: Dock, size: number, onSize: (size: number) => vo
       const shrink = dock === "bottom" ? "ArrowDown" : "ArrowRight";
       if (event.key !== grow && event.key !== shrink) return;
       event.preventDefault();
-      const view = windowOf();
+      const view = browserWindow();
       const step = STEP * (event.shiftKey ? 4 : 1) * (event.key === grow ? 1 : -1);
       onSize(clampSize(size + step, view === undefined ? size + step : extent(dock, view)));
     },

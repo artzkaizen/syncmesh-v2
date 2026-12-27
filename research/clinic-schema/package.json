@@ -1,0 +1,27 @@
+{
+  "name": "clinic-schema",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "generate": "drizzle-kit generate",
+    "auth:generate": "bunx @better-auth/cli generate --config src/auth.ts --output src/schema/auth.generated.ts -y"
+  },
+  "dependencies": {
+    "@better-auth/drizzle-adapter": "1.7.14",
+    "@better-auth/passkey": "1.7.14",
+    "better-auth": "1.7.14",
+    "better-result": "^3.0.1",
+    "drizzle-orm": "1.0.0-rc.5",
+    "drizzle-tenancy": "file:./vendor/drizzle-tenancy-0.0.0.tgz",
+    "pg": "^8.23.1",
+    "temporal-polyfill": "^1.0.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "@types/pg": "^8.23.1",
+    "auth": "1.7.14",
+    "drizzle-kit": "1.0.0-rc.5",
+    "typescript": "^7.0.2"
+  }
+}

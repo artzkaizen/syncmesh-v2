@@ -11,7 +11,7 @@ import type { DevtoolsTab } from "../tabs.js";
 import type { Shortcut } from "./use-shortcut.js";
 
 import { PREFIX } from "../css.js";
-import { localStorageOf } from "../dom.js";
+import { browserStorage } from "../dom.js";
 import { DEFAULT_STORAGE_KEY } from "../persist.js";
 import { CORNERS } from "../state.js";
 import { createTabRegistry } from "../tabs.js";
@@ -96,7 +96,7 @@ export function SyncmeshDevtools<Source = DevtoolsSource>(props: SyncmeshDevtool
   const { tabs, source, dispose, corner, dock, size, shortcut, storageKey, storage } = props;
   const { controls } = props;
   const forced = useForced(controls);
-  const held = storage ?? localStorageOf();
+  const held = storage ?? browserStorage();
   const seed = useMemo(() => ({ corner, dock, size }), [corner, dock, size]);
   const panel = usePanelState(held, storageKey ?? DEFAULT_STORAGE_KEY, seed);
   const registry = useMemo(() => createTabRegistry(tabs), [tabs]);

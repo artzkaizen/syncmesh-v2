@@ -1,5 +1,3 @@
-import { panic } from "@syncmesh/result";
-
 /**
  * Manual order, as a string that sorts.
  *
@@ -33,6 +31,11 @@ import { panic } from "@syncmesh/result";
  *    both places — which is the property that actually matters. "Same order everywhere" is the
  *    promise; "the order the second dragger intended" is not one any scheme can keep.
  */
+
+/** A key this file did not make, or neighbours the wrong way round: a mistake in the code that called. */
+const panic = (message: string): never => {
+  throw new Error(message);
+};
 
 /** Base 62, in ASCII order, so plain string comparison is the order — as SQLite's TEXT collation is. */
 const DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";

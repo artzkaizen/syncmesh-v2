@@ -16,6 +16,11 @@ export interface Rung {
   readonly write: (driver: SqlDriver, step: number) => Promise<void>;
 }
 
+/** One step: its statements, or what reads the database and answers with them. */
+export type Step = readonly string[] | ((driver: SqlDriver) => Promise<readonly string[]>);
+
+const isWritten = (step: Step): step is readonly string[] => Array.isArray(step);
+
 /**
  * Applies one ladder against the database it belongs to.
  *
@@ -33,7 +38,7 @@ export interface Rung {
 export const ladder = async (
   driver: SqlDriver,
   at: Rung,
-  steps: readonly (readonly string[])[],
+  steps: readonly Step[],
 ): Promise<void> => {
   const applied = await at.read(driver);
   if (applied > steps.length) {
@@ -47,7 +52,7 @@ export const ladder = async (
   // it finished: re-running a step that had landed is an error the moment one is not idempotent
   for (const [index, step] of steps.slice(applied).entries()) {
     await inTransaction(driver, async () => {
-      for (const sql of step) await driver.run(sql);
+      for (const sql of isWritten(step) ? step : await step(driver)) await driver.run(sql);
       await at.write(driver, applied + index + 1);
     });
   }

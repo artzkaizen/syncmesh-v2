@@ -1,7 +1,7 @@
 import type { Principal } from "@syncmesh/engine";
 
 import { deny, role } from "@syncmesh/policy";
-import { flat, ladder } from "@syncmesh/schema";
+import { unranked, ranked } from "@syncmesh/schema";
 import { describe, expect, test } from "bun:test";
 
 import { JOBS } from "../driver-tests/fixtures.js";
@@ -21,26 +21,26 @@ describe("rlsDdl — a role check compiles to what the set's shape means", () =>
   const read = { $default: deny, read: role("tech") };
 
   test("a ladder admits the wanted rung and every one before it", () => {
-    const policy = readPolicy(rlsDdl(JOBS, ladder("owner", "dispatcher", "tech", "viewer"), read));
+    const policy = readPolicy(rlsDdl(JOBS, ranked("owner", "dispatcher", "tech", "viewer"), read));
     expect(policy).toContain(
       `array_position(ARRAY['owner', 'dispatcher', 'tech', 'viewer']::text[], ${ROLE}) <= 3`,
     );
   });
 
   test("a flat set admits exactly the wanted name", () => {
-    const policy = readPolicy(rlsDdl(JOBS, flat("auditor", "tech"), read));
+    const policy = readPolicy(rlsDdl(JOBS, unranked("auditor", "tech"), read));
     expect(policy).toContain(`COALESCE(${ROLE} = 'tech', FALSE)`);
     expect(policy).not.toContain("array_position");
   });
 
   test("a role the set does not name admits nobody, in either shape", () => {
-    expect(readPolicy(rlsDdl(JOBS, flat("auditor"), read))).toContain("USING ((FALSE)");
-    expect(readPolicy(rlsDdl(JOBS, ladder("auditor"), read))).toContain("USING ((FALSE)");
+    expect(readPolicy(rlsDdl(JOBS, unranked("auditor"), read))).toContain("USING ((FALSE)");
+    expect(readPolicy(rlsDdl(JOBS, ranked("auditor"), read))).toContain("USING ((FALSE)");
   });
 });
 
 describe("compileRead — a flat set is equality on the device too", () => {
-  const roles = flat("auditor", "billing");
+  const roles = unranked("auditor", "billing");
   const asRole = (name: string): Principal => ({ account: "acct", role: name, claims: {} });
   const verdict = (principal: Principal) =>
     compileRead(JOBS, roles, { $default: deny, read: role("billing") }, principal).sql;

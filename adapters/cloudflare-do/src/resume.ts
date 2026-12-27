@@ -102,7 +102,7 @@ const secretAt = (
 };
 
 /** The elements of a decoded script that are frames; anything else in there was never one. */
-const framesOf = (decoded: readonly CborValue[]): readonly Uint8Array[] =>
+const decodeFrames = (decoded: readonly CborValue[]): readonly Uint8Array[] =>
   decoded.filter((element): element is Uint8Array => element instanceof Uint8Array);
 
 /**
@@ -151,7 +151,7 @@ export function decodeResume(attachment: Uint8Array | null, sealer: LinkSealer):
   if (decoded.isErr() || !Array.isArray(decoded.value)) return NOTHING;
   const [head, ...rest] = decoded.value;
   // a script written before there was a head starts with a frame
-  if (!Array.isArray(head)) return { ...NOTHING, frames: framesOf(decoded.value) };
+  if (!Array.isArray(head)) return { ...NOTHING, frames: decodeFrames(decoded.value) };
   const nonce = bytesAt(head, 0);
   const secret = secretAt(sealer, head, 1);
   const hello = bytesAt(head, 2);
@@ -164,7 +164,7 @@ export function decodeResume(attachment: Uint8Array | null, sealer: LinkSealer):
     seal !== undefined && open !== undefined && parsed?.isOk()
       ? { peer: parsed.value, keys: { seal, open } }
       : undefined;
-  return { nonce, offer, session, frames: framesOf(rest) };
+  return { nonce, offer, session, frames: decodeFrames(rest) };
 }
 
 /**

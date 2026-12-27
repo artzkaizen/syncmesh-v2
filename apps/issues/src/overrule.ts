@@ -1,11 +1,7 @@
-import type { OperationRecord } from "@syncmesh/react";
-
-import { useEffect, useRef } from "react";
-
 /**
  * A write this screen was watching has been overruled, said once, over whatever is on screen.
  *
- * The record is `useOperation`'s; this reads it and nothing else. The store underneath is the
+ * It reads the write's status and nothing else. The store underneath is the
  * app's — a list of lines and who is watching it — because a toast is drawn above every route
  * and the record that caused it lives inside one.
  */
@@ -52,24 +48,3 @@ export function announce(id: string, text: string): void {
 
 /** What the toast says about a correction. */
 export const overruledBy = (reason: string): string => `changed by the office: ${reason}`;
-
-/**
- * "changed by the office: <reason>", the moment a write this screen is watching is overruled.
- *
- * *Gains*, not *has*: a record that arrives already corrected is the badge's to draw and this
- * says nothing about it; a record seen without a correction and then with one is news, and this
- * is the toast for it.
- */
-export function useOverruled(record: OperationRecord | undefined): void {
-  const uncorrected = useRef<string>(undefined);
-  useEffect(() => {
-    if (record === undefined) return;
-    if (record.correction === undefined) {
-      uncorrected.current = record.id;
-      return;
-    }
-    if (uncorrected.current === record.id)
-      announce(record.id, overruledBy(record.correction.reason));
-    uncorrected.current = undefined;
-  }, [record]);
-}

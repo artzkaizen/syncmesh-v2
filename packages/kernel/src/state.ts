@@ -30,14 +30,14 @@ export function getRecord(state: State, table: TableName, key: RowKey): RowRecor
 export function readRow(state: State, table: TableName, key: RowKey): Row | undefined {
   const record = getRecord(state, table, key);
   if (record === undefined || !isVisible(record)) return undefined;
-  return values(record);
+  return recordRow(record);
 }
 
 /** Every visible row of the table. */
 export function readRows(state: State, table: TableName): ReadonlyMap<RowKey, Row> {
   const rows = new Map<RowKey, Row>();
   for (const [key, record] of state.get(table) ?? [])
-    if (isVisible(record)) rows.set(key, values(record));
+    if (isVisible(record)) rows.set(key, recordRow(record));
   return rows;
 }
 
@@ -49,10 +49,11 @@ export function readRowsIn(
 ): ReadonlyMap<RowKey, Row> {
   const rows = new Map<RowKey, Row>();
   for (const [key, record] of state.get(table) ?? []) {
-    if (record.partition === partition && isVisible(record)) rows.set(key, values(record));
+    if (record.partition === partition && isVisible(record)) rows.set(key, recordRow(record));
   }
   return rows;
 }
 
-const values = (record: RowRecord): Row =>
+/** A record's cells as the row they are, whether or not it is visible. */
+export const recordRow = (record: RowRecord): Row =>
   new Map([...record.cells].map(([column, cell]) => [column, cell.value]));

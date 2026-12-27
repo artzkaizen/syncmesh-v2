@@ -33,8 +33,30 @@ pub mod tag {
     pub const REFUSAL: u8 = 9;
     /// Sequences the sender may not send this peer, which its grant does not cover (D40).
     pub const WITHHELD: u8 = 10;
+    /// The key holder's signed answer to a write (plan/api-redesign.md, 15.1 part 4), carried
+    /// to the author it names by whoever holds it.
+    pub const ANSWER: u8 = 11;
+    /// The protocol version the sender speaks (plan/api-redesign.md, 15.0 part 1): the first
+    /// sealed frame of a proven link, read before the door and never handed to the session.
+    pub const VERSION: u8 = 12;
 
-    pub const ALL: [u8; 11] = [
+    /// One message of two devices about a file's bytes (plan/api-redesign.md, 15.4): additive, and
+    /// never the session's, which decodes it as [`super::Frame::Unknown`].
+    pub const FILE: u8 = 13;
+    /// Whether what was sent on one link arrived: asked and answered between two sessions, and
+    /// read before either. Additive, so an older peer ignores it.
+    pub const ALIVE: u8 = 14;
+    /// Several frames of a session that left together, each as it would have gone alone. Only to
+    /// a far side that said it reads them ([`super::READS_BUNDLES`]).
+    pub const BUNDLE: u8 = 15;
+    /// How far a device moved since it last said where it stands: only the authors whose position
+    /// changed. Only to a far side that said it reads these, which this build does not say.
+    pub const MOVED: u8 = 16;
+    /// Which access records a device has, and which of them the other one wants. Only to a far side
+    /// that said it reads these, which this build does not say.
+    pub const RECORDS: u8 = 17;
+
+    pub const ALL: [u8; 18] = [
         GRANT,
         GRANT_REQUEST,
         CURSORS,
@@ -46,8 +68,19 @@ pub mod tag {
         ROUTES,
         REFUSAL,
         WITHHELD,
+        ANSWER,
+        VERSION,
+        FILE,
+        ALIVE,
+        BUNDLE,
+        MOVED,
+        RECORDS,
     ];
 }
+
+/// The one protocol version of plan/api-redesign.md 15.0, as two devices say it to each other
+/// when a link between them is proved (`version-gate.ts`).
+pub const PROTOCOL_VERSION: u64 = 5;
 
 /// The sub-kinds of the join exchange (RFC-0019), all under [`tag::SNAPSHOT`].
 pub mod snap {
@@ -188,6 +221,11 @@ pub enum Frame {
         /// Absent from a build that declares none, and from an older one.
         schema_version: Option<SchemaVersion>,
     },
+    /// The authors whose position moved since the sender last said where it stands.
+    Moved {
+        cursors: Cursors,
+        ahead: Ahead,
+    },
     Event {
         wire: Vec<u8>,
     },
@@ -210,6 +248,10 @@ pub enum Frame {
     Refusal {
         wire: Vec<u8>,
     },
+    /// The key holder's signed answer to a write, on its way to the author it names.
+    Answer {
+        wire: Vec<u8>,
+    },
     Routes {
         ads: Vec<RouteAd>,
     },
@@ -218,6 +260,10 @@ pub enum Frame {
     Withheld {
         scope: String,
         withheld: Ahead,
+    },
+    /// The protocol version the sender speaks: what opens every proven link.
+    Version {
+        version: u64,
     },
     Snapshot(SnapshotFrame),
     /// A tag this build does not know; ignored, never an error.
@@ -231,13 +277,16 @@ impl Frame {
             Frame::Grant { .. } => "grant",
             Frame::GrantRequest { .. } => "grant-request",
             Frame::Cursors { .. } => "cursors",
+            Frame::Moved { .. } => "moved",
             Frame::Event { .. } => "event",
             Frame::Presence { .. } => "presence",
             Frame::Digest { .. } => "digest",
             Frame::Receipt { .. } => "receipt",
             Frame::Refusal { .. } => "refusal",
+            Frame::Answer { .. } => "answer",
             Frame::Routes { .. } => "routes",
             Frame::Withheld { .. } => "withheld",
+            Frame::Version { .. } => "version",
             Frame::Snapshot(SnapshotFrame::Request { .. }) => "snap-req",
             Frame::Snapshot(SnapshotFrame::Manifest { .. }) => "snap-manifest",
             Frame::Snapshot(SnapshotFrame::Chunk { .. }) => "snap-chunk",
@@ -253,6 +302,7 @@ impl Frame {
             Frame::GrantRequest { peer_id, invite } => {
                 grant_request_frame(peer_id, invite.as_deref())
             }
+            Frame::Moved { cursors, ahead } => moved_frame(cursors, ahead),
             Frame::Cursors {
                 from,
                 cursors,
@@ -276,8 +326,10 @@ impl Frame {
             } => digest_frame(scope, at, digests, ahead.as_deref()),
             Frame::Receipt { wire } => bytes_frame(tag::RECEIPT, wire),
             Frame::Refusal { wire } => bytes_frame(tag::REFUSAL, wire),
+            Frame::Answer { wire } => bytes_frame(tag::ANSWER, wire),
             Frame::Routes { ads } => routes_frame(ads),
             Frame::Withheld { scope, withheld } => withheld_frame(scope, withheld),
+            Frame::Version { version } => version_frame(*version),
             Frame::Snapshot(SnapshotFrame::Request { interest }) => {
                 snap_request_frame(interest.as_deref())
             }
@@ -377,6 +429,19 @@ pub fn refusal_frame(wire: &[u8]) -> Vec<u8> {
     bytes_frame(tag::REFUSAL, wire)
 }
 
+/// One signed answer of the key holder's, on its way to the author whose write it answers.
+pub fn answer_frame(wire: &[u8]) -> Vec<u8> {
+    bytes_frame(tag::ANSWER, wire)
+}
+
+/// The protocol version this build speaks, as the first frame of a proven link: `[kind, version]`.
+pub fn version_frame(version: u64) -> Vec<u8> {
+    encode(&Value::Array(vec![
+        Value::Int(i64::from(tag::VERSION)),
+        Value::Int(version as i64),
+    ]))
+}
+
 pub fn grant_request_frame(peer_id: &PeerId, invite: Option<&str>) -> Vec<u8> {
     let mut items = vec![tag_value(tag::GRANT_REQUEST), peer_value(peer_id)];
     if let Some(invite) = invite {
@@ -421,6 +486,14 @@ pub fn cursors_frame(
     encode(&Value::Array(items))
 }
 
+pub fn moved_frame(cursors: &[(PeerId, SeqNum)], ahead: &[(PeerId, Vec<SeqNum>)]) -> Vec<u8> {
+    encode(&Value::Array(vec![
+        tag_value(tag::MOVED),
+        cursor_pairs(cursors),
+        ahead_pairs(ahead),
+    ]))
+}
+
 /// What the sender holds, and the two facts that make it comparable: the slice it counted and
 /// the events it had folded when it counted them.
 pub fn digest_frame(
@@ -443,6 +516,24 @@ pub fn digest_frame(
     if let Some(ahead) = ahead {
         items.push(ahead_pairs(ahead));
     }
+    encode(&Value::Array(items))
+}
+
+/// A digest that says which of the far side's positions it answers, counted from the first one it
+/// was sent: a build that skips the comparison in the middle of a burst says so with each it makes.
+pub fn digest_frame_answering(
+    scope: &str,
+    at: &[(PeerId, SeqNum)],
+    digests: &[(String, Digest)],
+    ahead: &[(PeerId, Vec<SeqNum>)],
+    answers: u64,
+) -> Vec<u8> {
+    let plain = digest_frame(scope, at, digests, Some(ahead));
+    let mut items = match decode(&plain) {
+        Ok(Value::Array(items)) => items,
+        _ => return plain,
+    };
+    items.push(Value::Int(answers as i64));
     encode(&Value::Array(items))
 }
 
@@ -633,6 +724,144 @@ pub fn decode_ahead_pairs(v: Option<&Value>) -> Result<Ahead, MalformedFrame> {
     Ok(ahead.into_vec())
 }
 
+/// One message of two devices about a file's bytes, as a frame of their session.
+pub fn file_frame(wire: &[u8]) -> Vec<u8> {
+    bytes_frame(tag::FILE, wire)
+}
+
+/// The message in a frame that carries one; `None` for any other frame.
+pub fn read_file_frame(frame: &[u8]) -> Option<Vec<u8>> {
+    if class_of(frame) != Some(tag::FILE) {
+        return None;
+    }
+    match decode(frame).ok()?.as_array()?.get(1) {
+        Some(Value::Bytes(wire)) => Some(wire.clone()),
+        _ => None,
+    }
+}
+
+/// What a build says it can read, beside its protocol version: frames that were put together.
+pub const READS_BUNDLES: u64 = 1;
+
+/// The version frame of a build that reads more than single frames: `[kind, version, reads]`.
+pub fn version_frame_reading(version: u64, reads: u64) -> Vec<u8> {
+    encode(&Value::Array(vec![
+        Value::Int(i64::from(tag::VERSION)),
+        Value::Int(version as i64),
+        Value::Int(reads as i64),
+    ]))
+}
+
+pub fn bundle_frame(frames: &[Vec<u8>]) -> Vec<u8> {
+    let inner = frames.iter().cloned().map(Value::Bytes).collect();
+    encode(&Value::Array(vec![
+        Value::Int(i64::from(tag::BUNDLE)),
+        Value::Array(inner),
+    ]))
+}
+
+/// What two devices say of the access records they hold, each by the first eight bytes of its hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordsSaid {
+    /// The sender has these.
+    Mention { names: Vec<u8> },
+    /// Of the ones mentioned it wants these, and lacks `later` too, which it asked for elsewhere.
+    Answer { names: Vec<u8>, later: Vec<u8> },
+}
+
+pub fn records_frame(said: &RecordsSaid) -> Vec<u8> {
+    let mut items = vec![tag_value(tag::RECORDS)];
+    match said {
+        RecordsSaid::Mention { names } => {
+            items.push(Value::Int(0));
+            items.push(Value::Bytes(names.clone()));
+        }
+        RecordsSaid::Answer { names, later } => {
+            items.push(Value::Int(1));
+            items.push(Value::Bytes(names.clone()));
+            items.push(Value::Bytes(later.clone()));
+        }
+    }
+    encode(&Value::Array(items))
+}
+
+/// What a frame says of access records; `None` for any other frame.
+pub fn read_records_frame(frame: &[u8]) -> Option<RecordsSaid> {
+    if class_of(frame) != Some(tag::RECORDS) {
+        return None;
+    }
+    let Ok(Value::Array(parts)) = decode(frame) else {
+        return None;
+    };
+    let bytes = |at: usize| match parts.get(at) {
+        Some(Value::Bytes(names)) if names.len() % 8 == 0 => Some(names.clone()),
+        _ => None,
+    };
+    match parts.get(1) {
+        Some(Value::Int(0)) => Some(RecordsSaid::Mention { names: bytes(2)? }),
+        Some(Value::Int(1)) => Some(RecordsSaid::Answer {
+            names: bytes(2)?,
+            later: bytes(3)?,
+        }),
+        _ => None,
+    }
+}
+
+/// What a frame is made of: each frame of a bundle in its order; `None` for any other frame.
+pub fn unbundled(frame: &[u8]) -> Option<Vec<Vec<u8>>> {
+    if class_of(frame) != Some(tag::BUNDLE) {
+        return None;
+    }
+    let outer = decode(frame).ok()?;
+    let inner = outer.as_array()?.get(1)?.as_array()?;
+    Some(
+        inner
+            .iter()
+            .filter_map(|each| match each {
+                Value::Bytes(bytes) => Some(bytes.clone()),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+/// What one end of a link says of whether it still carries ([`tag::ALIVE`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Alive {
+    /// Did what went before this arrive?
+    Ask(i64),
+    /// It did: the answer to the question of that number.
+    Arrived(i64),
+    /// Nothing is heard on another link between the two, by its name.
+    Dead(String),
+}
+
+pub fn alive_frame(said: &Alive) -> Vec<u8> {
+    let (kind, about) = match said {
+        Alive::Ask(id) => (0, Value::Int(*id)),
+        Alive::Arrived(id) => (1, Value::Int(*id)),
+        Alive::Dead(name) => (2, Value::Text(name.clone())),
+    };
+    encode(&Value::Array(vec![
+        Value::Int(i64::from(tag::ALIVE)),
+        Value::Int(kind),
+        about,
+    ]))
+}
+
+/// What a frame says of its link; `None` for any other frame.
+pub fn read_alive_frame(frame: &[u8]) -> Option<Alive> {
+    if class_of(frame) != Some(tag::ALIVE) {
+        return None;
+    }
+    match decode(frame).ok()?.as_array()? {
+        [_, Value::Int(0), Value::Int(id), ..] => Some(Alive::Ask(*id)),
+        [_, Value::Int(1), Value::Int(id), ..] => Some(Alive::Arrived(*id)),
+        [_, Value::Int(2), Value::Text(name), ..] => Some(Alive::Dead(name.clone())),
+        _ => None,
+    }
+}
+
 /// Bytes → a session frame. Never panics; a tag this build does not know is `Ok(Frame::Unknown)`.
 pub fn decode_frame(frame: &[u8]) -> Result<Frame, MalformedFrame> {
     let outer = decode(frame).map_err(MalformedFrame::Cbor)?;
@@ -650,7 +879,7 @@ pub fn decode_frame(frame: &[u8]) -> Result<Frame, MalformedFrame> {
     let t = t as u8;
     if matches!(
         t,
-        tag::GRANT | tag::EVENT | tag::PRESENCE | tag::RECEIPT | tag::REFUSAL
+        tag::GRANT | tag::EVENT | tag::PRESENCE | tag::RECEIPT | tag::REFUSAL | tag::ANSWER
     ) {
         let Some(Value::Bytes(wire)) = payload else {
             return shape("payload is not bytes");
@@ -661,10 +890,17 @@ pub fn decode_frame(frame: &[u8]) -> Result<Frame, MalformedFrame> {
             tag::EVENT => Frame::Event { wire },
             tag::RECEIPT => Frame::Receipt { wire },
             tag::REFUSAL => Frame::Refusal { wire },
+            tag::ANSWER => Frame::Answer { wire },
             _ => Frame::Presence { wire },
         });
     }
     match t {
+        tag::VERSION => match payload.and_then(Value::as_int) {
+            Some(version) if (0..=MAX_SAFE_INTEGER).contains(&version) => Ok(Frame::Version {
+                version: version as u64,
+            }),
+            _ => shape("version is not a whole number"),
+        },
         tag::GRANT_REQUEST => {
             let peer_id = as_peer(payload)?;
             let invite = match extra {
@@ -703,6 +939,10 @@ pub fn decode_frame(frame: &[u8]) -> Result<Frame, MalformedFrame> {
                 schema_version,
             })
         }
+        tag::MOVED => Ok(Frame::Moved {
+            cursors: decode_cursor_pairs(payload)?,
+            ahead: decode_ahead_pairs(extra)?,
+        }),
         tag::DIGEST => decode_digest(&outer),
         tag::ROUTES => decode_routes(payload),
         tag::SNAPSHOT => decode_snapshot(&outer),

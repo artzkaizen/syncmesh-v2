@@ -1,0 +1,13 @@
+[package]
+name = "syncmesh-blocks"
+description = "Block editing for a syncmesh Loro document column: what Enter, Backspace, Tab and the Markdown shortcuts do to a page of blocks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# The only way in to Loro: the adapter's re-export, so the document type is the one a
+# `Device::doc::<LoroDoc>` hands back.
+syncmesh-loro = { path = "../syncmesh-loro" }

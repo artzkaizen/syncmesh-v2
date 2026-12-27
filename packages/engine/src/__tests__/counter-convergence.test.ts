@@ -1,6 +1,6 @@
 import type { MergeSpec } from "@syncmesh/kernel";
 
-import { counterValue, readRow } from "@syncmesh/kernel";
+import { counterValue } from "@syncmesh/kernel";
 import { describe, expect, test } from "bun:test";
 
 import type { Engine } from "../engine.js";
@@ -29,7 +29,7 @@ const COUNTER: MergeSpec = new Map([[NOTES, new Map([[VIEWS, "counter" as const]
 
 /** What the app reads: every author's ups minus their downs. `0` for a row nobody has touched. */
 const totalOn = (engine: Engine): number => {
-  const held = readRow(engine.state(), NOTES, N1)?.get(VIEWS);
+  const held = engine.row(NOTES, N1)?.get(VIEWS);
   return held === undefined ? 0 : counterValue(held);
 };
 
@@ -111,7 +111,7 @@ describe("a counter column across two engines", () => {
 
     // and the shape the field report actually had: the same cell, author for author, except for
     // one author `b` never heard of. Nothing in the merge can close that — only delivery can.
-    const cellOf = (engine: Engine) => readRow(engine.state(), NOTES, N1)?.get(VIEWS);
+    const cellOf = (engine: Engine) => engine.row(NOTES, N1)?.get(VIEWS);
     expect(cellOf(a.engine)).toEqual(cellOf(b.engine));
     link.close();
   });

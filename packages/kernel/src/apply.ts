@@ -3,10 +3,10 @@ import type { DocChange } from "./doc.js";
 import type { PartitionKey } from "./partition.js";
 import type { Cell, ColumnName, RowRecord } from "./record.js";
 import type { State, TableState } from "./state.js";
-import type { MergeSpec } from "./strategy.js";
+import type { ChangePosition, MergeSpec } from "./strategy.js";
 
 import { cellRules, lineageCell, type CellRule } from "./lineage.js";
-import { withEntry } from "./persistent-map.js";
+import { withEntry, withoutEntries } from "./persistent-map.js";
 import { compareStamp, type Stamp } from "./stamp.js";
 
 type ColumnStrategies = ReadonlyMap<ColumnName, CellRule> | undefined;
@@ -37,6 +37,7 @@ export function applyChange(
   stamp: Stamp,
   merge?: MergeSpec,
   partition?: PartitionKey,
+  position?: ChangePosition,
 ): State {
   if (change.kind === "doc") return applyGenesis(state, change, stamp, merge, partition);
   const base: RowRecord =
@@ -47,7 +48,7 @@ export function applyChange(
           writeStamp: stamp,
         };
   const incoming = partition === undefined ? base : { ...base, partition };
-  return mergeRecord(state, change.table, change.key, incoming, merge);
+  return mergeRecord(state, change.table, change.key, incoming, merge, position);
 }
 
 /**
@@ -82,16 +83,20 @@ export function mergeRecord(
   key: RowKey,
   record: RowRecord,
   merge?: MergeSpec,
+  position?: ChangePosition,
 ): State {
   const tableState = state.get(table) ?? new Map<RowKey, RowRecord>();
   const current = tableState.get(key) ?? EMPTY_RECORD;
   const partition = current.partition ?? record.partition;
+  const deleted = later(current.deleteStamp, record.deleteStamp);
+  const rules = merge?.get(table);
+  const cells = mergeCells(current.cells, record.cells, rules, position);
+  // a delete that only now reached the row is checked against every cell; one already held,
+  // against the cells that arrived
+  const checked = deleted === current.deleteStamp ? record.cells : cells;
   const joined = {
-    cells: mergeCells(current.cells, record.cells, merge?.get(table)),
-    ...stampFields(
-      later(current.writeStamp, record.writeStamp),
-      later(current.deleteStamp, record.deleteStamp),
-    ),
+    cells: deleted === undefined ? cells : withoutDeleted(cells, checked.keys(), deleted, rules),
+    ...stampFields(later(current.writeStamp, record.writeStamp), deleted),
   };
   return withRecord(
     state,
@@ -109,6 +114,7 @@ function mergeCells(
   current: ReadonlyMap<ColumnName, Cell>,
   incoming: ReadonlyMap<ColumnName, Cell>,
   columnStrategies: ColumnStrategies,
+  position?: ChangePosition,
 ): ReadonlyMap<ColumnName, Cell> {
   // one write per incoming column, never a copy of the others: a wide row pays for what changed
   let cells = current;
@@ -118,10 +124,44 @@ function mergeCells(
     // A first arrival passes `undefined` so `counter` can tell an increment landing on nothing
     // from one landing on totals; storing the sender's raw shape instead would leave two peers
     // digesting the same cell differently.
-    cells = withEntry(cells, column, strategy(candidate, existing));
+    cells = withEntry(cells, column, strategy(candidate, existing, position));
   }
   return cells;
 }
+
+/**
+ * `cells` without the ones a delete stamped `deleted` took with it: each of `columns` whose cell
+ * is stamped at or below it and joins by `lww`. A device that collected the tombstone holds none
+ * of them, so a device that still holds it must show none either. A cell under any other rule
+ * stays: it is one value joined from many writes, and what the delete passed cannot be told from
+ * what came after it ({@link deletable}).
+ */
+function withoutDeleted(
+  cells: ReadonlyMap<ColumnName, Cell>,
+  columns: Iterable<ColumnName>,
+  deleted: Stamp,
+  rules: ColumnStrategies,
+): ReadonlyMap<ColumnName, Cell> {
+  const gone = new Set<ColumnName>();
+  for (const column of columns) {
+    const cell = cells.get(column);
+    if (
+      cell !== undefined &&
+      deletable(rules?.get(column)) &&
+      compareStamp(cell.stamp, deleted) <= 0
+    )
+      gone.add(column);
+  }
+  return gone.size === 0 ? cells : withoutEntries(cells, gone);
+}
+
+/**
+ * Whether a delete takes a cell under `rule` with it: only `lww`, whose cell is one write whole.
+ * A row holding a cell under any other rule is one compaction never collects as a tombstone, so
+ * no device drops what another keeps.
+ */
+export const deletable = (rule: CellRule | undefined): boolean =>
+  rule === undefined || rule === "lww";
 
 function stampFields(
   writeStamp: Stamp | undefined,

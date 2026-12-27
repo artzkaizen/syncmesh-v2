@@ -16,7 +16,7 @@ use std::sync::Arc;
 use jsonschema::error::ValidationErrorKind;
 
 use syncmesh_core::doc::DocColumns;
-use syncmesh_core::policy::{AllowBlock, RoleSet, parse_allow_block};
+use syncmesh_core::policy::{AllowBlock, PolicyNode, RoleSet, parse_allow_block, parse_rule};
 use syncmesh_core::record::JsonValue;
 use syncmesh_core::strategy::{MergeSpec, StrategyName};
 
@@ -147,6 +147,28 @@ pub struct TableDef {
     pub columns: BTreeMap<String, ColumnDef>,
     /// The rules as data; `None` for a reserved kind or an authority table.
     pub allow: Option<AllowBlock>,
+    /// What is true of every row, whoever writes it.
+    pub check: Option<PolicyNode>,
+    /// The row its rows belong with, whose delete takes them.
+    pub follows: Option<Follows>,
+    /// What each column that holds files takes.
+    pub files: BTreeMap<String, FileRules>,
+}
+
+/// The row a table's rows belong with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Follows {
+    pub table: String,
+    /// The column of the following table that holds the other row's key.
+    pub column: String,
+}
+
+/// What a column that holds files takes; an absent limit is none.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FileRules {
+    pub max_bytes: Option<f64>,
+    /// The media types, each whole or a family: `image/*`.
+    pub accept: Option<Vec<String>>,
 }
 
 /// The validator's whole view of a schema.
@@ -157,6 +179,8 @@ pub struct Manifest {
     /// The manifest's own tables (`_policy`, `_revocations`, …) and their columns.
     pub reserved: BTreeMap<String, BTreeMap<String, ColumnDef>>,
     roles: BTreeMap<String, RoleSet>,
+    /// Each kind within others, with the kinds around it, outermost first and itself last.
+    paths: BTreeMap<String, Vec<String>>,
     /// Tables the app dropped (D31): a write to one is `TableDropped`, not `UnknownTable`.
     pub dropped: BTreeSet<String>,
 }
@@ -306,31 +330,80 @@ fn table(value: &serde_json::Value, path: &str) -> Result<TableDef, ManifestUnre
                 .or_else(|e| unreadable(&e.path, e.message))?,
         ),
     };
+    let check = match o.get("check") {
+        None => None,
+        Some(rule) => Some(
+            parse_rule(&core_json(rule), &format!("{path}.check"))
+                .or_else(|e| unreadable(&e.path, e.message))?,
+        ),
+    };
     Ok(TableDef {
         partition: partition.to_owned(),
         visibility,
         retired: flag(o, "retired", path)?,
         columns: columns(o.get("columns"), &format!("{path}.columns"))?,
         allow,
+        check,
+        follows: follows(o, path)?,
+        files: files(o, path)?,
     })
 }
 
-fn role_set(value: &serde_json::Value, path: &str) -> Result<RoleSet, ManifestUnreadable> {
-    let o = object(Some(value), path)?;
-    let names = o
-        .get("names")
+fn follows(o: &Object, path: &str) -> Result<Option<Follows>, ManifestUnreadable> {
+    let Some(value) = o.get("follows") else {
+        return Ok(None);
+    };
+    let path = format!("{path}.follows");
+    let o = object(Some(value), &path)?;
+    match (
+        optional_text(o, "table", &path)?,
+        optional_text(o, "column", &path)?,
+    ) {
+        (Some(table), Some(column)) => Ok(Some(Follows { table, column })),
+        _ => unreadable(&path, "expected a table and a column"),
+    }
+}
+
+fn files(o: &Object, path: &str) -> Result<BTreeMap<String, FileRules>, ManifestUnreadable> {
+    let Some(value) = o.get("files") else {
+        return Ok(BTreeMap::new());
+    };
+    let path = format!("{path}.files");
+    object(Some(value), &path)?
+        .iter()
+        .map(|(column, rules)| {
+            let path = format!("{path}.{column}");
+            let rules = object(Some(rules), &path)?;
+            let accept = match rules.get("accept") {
+                None => None,
+                Some(types) => Some(names(Some(types), &format!("{path}.accept"))?),
+            };
+            let max_bytes = rules.get("maxBytes").and_then(serde_json::Value::as_f64);
+            Ok((column.clone(), FileRules { max_bytes, accept }))
+        })
+        .collect()
+}
+
+/// A list of texts.
+fn names<C: FromIterator<String>>(
+    value: Option<&serde_json::Value>,
+    path: &str,
+) -> Result<C, ManifestUnreadable> {
+    value
         .and_then(serde_json::Value::as_array)
         .and_then(|names| {
             names
                 .iter()
                 .map(|n| n.as_str().map(str::to_owned))
-                .collect::<Option<Vec<_>>>()
-        });
-    let Some(names) = names else {
-        return unreadable(&format!("{path}.names"), "expected a list of roles");
-    };
+                .collect()
+        })
+        .map_or_else(|| unreadable(path, "expected a list of names"), Ok)
+}
+
+fn role_set(value: &serde_json::Value, path: &str) -> Result<RoleSet, ManifestUnreadable> {
+    let o = object(Some(value), path)?;
     Ok(RoleSet {
-        names,
+        names: names(o.get("names"), &format!("{path}.names"))?,
         ordered: required(o, "ordered", path)?,
     })
 }
@@ -380,30 +453,34 @@ impl Manifest {
             .iter()
             .map(|(kind, set)| Ok((kind.clone(), role_set(set, &format!("roles.{kind}"))?)))
             .collect::<Result<_, _>>()?;
-        let dropped = root
-            .get("dropped")
-            .and_then(serde_json::Value::as_array)
-            .and_then(|names| {
-                names
-                    .iter()
-                    .map(|n| n.as_str().map(str::to_owned))
-                    .collect::<Option<BTreeSet<_>>>()
-            });
-        let Some(dropped) = dropped else {
-            return unreadable("dropped", "expected a list of table names");
+        let paths = match root.get("paths") {
+            None => BTreeMap::new(),
+            paths => object(paths, "paths")?
+                .iter()
+                .map(|(kind, path)| {
+                    let path = names(Some(path), &format!("paths.{kind}"))?;
+                    Ok((kind.clone(), path))
+                })
+                .collect::<Result<_, _>>()?,
         };
         Ok(Manifest {
             schema_version,
             tables,
             reserved,
             roles,
-            dropped,
+            paths,
+            dropped: names(root.get("dropped"), "dropped")?,
         })
     }
 
     /// The roles a kind's rules may name; none for a reserved or undeclared kind.
     pub fn roles(&self, kind: &str) -> &RoleSet {
         self.roles.get(kind).unwrap_or(NO_ROLES)
+    }
+
+    /// How many ids name a partition of this kind: its own, and one for each kind around it.
+    pub fn depth(&self, kind: &str) -> usize {
+        self.paths.get(kind).map_or(1, Vec::len)
     }
 
     /// Every document column and the adapter it declares — what the engine's `docs` is.

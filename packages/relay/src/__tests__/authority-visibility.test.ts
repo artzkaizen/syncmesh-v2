@@ -1,3 +1,4 @@
+import type { LogEntry } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
 import type { Transport } from "@syncmesh/transport";
 
@@ -19,7 +20,7 @@ import {
   type GatedPeer,
 } from "@syncmesh/transport/test-fixtures";
 import { encodeCbor, signEvent } from "@syncmesh/wire";
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 
 import type { Entitlement, RelayAdmission } from "../admission.js";
 import type { RelayRoom } from "../room.js";
@@ -227,8 +228,8 @@ describe("visibility: authority — admission at the relay (D24-A)", () => {
             }
           : entitlementOf(asking),
     } satisfies RelayAdmission;
-    const warned = spyOn(console, "warn");
-    const room = await gatedRoom({ admission: throwing });
+    const warned: LogEntry[] = [];
+    const room = await gatedRoom({ admission: throwing, log: (entry) => warned.push(entry) });
     const authority = await seeded(room);
     const c = gatedPeer(44);
     clinics.set(c.identity.peerId, ["a"]);
@@ -250,9 +251,11 @@ describe("visibility: authority — admission at the relay (D24-A)", () => {
     expect(idsIn(b, CONSULTS)).toEqual([]);
     expect(idsIn(b, CATALOG)).toEqual([]);
     // one warning per refused join, not one per event per socket
-    expect(warned.mock.calls.length).toBeGreaterThanOrEqual(1);
-    expect(warned.mock.calls.length).toBeLessThanOrEqual(dials());
-    warned.mockRestore();
+    const said = warned.filter((entry) => entry.event === "relay.notice");
+    expect(said.length).toBeGreaterThanOrEqual(1);
+    expect(said.length).toBeLessThanOrEqual(dials());
+    // the room was not asked for names, so the warning names neither the device nor the event
+    expect(said.map((entry) => entry.fields)).toEqual(said.map(() => ({})));
     room.close();
   });
 
@@ -271,8 +274,8 @@ describe("visibility: authority — admission at the relay (D24-A)", () => {
         };
       },
     } satisfies RelayAdmission;
-    const warned = spyOn(console, "warn");
-    const room = await gatedRoom({ admission: flaky });
+    const warned: LogEntry[] = [];
+    const room = await gatedRoom({ admission: flaky, log: (entry) => warned.push(entry) });
     const authority = await seeded(room);
     const b = gatedPeer(43);
     clinics.set(b.identity.peerId, ["a"]);
@@ -283,14 +286,14 @@ describe("visibility: authority — admission at the relay (D24-A)", () => {
     broken = true;
     (await writeConsult(authority, "z", "a")).unwrap();
     await writeCatalog(authority, "c3", "during the fault");
-    expect(await until(() => warned.mock.calls.length >= 2, 2000)).toBe(true);
+    const notices = () => warned.filter((entry) => entry.event === "relay.notice").length;
+    expect(await until(() => notices() >= 2, 2000)).toBe(true);
     expect(holds(b, CONSULTS, "z")).toBe(false);
 
     // the same scope as before, so only the cursor decides what it is paged: it must stand below z
     broken = false;
     expect(await until(() => holds(b, CONSULTS, "z") && holds(b, CATALOG, "c3"), 3000)).toBe(true);
     expect(idsIn(b, CONSULTS)).toEqual(["x", "z"]);
-    warned.mockRestore();
     room.close();
   });
 

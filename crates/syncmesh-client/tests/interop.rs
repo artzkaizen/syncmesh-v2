@@ -99,6 +99,15 @@ fn insert(key: &str, body: &str) -> Change {
 
 #[tokio::test]
 async fn a_rust_device_converges_with_the_typescript_relay_and_peer() {
+    converge(false).await;
+}
+
+#[tokio::test]
+async fn sealed_v4_exchanges_writes_using_a_typescript_issuer_grant() {
+    converge(true).await;
+}
+
+async fn converge(sealed: bool) {
     let Some(bun) = find_bun().filter(|_| installed()) else {
         eprintln!(
             "skipping: the TypeScript reference needs `bun` on PATH and an installed workspace \
@@ -107,7 +116,12 @@ async fn a_rust_device_converges_with_the_typescript_relay_and_peer() {
         return;
     };
     let mut child = Command::new(bun)
-        .args(["run", "conformance/src/interop/relay-peer.ts"])
+        .args([
+            "--conditions=@syncmesh/source",
+            "run",
+            "conformance/src/interop/relay-peer.ts",
+            if sealed { "--sealed" } else { "--ordinary" },
+        ])
         .current_dir(repo_root())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -142,6 +156,24 @@ async fn a_rust_device_converges_with_the_typescript_relay_and_peer() {
             ..RelayOptions::default()
         },
     );
+    let scope = sealed.then(|| syncmesh_core::event::PartitionKey::parse("org:acme").unwrap());
+    let link = if sealed {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let grant = syncmesh_core::hex::from_hex(ready["grant"].as_str().unwrap()).unwrap();
+        let keys = syncmesh_core::sealing::EventKeys::from_grant(
+            &Identity::from_seed(&seed),
+            &ts_peer,
+            &grant,
+            now,
+        )
+        .unwrap();
+        link.with_event_keys(keys)
+    } else {
+        link
+    };
     let (commands, command_rx) = mpsc::channel(16);
     let (event_tx, mut events) = mpsc::channel(64);
     let driver = tokio::spawn(run_link(
@@ -182,7 +214,7 @@ async fn a_rust_device_converges_with_the_typescript_relay_and_peer() {
     let entry = engine
         .lock()
         .unwrap()
-        .mutate("notes.create", vec![insert("n2", "from rust")], None)
+        .mutate("notes.create", vec![insert("n2", "from rust")], scope)
         .unwrap()
         .entry;
     commands.send(LinkCommand::Write(entry)).await.unwrap();

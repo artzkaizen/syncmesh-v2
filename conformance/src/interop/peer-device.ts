@@ -35,7 +35,7 @@ import type { ByteStream, Transport, TransportContext } from "@syncmesh/transpor
 
 import { bleLink, bytesToBase64 } from "@syncmesh/ble";
 import { createEngine, createMemoryEventStore } from "@syncmesh/engine";
-import { createHlcClock, parsePartitionKey, readRow } from "@syncmesh/kernel";
+import { createHlcClock, parsePartitionKey } from "@syncmesh/kernel";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { nodeLan } from "@syncmesh/lan-node";
 import { Result, omitUndefined } from "@syncmesh/result";
@@ -212,7 +212,7 @@ engine.onFoldBatch((batch: FoldBatch) => {
   const rows: FoldedRow[] = [];
   for (const [table, keys] of batch.writeKeys) {
     for (const key of keys) {
-      const row = readRow(engine.state(), table, key);
+      const row = engine.row(table, key);
       rows.push([table, key, row === undefined ? null : Object.fromEntries(row)]);
     }
   }

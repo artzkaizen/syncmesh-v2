@@ -2,7 +2,7 @@ import type { Procedure, RowKey } from "@syncmesh/kernel";
 
 import { createMemoryEventStore } from "@syncmesh/engine";
 import { seed } from "@syncmesh/kernel/test-fixtures";
-import { local, syncSchema, t } from "@syncmesh/schema";
+import { deviceOnly, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
@@ -130,7 +130,7 @@ describe("inspect.fleet (D31)", () => {
     const versioned = syncSchema({
       schemaVersion: 2,
       tables: {
-        drafts: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: local },
+        drafts: { columns: { id: t.text().primaryKey(), body: t.text() }, partition: deviceOnly },
       },
     });
     const mesh = (

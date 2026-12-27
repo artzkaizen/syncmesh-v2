@@ -1,6 +1,6 @@
 import type { PeerId } from "@syncmesh/kernel";
 
-import { parseAccountId, parsePartitionKey, parsePeerId, readRow } from "@syncmesh/kernel";
+import { parseAccountId, parsePartitionKey, parsePeerId } from "@syncmesh/kernel";
 import { partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
@@ -48,7 +48,7 @@ const peer = (peerId: PeerId, accounts = true) => {
     clock: fakeClock(NOW.epochMilliseconds),
     store: createMemoryEventStore(),
     merge: schema.merge,
-    validate: createValidator({ schema, grantFor: null, accounts }),
+    validate: createValidator({ schema, getGrant: null, accounts }),
   });
   return { engine };
 };
@@ -87,7 +87,7 @@ describe("owner() where nobody holds a grant", () => {
 
     expect(tag(await note(phone, "n1", ALICE_ID))).toBe("ok");
     await sync(phone, laptop); // the laptop admits it: it holds the phone's link
-    expect(readRow(laptop.engine.state(), NOTES, key("n1"))).toBeDefined();
+    expect(laptop.engine.row(NOTES, key("n1"))).toBeDefined();
 
     // the other device writes the same account's row, and every peer agrees
     const patch = await laptop.engine.mutate(
@@ -99,9 +99,7 @@ describe("owner() where nobody holds a grant", () => {
     // and it is Alice the laptop is, not merely somebody: Bob's rows are still not its business
     expect(tag(await note(laptop, "n9", BOB_ID))).toBe("PolicyDenied");
     await sync(laptop, phone);
-    expect(readRow(phone.engine.state(), NOTES, key("n1"))?.get(column("title"))).toBe(
-      "from the laptop",
-    );
+    expect(phone.engine.row(NOTES, key("n1"))?.get(column("title"))).toBe("from the laptop");
   });
 
   test("a linked device may not write another account's row", async () => {
@@ -150,7 +148,7 @@ describe("owner() where nobody holds a grant", () => {
           .map((l) => l.device),
       ).toEqual([String(PEER_A)]);
       // written while it was Alice's, and an unlink rewrites no history
-      expect(readRow(side.engine.state(), NOTES, key("n1"))).toBeDefined();
+      expect(side.engine.row(NOTES, key("n1"))).toBeDefined();
     }
 
     // and the honest half: the laptop is nobody again, which in a mesh with no grants means

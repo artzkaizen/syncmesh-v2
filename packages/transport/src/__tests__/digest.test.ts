@@ -1,7 +1,6 @@
 import type { Interest } from "@syncmesh/engine";
 
 import { divergentRows, interestKey } from "@syncmesh/engine";
-import { readRow } from "@syncmesh/kernel";
 import { describe, expect, test } from "bun:test";
 
 import type { Divergence } from "../divergence.js";
@@ -10,7 +9,7 @@ import type { Peer } from "./fixtures.js";
 import { bridgeFramedLink } from "../bridge.js";
 import { divergenceAgainst, tableNames } from "../divergence.js";
 import { loopbackPair } from "../link.js";
-import { ACME, BODY, GLOBEX, NOTES, T0, key, mintFor, peer, write } from "./fixtures.js";
+import { ACME, BODY, GLOBEX, NOTES, T0, key, createPeerGrant, peer, write } from "./fixtures.js";
 
 /** Two bridged peers, each told what slice it syncs, both reporting what they find. */
 const connect = (x: Peer, y: Peer, interests: { x?: Interest; y?: Interest } = {}) => {
@@ -47,7 +46,7 @@ describe("digests on the wire", () => {
     const link = connect(x, y);
     await link.settle();
 
-    expect(readRow(y.engine.state(), NOTES, key("n1"))?.get(BODY)).toBe("one");
+    expect(y.engine.row(NOTES, key("n1"))?.get(BODY)).toBe("one");
     expect(link.found).toEqual([]); // nothing to report: they hold the same rows
     link.close();
   });
@@ -85,7 +84,8 @@ describe("digests on the wire", () => {
     // ahead holds seq 1 and 3 with a hole at 2; behind holds only seq 1. Contiguous cursors put
     // both at 1 — the state D13 introduced and the guard was never taught about.
     const [ahead, behind] = [peer(81, "acct_b"), peer(82, "acct_c")];
-    for (const p of [ahead, behind]) p.grants.register(mintFor(author.identity, "acct_a")).unwrap();
+    for (const p of [ahead, behind])
+      p.grants.register(createPeerGrant(author.identity, "acct_a")).unwrap();
     // SAFETY: the loop above wrote three events
     const [e1, , e3] = events as [(typeof events)[number], unknown, (typeof events)[number]];
     (await ahead.engine.receiveBatch([{ event: e1 }, { event: e3 }])).unwrap();

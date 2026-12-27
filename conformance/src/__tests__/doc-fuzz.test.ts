@@ -4,7 +4,6 @@ import { createEngine, createMemoryEventStore } from "@syncmesh/engine";
 import {
   createHlcClock,
   parsePeerId,
-  readRow,
   type Change,
   type RowKey,
   type SyncEvent,
@@ -95,7 +94,7 @@ describe("fuzz with doc changes — the wire cannot throw, and garbage never rea
       const r = decodeAndVerify(frame);
       if (r.isOk()) (await engine.receive({ event: r.value.event, sig: r.value.sig })).unwrap();
     }
-    expect(readRow(engine.state(), NOTES, N1)).toBeUndefined();
+    expect(engine.row(NOTES, N1)).toBeUndefined();
     const held = (await store.all()).unwrap();
     for (const entry of held) expect(entry.event.changes.every((c) => c.kind === "doc")).toBe(true);
   });
@@ -126,7 +125,7 @@ describe("fuzz with doc changes — the wire cannot throw, and garbage never rea
     expect((await store.all()).unwrap()).toHaveLength(0);
     const ok = decodeAndVerify(pristine).unwrap();
     expect((await engine.receive({ event: ok.event, sig: ok.sig })).unwrap().folded).toBe(1);
-    expect(readRow(engine.state(), NOTES, N1)).toBeDefined();
+    expect(engine.row(NOTES, N1)).toBeDefined();
   });
 });
 
@@ -156,7 +155,7 @@ describe("an old build parks tag 6 (D22-A), and an upgrade replays it", () => {
     ).unwrap();
     expect(report).toEqual({ folded: 0, skipped: 0, quarantined: 1 });
     // retained whole, never half-applied: the insert beside the doc change did not fold either
-    expect(readRow(engine.state(), NOTES, N1)).toBeUndefined();
+    expect(engine.row(NOTES, N1)).toBeUndefined();
     expect((await store.all()).unwrap()).toHaveLength(0);
     const [parked] = engine.quarantine();
     expect(parked?.reason).toBe("unknown-kind");
@@ -171,6 +170,6 @@ describe("an old build parks tag 6 (D22-A), and an upgrade replays it", () => {
       await engine.receive({ event: upgraded.event, core: upgraded.core, sig: upgraded.sig })
     ).unwrap();
     expect(replay.folded).toBe(1);
-    expect(readRow(engine.state(), NOTES, N1)).toBeDefined();
+    expect(engine.row(NOTES, N1)).toBeDefined();
   });
 });

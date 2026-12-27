@@ -1,0 +1,18 @@
+[package]
+name = "syncmesh-exact"
+description = "Storage for a syncmesh device inside an Exact Rust data module: syncmesh's tables, their migrations and the statements that save and load the device"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+syncmesh-client = { path = "../syncmesh-client" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# tests/store.rs answers the requests the way Exact's host does, over a real SQLite
+rusqlite = { version = "0.37", features = ["bundled"] }
+syncmesh-loro = { path = "../syncmesh-loro" }
+syncmesh-blocks = { path = "../syncmesh-blocks" }

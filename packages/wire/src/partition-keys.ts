@@ -26,7 +26,7 @@ export interface HeldKey {
  *
  * @example
  * ```ts
- * const keys = createPartitionKeys({ sealed: (p) => kindOf(p) === "hr", held: await load() });
+ * const keys = createPartitionKeys({ sealed: (p) => partitionKind(p) === "hr", held: await load() });
  * issueGrant(issuer, { ...request, keys: keys.wrap(device, request.partitions) });
  * keys.rotate(hr); // a member left: grants re-issued from here carry epoch 2
  * ```

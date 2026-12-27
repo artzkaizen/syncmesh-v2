@@ -13,9 +13,15 @@
       "@syncmesh/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./mount": {
+      "@syncmesh/source": "./src/mount.ts",
+      "types": "./dist/mount.d.ts",
+      "default": "./dist/mount.js"
     }
   },
   "dependencies": {
+    "@syncmesh/procedures": "workspace:*",
     "@syncmesh/relay": "workspace:*",
     "@syncmesh/result": "workspace:*",
     "@syncmesh/sqlite-node": "workspace:*",

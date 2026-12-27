@@ -4,7 +4,8 @@
   "description": "node:sqlite driver for @syncmesh/storage",
   "license": "MIT",
   "files": [
-    "dist"
+    "dist",
+    "react-native.js"
   ],
   "type": "module",
   "sideEffects": false,
@@ -12,6 +13,7 @@
     ".": {
       "@syncmesh/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
+      "react-native": "./react-native.js",
       "default": "./dist/index.js"
     }
   },

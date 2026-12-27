@@ -1,0 +1,33 @@
+{
+  "name": "@syncmesh/otel",
+  "version": "0.0.0",
+  "description": "The log seam on OpenTelemetry: the active trace as a traceparent hook, log entries as spans, and the metric catalogue as instruments. Needs only @opentelemetry/api",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "@syncmesh/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@syncmesh/engine": "workspace:*",
+    "@syncmesh/temporal": "workspace:*"
+  },
+  "devDependencies": {
+    "@opentelemetry/api": "^1.9.0",
+    "@syncmesh/config": "workspace:*",
+    "@syncmesh/kernel": "workspace:*",
+    "@types/bun": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "peerDependencies": {
+    "@opentelemetry/api": "^1.9.0"
+  }
+}

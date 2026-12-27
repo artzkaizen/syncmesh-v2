@@ -44,7 +44,7 @@ const facts = (
   acks: () =>
     new Map(Object.entries(ahead).map(([n, at]) => [peer(Number(n)), new Map([[SELF, seq(at)]])])),
   held: () => new Map([[SELF, seq(0)]]),
-  partitionsOf: (device) =>
+  grantedPartitions: (device) =>
     device === SELF
       ? ["org:a", "org:b", "org:c"]
       : ["org:a", "org:b", "org:c"].slice(0, sharing[Number(device)] ?? 3),

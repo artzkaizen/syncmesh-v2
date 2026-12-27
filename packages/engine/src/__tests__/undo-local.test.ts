@@ -4,7 +4,6 @@ import {
   docLineage,
   parseAdapterId,
   parsePartitionKey,
-  readRow,
   type CellRule,
   type ColumnName,
   type MergeSpec,
@@ -46,7 +45,7 @@ describe("revert", () => {
     const r = (await engine.revert(e.id)).unwrap();
     expect(String(r.event?.procedure)).toBe("revert");
     expect(r.skipped).toEqual([]);
-    expect(readRow(engine.state(), NOTES, N1)).toEqual(row({ title: "t", body: "kept" }));
+    expect(engine.row(NOTES, N1)).toEqual(row({ title: "t", body: "kept" }));
   });
 
   test("reverting an insert deletes the row; reverting a delete restores it", async () => {
@@ -55,13 +54,13 @@ describe("revert", () => {
       await engine.mutate(CREATE, (tx) => tx.insert(NOTES, N1, row({ title: "t" })))
     ).unwrap();
     (await engine.revert(ins.id)).unwrap();
-    expect(readRow(engine.state(), NOTES, N1)).toBeUndefined();
+    expect(engine.row(NOTES, N1)).toBeUndefined();
 
     await engine.mutate(CREATE, (tx) => tx.insert(NOTES, N2, row({ title: "x", body: "y" })));
     const del = (await engine.mutate(CREATE, (tx) => tx.delete(NOTES, N2))).unwrap();
-    expect(readRow(engine.state(), NOTES, N2)).toBeUndefined();
+    expect(engine.row(NOTES, N2)).toBeUndefined();
     (await engine.revert(del.id)).unwrap();
-    expect(readRow(engine.state(), NOTES, N2)).toEqual(row({ title: "x", body: "y" }));
+    expect(engine.row(NOTES, N2)).toEqual(row({ title: "x", body: "y" }));
   });
 
   test("a write of document updates alone is refused, and stays revertable", async () => {
@@ -87,7 +86,7 @@ describe("revert", () => {
       await engine.mutate(CREATE, (tx) => tx.update(NOTES, N1, row({ extra: 1 })))
     ).unwrap();
     (await engine.revert(e.id)).unwrap();
-    expect(readRow(engine.state(), NOTES, N1)).toEqual(row({ title: "t", extra: null }));
+    expect(engine.row(NOTES, N1)).toEqual(row({ title: "t", extra: null }));
   });
 
   test("the compensating event is written in the original event's partition", async () => {
@@ -118,10 +117,10 @@ describe("revert", () => {
     expect(r.isErr() && r.error._tag).toBe("CannotRevert");
 
     const undone = (await engine.revert(third.id)).unwrap().event;
-    expect(readRow(engine.state(), NOTES, N1)).toEqual(row({ n: 2 }));
+    expect(engine.row(NOTES, N1)).toEqual(row({ n: 2 }));
     expect(undone).toBeDefined();
     if (undone !== undefined) (await engine.revert(undone.id)).unwrap();
-    expect(readRow(engine.state(), NOTES, N1)).toEqual(row({ n: 3 }));
+    expect(engine.row(NOTES, N1)).toEqual(row({ n: 3 }));
     expect(engine.canRevert(third.id)).toBe(false);
     expect(engine.canRevert(second.id)).toBe(true);
   });
@@ -168,7 +167,7 @@ describe("revert compensates only the cells that still hold the write (RFC-0023 
     await back(await b.mutate(CREATE, (tx) => tx.update(NOTES, N1, row({ body: "theirs" }))));
 
     const r = (await a.revert(mine.id)).unwrap();
-    expect(readRow(a.state(), NOTES, N1)).toEqual(row({ title: "t", body: "theirs" }));
+    expect(a.row(NOTES, N1)).toEqual(row({ title: "t", body: "theirs" }));
     expect(r.skipped).toEqual([
       { table: NOTES, key: N1, column: column("body"), reason: "superseded" },
     ]);
@@ -177,7 +176,7 @@ describe("revert compensates only the cells that still hold the write (RFC-0023 
       { kind: "update", table: NOTES, key: N1, patch: row({ title: "t" }) },
     ]);
     if (r.event !== undefined) (await b.receive({ event: r.event })).unwrap();
-    expect(readRow(b.state(), NOTES, N1)).toEqual(readRow(a.state(), NOTES, N1));
+    expect(b.row(NOTES, N1)).toEqual(a.row(NOTES, N1));
   });
 
   test("a colleague's edit that lands while the documents are compensated survives the undo", async () => {
@@ -207,7 +206,7 @@ describe("revert compensates only the cells that still hold the write (RFC-0023 
     expect(r.skipped).toEqual([
       { table: NOTES, key: N1, column: column("title"), reason: "superseded" },
     ]);
-    expect(readRow(a.state(), NOTES, N1)).toEqual(row({ title: "theirs" }));
+    expect(a.row(NOTES, N1)).toEqual(row({ title: "theirs" }));
   });
 
   test("when every cell was changed since, nothing is written and all of it is reported", async () => {
@@ -223,7 +222,7 @@ describe("revert compensates only the cells that still hold the write (RFC-0023 
     expect(r.skipped).toEqual([
       { table: NOTES, key: N1, column: column("title"), reason: "superseded" },
     ]);
-    expect(readRow(a.state(), NOTES, N1)).toEqual(row({ title: "theirs" }));
+    expect(a.row(NOTES, N1)).toEqual(row({ title: "theirs" }));
     expect(a.canRevert(mine.id)).toBe(false);
   });
 
@@ -238,7 +237,7 @@ describe("revert compensates only the cells that still hold the write (RFC-0023 
     const r = (await a.revert(mine.id)).unwrap();
     expect(r.event).toBeUndefined();
     expect(r.skipped).toEqual([{ table: NOTES, key: N1, reason: "superseded" }]);
-    expect(readRow(a.state(), NOTES, N1)).toBeUndefined();
+    expect(a.row(NOTES, N1)).toBeUndefined();
   });
 
   test("a delete is not undone over a row someone wrote again since", async () => {
@@ -250,7 +249,7 @@ describe("revert compensates only the cells that still hold the write (RFC-0023 
     const r = (await a.revert(mine.id)).unwrap();
     expect(r.event).toBeUndefined();
     expect(r.skipped).toEqual([{ table: NOTES, key: N1, reason: "superseded" }]);
-    expect(readRow(a.state(), NOTES, N1)).toEqual(row({ title: "again" }));
+    expect(a.row(NOTES, N1)).toEqual(row({ title: "again" }));
   });
 
   test("a document update in a mixed write is reported, never compensated here", async () => {
@@ -268,7 +267,7 @@ describe("revert compensates only the cells that still hold the write (RFC-0023 
       })
     ).unwrap();
     const r = (await engine.revert(e.id)).unwrap();
-    expect(readRow(engine.state(), NOTES, N1)).toEqual(row({ title: "t" }));
+    expect(engine.row(NOTES, N1)).toEqual(row({ title: "t" }));
     expect(r.skipped).toEqual([{ table: NOTES, key: N1, column: content, reason: "document" }]);
   });
 });
@@ -294,7 +293,7 @@ describe("revert by the column's merge rule, and of what is already gone", () =>
     const e = (
       await engine.mutate(CREATE, (tx) => tx.update(NOTES, N1, row({ views: { "+": 5 } })))
     ).unwrap();
-    const views = () => counterValue(readRow(engine.state(), NOTES, N1)?.get(VIEWS) ?? null);
+    const views = () => counterValue(engine.row(NOTES, N1)?.get(VIEWS) ?? null);
     expect(views()).toBe(7);
     const r = (await engine.revert(e.id)).unwrap();
     expect(views()).toBe(2);
@@ -317,7 +316,7 @@ describe("revert by the column's merge rule, and of what is already gone", () =>
     expect(r.event?.changes).toEqual([
       { kind: "update", table: NOTES, key: N1, patch: row({ title: "t" }) },
     ]);
-    expect(readRow(engine.state(), NOTES, N1)).toEqual(row({ title: "t", score: 9 }));
+    expect(engine.row(NOTES, N1)).toEqual(row({ title: "t", score: 9 }));
   });
 
   test("an insert whose row is gone already writes nothing, and reports the row superseded", async () => {
@@ -339,7 +338,7 @@ describe("revert by the column's merge rule, and of what is already gone", () =>
     await deliver(Result.ok(ins));
     await back(await b.mutate(CREATE, (tx) => tx.update(NOTES, N1, row({ body: "theirs" }))));
     const r = (await a.revert(ins.id)).unwrap();
-    expect(readRow(a.state(), NOTES, N1)).toBeUndefined();
+    expect(a.row(NOTES, N1)).toBeUndefined();
     expect(r.skipped).toEqual([
       { table: NOTES, key: N1, column: column("body"), reason: "overridden" },
     ]);
@@ -363,7 +362,7 @@ describe("revert by the column's merge rule, and of what is already gone", () =>
     expect(engine.canRevert(e.id)).toBe(true);
     refusing = false;
     (await engine.revert(e.id)).unwrap();
-    expect(readRow(engine.state(), NOTES, N1)).toEqual(row({ title: "t" }));
+    expect(engine.row(NOTES, N1)).toEqual(row({ title: "t" }));
   });
 });
 
@@ -383,7 +382,7 @@ describe("revert of a row that holds a document", () => {
   });
 
   test("a delete of a replaced document's row comes back with its lineage, never a value write", async () => {
-    const validate = createValidator({ schema, grantFor: null, docs: DOCS });
+    const validate = createValidator({ schema, getGrant: null, docs: DOCS });
     const { engine } = withUndo(5, { docs: DOCS, validate, docAdapters: new Set([LORO]) });
     const write = async (fn: Parameters<typeof engine.mutate>[1]) =>
       (await engine.mutate(CREATE, fn, { partition: W1 })).unwrap();

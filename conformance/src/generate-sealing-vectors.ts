@@ -11,7 +11,7 @@
  */
 import type { ColumnName, Procedure, RowKey, SyncEvent, TableName } from "@syncmesh/kernel";
 
-import { eventId, hlcOf, parsePartitionKey, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
+import { eventId, createHlc, parsePartitionKey, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
 import {
   FIRST_EPOCH,
   bytesToHex,
@@ -47,7 +47,7 @@ export function sealingVectors() {
     id: eventId(peerId, seqNum),
     peerId,
     seqNum,
-    hlc: hlcOf(T0 + 1, 0),
+    hlc: createHlc(T0 + 1, 0),
     procedure: CREATE,
     partition: ACME,
     changes: [{ kind: "insert", table: NOTES, key: N1, row: new Map([[TITLE, "hello"]]) }],

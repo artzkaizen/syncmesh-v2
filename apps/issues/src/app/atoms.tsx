@@ -133,7 +133,7 @@ export function LabelChip({ of }: { readonly of: LabelRow }) {
 }
 
 /**
- * `ENG-42`, or `ENG-•` for an issue no authority has numbered yet.
+ * `ENG-42`, or `ENG-•` for an issue the server has not numbered yet.
  *
  * The dot is the point of this component. An issue filed on a train exists, syncs, merges and can
  * be argued about long before a server mints its number, and the honest rendering of that is a
@@ -156,7 +156,7 @@ export function Identifier({
         fontVariantNumeric: "tabular-nums",
         width: 62,
       }}
-      title={number === null ? "waiting on an authority for its number" : undefined}
+      title={number === null ? "the server has not numbered it yet" : undefined}
     >
       {teamKey}-{number === null ? "•" : number}
     </span>

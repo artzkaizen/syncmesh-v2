@@ -14,7 +14,7 @@ import { relayTransport } from "../transport.js";
 import {
   GLOBEX,
   T0,
-  bodyOf,
+  relayNoteBody,
   fakeSocket,
   scriptedRoom,
   peer,
@@ -364,7 +364,7 @@ describe("a rate-limited close loses nothing", () => {
       await ta.start(a.context);
       await tb.start(b.context);
 
-      const landed = await until(() => bodyOf(b, "n12") === "body-12", 15_000);
+      const landed = await until(() => relayNoteBody(b, "n12") === "body-12", 15_000);
       expect(landed).toBe(true);
       expect(hangUps).toBeGreaterThan(0); // the push really did outrun the rate
       await tick(200);

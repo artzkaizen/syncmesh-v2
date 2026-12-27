@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { BleRadio } from "../radio.js";
 
-import { hintOf } from "../advert.js";
+import { peerHint } from "../advert.js";
 import { virtualAir } from "../testing/virtual-air.js";
 import { bleTransport } from "../transport.js";
 
@@ -135,15 +135,16 @@ const adapterOf = (radio: BleRadio, medium: Severable) => {
  */
 const openChain = async (peers: Parameters<Connect>[0]) => {
   const air = virtualAir();
-  const names = peers.map((peer) => hintOf(peer.identity.peerId));
+  const names = peers.map((peer) => peerHint(peer.identity.peerId));
   // one medium per device, because a radio is per device: Bluetooth switched off on a phone is
   // that phone's links gone, and the phone it was talking to keeps a radio that is working fine
   const adapters = peers.map((_peer, i) => {
     const neighbours = [names[i - 1], names[i + 1]].filter((n): n is string => n !== undefined);
-    return adapterOf(air.radioFor(names[i] ?? String(i), neighbours), severable());
+    return adapterOf(air.createRadio(names[i] ?? String(i), neighbours), severable());
   });
   const transports = adapters.map((adapter, i) =>
     bleTransport({
+      spreadMs: 0,
       radio: adapter.radio,
       serviceUuid: SERVICE,
       characteristicUuid: CHAR,

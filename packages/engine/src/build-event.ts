@@ -28,7 +28,7 @@ export function buildEvent(
   hlc: SyncEvent["hlc"],
   seqNum: SeqNum,
   changes: SyncEvent["changes"],
-  { partition, local, action, undoOf }: MutateOptions,
+  { partition, local, action, undoOf, user }: MutateOptions,
   replaces: Replaces,
 ): SyncEvent {
   const { peerId, schemaVersion } = author;
@@ -42,6 +42,7 @@ export function buildEvent(
     changes: changes.map((change, index) => withLineage(change, peerId, seqNum, index, replaces)),
     ...(action !== undefined && { action }),
     ...(undoOf !== undefined && { undoOf }),
+    ...(user !== undefined && { user }),
     ...(schemaVersion !== undefined && { schemaVersion }),
   };
   if (partition !== undefined && local === true) return { ...base, partition, local };

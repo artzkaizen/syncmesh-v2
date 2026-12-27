@@ -7,7 +7,7 @@ import type { BlobHash } from "./blob.js";
 import type { SqlDriver } from "./driver.js";
 
 import { driverDialect, logTable, namespaceDdl, logPlacement } from "./dialect.js";
-import { attempt } from "./sql.js";
+import { attempt, turnTakingDriver } from "./sql.js";
 
 /**
  * Where a relay's blob may be read (D44): every partition a put of its bytes was billed to.
@@ -73,12 +73,13 @@ export async function sqlBlobHomes(driver: SqlDriver): Promise<Result<BlobHomes,
     driver.dialect === "postgres"
       ? `INSERT INTO ${TABLE} (hash, home) VALUES ($1, $2) ON CONFLICT (hash, home) DO NOTHING`
       : `INSERT OR IGNORE INTO ${TABLE} (hash, home) VALUES (?, ?)`;
+  const own = turnTakingDriver(driver);
   const homes: BlobHomes = {
     add: (hash, home) =>
-      attempt("blob home add failed", () => driver.run(insert, [hash, home ?? UNPINNED])),
+      attempt("blob home add failed", () => own.run(insert, [hash, home ?? UNPINNED])),
     of: (hash) =>
       attempt("blob home read failed", () =>
-        driver.all(`SELECT home FROM ${TABLE} WHERE hash = ${p(1)}`, [hash]),
+        own.all(`SELECT home FROM ${TABLE} WHERE hash = ${p(1)}`, [hash]),
       ).then((rows) =>
         rows.map((found) =>
           found.map(([home]) =>
@@ -89,7 +90,7 @@ export async function sqlBlobHomes(driver: SqlDriver): Promise<Result<BlobHomes,
       ),
     forget: (hash) =>
       attempt("blob home forget failed", () =>
-        driver.run(`DELETE FROM ${TABLE} WHERE hash = ${p(1)}`, [hash]),
+        own.run(`DELETE FROM ${TABLE} WHERE hash = ${p(1)}`, [hash]),
       ),
   };
   const ddl = [

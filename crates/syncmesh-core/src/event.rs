@@ -204,6 +204,77 @@ impl Change {
     }
 }
 
+/// Why the key holder ruled an event out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlankReason {
+    Refused,
+    Erased,
+    /// A reason this build has no name for (plan/api-redesign.md, 15.0 part 1), as the key holder
+    /// wrote it: the entry is a blank all the same, held and passed like any other, and only its
+    /// reason is unread.
+    Unknown(String),
+}
+
+impl BlankReason {
+    /// The reason as it travels: a known one's name, an unknown one as it was written.
+    pub fn as_str(&self) -> &str {
+        match self {
+            BlankReason::Refused => "refused",
+            BlankReason::Erased => "erased",
+            BlankReason::Unknown(named) => named,
+        }
+    }
+
+    /// The reason a blank's text names; one with no name here is kept as [`BlankReason::Unknown`].
+    pub fn parse(text: &str) -> Self {
+        match text {
+            "refused" => BlankReason::Refused,
+            "erased" => BlankReason::Erased,
+            other => BlankReason::Unknown(other.to_owned()),
+        }
+    }
+
+    /// What this build reads the reason as: its name, or `unknown`.
+    pub fn read(&self) -> &'static str {
+        match self {
+            BlankReason::Refused => "refused",
+            BlankReason::Erased => "erased",
+            BlankReason::Unknown(_) => "unknown",
+        }
+    }
+}
+
+/// What stands in a log at an event's id when the key holder has ruled that event out: an event
+/// id a device will never hold, with the key holder's reason (plan/api-redesign.md, 15.0 part
+/// 3). The event that carries it has no changes, keeps the stamp and the partition of the one it
+/// stands for, and is signed by `signer` and not by its author.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blank {
+    /// The key holder that ruled the event out, and whose signature the envelope carries.
+    pub signer: PeerId,
+    pub reason: BlankReason,
+    /// Why, as a tag: the verdict the event was refused under.
+    pub tag: String,
+    /// The rows the event wrote, by table and key.
+    pub touched: Vec<(String, String)>,
+    /// The hash of the content of the event ruled out (`content_hash`): a blank stands for that
+    /// one write, and for no other write that comes to hold its number.
+    pub hash: [u8; 32],
+}
+
+/// One event a write's permission rested on when its author made it (event key 13): by its id,
+/// and by its content where another device wrote it, since a restored device can reuse a number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventRef {
+    pub peer_id: PeerId,
+    pub seq_num: SeqNum,
+    /// The content hash of that event (`content_hash`); `None` for an author's own.
+    pub hash: Option<[u8; 32]>,
+}
+
+/// The most references one event carries; a list with more reads as none.
+pub const MAX_BASIS: usize = 16;
+
 /// One local write as every peer will see it. Unsigned: the envelope carries the signature.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SyncEvent {
@@ -223,6 +294,27 @@ pub struct SyncEvent {
     /// The app schema the author's build declared (key 9, D31); `None` from a build that declared
     /// none. A reading: nothing refuses an event for it.
     pub schema_version: Option<SchemaVersion>,
+    /// This entry is a blank (key 12): it stands where the event of this id would, and `changes`
+    /// is empty because the key holder ruled that event out.
+    pub blank: Option<Blank>,
+    /// The events that wrote the cells its author's permission was read from (key 13), without
+    /// the ones the key holder was known to hold; empty for none. A key holder that lacks one
+    /// waits for it before it judges this event. Never a permission.
+    pub basis: Vec<EventRef>,
+    /// The user the server made this write for (key 14, plan/decisions/D54.md): the schema's
+    /// rules are judged for them and not for the event's author. Believed from the server's key
+    /// alone; any other author naming somebody is refused.
+    pub user: Option<EventUser>,
+}
+
+/// Who a server's write was made for, whole: what a device needs to judge the rules for them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventUser {
+    pub id: String,
+    /// The role held in the event's partition when the server made the write.
+    pub role: Option<String>,
+    /// What the server vouches for about them beside their id and role.
+    pub claims: crate::claims::Claims,
 }
 
 impl SyncEvent {

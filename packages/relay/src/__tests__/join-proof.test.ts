@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 
 import { joinCore, joinFrame } from "../frames.js";
 import { proveJoin } from "../proof.js";
-import { challengeOf, fakeSocket, openRoom, peer, seed, signedJoin } from "./fixtures.js";
+import { relayChallenge, fakeSocket, openRoom, peer, seed, signedJoin } from "./fixtures.js";
 
 /** A room at this build's own default: v2 only, a proof on every join. */
 const strictRoom = () => openRoom({ versions: [2] });
@@ -18,8 +18,8 @@ describe("a join proves its key (D33)", () => {
     room.connect(s1.socket);
     room.connect(s2.socket);
     expect(s1.frames()[0]?.kind).toBe("challenge");
-    expect(challengeOf(s1)).toHaveLength(32);
-    expect(challengeOf(s1)).not.toEqual(challengeOf(s2));
+    expect(relayChallenge(s1)).toHaveLength(32);
+    expect(relayChallenge(s1)).not.toEqual(relayChallenge(s2));
     room.close();
   });
 
@@ -49,14 +49,14 @@ describe("a join proves its key (D33)", () => {
         a.identity.peerId,
         new Map(),
         undefined,
-        proveJoin(other, challengeOf(forged), core),
+        proveJoin(other, relayChallenge(forged), core),
       ),
     );
     expect(forged.ofKind("error").map((f) => f.code)).toEqual(["unproven"]);
     expect(room.clients()).toBe(0);
 
     const honest = fakeSocket();
-    room.connect(honest.socket).receive(signedJoin(a.identity, challengeOf(honest)));
+    room.connect(honest.socket).receive(signedJoin(a.identity, relayChallenge(honest)));
     expect(honest.ofKind("error")).toHaveLength(0);
     expect(honest.ofKind("hello")).toHaveLength(1);
     expect(room.clients()).toBe(1);
@@ -69,7 +69,7 @@ describe("a join proves its key (D33)", () => {
     const stranger = createIdentity(seed(99)).unwrap();
 
     const seat = fakeSocket();
-    room.connect(seat.socket).receive(signedJoin(a.identity, challengeOf(seat)));
+    room.connect(seat.socket).receive(signedJoin(a.identity, relayChallenge(seat)));
     expect(room.clients()).toBe(1);
 
     // the old hole: a bare join naming `a` used to close `a`'s socket as "superseded"
@@ -89,7 +89,7 @@ describe("a join proves its key (D33)", () => {
         a.identity.peerId,
         new Map(),
         undefined,
-        proveJoin(stranger, challengeOf(signed), core),
+        proveJoin(stranger, relayChallenge(signed), core),
       ),
     );
     expect(signed.closedWith).toEqual(["unproven"]);
@@ -109,7 +109,7 @@ describe("a join proves its key (D33)", () => {
     // re-cursoring a join it forwards would look exactly like this
     const proof = proveJoin(
       a.identity,
-      challengeOf(s),
+      relayChallenge(s),
       joinCore([2], a.identity.peerId, new Map()),
     );
     conn.receive(joinFrame([2], a.identity.peerId, claimed, undefined, proof));
@@ -123,7 +123,7 @@ describe("a join proves its key (D33)", () => {
     const a = peer(40, "acct_a");
     const first = fakeSocket();
     room.connect(first.socket);
-    const join = signedJoin(a.identity, challengeOf(first));
+    const join = signedJoin(a.identity, relayChallenge(first));
 
     const replay = fakeSocket();
     room.connect(replay.socket).receive(join);
@@ -137,7 +137,7 @@ describe("a join proves its key (D33)", () => {
     const a = peer(40, "acct_a");
     const s = fakeSocket();
     const conn = room.connect(s.socket);
-    const nonce = challengeOf(s);
+    const nonce = relayChallenge(s);
     conn.receive(signedJoin(a.identity, nonce));
     // SAFETY: a sequence is a branded positive integer; this is a documented literal
     conn.receive(signedJoin(a.identity, nonce, new Map([[a.identity.peerId, 3 as SeqNum]])));
@@ -172,7 +172,7 @@ describe("a join proves its key (D33)", () => {
         b.identity.peerId,
         new Map(),
         undefined,
-        proveJoin(stranger, challengeOf(wrong), core),
+        proveJoin(stranger, relayChallenge(wrong), core),
       ),
     );
     expect(wrong.ofKind("error").map((f) => f.code)).toEqual(["unproven"]);

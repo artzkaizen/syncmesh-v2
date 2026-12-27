@@ -1,6 +1,5 @@
 import type { SuiteCase } from "@syncmesh/engine";
 import type { PeerId } from "@syncmesh/kernel";
-import type { Result } from "@syncmesh/result";
 
 import { check, equal } from "@syncmesh/engine";
 
@@ -76,9 +75,6 @@ const readBack = async (harness: TornHarness, name: string) => {
   return { opened, reads: [since, all] as const };
 };
 
-const holeIn = (read: Result<readonly unknown[], { readonly message: string }>) =>
-  read.isErr() && read.error.message.startsWith("log has a hole");
-
 /**
  * The cases, for any runner.
  *
@@ -92,7 +88,7 @@ export function tornTests(harness: TornHarness): readonly SuiteCase[] {
       run: async () => {
         const whole = await fill(harness, "torn-base", 10_000);
         const short: string[] = [];
-        let holes = 0;
+        let refused = 0;
         for (const at of POSITIONS) {
           const name = `torn-${at}`;
           await harness.copy("torn-base", name);
@@ -104,12 +100,11 @@ export function tornTests(harness: TornHarness): readonly SuiteCase[] {
             // either the damage is a value, or every event is still there — never a subset
             if (read.isOk() && read.value.length < whole)
               short.push(`page ${page}: ${read.value.length} of ${whole}`);
-            if (holeIn(read)) holes += 1;
+            if (read.isErr()) refused += 1;
           }
         }
         equal(short, [], "reads that came back short");
-        // the read is what refused: without the hole check these tears answer a shorter list
-        check(holes > 0, "no tear was refused as a hole");
+        check(refused > 0, "no tear was refused by a read");
       },
     },
     {

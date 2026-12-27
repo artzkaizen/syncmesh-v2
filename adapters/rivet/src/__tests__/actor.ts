@@ -51,18 +51,18 @@ function socketPair(
   codes: (number | undefined)[],
 ): RelayDial {
   const toClient = new Set<(frame: Uint8Array) => void>();
-  const closes = new Set<() => void>();
+  const closes = new Set<(reason?: string) => void>();
   type Listener = Parameters<RivetWebSocket["addEventListener"]>[1];
   const messageListeners: Listener[] = [];
   const closeListeners: Listener[] = [];
   const backlog: Uint8Array[] = [];
   let state = OPEN;
 
-  const shut = (): void => {
+  const shut = (reason?: string): void => {
     if (state === CLOSED) return;
     state = CLOSED;
     for (const listener of closeListeners) listener({});
-    for (const cb of closes) cb();
+    for (const cb of closes) cb(reason);
   };
 
   const server: RivetWebSocket = {
@@ -73,9 +73,9 @@ function socketPair(
       if (toClient.size === 0) backlog.push(data);
       else for (const cb of toClient) cb(data);
     },
-    close: (code) => {
+    close: (code, reason) => {
       if (state !== CLOSED) codes.push(code);
-      shut();
+      shut(reason);
     },
     addEventListener: (type, listener) => {
       (type === "message" ? messageListeners : closeListeners).push(listener);

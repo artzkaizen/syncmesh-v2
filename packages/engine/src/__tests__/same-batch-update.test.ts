@@ -1,6 +1,6 @@
 import type { PeerId } from "@syncmesh/kernel";
 
-import { parseAccountId, parsePartitionKey, readRow } from "@syncmesh/kernel";
+import { parseAccountId, parsePartitionKey } from "@syncmesh/kernel";
 import { partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
@@ -45,7 +45,7 @@ const peer = (peerId: PeerId) =>
     clock: fakeClock(NOW.epochMilliseconds),
     store: createMemoryEventStore(),
     merge: schema.merge,
-    validate: createValidator({ schema, grantFor: null, accounts: true }),
+    validate: createValidator({ schema, getGrant: null, accounts: true }),
   });
 
 describe("an update delivered in the same batch as its insert", () => {
@@ -80,7 +80,7 @@ describe("an update delivered in the same batch as its insert", () => {
     const taken = (await receiver.receiveBatch(batch)).unwrap();
 
     expect(taken.quarantined).toBe(0);
-    expect(readRow(receiver.state(), NOTES, key("n1"))?.get(column("title"))).toBe("second");
+    expect(receiver.row(NOTES, key("n1"))?.get(column("title"))).toBe("second");
   });
 
   test("is admitted later, when its row arrives in a batch after it", async () => {
@@ -113,11 +113,11 @@ describe("an update delivered in the same batch as its insert", () => {
     // the update alone: nothing on this device has ever written the row it patches
     const first = (await receiver.receiveBatch([update!])).unwrap();
     expect(first.quarantined).toBe(1);
-    expect(readRow(receiver.state(), NOTES, key("n2"))).toBeUndefined();
+    expect(receiver.row(NOTES, key("n2"))).toBeUndefined();
 
     // the insert lands, and the parked update is looked at again rather than left refused
     (await receiver.receiveBatch([insert!])).unwrap();
-    expect(readRow(receiver.state(), NOTES, key("n2"))?.get(column("title"))).toBe("second");
+    expect(receiver.row(NOTES, key("n2"))?.get(column("title"))).toBe("second");
     expect(receiver.quarantine()).toHaveLength(0);
   });
 });

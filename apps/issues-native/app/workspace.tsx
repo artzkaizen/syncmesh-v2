@@ -1,11 +1,12 @@
-import { WORKSPACE_ID } from "@syncmesh/issues";
-import { useCan, useLiveQuery } from "@syncmesh/react";
 import { Button, Input, ListGroup, Spinner } from "heroui-native";
 import { useState } from "react";
 import { Alert, ScrollView, Text, View } from "react-native";
+import { useCan, useQuery } from "syncmesh/react";
 
-import { mesh, useActor } from "../src/device";
-import { LabelChip, ProjectRow, TeamRow, attempt } from "../src/workspace-rows";
+import { attempt } from "../src/attempt";
+import { useMe } from "../src/session";
+import { api } from "../src/sync";
+import { LabelChip, ProjectRow, TeamRow } from "../src/workspace-rows";
 
 /**
  * Teams, labels and projects — the rows issues hang off, and the one screen where a role bites.
@@ -14,7 +15,7 @@ import { LabelChip, ProjectRow, TeamRow, attempt } from "../src/workspace-rows";
  * re-stating the rule.** `team` is `$default: role("admin")`, a label is the same, a project
  * delete is an admin's while making one is any member's. Writing `if (role === "admin")` in this
  * file would be a second copy of those rules that drifts the first time the schema changes;
- * `mesh.api.teams.create.can(…)` runs the handler against the replica, has the staged row judged by
+ * `api.teams.create.can(…)` runs the handler against the replica, has the staged row judged by
  * the schema, and rolls back — the schema answering. A row's own button rehearses with that
  * row's id; an insert has no row to name yet, so it stages a stand-in that passes the
  * procedure's schema ({@link PROBE}); a row's button lives in `src/workspace-rows.tsx`. Signing
@@ -24,14 +25,14 @@ import { LabelChip, ProjectRow, TeamRow, attempt } from "../src/workspace-rows";
  * control. A guest who got past the UI would have the write refused on the way into the log.
  */
 export default function WorkspaceScreen() {
-  const actor = useActor();
-  const teams = useLiveQuery(mesh.api.teams.list({ workspaceId: WORKSPACE_ID }));
-  const labels = useLiveQuery(mesh.api.labels.list({ workspaceId: WORKSPACE_ID }));
-  const projects = useLiveQuery(mesh.api.projects.list({ workspaceId: WORKSPACE_ID }));
+  const actor = useMe();
+  const teams = useQuery(api.teams.list());
+  const labels = useQuery(api.labels.list({}));
+  const projects = useQuery(api.projects.list({}));
 
-  const mayAddTeam = useCan(mesh.api.teams.create.can(PROBE.team));
-  const mayAddLabel = useCan(mesh.api.labels.create.can(PROBE.label));
-  const mayAddProject = useCan(mesh.api.projects.create.can(PROBE.project));
+  const mayAddTeam = useCan(api.teams.create.can(PROBE.team));
+  const mayAddLabel = useCan(api.labels.create.can(PROBE.label));
+  const mayAddProject = useCan(api.projects.create.can(PROBE.project));
 
   const [teamName, setTeamName] = useState("");
   const [teamKey, setTeamKey] = useState("");
@@ -45,15 +46,14 @@ export default function WorkspaceScreen() {
       Alert.alert("A team needs both", "A name, and a key of two to five capital letters.");
       return;
     }
-    attempt(
+    void attempt(
       "Creating the team",
-      () =>
-        mesh.api.teams.create({
-          workspaceId: WORKSPACE_ID,
-          key,
-          name: teamName.trim(),
-          color: PALETTE[teams.data.length % PALETTE.length] ?? "#6366f1",
-        }),
+
+      api.teams.create({
+        key,
+        name: teamName.trim(),
+        color: PALETTE[teams.data.length % PALETTE.length] ?? "#6366f1",
+      }),
       () => {
         setTeamName("");
         setTeamKey("");
@@ -63,14 +63,13 @@ export default function WorkspaceScreen() {
 
   const addLabel = () => {
     if (labelName.trim() === "") return;
-    attempt(
+    void attempt(
       "Creating the label",
-      () =>
-        mesh.api.labels.create({
-          workspaceId: WORKSPACE_ID,
-          name: labelName.trim(),
-          color: PALETTE[labels.data.length % PALETTE.length] ?? "#6366f1",
-        }),
+
+      api.labels.create({
+        name: labelName.trim(),
+        color: PALETTE[labels.data.length % PALETTE.length] ?? "#6366f1",
+      }),
       () => setLabelName(""),
     );
   };
@@ -78,10 +77,10 @@ export default function WorkspaceScreen() {
   const addProject = () => {
     const teamId = teams.data[0]?.id;
     if (projectName.trim() === "" || teamId === undefined) return;
-    attempt(
+    void attempt(
       "Creating the project",
-      () =>
-        mesh.api.projects.create({ workspaceId: WORKSPACE_ID, teamId, name: projectName.trim() }),
+
+      api.projects.create({ teamId, name: projectName.trim() }),
       () => setProjectName(""),
     );
   };
@@ -193,9 +192,9 @@ const PALETTE = ["#6366f1", "#ec4899", "#f59e0b", "#10b981", "#06b6d4", "#8b5cf6
  * the row changes. `key` and `teamId` are stand-ins, never written.
  */
 const PROBE = {
-  team: { workspaceId: WORKSPACE_ID, key: "AA", name: "probe", color: PALETTE[0] },
-  label: { workspaceId: WORKSPACE_ID, name: "probe", color: PALETTE[0] },
-  project: { workspaceId: WORKSPACE_ID, teamId: "probe", name: "probe" },
+  team: { key: "AA", name: "probe", color: PALETTE[0] },
+  label: { name: "probe", color: PALETTE[0] },
+  project: { teamId: "probe", name: "probe" },
 };
 
 const Refused = ({ children }: { readonly children: React.ReactNode }) => (

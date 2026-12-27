@@ -55,17 +55,20 @@ const derivation = (table: Table, column: ColumnName) =>
  */
 function docWrite(
   table: Table,
-  key: FoldableChange["key"],
+  change: Pick<FoldableChange, "key" | "kind">,
   cells: Row,
   docs: TableDocs,
   probe: boolean,
 ): DocColumnWrite | undefined {
-  for (const column of cells.keys()) {
+  for (const [column, value] of cells) {
     const derived = probe ? derivation(table, column) : undefined;
     if (!docs.has(column) && derived === undefined) continue;
+    // A captured insert carries every column of the table, a document column included, as null: that
+    // writes no value (the cell starts empty either way) and is not a write to the document.
+    if (derived === undefined && change.kind === "insert" && value === null) continue;
     return new DocColumnWrite({
       table: table.name,
-      key,
+      key: change.key,
       column,
       message:
         derived === undefined
@@ -107,7 +110,7 @@ export function checkColumns(
   if (retired !== undefined) return Result.err(retired);
   if (change.kind === "delete" || change.kind === "doc") return Result.ok(undefined);
   const cells = change.kind === "insert" ? change.row : change.patch;
-  const written = docWrite(table, change.key, cells, docs, probe);
+  const written = docWrite(table, change, cells, docs, probe);
   if (written !== undefined) return Result.err(written);
   const checked = new Map([...cells].filter(([name]) => derivation(table, name) === undefined));
   const r = checkRow(table, declared(table, checked), change.kind);

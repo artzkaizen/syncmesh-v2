@@ -1,4 +1,11 @@
-export type { StandardIssue, StandardResult, StandardSchemaV1, Output } from "./standard-schema.js";
+export type {
+  StandardIssue,
+  StandardJSONSchemaV1Props,
+  StandardResult,
+  StandardSchemaV1,
+  Output,
+} from "./standard-schema.js";
+export { speaksJsonSchema } from "./standard-schema.js";
 export type { AnyColumn, Column, ColumnDef, ColumnKind, MergeFor, Value } from "./column.js";
 export { columnFromDef, columnStrategy, t } from "./column.js";
 export type { Derivation, DeriveBlock, DocColumnEntry, DocumentAdapter } from "./documents.js";
@@ -29,12 +36,26 @@ export {
   parseTableName,
   reservedTableName,
 } from "./names.js";
-export type { Columns, InsertRow, PrimaryKey, RowError, Row, Table, WireRow } from "./table.js";
+export type {
+  Columns,
+  InsertRow,
+  PartitionColumn,
+  PartitionThrough,
+  KeyColumn,
+  PrimaryKey,
+  RowError,
+  Row,
+  Table,
+  TableStorage,
+  WireRow,
+} from "./table.js";
 export {
   ColumnCheckFailed,
   InvalidTableDefinition,
   UnknownColumn,
   checkRow,
+  keyPart,
+  keyParts,
   rowKeyText,
   table,
 } from "./table.js";
@@ -59,11 +80,90 @@ export type { PortableColumn, PortableSchema, PortableTable, PortingSchema } fro
 export { portableSchema } from "./portable.js";
 export type { AllowFn, Combinators, FieldsFn } from "./bind.js";
 export { combinators } from "./bind.js";
+export type { GroupedSchema, Groups, GroupManifest } from "./relations.js";
+export { databaseName, postgresSource, relationId } from "./relations.js";
 export { authorityTables, servedTables, syncSchema, syncedTables } from "./manifest.js";
 export type { RoleSet } from "@syncmesh/policy";
-export type { Partition, ReservedPartition, RolesOf } from "./partition.js";
-export { flat, global, isPartition, ladder, local, partition, user } from "./partition.js";
-export type { PresenceBlock, PresenceEntry, PresenceMap, PresenceTopic } from "./presence.js";
+export type {
+  DeclaredPartition,
+  Membership,
+  HeldAbilities,
+  MembershipArgs,
+  OuterOf,
+  PartitionIdFields,
+  PartitionIds,
+  PartitionRef,
+  WithinOptions,
+  Partition,
+  PlacedPartition,
+  ThroughPartition,
+  ReservedPartition,
+  RolesOf,
+} from "./partition.js";
+export {
+  deviceOnly,
+  everyone,
+  isPartition,
+  isReserved,
+  partition,
+  personal,
+  ranked,
+  unranked,
+} from "./partition.js";
+export type {
+  AllowRules,
+  CheckHandles,
+  CheckRule,
+  FieldRules,
+  Need,
+  RowHandle,
+  RowRef,
+  Rule,
+  RuleHandles,
+  RuleOperators,
+  RuleValue,
+  Rules,
+  UserHandle,
+  UserRef,
+} from "./rule-types.js";
+export { ruleWords } from "./rule-words.js";
+export { grantedAs, ruleHandles } from "./rules.js";
+export type {
+  Ability,
+  AbilityChoice,
+  AbilityFacts,
+  AbilityList,
+  ReadAbilities,
+  SchemaAbilities,
+  TableAbilities,
+} from "./abilities.js";
+export { UnknownAbility, readAbilities } from "./abilities.js";
+export type {
+  Action,
+  ActionHandles,
+  ActionInputs,
+  ActionPartitions,
+  ActionsOf,
+  DeclaredActions,
+} from "./actions.js";
+export type {
+  DeclaredColumns,
+  DeclaredSchema,
+  DeclaredTable,
+  PartitionKeyOf,
+  DrizzleTables,
+  SchemaDeclaration,
+  TablePartitions,
+  UserFields,
+} from "./declared.js";
+export type {
+  PresenceBlock,
+  PresenceDeclared,
+  PresenceEntry,
+  PresenceMap,
+  PresenceTopic,
+  PresenceValueEntry,
+} from "./presence.js";
 export {
   RESERVED,
   cdcTable,
@@ -72,6 +172,9 @@ export {
   policyTable,
   reservedTable,
   reservedTables,
+  withheldTable,
+  movesTable,
+  placedTable,
   revocationsTable,
 } from "./reserved.js";
 export type {
@@ -81,7 +184,8 @@ export type {
   DrizzleWarning,
   FromDrizzleOptions,
 } from "./from-drizzle.js";
-export { drizzleTable, fromDrizzle, sourceName } from "./from-drizzle.js";
+export { sourceName } from "./drizzle-source.js";
+export { PARTITION_COLUMN, drizzleTable, fromDrizzle } from "./from-drizzle.js";
 export type {
   DrizzleEntry,
   DrizzleTableInKind,
@@ -97,3 +201,7 @@ export {
   toWireValue,
   withNulls,
 } from "./convert.js";
+export type { Follows, FollowsRule } from "./follows.js";
+export type { FileRef, FileRules, TableFiles } from "./files.js";
+export { GB, MB, acceptsType, fileProblem, readFileRef } from "./files.js";
+export type { UserData, UserDataHandles, UserDataRule } from "./user-data.js";

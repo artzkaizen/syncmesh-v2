@@ -207,11 +207,18 @@ export interface DocStore {
     lineage: LineageId | undefined,
   ) => Promise<Result<void, StoreFailure>>;
   readonly heads: () => Promise<Result<readonly DocHead[], StoreFailure>>;
+  /**
+   * One document's head, read by its key; `undefined` when it has none. Absent on a store that
+   * answers only with every head ({@link readHead} falls back to those).
+   */
+  readonly readHead?: (doc: DocAddress) => Promise<Result<DocHead | undefined, StoreFailure>>;
   /** One document's entries, by author, sequence and index. */
-  readonly entriesOf: (doc: DocAddress) => Promise<Result<readonly DocLogEntry[], StoreFailure>>;
+  readonly readEntries: (doc: DocAddress) => Promise<Result<readonly DocLogEntry[], StoreFailure>>;
   /** Commits a {@link DocCover}: snapshot, head and entry states together. */
   readonly cover: (doc: DocAddress, cover: DocCover) => Promise<Result<void, StoreFailure>>;
-  readonly snapshotOf: (doc: DocAddress) => Promise<Result<DocSnapshot | undefined, StoreFailure>>;
+  readonly readSnapshot: (
+    doc: DocAddress,
+  ) => Promise<Result<DocSnapshot | undefined, StoreFailure>>;
   /**
    * Per author, the highest sequence below every entry of theirs that is not `covered` — the
    * floor compaction may not pass (§8.3). An author with no such entry is absent: nothing here
@@ -278,6 +285,21 @@ function docLogEntry(
 /** A document's address as one string, for maps: the three names joined by NUL. */
 export const docKey = ({ table, key, column }: DocAddress): string =>
   `${table}\u0000${key}\u0000${column}`;
+
+/** The one row a document is a column of, as the keys an engine holds or reads it by. */
+export const docRow = ({ table, key }: Pick<DocAddress, "table" | "key">): WriteKeys =>
+  new Map([[table, new Set([key])]]);
+
+/**
+ * One document's head: read by key where the store can, and picked out of every head where it
+ * cannot. A server reads one document among a million this way, and never the million.
+ */
+export const readHead = (
+  store: Pick<DocStore, "heads" | "readHead">,
+  doc: DocAddress,
+): Promise<Result<DocHead | undefined, StoreFailure>> =>
+  store.readHead?.(doc) ??
+  store.heads().then((read) => read.map((heads) => heads.find((h) => docKey(h) === docKey(doc))));
 
 const MOD = 1n << 64n;
 

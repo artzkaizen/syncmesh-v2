@@ -114,6 +114,10 @@ export function createInspectorHost<PC extends PresenceMap>(
       return source.writes === undefined
         ? absent(read, "this mesh keeps no write ledger")
         : carry(await source.writes(first as number));
+    if (read === "receipts")
+      return source.receipts === undefined
+        ? absent(read, "this mesh keeps no write ledger")
+        : carry(await source.receipts(revive(first) as Parameters<typeof source.receipts>[0]));
     // required on the contract, so there is no `absent` arm: a mesh that could not answer this
     // would be indistinguishable from one with nothing stranded
     if (read === "stranded") return carry(await source.stranded());
@@ -132,7 +136,7 @@ export function createInspectorHost<PC extends PresenceMap>(
     snapshot: snapshotOf(source, SNAPSHOTS),
   });
 
-  const ASYNC = new Set(["events", "storage", "writes", "stranded", "sql"]);
+  const ASYNC = new Set(["events", "storage", "writes", "receipts", "stranded", "sql"]);
 
   const read = async (name: string, args: readonly unknown[]): Promise<unknown> => {
     // the controls half answers whether or not a panel is open: it subscribes to nothing, and a

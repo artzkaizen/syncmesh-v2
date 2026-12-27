@@ -33,16 +33,16 @@ export function historyView(deps: {
     readonly merge: MergeSpec;
   };
   readonly store: EventStore;
-  readonly accountOf: (peer: PeerId) => string | undefined;
+  readonly peerAccount: (peer: PeerId) => string | undefined;
 }): (
   table: string,
   key: string,
   options?: HistoryViewOptions,
 ) => Promise<ResultType<readonly RevisionView[], unknown>> {
-  const entryOf = new Map(deps.schema.entries.map((e) => [String(e.table.name), e]));
+  const entriesByTable = new Map(deps.schema.entries.map((e) => [String(e.table.name), e]));
   return (table, key, options = {}) =>
     Result.gen(async function* () {
-      const entry = entryOf.get(table) ?? panic(`the manifest has no table "${table}"`);
+      const entry = entriesByTable.get(table) ?? panic(`the manifest has no table "${table}"`);
       const entries = yield* Result.await(deps.store.all());
       const partition =
         options.partition === undefined ? undefined : yield* parsePartitionKey(options.partition);
@@ -51,7 +51,7 @@ export function historyView(deps: {
       const revisions = rowHistory(entry.table, rowKey, entries, {
         merge: deps.schema.merge,
         partition,
-        accountOf: deps.accountOf,
+        peerAccount: deps.peerAccount,
       });
       // SAFETY: the erased Table generic degenerates the cell types; every cell is an AppValue by construction
       return Result.ok(revisions as readonly RevisionView[]);

@@ -1,7 +1,17 @@
-import type { Signer } from "@syncmesh/wire";
+import type { Log } from "@syncmesh/client";
+import type { BulkCrypto, Signer } from "@syncmesh/wire";
 
-import { supplySigner } from "@syncmesh/wire";
-import { createPrivateKey, createPublicKey, sign, verify } from "react-native-quick-crypto";
+import { consoleLog } from "@syncmesh/client";
+import { supplyBulkCrypto, supplySigner } from "@syncmesh/wire";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  sign,
+  verify,
+} from "react-native-quick-crypto";
 
 /**
  * Ed25519 through OpenSSL instead of through Hermes.
@@ -96,21 +106,70 @@ const native: Signer = {
   },
 };
 
+const SEAL = "chacha20-poly1305";
+const TAG_BYTES = 16;
+const TAGGED = { authTagLength: TAG_BYTES };
+
+/** The module types these as Node's `Buffer`, reads any view of bytes, and there is no such class here. */
+const viewed = (
+  bytes: Uint8Array,
+): Parameters<ReturnType<typeof createDecipheriv>["setAuthTag"]>[0] =>
+  // SAFETY: it takes the bytes out with `binaryLikeToArrayBuffer`, which reads a view's own range
+  bytes as Parameters<ReturnType<typeof createDecipheriv>["setAuthTag"]>[0];
+
+/** Hashing and sealing of what is large, which is files: OpenSSL's, as the signatures are. */
+const bulk: BulkCrypto = {
+  open: (key, nonce, sealed, beside) => {
+    const end = sealed.length - TAG_BYTES;
+    const cipher = createDecipheriv(SEAL, key, nonce, TAGGED);
+    if (beside !== undefined) cipher.setAAD(viewed(beside), { plaintextLength: end });
+    cipher.setAuthTag(viewed(sealed.subarray(end)));
+    const text = cipher.update(sealed.subarray(0, end));
+    // throws where the tag is another
+    cipher.final();
+    return new Uint8Array(text.buffer, text.byteOffset, text.byteLength);
+  },
+  seal: (key, nonce, text, beside) => {
+    const cipher = createCipheriv(SEAL, key, nonce, TAGGED);
+    if (beside !== undefined) cipher.setAAD(viewed(beside), { plaintextLength: text.length });
+    const sealed = new Uint8Array(text.length + TAG_BYTES);
+    sealed.set(cipher.update(text));
+    cipher.final();
+    sealed.set(cipher.getAuthTag(), text.length);
+    return sealed;
+  },
+  sha256: () => {
+    const hash = createHash("sha256");
+    return {
+      digest: () => Uint8Array.from(hash.digest()),
+      update: (bytes) => void hash.update(bytes),
+    };
+  },
+};
+
 /**
- * Installs the native signer, or leaves the bundled one in place.
+ * Installs the native signer, hash and cipher, or leaves the bundled one in place.
  *
  * A build without the native module is a slower mesh rather than a broken one — the same posture
  * every other optional medium takes here — so a failure to reach OpenSSL is reported and swallowed
  * rather than thrown.
  */
-export function installNativeCrypto(): void {
+export function installNativeCrypto(log: Log = consoleLog): void {
   try {
     // proves the module answers before anything depends on it: a signer installed and then found
     // to be absent would fail inside the fold, where there is nothing useful to do about it
     native.verify(Uint8Array.of(1), new Uint8Array(64), new Uint8Array(32));
     supplySigner(native);
+    if (!supplyBulkCrypto(bulk)) throw new Error("it seals or hashes otherwise than it should");
   } catch (cause) {
-    // eslint-disable-next-line no-console -- a silent fallback to 7ms/signature is worth a line
-    console.warn("[crypto] native Ed25519 unavailable, using the bundled implementation", cause);
+    // a silent fallback to 7ms/signature is worth a line
+    log({
+      level: "warn",
+      event: "mesh.notice",
+      message:
+        "native cryptography is unavailable, or a part of it, using the bundled implementation",
+      fields: {},
+      cause,
+    });
   }
 }

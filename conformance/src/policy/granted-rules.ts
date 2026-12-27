@@ -9,6 +9,8 @@ import type { Authors, Mesh, Step } from "./changes.js";
 import { createAuthors, doc, insert, linkRow, remove, update } from "./changes.js";
 import { canCases, checks } from "./checks.js";
 import { firstSteps } from "./granted-cells.js";
+import { faultSteps } from "./granted-faults.js";
+import { standingSteps } from "./granted-standings.js";
 import {
   ACCOUNT,
   ACME,
@@ -137,6 +139,8 @@ export function grantedMesh(): Mesh {
       rowLands(authors),
       links(authors),
       checks(authors),
+      ...faultSteps(authors),
+      ...standingSteps(authors),
     ],
     probes: [
       {

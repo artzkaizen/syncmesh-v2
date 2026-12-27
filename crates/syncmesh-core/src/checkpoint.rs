@@ -116,6 +116,15 @@ fn malformed<T>(m: &'static str) -> Result<T, CheckpointError> {
 /// `\n`, then SHA-256. Sorted because two senders may page the same state in different orders;
 /// JSON rather than a delimiter because tables and keys are app-chosen strings.
 pub fn checkpoint_hash(rows: &[CheckpointRow]) -> [u8; 32] {
+    standing_hash(rows, &[])
+}
+
+/// [`checkpoint_hash`] over rows sent with their documents (rows as they stand): each document's
+/// signed `DocCheckpoint` envelope joins the lines as `JSON.stringify([hex(sha256(envelope))])`.
+/// The envelope names its row, its column, its lineage and its snapshot's hash, so a document
+/// left out, added or swapped for another changes the hash. A row's line has three members, so
+/// the two never read as each other; with no document the hash is the rows' alone.
+pub fn standing_hash(rows: &[CheckpointRow], documents: &[&[u8]]) -> [u8; 32] {
     let mut lines: Vec<String> = rows
         .iter()
         .map(|row| {
@@ -128,6 +137,11 @@ pub fn checkpoint_hash(rows: &[CheckpointRow]) -> [u8; 32] {
             line.push(']');
             line
         })
+        .chain(
+            documents
+                .iter()
+                .map(|envelope| format!("[\"{}\"]", to_hex(&Sha256::digest(envelope)))),
+        )
         .collect();
     lines.sort_by(|a, b| cmp_utf16(a, b));
     Sha256::digest(lines.join("\n").as_bytes()).into()
@@ -205,13 +219,25 @@ pub fn verify_checkpoint(
     issuer: &PeerId,
     rows: Option<&[CheckpointRow]>,
 ) -> Result<Signed<CheckpointCertificate>, CheckpointError> {
+    verify_standing(wire, issuer, rows, &[])
+}
+
+/// [`verify_checkpoint`] for rows that came with their documents: the rows and the signed
+/// checkpoints of those documents must hash together to the certified state
+/// ([`standing_hash`]).
+pub fn verify_standing(
+    wire: &[u8],
+    issuer: &PeerId,
+    rows: Option<&[CheckpointRow]>,
+    documents: &[&[u8]],
+) -> Result<Signed<CheckpointCertificate>, CheckpointError> {
     let (core, sig) = split(wire)?;
     if !verify(&core, &sig, &issuer.key_bytes()) {
         return Err(CheckpointError::BadSignature);
     }
     let certificate = decode_checkpoint_core(&core)?;
     if let Some(rows) = rows {
-        let actual = to_hex(&checkpoint_hash(rows));
+        let actual = to_hex(&standing_hash(rows, documents));
         let expected = to_hex(&certificate.state_hash);
         if actual != expected {
             return Err(CheckpointError::Mismatch { expected, actual });

@@ -8,7 +8,7 @@
  */
 import type { ColumnName, Procedure, RowKey, SyncEvent, TableName } from "@syncmesh/kernel";
 
-import { eventId, hlcOf, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
+import { eventId, createHlc, parsePeerId, parseSeqNum } from "@syncmesh/kernel";
 import {
   GENESIS,
   advanceFeed,
@@ -41,7 +41,7 @@ function feedEvents(): readonly SyncEvent[] {
       id: eventId(peerId, seqNum),
       peerId,
       seqNum,
-      hlc: hlcOf(T0 + seq, 0),
+      hlc: createHlc(T0 + seq, 0),
       // SAFETY: a procedure is a branded string; these are documented literals
       procedure: procedure as Procedure,
       changes: [change],

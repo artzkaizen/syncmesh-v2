@@ -9,16 +9,21 @@ import type { ChannelOptions } from "./channels.js";
 import type { StoreDialect } from "./store.js";
 
 import { createChannels } from "./channels.js";
-import { grantsOf } from "./grants.js";
-import { identityOf, overviewOf } from "./health.js";
+import { grantSnapshot } from "./grants.js";
+import { identitySnapshot, overviewSnapshot } from "./health.js";
 import { createLabelReader } from "./labels.js";
 import { createLinkRing } from "./link-ring.js";
 import { watchMediums } from "./mediums.js";
 import { createSqlDoor } from "./sql.js";
 import { createStoreReader } from "./store.js";
 import { syncSnapshot } from "./sync.js";
-import { linksOf, schemaOf } from "./topology.js";
-import { createWritesReader, strandedRows } from "./writes.js";
+import { linkSnapshot, schemaSnapshot } from "./topology.js";
+import {
+  correctionRows,
+  createReceiptsReader,
+  createWritesReader,
+  strandedRows,
+} from "./writes.js";
 
 /**
  * One live mesh, as much of it as a panel may see, behind one set of subscriptions.
@@ -100,19 +105,21 @@ export function createMeshSource(mesh: Mesh, options: MeshSourceOptions = {}): D
   const named = createLabelReader(mesh.operations, mesh.engine.peerId);
 
   return {
-    identity: () => identityOf(mesh),
-    overview: () => overviewOf(mesh, { settled: () => settled, mediums: mediums.list }),
+    identity: () => identitySnapshot(mesh),
+    overview: () => overviewSnapshot(mesh, { settled: () => settled, mediums: mediums.list }),
     sync: () => syncSnapshot(mesh),
-    links: () => linksOf(mesh, ring),
-    schema: () => schemaOf(mesh),
+    links: () => linkSnapshot(mesh, ring),
+    schema: () => schemaSnapshot(mesh),
     events: async (recent) => {
       const page = await mesh.engine.recentEvents(recent);
       return page.isErr() ? page : Result.ok(await named(page.value));
     },
     storage: query === undefined ? undefined : createStoreReader(query, options.dialect),
     writes: ledger === undefined ? undefined : createWritesReader(ledger),
+    receipts: ledger === undefined ? undefined : createReceiptsReader(ledger),
+    corrections: () => correctionRows(mesh),
     stranded: async () => (await mesh.recovery.stranded()).map(strandedRows),
-    grants: () => grantsOf(mesh, now),
+    grants: () => grantSnapshot(mesh, now),
     timings: timings.stats,
     sql: query === undefined ? undefined : createSqlDoor(query),
     onChange: channels.subscribe,

@@ -3,6 +3,8 @@ import type { PeerId, SeqNum } from "@syncmesh/kernel";
 import type { Result } from "@syncmesh/result";
 import type { OperationRow, VouchRow } from "@syncmesh/storage";
 
+import { createLatestRead } from "./latest-read.js";
+
 /**
  * One write's record (book ch. 10), built from what the ledger holds: the durable row, and who
  * signed for holding the event.
@@ -37,8 +39,10 @@ export interface OperationRef<E = StoreFailure> extends Promise<
 /** What a ref reads through: the row, who signed for it, and the announcement that either moved. */
 export interface RefSource<E> {
   readonly get: (id: string) => Promise<Result<OperationRow | undefined, E>>;
-  readonly vouchesOf: (peer: PeerId, seq: SeqNum) => Promise<Result<readonly VouchRow[], E>>;
+  readonly vouches: (peer: PeerId, seq: SeqNum) => Promise<Result<readonly VouchRow[], E>>;
   readonly onChange: (listener: () => void) => () => void;
+  /** Told of a read that failed: evidence, since the next announcement reads again either way. */
+  readonly unread?: (message: string, cause: E) => void;
 }
 
 /** Whether two lists of rows agree, field by field, in order. */
@@ -82,27 +86,19 @@ export const operationRefs = <E>(source: RefSource<E>): ((id: string) => Operati
     const read = async (): Promise<void> => {
       const row = await source.get(id);
       // evidence, not silence: the next announcement re-reads either way
-      if (row.isErr()) return console.warn(`operation ${id} read failed:`, row.error);
+      if (row.isErr()) return source.unread?.(`operation ${id} could not be read`, row.error);
       let next: OperationRecord | undefined;
       if (row.value !== undefined) {
-        const vouches = await source.vouchesOf(row.value.peer, row.value.seq);
-        if (vouches.isErr()) return console.warn(`vouches for ${id} read failed:`, vouches.error);
+        const vouches = await source.vouches(row.value.peer, row.value.seq);
+        if (vouches.isErr())
+          return source.unread?.(`the vouches for ${id} could not be read`, vouches.error);
         next = { ...row.value, vouches: vouches.value };
       }
       if (sameRecord(record, next)) return;
       record = next;
       for (const watcher of watchers) watcher();
     };
-    /** The read in flight, if one is; a refresh during it is remembered, and runs once it lands. */
-    let reading: Promise<void> | undefined;
-    let queued = false;
-    const refresh = (): void => {
-      queued = reading !== undefined;
-      reading ??= read().finally(() => {
-        reading = undefined;
-        if (queued) refresh();
-      });
-    };
+    const refresh = createLatestRead(read);
 
     let off: (() => void) | undefined;
     const ref: OperationRef<E> = {

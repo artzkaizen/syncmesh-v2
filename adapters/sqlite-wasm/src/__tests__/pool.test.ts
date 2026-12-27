@@ -93,6 +93,9 @@ describe("holdPool", () => {
     expect((await holdPool(install, directory, { ...options, directory })).isOk()).toBe(true);
     const said = warned.mock.calls.map(([line]) => line);
     warned.mockRestore();
-    expect(said).toEqual([`[syncmesh] the OPFS pool in ${directory} was not given back`]);
+    // on the log's own default, since a pool has no owner left to hand it a log
+    expect(said).toEqual([
+      `[syncmesh] storage.notice: the OPFS pool in ${directory} was not given back`,
+    ]);
   });
 });

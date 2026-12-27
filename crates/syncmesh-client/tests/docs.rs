@@ -349,6 +349,9 @@ fn a_forged_genesis_and_a_row_write_to_a_doc_column_are_refused() {
         action: None,
         undo_of: None,
         schema_version: None,
+        blank: None,
+        basis: Vec::new(),
+        user: None,
     };
     let entry = StoredEvent::from_verified(syncmesh_core::sign_event(forged, &forger));
     let report = a.receive(entry.clone()).unwrap().report;
@@ -923,6 +926,9 @@ fn an_anchor_naming_its_own_genesis_or_stamped_no_earlier_is_quarantined() {
             action: None,
             undo_of: None,
             schema_version: None,
+            blank: None,
+            basis: Vec::new(),
+            user: None,
         };
         StoredEvent::from_verified(syncmesh_core::sign_event(event, &author))
     };

@@ -77,7 +77,7 @@ const subscribe = <T>(set: Set<T>, cb: T): Unsubscribe => {
  * hello is already in flight when the connection is accepted, and a stream that dropped it would
  * refuse everything after it for the life of the link.
  */
-const streamOf = (socket: Socket, onDropped?: (why: string) => void): LanStream => {
+const socketStream = (socket: Socket, onDropped?: (why: string) => void): LanStream => {
   const closes = new Set<() => void>();
   let ended = false;
   const end = (): void => {
@@ -149,7 +149,7 @@ export async function nodeLan(
 
   const server = net.createServer();
   server.on("connection", (socket) => {
-    const stream = streamOf(socket, drop);
+    const stream = socketStream(socket, drop);
     for (const cb of connections) cb(stream);
   });
   server.on("error", (cause) => drop?.(`the listener failed: ${String(cause)}`));
@@ -264,7 +264,7 @@ export async function nodeLan(
         socket.once("error", reject); // before `connect`, a failure is this dial's failure
         socket.once("connect", () => {
           socket.off("error", reject);
-          resolve(streamOf(socket, drop));
+          resolve(socketStream(socket, drop));
         });
       }),
     onConnection: (cb) => subscribe(connections, cb),

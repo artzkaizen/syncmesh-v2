@@ -1,6 +1,7 @@
 import type { ChangeMessage } from "@syncmesh/cdc";
 
-import { startCapture, storedWatermark } from "@syncmesh/cdc";
+import { cdcAllow, changeMappings, startCapture, storedWatermark } from "@syncmesh/cdc";
+import { type TableEntry, syncSchema, t, ranked, partition } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 
@@ -14,8 +15,8 @@ import {
   commits,
   eventually,
   iterate,
-  mappingsFor,
-  schemaFor,
+  createReplicationMappings,
+  createReplicationSchema,
   scratch,
   settle,
   sql,
@@ -43,6 +44,63 @@ const changesOnly = (seen: readonly ChangeMessage[]) =>
   seen.filter((m) => m.t !== "begin" && m.t !== "commit");
 
 describe.skipIf(POSTGRES_URL === undefined)("Postgres logical replication", () => {
+  test("qualified backfill and WAL changes preserve identical keys in different schemas", async () => {
+    const { table, source, cleanup } = await scratch(db);
+    const groups = ["s_" + table, "c_" + table];
+    const [support, chat] = groups.map((group) => group + ".messages");
+    const columns = { id: t.text().primaryKey(), org_id: t.text(), title: t.text().nullable() };
+    const entry = {
+      columns,
+      partition: partition("org", { roles: ranked("system", "viewer") }),
+      allow: ({ role }) => cdcAllow({ read: role("viewer"), writer: "system" }),
+    } satisfies TableEntry<typeof columns>;
+    const schema = syncSchema({
+      schemas: Object.fromEntries(groups.map((group) => [group, { messages: entry }])),
+    });
+    const collections = groups.map((group) => schema[group]!.messages);
+    const mappings = changeMappings(
+      collections.map((collection) => ({ collection, partition: () => String(ACME) })),
+    );
+    const engine = authorityEngine(schema);
+    const rows = () =>
+      collections.map((collection) =>
+        [...engine.rowsIn(collection.name, ACME).values()].map((row) =>
+          row.get(collection.columnNames.title),
+        ),
+      );
+    try {
+      for (const group of groups) {
+        await db.unsafe(`CREATE SCHEMA "${group}"`);
+        await db.unsafe(
+          `CREATE TABLE "${group}"."messages" (id text PRIMARY KEY, org_id text, title text)`,
+        );
+        await db.unsafe(`INSERT INTO "${group}"."messages" VALUES ('1','acme',$1)`, [group]);
+      }
+      (await source.publish(Object.keys(mappings))).unwrap();
+      const running = (
+        await startCapture({ engine, source, mappings, backfill: source.read })
+      ).unwrap();
+      try {
+        await eventually(() => rows().every((row) => row.length === 1), "both qualified snapshots");
+        expect(rows()).toEqual(groups.map((group) => [group]));
+        await db.begin(async (tx) => {
+          await tx.unsafe(`UPDATE ${support} SET title='changed' WHERE id='1'`);
+          await tx.unsafe(`DELETE FROM ${chat} WHERE id='1'`);
+        });
+        await eventually(
+          () => rows()[0]?.[0] === "changed" && !rows()[1]?.length,
+          "qualified update and delete",
+        );
+        expect(rows()).toEqual([["changed"], []]);
+      } finally {
+        running.stop();
+        (await running.done).unwrap();
+      }
+    } finally {
+      await cleanup();
+      for (const group of groups) await db.unsafe(`DROP SCHEMA IF EXISTS "${group}" CASCADE`);
+    }
+  });
   test("insert, update, delete and truncate arrive transaction-framed, keyed by the identity", async () => {
     const { table, source, cleanup } = await scratch(db);
     const stream = await source.start({ after: null });
@@ -414,9 +472,9 @@ describe.skipIf(POSTGRES_URL === undefined)("Postgres logical replication", () =
 describe.skipIf(POSTGRES_URL === undefined)("through the bridge", () => {
   test("backfill, stream, stop, write while stopped, restart: the mesh ends where the table does", async () => {
     const { table, options, source, cleanup } = await scratch(db);
-    const schema = schemaFor(table);
+    const schema = createReplicationSchema(table);
     const collection = schema.tables[table]!;
-    const mappings = mappingsFor(table, schema);
+    const mappings = createReplicationMappings(table, schema);
     const engine = authorityEngine(schema);
     await db.unsafe(`INSERT INTO ${table} VALUES ('old', 'acme', 'before the slot')`);
 

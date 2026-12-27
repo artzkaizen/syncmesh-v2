@@ -13,7 +13,7 @@ import {
 import { hexToBytes } from "@syncmesh/wire";
 
 import { table } from "../policy/schema.js";
-import { DOCS, ISSUER, JOINER, collector, engineFor, pairs } from "./holder.js";
+import { DOCS, ISSUER, JOINER, collector, createSnapshotEngine, pairs } from "./holder.js";
 
 export interface JoinCase {
   readonly description: string;
@@ -70,7 +70,10 @@ export async function join(
   served: Readonly<Record<string, { readonly frames: readonly string[] }>>,
 ) {
   const store = createMemoryEventStore();
-  const engine = engineFor(JOINER.peerId, { docs: spec.docs === true ? DOCS : undefined, store });
+  const engine = createSnapshotEngine(JOINER.peerId, {
+    docs: spec.docs === true ? DOCS : undefined,
+    store,
+  });
   const out = collector();
   const outcomes: JoinOutcome[] = [];
   const exchange = createJoinExchange({

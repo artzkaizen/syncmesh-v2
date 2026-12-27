@@ -3,7 +3,7 @@ import type { DocumentAdapter } from "@syncmesh/schema";
 
 import { createMemoryEventStore } from "@syncmesh/engine";
 import { parseAdapterId } from "@syncmesh/kernel";
-import { global, syncSchema, t } from "@syncmesh/schema";
+import { everyone, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
@@ -19,7 +19,7 @@ const schema = syncSchema({
         title: t.text(),
         content: t.blob({ merge: loro }).nullable(),
       },
-      partition: global,
+      partition: everyone,
     },
   },
 });
@@ -53,7 +53,8 @@ describe("boot hands the schema's document columns to the validator (RFC-0023 §
         store: createMemoryEventStore(),
         dataDir: "",
         now: () => T0,
-        grantFor: () => undefined,
+        getGrant: () => undefined,
+        latestGrant: () => undefined,
       })
     ).unwrap();
     const verdict = (changes: readonly Change[]) => {

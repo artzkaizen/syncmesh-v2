@@ -1,7 +1,7 @@
 import { createEngine, createMemoryEventStore, createValidator } from "@syncmesh/engine";
 import {
   createHlcClock,
-  hlcOf,
+  createHlc,
   parsePartitionKey,
   type ColumnName,
   type Procedure,
@@ -39,7 +39,7 @@ const schema = syncSchema({
     },
   },
 });
-const validate = createValidator({ schema, grantFor: null, docs: DOCS });
+const validate = createValidator({ schema, getGrant: null, docs: DOCS });
 const FAST = {
   idle: Temporal.Duration.from({ milliseconds: 5 }),
   max: Temporal.Duration.from({ milliseconds: 20 }),
@@ -293,7 +293,7 @@ describe("the document runtime over the SPI", () => {
     const doc = (await a.documents.open<OpLog>(DOC)).unwrap();
     append(doc.value, "the real text");
     (await doc.flush()).unwrap();
-    const made = (await a.documents.checkpoint(DOC, a.identity, hlcOf(Date.now(), 0))).unwrap();
+    const made = (await a.documents.checkpoint(DOC, a.identity, createHlc(Date.now(), 0))).unwrap();
     const c = node(12);
     await c.engine.installSnapshot(a.engine.snapshot());
 

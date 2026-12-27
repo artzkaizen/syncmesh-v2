@@ -1,0 +1,41 @@
+{
+  "name": "@syncmesh/elysia",
+  "version": "0.0.0",
+  "description": "syncmesh inside an Elysia app: every procedure a route of the app, run as whoever the app says is calling, and the sync rooms on a socket route of the same port",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "@syncmesh/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@syncmesh/procedures": "workspace:*",
+    "@syncmesh/relay": "workspace:*",
+    "@syncmesh/result": "workspace:*"
+  },
+  "devDependencies": {
+    "@syncmesh/client": "workspace:*",
+    "@syncmesh/config": "workspace:*",
+    "@syncmesh/kernel": "workspace:*",
+    "@syncmesh/schema": "workspace:*",
+    "@syncmesh/sqlite-bun": "workspace:*",
+    "@syncmesh/temporal": "workspace:*",
+    "@syncmesh/wire": "workspace:*",
+    "@types/bun": "catalog:",
+    "drizzle-orm": "catalog:",
+    "elysia": "2.0.0-rc.10",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:",
+    "zod": "catalog:"
+  },
+  "peerDependencies": {
+    "elysia": ">=2.0.0-rc.10"
+  }
+}

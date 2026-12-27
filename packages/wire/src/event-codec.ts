@@ -1,4 +1,4 @@
-import type { Change, Hlc, Logical, RowKey, SyncEvent, TableName } from "@syncmesh/kernel";
+import type { Change, Hlc, Logical, SyncEvent } from "@syncmesh/kernel";
 
 import {
   eventId,
@@ -8,19 +8,21 @@ import {
   type PartitionKey,
   type Procedure,
 } from "@syncmesh/kernel";
-import { Result, TaggedError, omitUndefined } from "@syncmesh/result";
+import { Result, omitUndefined } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
 import type { EventCrypto } from "./sealing.js";
 
+import { basisFromCbor, refToCbor } from "./basis-codec.js";
+import { blankFromCbor, blankToCbor } from "./blank-codec.js";
 import { decodeCbor, type MalformedCbor } from "./cbor-decode.js";
 import { isSafeNonNegative, isString } from "./cbor-guards.js";
 import { encodeCbor, type CborKey, type CborValue } from "./cbor.js";
 import { wireActionId, docDataToCbor, docFromCbor } from "./doc-codec.js";
 import { bytesToHex, hexToBytes } from "./hex.js";
-import { rowFromCbor, rowToCbor } from "./row-codec.js";
-
-export class MalformedEvent extends TaggedError("MalformedEvent")<{ message: string }> {}
+import { MalformedEvent, malformed } from "./malformed-event.js";
+import { asKey, asTable, rowFromCbor, rowToCbor } from "./row-codec.js";
+import { userFromCbor, userToCbor } from "./user-codec.js";
 
 /**
  * Event core map keys, frozen by the vectors (RFC-0002). 4 was never used and stays retired.
@@ -52,6 +54,23 @@ const KEY = {
   schemaVersion: 9,
   action: 10,
   undoOf: 11,
+  /**
+   * `[signer, reason, tag, touched]`: this entry is a blank (plan/api-redesign.md, 15.0 part 3),
+   * signed by `signer` and not by the author it names. Not a reading: a build with no name for
+   * the key checks the signature against the author and drops the entry.
+   */
+  blank: 12,
+  /**
+   * The events the author's permission rested on, each its own sequence number, or
+   * `[peerId, seq, hash]` for one another device wrote. A reading: a list that is not one of
+   * these forms decodes as absent, and the event is then judged with no reference at all.
+   */
+  basis: 13,
+  /**
+   * `[id, role, claims]`: the user the server made this write for (plan/api-redesign.md, E2). Not
+   * a reading: whose rules bind the write depends on it, so a value of another form is refused.
+   */
+  user: 14,
 } as const;
 
 /**
@@ -91,6 +110,9 @@ export function encodeEventCore(event: SyncEvent, crypto?: EventCrypto): Uint8Ar
   if (event.schemaVersion !== undefined) core.set(KEY.schemaVersion, event.schemaVersion);
   if (event.action !== undefined) core.set(KEY.action, hexToBytes(event.action).unwrap());
   if (event.undoOf !== undefined) core.set(KEY.undoOf, hexToBytes(event.undoOf).unwrap());
+  if (event.blank !== undefined) core.set(KEY.blank, blankToCbor(event.blank));
+  if (event.basis !== undefined) core.set(KEY.basis, event.basis.map(refToCbor));
+  if (event.user !== undefined) core.set(KEY.user, userToCbor(event.user));
   const changes = event.changes.map(encodeChange);
   const sealed =
     event.partition === undefined
@@ -123,7 +145,26 @@ const dataToCbor = (change: Change): CborValue => {
   return change.data as CborValue;
 };
 
-const malformed = (message: string) => Result.err(new MalformedEvent({ message }));
+/**
+ * The bytes a blank's content hash is taken over (plan/api-redesign.md, 15.0 part 3): the core
+ * itself, or for a core whose content is sealed the core without its payload. A sealed payload
+ * is sealed again under a fresh nonce each time its author sends it, so no two holders share
+ * its bytes; everything around it, they do.
+ *
+ * @returns The bytes for `core` as it is, and the bytes it would have with its content sealed:
+ *   the two readings a holder of the clear event checks a blank against.
+ */
+export function contentBytes(
+  core: Uint8Array,
+): Result<{ readonly whole: Uint8Array; readonly sealed: Uint8Array }, MalformedEvent> {
+  const decoded = decodeCbor(core);
+  if (decoded.isErr() || !(decoded.value instanceof Map)) return malformed("core is not a map");
+  const header = new Map(decoded.value);
+  const wasSealed = header.delete(KEY.sealed);
+  header.delete(KEY.changes);
+  const sealed = encodeCbor(header);
+  return Result.ok({ whole: wasSealed ? sealed : core, sealed });
+}
 
 /** Decodes a core; refuses `v ≠ 1`; ignores unknown keys. Never throws. */
 export function decodeEventCore(
@@ -170,6 +211,11 @@ function decodeEventValue(
       partition: partition !== undefined ? asPartition(partition) : undefined,
     });
     const changes = yield* readChanges(m, under, place, crypto);
+    const blank = yield* blankFromCbor(m.get(KEY.blank));
+    if (blank !== undefined && (changes.changes.length > 0 || changes.sealed === true))
+      return malformed("a blank carries no changes");
+    const basis = basisFromCbor(m.get(KEY.basis), { peerId, seqNum });
+    const user = yield* userFromCbor(m.get(KEY.user));
     const base = {
       v: 1 as const,
       id: eventId(peerId, seqNum),
@@ -183,6 +229,9 @@ function decodeEventValue(
       ...(action !== undefined && { action }),
       ...(undoOf !== undefined && { undoOf }),
       ...(schemaVersion !== undefined && { schemaVersion }),
+      ...(blank !== undefined && { blank }),
+      ...(basis !== undefined && { basis }),
+      ...(user !== undefined && { user }),
     };
     return Result.ok(base);
   });
@@ -269,6 +318,4 @@ function decodeChange(value: CborValue): Result<Change, MalformedEvent> {
 const asLogical = (n: number) => n as Logical;
 const asProcedure = (s: string) => s as Procedure;
 const asPartition = (s: string) => s as PartitionKey;
-const asTable = (s: string) => s as TableName;
-const asKey = (s: string) => s as RowKey;
 /* oxlint-enable anti-slop/require-safety-comment-for-type-assertion */

@@ -1,0 +1,31 @@
+{
+  "name": "@syncmesh/vite",
+  "version": "0.0.0",
+  "description": "The bundler plugin: emits the worker that holds an origin's copy, keeps SQLite's wasm in place, and sends the dev server's unanswered requests to the app's server",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "@syncmesh/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@syncmesh/result": "workspace:*"
+  },
+  "devDependencies": {
+    "@syncmesh/config": "workspace:*",
+    "@types/bun": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "peerDependencies": {
+    "vite": ">=5"
+  }
+}

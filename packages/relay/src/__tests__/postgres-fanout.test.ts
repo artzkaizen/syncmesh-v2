@@ -6,7 +6,7 @@ import { relayedFrame } from "../frames.js";
 import { createGrantCache } from "../grant-cache.js";
 import { postgresFanout } from "../postgres-fanout.js";
 import { openRelayRoom } from "../room.js";
-import { entryOf, mintFor, peer, until, write } from "./fixtures.js";
+import { decodeTestEntry, createRelayGrant, peer, until, write } from "./fixtures.js";
 
 /** Postgres refuses a `NOTIFY` payload this long or longer. */
 const NOTIFY_LIMIT = 8000;
@@ -228,7 +228,7 @@ describe("a room opened over postgresFanout", () => {
 
     // a third instance fans out a grant and an event; only the room already open hears them
     const alice = peer(2, "acct_alice");
-    const grant = mintFor(alice.identity, "acct_alice");
+    const grant = createRelayGrant(alice.identity, "acct_alice");
     const event = await write(alice, "n1", "before");
     const third = fanout.connect("main");
     third.onFrame(() => undefined);
@@ -261,7 +261,7 @@ describe("a room opened over postgresFanout", () => {
     const missed = await write(authors[0]!, "late", "missed");
     const holding = async (wires: readonly Uint8Array[]) => {
       const store = createMemoryEventStore();
-      (await store.appendBatch(wires.map(entryOf))).unwrap();
+      (await store.appendBatch(wires.map(decodeTestEntry))).unwrap();
       return store;
     };
     const open = (store: EventStore) =>

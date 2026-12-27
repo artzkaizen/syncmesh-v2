@@ -2,11 +2,12 @@ import type { SyncEvent } from "@syncmesh/kernel";
 
 import { Result, TaggedError } from "@syncmesh/result";
 
+import type { MalformedEvent } from "./malformed-event.js";
 import type { EventCrypto } from "./sealing.js";
 
 import { decodeCbor, type MalformedCbor } from "./cbor-decode.js";
 import { encodeCbor } from "./cbor.js";
-import { decodeEventCore, encodeEventCore, type MalformedEvent } from "./event-codec.js";
+import { decodeEventCore, encodeEventCore } from "./event-codec.js";
 import { hexToBytes } from "./hex.js";
 import { verify, type Identity } from "./identity.js";
 
@@ -73,6 +74,16 @@ export interface VerifiedEvent extends SignedEvent {
   readonly sig: Uint8Array;
 }
 
+/**
+ * A missing key on a sealed partition must never fall back to a clear payload. A blank is never
+ * signed here either: it is its key holder's, and is relayed as it was signed.
+ */
+export function outgoingEvent(event: SyncEvent, identity: Identity, crypto?: EventCrypto) {
+  if (event.blank !== undefined) return;
+  if (event.sealed || (event.partition && crypto?.canSend?.(event.partition) === false)) return;
+  return signEvent(event, identity, crypto).wire;
+}
+
 export function signEvent(
   event: SyncEvent,
   identity: Identity,
@@ -83,7 +94,11 @@ export function signEvent(
   return { event, core, sig, wire: encodeCbor([core, sig]) };
 }
 
-/** `[core, sig]` → the event, only if the signature covers the received core bytes. Never throws. */
+/**
+ * `[core, sig]` → the event, only if the signature covers the received core bytes: the author's,
+ * or for a blank its signer's. Whether that signer is the key holder is the receiver's to judge.
+ * Never throws.
+ */
 export function decodeAndVerify(
   wire: Uint8Array,
   crypto?: EventCrypto,
@@ -91,7 +106,8 @@ export function decodeAndVerify(
   return Result.gen(function* () {
     const { core, sig } = yield* splitEnvelope(wire);
     const event = yield* decodeEventCore(core, crypto);
-    const publicKey = hexToBytes(event.peerId).unwrap();
+    // a blank is signed by the key holder that ruled the event out, never by the author it names
+    const publicKey = hexToBytes(event.blank?.signer ?? event.peerId).unwrap();
     if (!verify(core, sig, publicKey))
       return Result.err(
         new BadSignature({ message: "signature does not cover the received core" }),

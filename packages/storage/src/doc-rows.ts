@@ -3,7 +3,7 @@ import type { PeerId, SeqNum } from "@syncmesh/kernel";
 
 import { StoreFailure } from "@syncmesh/engine";
 import {
-  hlcOf,
+  createHlc,
   jsonObject,
   parseActionId,
   parseAdapterId,
@@ -56,7 +56,7 @@ export const params = (e: DocLogEntry): readonly SqlValue[] => [
 ];
 
 /** A nullable 16-byte column back to its id, through the id's own parser. */
-export const idOf = <T>(
+export const parseOptionalId = <T>(
   value: SqlValue | undefined,
   parse: (hex: string) => Result<T, unknown>,
 ) => {
@@ -66,7 +66,7 @@ export const idOf = <T>(
 };
 
 /** `materialised_at`, kept as epoch milliseconds; absent while the column has no snapshot. */
-const instantOf = (value: SqlValue | undefined) =>
+const parseStoredInstant = (value: SqlValue | undefined) =>
   value === null || value === undefined
     ? Result.ok(undefined)
     : Result.try({
@@ -101,15 +101,15 @@ export function decodeEntry(row: SqlRow): Result<DocLogEntry, StoreFailure> {
     const bytes = yield* count(size);
     const hlc = [yield* count(ms), yield* count(logical)] as const;
     if (!STATES.has(String(state))) return Result.err(corrupt(`unknown state ${String(state)}`));
-    const lineageId = yield* idOf(lineage, parseLineageId);
-    const actionId = yield* idOf(action, parseActionId);
-    const undoId = yield* idOf(undoOf, parseActionId);
+    const lineageId = yield* parseOptionalId(lineage, parseLineageId);
+    const actionId = yield* parseOptionalId(action, parseActionId);
+    const undoId = yield* parseOptionalId(undoOf, parseActionId);
     const entry: DocLogEntry = {
       ...address(tbl, key, col),
       author: peer,
       seq: seqNum,
       index,
-      hlc: hlcOf(...hlc),
+      hlc: createHlc(...hlc),
       size: bytes,
       // SAFETY: checked against STATES, the whole of DocEntryState, just above
       state: String(state) as DocEntryState,
@@ -128,9 +128,9 @@ export function decodeHead(row: SqlRow): Result<DocHead, StoreFailure> {
   const [tbl, key, col, adapter, lineage, covers, version, tailCount, tailBytes, mode, at] = row;
   return Result.gen(function* () {
     const adapterId = yield* parseAdapterId(String(adapter)).mapError(() => corrupt("adapter"));
-    const lineageId = yield* idOf(lineage, parseLineageId);
+    const lineageId = yield* parseOptionalId(lineage, parseLineageId);
     const floor = yield* coversOf(covers);
-    const materialisedAt = yield* instantOf(at);
+    const materialisedAt = yield* parseStoredInstant(at);
     if (!MODES.has(String(mode))) return Result.err(corrupt(`unknown mode ${String(mode)}`));
     const head: DocHead = {
       ...address(tbl, key, col),

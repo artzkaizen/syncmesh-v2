@@ -31,14 +31,18 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use syncmesh_core::answer::Answer;
 use syncmesh_core::envelope::decode_and_verify;
 use syncmesh_core::event::{PeerId, SeqNum};
+use syncmesh_core::event_codec::seals_content;
 use syncmesh_core::fragment::{
     DEFAULT_MAX_ASSEMBLIES, DEFAULT_MAX_MESSAGE_BYTES, Reassembler, fragment,
 };
 use syncmesh_core::frames::{
-    Frame, SnapshotFrame, cursors_frame, decode_frame, digest_frame, event_frame, grant_frame,
-    grant_request_frame, presence_frame, receipt_frame, refusal_frame, tag,
+    Alive, Frame, PROTOCOL_VERSION, READS_BUNDLES, SnapshotFrame, alive_frame, answer_frame,
+    class_of, cursors_frame, decode_frame, digest_frame_answering, event_frame, grant_frame,
+    grant_request_frame, presence_frame, read_alive_frame, receipt_frame, refusal_frame, tag,
+    unbundled, version_frame_reading,
 };
 use syncmesh_core::framing::{DEFAULT_MAX_FRAME_BYTES, FrameReader, frame_with_length};
 use syncmesh_core::handshake::{
@@ -48,12 +52,14 @@ use syncmesh_core::identity::Identity;
 use syncmesh_core::receipt::{CustodyReceipt, ReceiptRequest, issue_receipt, verify_receipt};
 use syncmesh_core::refusal::{RefusalReceipt, RefusalRequest, issue_refusal, verify_refusal};
 
+use crate::answers::Answers;
 use crate::digest::{OurDigest, TheirDigest, digest_pairs, divergence_against, table_digests};
 use crate::engine::{Engine, FoldBatch};
-use crate::grants::GrantRegistry;
+use crate::grants::{Carried, GrantReader, GrantRegistry, follow_trust, unread_records};
 use crate::holdback::Holdback;
 use crate::interest::{Interest, interest_key};
 use crate::join::{JoinExchange, JoinOptions, Settled, Ticket, Withheld};
+use crate::offered::Offered;
 use crate::presence::decode_presence_core;
 use crate::rejoin::{Accepted, PeerJoin, Rejoins};
 use crate::relay::cursors_to_map;
@@ -72,7 +78,13 @@ pub const QUIET: &str = "the peer went quiet past its deadline and was hung up o
 pub const UNPINNED: &str =
     "the peer's hello is signed by a key other than the one this link was told to expect";
 pub const NOT_ADMITTED: &str = "the door refused this peer";
+pub const UPDATE_NEEDED: &str =
+    "the peer speaks a newer protocol than this build: this device needs an update";
+pub const OLDER_PEER: &str = "the peer speaks an older protocol than this build";
 pub const CLOSED: &str = "the link was closed";
+
+/// Big-endian connection tag before each BLE fragment (`ble/src/link.ts`).
+const LINK_TAG_BYTES: usize = 4;
 
 /// How the medium carries bytes, and so how a frame's boundaries survive it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +97,11 @@ pub enum Framing {
     /// A medium that keeps message boundaries — a WebSocket, a datagram path that reassembles:
     /// one frame per message, as the TypeScript upgrader's `frames` takes it.
     Messages,
-    /// A BLE characteristic: every frame cut into fragments of at most `write_limit` bytes, each
+    /// A central writes with a fresh connection tag and ignores other centrals' notifications.
+    BleCentral { write_limit: usize },
+    /// A peripheral waits for the first write, then echoes the central's tag on notifications.
+    BlePeripheral { write_limit: usize },
+    /// An already demultiplexed channel: every frame cut into fragments of at most `write_limit` bytes, each
     /// with an eight-byte header (`fragment.ts`, `conformance/fragment-vectors.json`), and put back
     /// together in any order on arrival.
     Fragments {
@@ -101,7 +117,7 @@ impl Framing {
         max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
     };
 
-    /// A BLE link writing at most `write_limit` bytes at a time, with the TypeScript's caps.
+    /// An untagged link writing at most `write_limit` bytes at a time, with the TypeScript's caps.
     pub fn fragments(write_limit: usize) -> Framing {
         Framing::Fragments {
             write_limit,
@@ -140,6 +156,10 @@ pub struct SessionOptions {
     /// The authority-visibility tables (D24), which no peer link carries: their events are not
     /// sent, their rows not served, their tables not digested.
     pub withheld: Option<Withheld>,
+    /// The key holder's answers this device keeps and carries (plan/api-redesign.md, 15.1 part
+    /// 4), shared with its other links so what one took another hands over. `None`, the session
+    /// keeps its own.
+    pub answers: Option<Arc<Mutex<Answers>>>,
 }
 
 impl Default for SessionOptions {
@@ -154,6 +174,7 @@ impl Default for SessionOptions {
             rejoins: None,
             grants: None,
             withheld: None,
+            answers: None,
         }
     }
 }
@@ -168,9 +189,15 @@ pub struct PeerOptions {
     pub peer_key: Option<PeerId>,
     /// The door; `None` admits every proved peer.
     pub admits: Option<Admits>,
+    /// What this device asks to be let in with, while it wants to be. Said first on a proven link,
+    /// so a door that will refuse it has heard who is outside ([`PeerAction::GrantRequest`]).
+    pub asks: Option<String>,
     /// How often a quiet link is prodded with our cursors (`createLiveness`); `None` leaves a dead
     /// medium for the host to notice.
     pub keepalive_ms: Option<u64>,
+    /// The protocol version this build says it speaks (plan/api-redesign.md, 15.0 part 1).
+    /// [`PROTOCOL_VERSION`] unless a test stands in for another build.
+    pub version: u64,
     pub session: SessionOptions,
 }
 
@@ -181,7 +208,9 @@ impl Default for PeerOptions {
             framing: Framing::STREAM,
             peer_key: None,
             admits: None,
+            asks: None,
             keepalive_ms: Some(DEFAULT_KEEPALIVE_MS),
+            version: PROTOCOL_VERSION,
             session: SessionOptions::default(),
         }
     }
@@ -210,11 +239,19 @@ pub enum PeerAction {
     /// The same peer handshook again on this link and its new session replaced the old one: the
     /// far side's half of the link died with nothing reporting it.
     Superseded(PeerId),
-    /// The peer proved its key and was refused: pinned to another, or the door said no. A
-    /// [`PeerAction::Close`] follows. Worth remembering, so the next sighting is not re-dialled.
+    /// The peer proved its key and was refused: pinned to another, the door said no, or it speaks
+    /// another protocol version. A [`PeerAction::Close`] follows. Worth remembering, so the next
+    /// sighting is not re-dialled.
     Refused {
         peer: PeerId,
         reason: String,
+    },
+    /// A peer the door would admit speaks a protocol version past this build's
+    /// (plan/api-redesign.md, 15.0 part 1): this device needs an update before the two can sync.
+    /// A [`PeerAction::Refused`] follows.
+    Outdated {
+        peer: PeerId,
+        version: u64,
     },
     Folded(FoldBatch),
     /// An inbound presence wire for the ephemeral tier (D16).
@@ -230,6 +267,9 @@ pub enum PeerAction {
     Receipt(CustodyReceipt),
     /// A verified refusal of one of this device's own writes: the far side parked it (D32).
     Refusal(RefusalReceipt),
+    /// The key holder's verified answer to one of this device's own writes, carried here by the
+    /// far side (plan/api-redesign.md, 15.1 part 4).
+    Answered(Answer),
     /// The far side's fingerprints disagree with ours for these tables over a slice both counted
     /// at the same position (RFC-0014). Repair is the host's.
     Divergence {
@@ -325,6 +365,15 @@ pub struct PeerSession {
     holdback: Holdback,
     /// Per author, the refusals already said to it on this link: once per refusal per seating.
     said: BTreeMap<PeerId, BTreeSet<String>>,
+    answers: Arc<Mutex<Answers>>,
+    /// The blanks already handed over on this link.
+    handed: BTreeSet<String>,
+    /// The events on their way to the far side.
+    offered: Offered,
+    /// The device whose events are the authority's, as the engine names it.
+    authority: Option<PeerId>,
+    /// The sealed partitions the far side carries events in, and is not in, by their author.
+    carried: Carried,
 }
 
 impl std::fmt::Debug for PeerSession {
@@ -375,17 +424,68 @@ impl PeerSession {
             join: Some(join),
             holdback: Holdback::new(options.gap_limit),
             said: BTreeMap::new(),
+            answers: options.answers.unwrap_or_default(),
+            handed: BTreeSet::new(),
+            offered: Offered::default(),
+            authority: engine.key_holder().cloned(),
+            carried: Carried::new(),
         };
         let mut out = Vec::new();
         let mut turn = Turn::default();
-        if let Some(registry) = &session.grants {
-            for wire in lock(registry).all_wires() {
-                turn.push(tag::GRANT, grant_frame(&wire));
-            }
+        for wire in session.disclosed() {
+            turn.push(tag::GRANT, grant_frame(&wire));
         }
         turn.flush(&mut out);
         session.send_cursors(engine, &mut out);
         (session, out)
+    }
+
+    fn reader(&self) -> GrantReader<'_> {
+        GrantReader {
+            peer: &self.peer,
+            authority: self.authority.as_ref(),
+            carried: &self.carried,
+        }
+    }
+
+    /// Every record held that the far side may read.
+    fn disclosed(&self) -> Vec<Vec<u8>> {
+        self.grants.as_ref().map_or_else(Vec::new, |registry| {
+            lock(registry).disclosed(self.identity.peer_id(), &self.reader())
+        })
+    }
+
+    /// The records that go with events about to leave: a sealed event goes to a far side that is
+    /// not in its partition too, to be carried on, and its author's record for that partition
+    /// goes with it. `again` sends one that went before, for events the far side says it lacks.
+    fn beside(&mut self, entries: &[&StoredEvent], again: bool) -> Vec<Vec<u8>> {
+        let Some(registry) = self.grants.clone() else {
+            return Vec::new();
+        };
+        let registry = lock(&registry);
+        if &self.peer == registry.issuer() {
+            return Vec::new();
+        }
+        let theirs = registry.latest(&self.peer).map(|grant| &grant.partitions);
+        let mut authors = BTreeSet::new();
+        for StoredEvent { event, core, .. } in entries {
+            // by its bytes: a device that holds the key keeps the event as it opened it
+            let sealed = event.sealed || core.as_deref().is_some_and(seals_content);
+            let Some(partition) = event.partition.as_ref().filter(|_| sealed) else {
+                continue;
+            };
+            if theirs.is_some_and(|held| held.contains(partition)) {
+                continue;
+            }
+            let known = self.carried.entry(event.peer_id.clone()).or_default();
+            if known.insert(partition.clone()) || again {
+                authors.insert(event.peer_id.clone());
+            }
+        }
+        authors
+            .iter()
+            .filter_map(|author| registry.cut(&registry.held_wire(author)?, &self.reader()))
+            .collect()
     }
 
     /// The peer the handshake proved.
@@ -396,6 +496,17 @@ impl PeerSession {
     /// One plaintext frame from the far side.
     pub fn on_frame(&mut self, engine: &mut Engine, plain: &[u8], now_ms: i64) -> Vec<PeerAction> {
         let mut out = Vec::new();
+        if let Some(frames) = unbundled(plain) {
+            for frame in frames {
+                out.extend(self.on_frame(engine, &frame, now_ms));
+            }
+            return out;
+        }
+        // the far side measures this link by how soon this comes back
+        if let Some(Alive::Ask(id)) = read_alive_frame(plain) {
+            out.push(PeerAction::Send(alive_frame(&Alive::Arrived(id))));
+            return out;
+        }
         let frame = match decode_frame(plain) {
             Ok(frame) => frame,
             Err(e) => {
@@ -442,10 +553,29 @@ impl PeerSession {
                     "a refusal did not verify: {e}"
                 ))),
             },
+            Frame::Answer { wire } => {
+                let taken = self
+                    .answers
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take(&wire, self.identity.peer_id(), engine.key_holder());
+                match taken {
+                    Ok(Some(answer)) => out.push(PeerAction::Answered(answer)),
+                    Ok(None) => {}
+                    Err(dropped) => out.push(PeerAction::Dropped(dropped.to_string())),
+                }
+            }
             Frame::Snapshot(frame) => self.on_snapshot(engine, frame, &mut out),
             // no read gate and no route table here: a withheld frame is taken only under a gate
             // (D40), and routes only by a device that keeps a table (book ch. 17)
-            Frame::Withheld { .. } | Frame::Routes { .. } | Frame::Unknown => {}
+            // the version exchange is the link's, read before the session is: one that reaches
+            // a session over an already sealed medium is its host's to have checked
+            Frame::Withheld { .. }
+            // said only to a build that says it reads them
+            | Frame::Moved { .. }
+            | Frame::Routes { .. }
+            | Frame::Version { .. }
+            | Frame::Unknown => {}
         }
         out
     }
@@ -469,23 +599,32 @@ impl PeerSession {
     ) {
         let theirs = cursors_to_map(&cursors);
         let their_ahead: Ahead = ahead.unwrap_or_default().into_iter().collect();
+        let compares = self.offered.heard(&cursors, &their_ahead, now_ms);
         engine.acknowledge(from.clone(), theirs.clone(), now_ms);
         let mut turn = Turn::default();
         match engine.events_since(&theirs, None) {
             Err(e) => out.push(PeerAction::Dropped(format!(
                 "the log could not say what the peer lacks: {e}"
             ))),
-            Ok(entries) => {
-                for entry in entries {
+            Ok(mut entries) => {
+                entries.retain(|entry| {
                     // an event they hold above their cursor is not sent again (D13)
                     let held = their_ahead
                         .get(&entry.event.peer_id)
                         .is_some_and(|seqs| seqs.contains(&entry.event.seq_num));
-                    if held || self.withholds(&entry) {
-                        continue;
-                    }
+                    !held && !self.withholds(entry)
+                });
+                let entries = self.offered.left(entries, now_ms);
+                let owed: Vec<&StoredEvent> = entries.iter().collect();
+                for wire in self.beside(&owed, true) {
+                    turn.push(tag::GRANT, grant_frame(&wire));
+                }
+                for entry in entries {
                     match entry.envelope() {
-                        Some(wire) => turn.push(tag::EVENT, event_frame(&wire)),
+                        Some(wire) => {
+                            self.offered.sent(entry.id());
+                            turn.push(tag::EVENT, event_frame(&wire));
+                        }
                         None => out.push(PeerAction::Dropped(format!(
                             "{} has no stored signature to relay",
                             entry.id()
@@ -494,7 +633,37 @@ impl PeerSession {
                 }
             }
         }
-        turn.push(tag::DIGEST, self.digest(engine));
+        if compares {
+            turn.push(tag::DIGEST, self.digest(engine));
+        }
+        // what this device carries for the peer about the peer's own writes: the key holder's
+        // answers, and the blanks that stand for writes of its that were refused. The peer holds
+        // those writes, so no exchange of positions would ever offer it either (15.0 part 3)
+        let carried = self
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .carried(&from);
+        for wire in carried {
+            turn.push(tag::ANSWER, answer_frame(&wire));
+        }
+        // and every blank at or below their positions, whoever's write it stands for: they may
+        // hold a write one of them rules out, and their position is past it (15.0 part 3:
+        // whoever holds a blank hands it over in place of the event). Once per link
+        for blank in engine.blanks().unwrap_or_default() {
+            let theirs_at = theirs.get(&blank.event.peer_id).map_or(0, |seq| seq.get());
+            let owed = blank.event.peer_id == from || blank.event.seq_num.get() <= theirs_at;
+            if owed
+                && !self.withholds(&blank)
+                && self.handed.insert(blank.id())
+                && let Some(wire) = blank.envelope()
+            {
+                for record in self.beside(&[&blank], false) {
+                    turn.push(tag::GRANT, grant_frame(&record));
+                }
+                turn.push(tag::EVENT, event_frame(&wire));
+            }
+        }
         // still parked, said again: a peer told we hold it above our cursor never re-offers it
         let author = from;
         let parked: Vec<_> = engine
@@ -545,6 +714,14 @@ impl PeerSession {
         if let Some(registry) = &self.grants {
             // released before the retry: the validator reads the same registry
             let registered = lock(registry).register_newer(&wire, now_ms);
+            out.extend(unread_records(registry).map(PeerAction::Dropped));
+            follow_trust(registry, engine);
+            if registered
+                .as_ref()
+                .is_ok_and(|d| d.as_ref() == Some(&self.peer))
+            {
+                self.disclose(out);
+            }
             match registered {
                 Ok(None) => {}
                 Ok(Some(device)) => match engine.retry_author(&device) {
@@ -585,13 +762,32 @@ impl PeerSession {
         };
         let entry = StoredEvent::from_verified(verified);
         let author = entry.event.peer_id.clone();
-        if self.holdback.put(entry, engine) {
+        let known = self
+            .holdback
+            .holds(&author, entry.event.seq_num.get(), engine);
+        // a blank stands at an id this device may have passed: the holdback would drop it as
+        // held, so it goes to the engine ahead of whatever the run then lets go of
+        if entry.event.blank.is_some() {
+            match engine.receive_batch(vec![entry]) {
+                Ok(received) if received.batch.event_count > 0 => {
+                    out.push(PeerAction::Folded(received.batch));
+                }
+                Ok(_) => {}
+                Err(e) => out.push(PeerAction::Dropped(format!(
+                    "the store refused a blank: {e}"
+                ))),
+            }
+        } else if self.holdback.put(entry, engine) {
             // the run overflowed the holdback: ask again from where we stand
             self.send_cursors(engine, out);
             return;
         }
         let ready = self.holdback.drain(&author, engine);
         if ready.is_empty() {
+            // it was here already, so the far side has not heard where this device stands
+            if known {
+                self.send_cursors(engine, out);
+            }
             return;
         }
         let offered: BTreeSet<String> = ready.iter().map(StoredEvent::id).collect();
@@ -696,7 +892,16 @@ impl PeerSession {
             return out;
         }
         match entry.envelope() {
-            Some(wire) => out.push(PeerAction::Send(event_frame(&wire))),
+            Some(wire) => {
+                let beside = self.beside(&[entry], false);
+                out.extend(
+                    beside
+                        .iter()
+                        .map(|record| PeerAction::Send(grant_frame(record))),
+                );
+                self.offered.sent(entry.id());
+                out.push(PeerAction::Send(event_frame(&wire)));
+            }
             None => out.push(PeerAction::Dropped(format!(
                 "{} carries no signature to send",
                 entry.id()
@@ -715,6 +920,7 @@ impl PeerSession {
     /// Re-requests from our contiguous position: the recovery for any lost frame, and the probe a
     /// quiet link is prodded with.
     pub fn resync(&mut self, engine: &Engine) -> Vec<PeerAction> {
+        self.offered.forget();
         self.on_remote_fold(engine)
     }
 
@@ -736,10 +942,30 @@ impl PeerSession {
     /// (`$recovery.accept`, D46): [`Rejoins::accept`] for the proved peer, and the request it
     /// decided sent down this link at once.
     pub fn accept_floor(&mut self, engine: &Engine) -> (Accepted, Vec<PeerAction>) {
+        self.approve(engine, None)
+    }
+
+    /// Accept the snapshot through the positions named by the current recovery issue.
+    pub fn accept_offer(
+        &mut self,
+        engine: &Engine,
+        through: &crate::store::Cursors,
+    ) -> (Accepted, Vec<PeerAction>) {
+        self.approve(engine, Some(through))
+    }
+
+    fn approve(
+        &mut self,
+        engine: &Engine,
+        through: Option<&crate::store::Cursors>,
+    ) -> (Accepted, Vec<PeerAction>) {
         let ours = engine.coverage().synced;
         let mut changed = Vec::new();
         let (accepted, asks) = on_record(&self.rejoins, &mut changed, |rejoins| {
-            let accepted = rejoins.accept(&self.peer, &ours);
+            let accepted = match through {
+                None => rejoins.accept(&self.peer, &ours),
+                Some(at) => rejoins.accept_offer(&self.peer, &ours, at),
+            };
             let asks = self
                 .join
                 .as_mut()
@@ -760,12 +986,29 @@ impl PeerSession {
         ))]
     }
 
-    /// Grants for the far side: one this device learned, or the answer to a request.
+    /// Grants for the far side: one this device learned, or the answer to a request. Each is cut
+    /// to the partitions the far side is in, where this session knows them, and one that shares
+    /// none of them is not sent.
     pub fn send_grants(&self, wires: &[Vec<u8>]) -> Vec<PeerAction> {
+        let registry = self.grants.as_ref().map(|held| lock(held));
+        let known = registry
+            .as_ref()
+            .is_some_and(|held| held.latest(&self.peer).is_some() || held.issuer() == &self.peer);
         wires
             .iter()
-            .map(|wire| PeerAction::Send(grant_frame(wire)))
+            .filter_map(|wire| match &registry {
+                Some(held) if known => held.cut(wire, &self.reader()),
+                _ => Some(wire.clone()),
+            })
+            .map(|wire| PeerAction::Send(grant_frame(&wire)))
             .collect()
+    }
+
+    /// What this device holds that the far side may read, sent when its own access is learned.
+    fn disclose(&self, out: &mut Vec<PeerAction>) {
+        for wire in self.disclosed() {
+            out.push(PeerAction::Send(grant_frame(&wire)));
+        }
     }
 
     /// One ephemeral value, slotted so a medium that backs up keeps only the newest (D16).
@@ -805,11 +1048,12 @@ impl PeerSession {
     fn digest(&self, engine: &Engine) -> Vec<u8> {
         let synced: Vec<(PeerId, SeqNum)> = engine.coverage().synced.into_iter().collect();
         let ahead: Vec<(PeerId, Vec<SeqNum>)> = engine.ahead().into_iter().collect();
-        digest_frame(
+        digest_frame_answering(
             &self.scope,
             &synced,
             &digest_pairs(&self.open_digests(engine)),
-            Some(&ahead),
+            &ahead,
+            self.offered.answers(),
         )
     }
 
@@ -1045,6 +1289,19 @@ enum Unframe {
     Fragments(Reassembler),
 }
 
+/// How long a door that refused a peer waits for it to present its own grant before the link
+/// closes (`PRESENTATION_WAIT`): a grant reaches a device only over a link its door admitted, so a
+/// door that has never heard of a peer could never hear of it from that peer otherwise.
+pub const PRESENTATION_WAIT_MS: i64 = 1_000;
+
+/// A proven peer outside a door that refused it, and what it has said since.
+struct Waiting {
+    peer: PeerId,
+    until_ms: i64,
+    /// Every frame but its version, for the session if the door takes the peer after all.
+    frames: Vec<Vec<u8>>,
+}
+
 // --- the link ---------------------------------------------------------------------------------
 
 /// One link to one peer over a byte duplex. See the module notes for how a host drives it.
@@ -1052,17 +1309,24 @@ pub struct PeerLink {
     name: String,
     framing: Framing,
     unframe: Unframe,
+    /// Chosen by the central once per link, learned by the peripheral on its first write.
+    ble_tag: Option<[u8; LINK_TAG_BYTES]>,
     /// The next fragment message id.
     message: u32,
     secure: Secure,
     peer_key: Option<PeerId>,
     admits: Option<Admits>,
+    asks: Option<String>,
+    /// A peer the door refused, while it may still present a grant the door has not heard of.
+    waiting: Option<Waiting>,
     /// Taken when the session opens.
     options: Option<SessionOptions>,
     session: Option<PeerSession>,
     keepalive_ms: Option<u64>,
     heard_ms: Option<i64>,
     check_ms: Option<i64>,
+    /// The protocol version this build says it speaks.
+    version: u64,
     closing: bool,
     ended: bool,
 }
@@ -1078,8 +1342,8 @@ impl std::fmt::Debug for PeerLink {
 }
 
 impl PeerLink {
-    /// A link over a medium that just opened, and our hello — the first thing it sends, unprompted,
-    /// whichever end dialled. `now_ms` starts the liveness clock.
+    /// A link over a medium that just opened. The BLE peripheral sends its hello once it
+    /// learns the connection tag. Other media send it immediately. `now_ms` starts the clock.
     pub fn open(
         identity: Identity,
         options: PeerOptions,
@@ -1090,6 +1354,9 @@ impl PeerLink {
                 Unframe::Stream(FrameReader::new(max_frame_bytes))
             }
             Framing::Messages => Unframe::Messages,
+            Framing::BleCentral { .. } | Framing::BlePeripheral { .. } => Unframe::Fragments(
+                Reassembler::new(DEFAULT_MAX_MESSAGE_BYTES, DEFAULT_MAX_ASSEMBLIES),
+            ),
             Framing::Fragments {
                 max_message_bytes,
                 max_assemblies,
@@ -1100,10 +1367,17 @@ impl PeerLink {
             name: options.name,
             framing: options.framing,
             unframe,
+            ble_tag: matches!(options.framing, Framing::BleCentral { .. }).then(|| {
+                let mut tag = [0; LINK_TAG_BYTES];
+                crate::platform::fill(&mut tag);
+                tag
+            }),
             message: 0,
             secure: Secure::offer(identity),
             peer_key: options.peer_key,
             admits: options.admits,
+            asks: options.asks,
+            waiting: None,
             options: Some(options.session),
             session: None,
             keepalive_ms: options.keepalive_ms,
@@ -1111,12 +1385,15 @@ impl PeerLink {
             check_ms: options
                 .keepalive_ms
                 .map(|every| now_ms.saturating_add(every as i64)),
+            version: options.version,
             closing: false,
             ended: false,
         };
         let mut out = Vec::new();
-        let hello = link.secure.ours.frame.to_vec();
-        link.write(&hello, None, &mut out);
+        if !matches!(link.framing, Framing::BlePeripheral { .. }) {
+            let hello = link.secure.ours.frame.to_vec();
+            link.write(&hello, None, &mut out);
+        }
         (link, out)
     }
 
@@ -1143,7 +1420,8 @@ impl PeerLink {
         if self.is_closed() {
             return None;
         }
-        self.check_ms
+        let outside = self.waiting.as_ref().map(|waiting| waiting.until_ms);
+        [self.check_ms, outside].into_iter().flatten().min()
     }
 
     /// Raw bytes from the medium: one read of a stream, one message, or one fragment.
@@ -1152,6 +1430,23 @@ impl PeerLink {
         if self.is_closed() {
             return out;
         }
+        let raw = match self.framing {
+            Framing::BleCentral { .. } | Framing::BlePeripheral { .. } => {
+                let Some((&tag, packet)) = raw.split_first_chunk::<LINK_TAG_BYTES>() else {
+                    return vec![PeerAction::Dropped("missing BLE connection tag".into())];
+                };
+                if matches!(self.framing, Framing::BleCentral { .. }) {
+                    if self.ble_tag != Some(tag) {
+                        return out;
+                    }
+                } else if self.ble_tag.replace(tag).is_none() {
+                    let hello = self.secure.ours.frame.to_vec();
+                    self.write(&hello, None, &mut out);
+                }
+                packet
+            }
+            _ => raw,
+        };
         self.heard_ms = Some(now_ms);
         let frames = match &mut self.unframe {
             Unframe::Messages => vec![raw.to_vec()],
@@ -1197,17 +1492,14 @@ impl PeerLink {
         out: &mut Vec<PeerAction>,
     ) {
         match self.secure.accept(frame) {
-            Opened::Plain(plain) => {
-                if let Some(session) = self.session.as_mut() {
-                    let actions = session.on_frame(engine, &plain, now_ms);
-                    self.seal_all(actions, out);
-                }
-            }
-            Opened::Established(peer) => self.establish(engine, peer, out),
+            Opened::Plain(plain) => self.on_plain(engine, plain, now_ms, out),
+            Opened::Established(peer) => self.establish(engine, peer, now_ms, out),
             Opened::Superseded { peer, greet } => {
                 if let Some(hello) = greet {
                     self.write(&hello, None, out);
                 }
+                // the far side started over: its new session is told our version, and says its own
+                self.announce(out);
                 out.push(PeerAction::Superseded(peer));
             }
             Opened::Dropped(why) => out.push(PeerAction::Dropped(why)),
@@ -1217,23 +1509,186 @@ impl PeerLink {
         }
     }
 
-    /// The hello proved `peer`: the pin and the door, then the session.
-    fn establish(&mut self, engine: &mut Engine, peer: PeerId, out: &mut Vec<PeerAction>) {
-        let refused = if self.peer_key.as_ref().is_some_and(|pin| pin != &peer) {
-            Some(UNPINNED)
-        } else if self.admits.as_ref().is_some_and(|admits| !admits(&peer)) {
-            Some(NOT_ADMITTED)
-        } else {
-            None
-        };
-        if let Some(reason) = refused {
-            out.push(PeerAction::Refused {
-                peer,
-                reason: reason.to_owned(),
+    /// Our protocol version, sealed: the first frame of a proven link, and of every session the
+    /// far side starts on it afterwards.
+    fn announce(&mut self, out: &mut Vec<PeerAction>) {
+        if let Some(sealed) = self
+            .secure
+            .seal(&version_frame_reading(self.version, READS_BUNDLES))
+        {
+            self.write(&sealed, None, out);
+        }
+    }
+
+    fn refuse(&mut self, peer: PeerId, reason: &str, out: &mut Vec<PeerAction>) {
+        out.push(PeerAction::Refused {
+            peer,
+            reason: reason.to_owned(),
+        });
+        self.hang_up(reason, out);
+    }
+
+    /// The far side said `theirs`, where this build speaks another: the link is over. Only a peer
+    /// the door would admit is believed about an update, since a stranger claims any number.
+    fn outversioned(&mut self, peer: PeerId, theirs: u64, out: &mut Vec<PeerAction>) {
+        let newer = theirs > self.version;
+        if newer && self.admits.as_ref().is_none_or(|admits| admits(&peer)) {
+            out.push(PeerAction::Outdated {
+                peer: peer.clone(),
+                version: theirs,
             });
-            self.hang_up(reason, out);
+        }
+        self.refuse(peer, if newer { UPDATE_NEEDED } else { OLDER_PEER }, out);
+    }
+
+    /// One opened frame: the far side's version, where another one ends the link, or a frame of
+    /// the session's. Nothing is closed for silence: sessions on one link start over while frames
+    /// are in flight, and a version sealed for a session that is gone opens for nobody.
+    fn on_plain(
+        &mut self,
+        engine: &mut Engine,
+        plain: Vec<u8>,
+        now_ms: i64,
+        out: &mut Vec<PeerAction>,
+    ) {
+        let Some(peer) = self.secure.proven.clone() else {
+            return;
+        };
+        if class_of(&plain) == Some(tag::VERSION) {
+            // unreadable is unsaid: a version this build cannot read ends nothing
+            if let Ok(Frame::Version { version }) = decode_frame(&plain)
+                && version != self.version
+            {
+                self.outversioned(peer, version, out);
+            }
             return;
         }
+        // read whether or not its version was heard: a version sealed for a session that is gone
+        // opens for nobody, and silence about a version is no version said
+        if let Some(session) = self.session.as_mut() {
+            let actions = session.on_frame(engine, &plain, now_ms);
+            self.seal_all(actions, out);
+        } else if self.waiting.is_some() {
+            self.heard_outside(engine, plain, now_ms, out);
+        }
+    }
+
+    /// What a peer the door refused says before it is hung up on: that it asks to be let in, and
+    /// its grant. The first grant is the presentation, whatever it says: one that verifies and
+    /// names the proven peer has the door asked again, and any other ends the link. A grant is
+    /// self-authenticating, so taking one here trusts nothing the door would not.
+    fn heard_outside(
+        &mut self,
+        engine: &mut Engine,
+        plain: Vec<u8>,
+        now_ms: i64,
+        out: &mut Vec<PeerAction>,
+    ) {
+        let Some(waiting) = self.waiting.as_mut() else {
+            return;
+        };
+        let peer = waiting.peer.clone();
+        let said = decode_frame(&plain);
+        waiting.frames.push(plain);
+        match said {
+            // by the key the handshake proved, whatever the frame says of itself
+            Ok(Frame::GrantRequest { invite, .. }) => {
+                out.push(PeerAction::GrantRequest {
+                    peer_id: peer,
+                    invite,
+                });
+            }
+            Ok(Frame::Grant { wire }) => {
+                let registry = self.options.as_ref().and_then(|o| o.grants.clone());
+                let named = registry.is_some_and(|registry| {
+                    let registered = lock(&registry)
+                        .register(&wire, now_ms)
+                        .is_ok_and(|grant| grant.device == peer);
+                    follow_trust(&registry, engine);
+                    registered
+                });
+                let Some(waited) = self.waiting.take() else {
+                    return;
+                };
+                if !named || self.admits.as_ref().is_some_and(|admits| !admits(&peer)) {
+                    self.refuse(peer, NOT_ADMITTED, out);
+                    return;
+                }
+                self.open_session(engine, peer, out);
+                for frame in waited.frames {
+                    if self.closing {
+                        break;
+                    }
+                    self.on_plain(engine, frame, now_ms, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Our request to be let in, and our own grant, first on a proven link, so a door that has not
+    /// heard of us can read them. The grant is cut to what the far side is in where its access is
+    /// held here, and goes whole where it is not, since only the grant itself says which
+    /// partitions the two share.
+    fn present(&mut self, peer: &PeerId, now_ms: i64, out: &mut Vec<PeerAction>) {
+        let me = self.secure.identity.peer_id().clone();
+        let mut said = Vec::new();
+        if let Some(invite) = self.asks.as_deref() {
+            said.push(grant_request_frame(&me, Some(invite)));
+        }
+        if let Some(registry) = self.options.as_ref().and_then(|o| o.grants.as_ref()) {
+            let registry = lock(registry);
+            let carried = Carried::new();
+            let reader = GrantReader {
+                peer,
+                authority: None,
+                carried: &carried,
+            };
+            let own = registry.wire(&me, now_ms);
+            let own = match registry.latest(peer) {
+                Some(_) => own.and_then(|wire| registry.cut(&wire, &reader)),
+                None => own,
+            };
+            said.extend(own.map(|wire| grant_frame(&wire)));
+        }
+        self.seal_all(said.into_iter().map(PeerAction::Send).collect(), out);
+    }
+
+    /// The hello proved `peer`: the pin, our version as the first sealed frame, the door, and then
+    /// the session.
+    fn establish(
+        &mut self,
+        engine: &mut Engine,
+        peer: PeerId,
+        now_ms: i64,
+        out: &mut Vec<PeerAction>,
+    ) {
+        if self.peer_key.as_ref().is_some_and(|pin| pin != &peer) {
+            self.refuse(peer, UNPINNED, out);
+            return;
+        }
+        self.announce(out);
+        self.present(&peer, now_ms, out);
+        if self.admits.as_ref().is_some_and(|admits| !admits(&peer)) {
+            // a peer whose grant this device holds was refused for what the grant says, not for
+            // lacking one: only a stranger to the registry is waited on
+            let grants = self.options.as_ref().and_then(|o| o.grants.as_ref());
+            if grants.is_some_and(|grants| lock(grants).wire(&peer, now_ms).is_none()) {
+                self.waiting = Some(Waiting {
+                    peer,
+                    until_ms: now_ms.saturating_add(PRESENTATION_WAIT_MS),
+                    frames: Vec::new(),
+                });
+            } else {
+                self.refuse(peer, NOT_ADMITTED, out);
+            }
+            return;
+        }
+        self.open_session(engine, peer, out);
+    }
+
+    /// The session with a peer the door took.
+    fn open_session(&mut self, engine: &mut Engine, peer: PeerId, out: &mut Vec<PeerAction>) {
         let Some(options) = self.options.take() else {
             return;
         };
@@ -1272,6 +1727,22 @@ impl PeerLink {
             Framing::Stream { max_frame_bytes } => frame_with_length(frame, max_frame_bytes)
                 .map(|framed| vec![framed])
                 .map_err(|e| e.to_string()),
+            Framing::BleCentral { write_limit } | Framing::BlePeripheral { write_limit } => {
+                let Some(tag) = self.ble_tag else { return };
+                self.message = self.message.wrapping_add(1);
+                fragment(
+                    frame,
+                    write_limit.saturating_sub(LINK_TAG_BYTES),
+                    self.message,
+                )
+                .map(|parts| {
+                    parts
+                        .into_iter()
+                        .map(|part| [tag.as_slice(), &part].concat())
+                        .collect()
+                })
+                .map_err(|e| e.to_string())
+            }
             Framing::Fragments { write_limit, .. } => {
                 self.message = self.message.wrapping_add(1);
                 fragment(frame, write_limit, self.message).map_err(|e| e.to_string())
@@ -1368,6 +1839,13 @@ impl PeerLink {
     /// a keepalive, it is prodded with our cursors, which the far side answers with a digest.
     pub fn on_tick(&mut self, engine: &Engine, now_ms: i64) -> Vec<PeerAction> {
         let mut out = Vec::new();
+        if self.is_closed() {
+            return out;
+        }
+        if let Some(outside) = self.waiting.take_if(|waiting| now_ms >= waiting.until_ms) {
+            self.refuse(outside.peer, NOT_ADMITTED, &mut out);
+            return out;
+        }
         let (Some(every), Some(due)) = (self.keepalive_ms, self.check_ms) else {
             return out;
         };

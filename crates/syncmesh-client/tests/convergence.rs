@@ -379,7 +379,21 @@ fn check_oracle(state: &State, entries: &[StoredEvent]) -> Result<(), TestCaseEr
     }
     for (at, columns) in &h.cells {
         let record = state.record(&at.0, &at.1).expect("checked above");
+        let last_delete = h.deletes.get(at).and_then(|s| s.iter().max());
         for (column, writes) in columns {
+            // a delete takes every `lww` cell it passed, as on a device that collected the tombstone
+            if strategy_of(&at.0, column) == StrategyName::Lww {
+                let (_, stamp) = writes.iter().max_by_key(|(_, s)| s).expect("written");
+                if last_delete.is_some_and(|deleted| stamp <= deleted) {
+                    prop_assert!(
+                        !record.cells.contains_key(column),
+                        "lww {:?}.{} outlived a later delete",
+                        at,
+                        column
+                    );
+                    continue;
+                }
+            }
             let held = record
                 .cells
                 .get(column)

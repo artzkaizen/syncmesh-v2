@@ -1,21 +1,32 @@
 import type { JsonValue } from "@syncmesh/kernel";
 
-import { Result, TaggedError } from "@syncmesh/result";
+import { Result } from "@syncmesh/result";
 
 import type { AllowBlock, CompareOp, PolicyNode } from "./ast.js";
+import type { TestOp } from "./compare.js";
+import type { MalformedPolicy } from "./parse.js";
+
+import { MAX_OPERATORS, operatorCount } from "./ast.js";
+import { parseOperand } from "./operand-doc.js";
+import { isCellValue, isRecord, isScalar, isString, malformed } from "./parse.js";
+
+export { MalformedPolicy } from "./parse.js";
 
 /** One partition instance's rules: table name → its allow block. This is what the `_policy` row carries. */
 export type PolicyDoc = Readonly<Record<string, AllowBlock>>;
 
-export class MalformedPolicy extends TaggedError("MalformedPolicy")<{
-  path: string;
-  message: string;
-}> {}
-
 const COMPARE_OPS = new Set<string>(["ne", "lt", "lte", "gt", "gte"]);
 
-const malformed = (path: string, message: string) =>
-  Result.err(new MalformedPolicy({ path, message }));
+/** Every question of two values, and the two that ask about one. */
+const ONE_VALUE = new Set<string>(["isNull", "isNotNull"]);
+const TWO_VALUES = new Set<string>([
+  "eq",
+  ...COMPARE_OPS,
+  "in",
+  "startsWith",
+  "endsWith",
+  "contains",
+]);
 
 /** Parses a synced policy row. A rule that does not parse is a value; nothing partial is ever applied. */
 export function parsePolicyDoc(json: JsonValue): Result<PolicyDoc, MalformedPolicy> {
@@ -34,7 +45,7 @@ function parseBlock(json: JsonValue, path: string): Result<AllowBlock, Malformed
     return malformed(path, "an allow block needs $default");
   const rules: Record<string, PolicyNode> = {};
   for (const [op, node] of Object.entries(json)) {
-    const parsed = parseNode(node, `${path}.${op}`);
+    const parsed = parseRule(node, `${path}.${op}`);
     if (parsed.isErr()) return parsed;
     rules[op] = parsed.value;
   }
@@ -87,11 +98,66 @@ const parsers = {
     Array.isArray(j.columns) && j.columns.every(isString)
       ? Result.ok({ kind: "patchOnly", columns: j.columns })
       : malformed(p, "patchOnly needs column names"),
+  is: (j: Json, p: string) => parseIs(j, p),
+  some: (j: Json, p: string) => parseOver("some", j, p),
+  every: (j: Json, p: string) => parseOver("every", j, p),
+  changed: (j: Json, p: string) =>
+    Array.isArray(j.columns) && j.columns.every(isString)
+      ? Result.ok({ kind: "changed", columns: j.columns })
+      : malformed(p, "changed needs column names"),
+  outerRole: (j: Json, p: string) =>
+    isString(j.partition) && Array.isArray(j.admits) && j.admits.every(isString)
+      ? Result.ok({ kind: "outerRole", partition: j.partition, admits: j.admits })
+      : malformed(p, "outerRole needs a partition and the roles that will do"),
+  roleAt: (j: Json, p: string) =>
+    isString(j.role)
+      ? Result.ok({ kind: "roleAt", role: j.role })
+      : malformed(p, "roleAt needs a name"),
+  granted: (j: Json, p: string) =>
+    isString(j.ability)
+      ? Result.ok({ kind: "granted", ability: j.ability })
+      : malformed(p, "granted needs an ability"),
   any: (j: Json, p: string) => parseList(j.of, p).map((of) => ({ kind: "any", of })),
   all: (j: Json, p: string) => parseList(j.of, p).map((of) => ({ kind: "all", of })),
   not: (j: Json, p: string) =>
     parseNode(j.of ?? null, `${p}.of`).map((of) => ({ kind: "not", of })),
 } satisfies Readonly<Record<PolicyNode["kind"], Parser>>;
+
+function parseIs(json: Json, path: string): Result<PolicyNode, MalformedPolicy> {
+  const { op } = json;
+  if (!isString(op) || (!ONE_VALUE.has(op) && !TWO_VALUES.has(op)))
+    return malformed(path, `unknown question "${JSON.stringify(op)}"`);
+  // SAFETY: the two sets hold exactly the TestOp members, and the guard just matched one
+  const asked = op as TestOp;
+  const left = parseOperand(json.left, `${path}.left`);
+  if (left.isErr()) return left;
+  if (ONE_VALUE.has(op)) return Result.ok({ kind: "is", op: asked, left: left.value });
+  return parseOperand(json.right, `${path}.right`).map((right) => ({
+    kind: "is",
+    op: asked,
+    left: left.value,
+    right,
+  }));
+}
+
+function parseOver(
+  kind: "some" | "every",
+  json: Json,
+  path: string,
+): Result<PolicyNode, MalformedPolicy> {
+  const list = parseOperand(json.list, `${path}.list`);
+  if (list.isErr()) return list;
+  return parseNode(json.of ?? null, `${path}.of`).map((of) => ({ kind, list: list.value, of }));
+}
+
+/** One rule from data, refused where it is not one or has more operators than a rule may. */
+export function parseRule(json: JsonValue, path: string): Result<PolicyNode, MalformedPolicy> {
+  const parsed = parseNode(json, path);
+  if (parsed.isErr()) return parsed;
+  return operatorCount(parsed.value) > MAX_OPERATORS
+    ? malformed(path, `a rule has at most ${MAX_OPERATORS} operators`)
+    : parsed;
+}
 
 function parseNode(json: JsonValue, path: string): Result<PolicyNode, MalformedPolicy> {
   if (!isRecord(json) || !isString(json.kind)) return malformed(path, "a rule needs a kind");
@@ -117,14 +183,3 @@ function parseList(
   }
   return Result.ok(out);
 }
-
-/* oxlint-disable anti-slop/no-runtime-typeof -- parsing a synced JSON row is the I/O boundary */
-const isRecord = (v: JsonValue | undefined): v is { readonly [key: string]: JsonValue } =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-const isString = (v: JsonValue | undefined): v is string => typeof v === "string";
-const isScalar = (v: JsonValue): v is string | number | boolean | null =>
-  v === null || typeof v !== "object";
-/** The same, for a position a malformed doc may simply have left out. */
-const isCellValue = (v: JsonValue | undefined): v is string | number | boolean | null =>
-  v !== undefined && isScalar(v);
-/* oxlint-enable anti-slop/no-runtime-typeof */

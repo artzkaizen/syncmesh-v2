@@ -1,8 +1,8 @@
 import type { PeerId } from "@syncmesh/kernel";
-import type { Grant } from "@syncmesh/wire";
+import type { Grant, GrantRequest } from "@syncmesh/wire";
 
-import { parsePartitionKey, readRow } from "@syncmesh/kernel";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { parsePartitionKey } from "@syncmesh/kernel";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, issueGrant, verifyGrant } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
@@ -19,13 +19,13 @@ import { CREATE, NOTES, PEER_A, PEER_B, fakeClock, key, row } from "./fixtures.j
  */
 
 const ACME = parsePartitionKey("org:acme").unwrap();
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("admin", "member") });
 const schema = syncSchema({
   tables: {
     notes: {
       columns: { id: t.text().primaryKey(), title: t.text() },
       partition: org,
-      allow: ({ role }) => ({ $default: role("member") }),
+      allow: ({ role }) => ({ $default: role("member"), delete: role("admin") }),
     },
   },
 });
@@ -33,7 +33,7 @@ const schema = syncSchema({
 const ISSUER = createIdentity(Uint8Array.from({ length: 32 }, (_, i) => 50 + i)).unwrap();
 const NOW = Temporal.Instant.fromEpochMilliseconds(1_700_000_000_000);
 
-const grant = (device: PeerId): Grant =>
+const grant = (device: PeerId, over: Partial<GrantRequest> = {}): Grant =>
   verifyGrant(
     issueGrant(ISSUER, {
       account: "acct_a",
@@ -42,6 +42,7 @@ const grant = (device: PeerId): Grant =>
       partitions: [ACME],
       validFor: Temporal.Duration.from({ hours: 1 }),
       now: NOW,
+      ...over,
     }),
     ISSUER.peerId,
     NOW,
@@ -54,7 +55,7 @@ const peer = (peerId: PeerId, held: Map<PeerId, Grant>) =>
     clock: fakeClock(NOW.epochMilliseconds),
     store: createMemoryEventStore(),
     merge: schema.merge,
-    validate: createValidator({ schema, grantFor: (device) => held.get(device) }),
+    validate: createValidator({ schema, getGrant: (device) => held.get(device) }),
   });
 
 const note =
@@ -81,7 +82,29 @@ describe("an event that arrives before its author's grant", () => {
     const retried = (await reader.retryAuthor(PEER_B)).unwrap();
     expect(retried.folded).toBe(1);
     expect(reader.quarantine()).toEqual([]);
-    expect(readRow(reader.state(), NOTES, key("n1"))).toBeDefined();
+    expect(reader.row(NOTES, key("n1"))).toBeDefined();
+  });
+
+  test("a delete refused under an earlier role folds once the grant that gives a later one registers", async () => {
+    const raised = grant(PEER_B, {
+      role: "admin",
+      now: NOW.add({ seconds: 1 }),
+      replaces: grant(PEER_B),
+    });
+    const author = peer(PEER_B, new Map([[PEER_B, raised]]));
+    const written = (await author.mutate(CREATE, note("n1"), { partition: ACME })).unwrap();
+    const removed = (
+      await author.mutate(CREATE, (tx) => tx.delete(NOTES, key("n1")), { partition: ACME })
+    ).unwrap();
+
+    const held = new Map([[PEER_B, grant(PEER_B)]]);
+    const reader = peer(PEER_A, held);
+    await reader.receiveBatch([{ event: written }, { event: removed }]);
+    expect(reader.quarantine().map((p) => p.verdict._tag)).toEqual(["PolicyDenied"]);
+
+    held.set(PEER_B, raised);
+    expect((await reader.retryAuthor(PEER_B)).unwrap().folded).toBe(1);
+    expect(reader.row(NOTES, key("n1"))).toBeUndefined();
   });
 
   test("re-offers that author's events, and leaves another author's parked for its own grant", async () => {
@@ -109,6 +132,6 @@ describe("an event that arrives before its author's grant", () => {
     expect(reader.quarantine().map((p) => [p.entry.event.peerId, p.verdict._tag])).toEqual([
       [PEER_C, "NoGrant"],
     ]);
-    expect(readRow(reader.state(), NOTES, key("c1"))).toBeUndefined();
+    expect(reader.row(NOTES, key("c1"))).toBeUndefined();
   });
 });

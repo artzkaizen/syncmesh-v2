@@ -19,8 +19,12 @@ export const HEADER_BYTES = 8;
 /** One message's fragments must fit `u16`, which at any real MTU is far more than a frame needs. */
 const MAX_FRAGMENTS = 0xffff;
 
-/** What a receiver will hold part of before it decides the sender is not worth the memory. */
-export const DEFAULT_MAX_MESSAGE_BYTES = 128 * 1024;
+/**
+ * The largest message a receiver puts together. A write may be 1 MB, and has to cross where Bluetooth
+ * is the only link: at 128 KB, which this was, a larger change was dropped each time it was sent, and
+ * everything its author wrote after it waited behind it.
+ */
+export const DEFAULT_MAX_MESSAGE_BYTES = 1536 * 1024;
 
 /** Partial messages kept at once, per link. Oldest goes first, and says so. */
 export const DEFAULT_MAX_ASSEMBLIES = 32;
@@ -114,8 +118,15 @@ export function reassembler(options: ReassemblyOptions = {}) {
   const maxBytes = options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES;
   const maxHeld = options.maxAssemblies ?? DEFAULT_MAX_ASSEMBLIES;
   const held = new Map<number, Partial>();
+  /**
+   * What all partial messages may hold together: a sender puts one message on the air at a time, so
+   * more than two large ones at once is no sender worth the memory.
+   */
+  const mostHeld = 2 * maxBytes;
+  let holding = 0;
 
   const abandon = (message: number, partial: Partial, why: "evicted" | "too-large"): void => {
+    holding -= partial.bytes;
     if (why === "evicted") held.delete(message);
     else held.set(message, { total: partial.total, parts: new Map(), bytes: 0, dead: true });
     // a marker being evicted is bookkeeping, not a loss: whatever it stood for was already
@@ -125,11 +136,10 @@ export function reassembler(options: ReassemblyOptions = {}) {
 
   /** Room for one more, oldest first — `Map` iterates in insertion order, so the first is it. */
   const makeRoom = (keep: number): void => {
-    if (held.size <= maxHeld) return;
-    for (const [message, partial] of held) {
-      if (message === keep) continue;
-      abandon(message, partial, "evicted");
-      return;
+    while (held.size > maxHeld || holding > mostHeld) {
+      const oldest = [...held].find(([message]) => message !== keep);
+      if (oldest === undefined) return;
+      abandon(...oldest, "evicted");
     }
   };
 
@@ -154,6 +164,7 @@ export function reassembler(options: ReassemblyOptions = {}) {
       const body = packet.subarray(HEADER_BYTES);
       partial.parts.set(index, body);
       partial.bytes += body.length;
+      holding += body.length;
       if (partial.bytes > maxBytes) {
         abandon(message, partial, "too-large");
         // its marker holds a slot like any partial, so the bound holds on this path too
@@ -163,6 +174,7 @@ export function reassembler(options: ReassemblyOptions = {}) {
       makeRoom(message);
       if (partial.parts.size !== partial.total) return undefined;
       held.delete(message);
+      holding -= partial.bytes;
       return join(partial);
     },
     /** Partial messages currently held — what a link reports rather than guesses about. */

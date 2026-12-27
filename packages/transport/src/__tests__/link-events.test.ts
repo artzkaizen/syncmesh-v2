@@ -66,7 +66,9 @@ describe("a transport says what happened to its links", () => {
     expect(refused?.peer).toBe(here.peers[1]!.identity.peerId);
     expect(refused?.transport).toBe("loopback:0");
     expect(refused?.why).toContain("admit");
-    // and the close that follows carries the peer too, which is what makes a repeat readable
+    // and the close that follows carries the peer too, which is what makes a repeat readable; it
+    // follows once what was presented has had the time to arrive
+    await Bun.sleep(150);
     const closed = here.seen[0]?.find((event) => event.kind === "closed");
     expect(closed?.peer).toBe(here.peers[1]!.identity.peerId);
 

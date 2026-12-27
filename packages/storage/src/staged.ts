@@ -8,9 +8,9 @@ import type {
 import type { StoreFailure } from "@syncmesh/engine";
 import type { Row } from "@syncmesh/kernel";
 import type { Result } from "@syncmesh/result";
-import type { Table } from "@syncmesh/schema";
 
 import { parseWatermark } from "@syncmesh/cdc";
+import { databaseName, type Table } from "@syncmesh/schema";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 
 import type { StagedSql } from "./dialect.js";
@@ -103,8 +103,9 @@ function sweepMessages(
   for (const net of netOfWrites(tables, logged)) {
     const change = netChange(net);
     if (change === undefined) continue;
-    const table = net.table.name;
-    const part = parts.get(`${table} ${net.key}`) ?? null;
+    // The guard files wire IDs. A CDC consumer uses the same source names as logical replication.
+    const table = databaseName(net.table);
+    const part = parts.get(`${net.table.name} ${net.key}`) ?? null;
     if (change.kind === "insert") {
       messages.push({ t: "insert", table, row: sourceRow(net.table, change.row, part) });
     } else if (change.kind === "update") {

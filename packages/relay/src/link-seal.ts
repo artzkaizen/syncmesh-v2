@@ -64,6 +64,7 @@ export interface LinkSeal {
 /** A sealing with neither a link nor a challenge yet. */
 export function createLinkSeal(options: LinkSealOptions): LinkSeal {
   const { versions, relayKey, hooks } = options;
+  const handshakeOnly = speaksHandshake(versions) && !versions.includes(2);
   let link: SecureLink | undefined;
   let nonce: Uint8Array | undefined;
 
@@ -96,7 +97,10 @@ export function createLinkSeal(options: LinkSealOptions): LinkSeal {
     },
     relay: () => link?.session()?.peer,
     challenged: (value) => void (nonce = value),
-    seal: (frame) => (link === undefined ? frame : link.seal(frame)),
+    seal: (frame) => {
+      if (link) return link.seal(frame);
+      return handshakeOnly ? undefined : frame;
+    },
     joinable: () => {
       if (link !== undefined)
         return link.session() === undefined ? undefined : { nonce: undefined };
@@ -105,6 +109,7 @@ export function createLinkSeal(options: LinkSealOptions): LinkSeal {
     open: (identity, raw, deliver) => {
       if (link === undefined) {
         if (isHello(raw)) hello(identity, raw);
+        else if (handshakeOnly) hooks.refused();
         else deliver(raw);
         return;
       }

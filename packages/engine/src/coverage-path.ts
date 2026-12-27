@@ -1,4 +1,4 @@
-import type { SeqNum } from "@syncmesh/kernel";
+import type { PeerId, SeqNum } from "@syncmesh/kernel";
 
 import { eventId } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
@@ -50,6 +50,12 @@ export interface CoverageApi {
   readonly eventsSince: (
     theirs: Cursors,
     interest?: Interest,
+  ) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
+  /** One author's synced events above a position, in order and at most so many. */
+  readonly eventsAfter: (
+    author: PeerId,
+    above: number,
+    most: number,
   ) => Promise<Result<readonly StoredEvent[], StoreFailure>>;
   /**
    * Per author, the floor a snapshot install left in the log that the synced coverage is below:
@@ -126,11 +132,25 @@ export function createCoveragePath(
     return read;
   };
 
+  const eventsAfter: CoverageApi["eventsAfter"] = async (author, above, most) => {
+    const read =
+      store.after === undefined
+        ? (await store.allSince(new Map())).map((all) =>
+            all
+              .filter(({ event }) => event.peerId === author && event.seqNum > above)
+              .slice(0, most),
+          )
+        : await store.after(author, above, most);
+    if (read.isErr()) tears.seen(read.error);
+    return read;
+  };
+
   const api = {
     adoptCoverage: announced(coverage.adopt),
     onAdopt: adopted.subscribe,
     reopen,
     eventsSince,
+    eventsAfter,
     rebuiltBelow: () => belowFloor(coverage.current().synced, deps.installed ?? new Map()),
   } satisfies CoverageApi;
   /** `adoptUnheld` for a snapshot install: what it adopts is said like any other adoption. */

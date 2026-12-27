@@ -5,7 +5,7 @@
  */
 import {
   getRecord,
-  hlcOf,
+  createHlc,
   docLineage,
   isJsonArray,
   parseLineageCells,
@@ -61,7 +61,7 @@ export const lineageCellVectors = (author: PeerId, producer: PeerId) => {
         ms: T0 + 3,
         logical: 0,
         peer: producer,
-        settles: { lineage: id16("a1"), stamp: { hlc: hlcOf(T0 + 1, 0), peer: author } },
+        settles: { lineage: id16("a1"), stamp: { hlc: createHlc(T0 + 1, 0), peer: author } },
       },
     ]),
     NOTES,

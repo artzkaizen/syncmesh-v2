@@ -3,7 +3,7 @@ import type { SqlDriver } from "@syncmesh/storage";
 import { createMemoryEventStore } from "@syncmesh/engine";
 import { seed } from "@syncmesh/kernel/test-fixtures";
 import { relayTransport, startRelay, webSocketDial } from "@syncmesh/relay";
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity, type Identity } from "@syncmesh/wire";
@@ -20,7 +20,7 @@ import { sqlite } from "../options.js";
  */
 
 const notes = sqliteTable("notes", { id: text().primaryKey(), body: text().notNull() });
-const project = partition("project", { roles: ladder("owner", "member") });
+const project = partition("project", { roles: ranked("owner", "member") });
 const schema = () =>
   syncSchema({
     tables: {

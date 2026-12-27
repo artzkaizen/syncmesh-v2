@@ -116,7 +116,11 @@ const timed = <T>(sql: string, run: () => T, counted?: (answer: T) => number): T
   }
 };
 
-const rowsOf = (db: ExpoDatabase, sql: string, params: ExpoBindValue[]): readonly SqlRow[] => {
+const queryExpoRows = (
+  db: ExpoDatabase,
+  sql: string,
+  params: ExpoBindValue[],
+): readonly SqlRow[] => {
   const statement = db.prepareSync(sql);
   try {
     return statement.executeForRawResultSync(params).getAllSync();
@@ -132,7 +136,7 @@ export const expoSqliteDriverOver = (db: ExpoDatabase): SqliteDriver =>
     all: (sql, params) =>
       timed(
         sql,
-        () => rowsOf(db, sql, bindable(params)),
+        () => queryExpoRows(db, sql, bindable(params)),
         (answer) => answer.length,
       ),
     close: () => db.closeSync(),

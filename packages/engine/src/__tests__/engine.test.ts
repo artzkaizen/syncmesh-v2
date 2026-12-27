@@ -1,4 +1,3 @@
-import { readRow } from "@syncmesh/kernel";
 import { describe, expect, test } from "bun:test";
 
 import { createEngine } from "../engine.js";
@@ -27,7 +26,7 @@ describe("engine.mutate", () => {
       { kind: "insert", table: NOTES, key: N1, row: row({ title: "a" }) },
     ]);
     expect((await store.has(event.id)).unwrap()).toBe(true);
-    expect(readRow(engine.state(), NOTES, N1)).toEqual(row({ title: "a" }));
+    expect(engine.row(NOTES, N1)).toEqual(row({ title: "a" }));
   });
 
   test("consecutive mutations get consecutive sequence numbers and increasing hlcs", async () => {
@@ -40,7 +39,7 @@ describe("engine.mutate", () => {
     ).unwrap();
     expect([a.seqNum, b.seqNum].map(Number)).toEqual([1, 2]);
     expect(b.hlc[1]).toBeGreaterThan(a.hlc[1]);
-    expect(readRow(engine.state(), NOTES, N1)).toEqual(row({ title: "b" }));
+    expect(engine.row(NOTES, N1)).toEqual(row({ title: "b" }));
   });
 
   test("an empty tx is Err(EmptyMutation): nothing ticks, nothing appends", async () => {
@@ -99,7 +98,7 @@ describe("engine.mutate", () => {
 /**
  * Telling a row that was deleted from one this device has never held.
  *
- * The two are the same empty answer to every read above the record — `readRow` here, and the
+ * The two are the same empty answer to every read above the record — `engine.row` here, and the
  * app's own SQLite table on a device, which the storage projection hard-deletes the row out of —
  * so a detail screen watching a peer delete an issue could only report it as never having been
  * here. Two engines and one delete is the smallest arrangement that has both facts in it at once,
@@ -128,8 +127,8 @@ describe("engine.deletedAt", () => {
 
     // the bug, stated as an assertion: the row read cannot separate the two cases, and neither
     // can anything built on it
-    expect(readRow(b.engine.state(), NOTES, N1)).toBeUndefined();
-    expect(readRow(b.engine.state(), NOTES, N2)).toBeUndefined();
+    expect(b.engine.row(NOTES, N1)).toBeUndefined();
+    expect(b.engine.row(NOTES, N2)).toBeUndefined();
 
     // the tombstone can, and it names the device that wrote the delete
     expect(b.engine.deletedAt(NOTES, N1)?.peer).toBe(PEER_A);
@@ -145,7 +144,7 @@ describe("engine.deletedAt", () => {
     // an edit stamped above the delete is the CRDT's answer to a concurrent pair: the row is back
     // on screen, so "deleted" is no longer true of it even though the record still holds the stamp
     (await b.engine.mutate(CREATE, (tx) => tx.update(NOTES, N1, row({ title: "b" })))).unwrap();
-    expect(readRow(b.engine.state(), NOTES, N1)).toEqual(row({ title: "b" }));
+    expect(b.engine.row(NOTES, N1)).toEqual(row({ title: "b" }));
     expect(b.engine.deletedAt(NOTES, N1)).toBeUndefined();
   });
 

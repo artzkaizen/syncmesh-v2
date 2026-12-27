@@ -32,6 +32,11 @@ export interface SqlDriver {
    * Ignored on Postgres, which has a real schema and needs no choice.
    */
   readonly log?: LogPlacement;
+  /**
+   * The most bound parameters one statement may carry on this connection. Absent, the dialect's
+   * own limit; a Durable Object's SQLite takes 100.
+   */
+  readonly maxBinds?: number;
   /** Executes a statement for its effect. */
   readonly run: (sql: string, params?: readonly SqlValue[]) => Promise<void>;
   /** Executes a query and returns every row. */

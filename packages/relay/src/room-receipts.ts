@@ -1,7 +1,8 @@
-import type { Cursors } from "@syncmesh/engine";
+import type { Cursors, Logger } from "@syncmesh/engine";
 import type { PeerId, SeqNum } from "@syncmesh/kernel";
 import type { Identity } from "@syncmesh/wire";
 
+import { createLogger } from "@syncmesh/engine";
 import { Temporal, durationMs } from "@syncmesh/temporal";
 import { receiptFrame } from "@syncmesh/transport";
 import { issueReceipt } from "@syncmesh/wire";
@@ -68,6 +69,7 @@ export function hostedCustody(
   held: { readonly durable?: boolean | undefined; readonly identity?: Identity | undefined },
   name: string,
   warned: Set<string>,
+  log: Logger = createLogger(),
 ): RoomCustodyOptions | undefined {
   if (custody === undefined || (held.durable === true && held.identity === undefined))
     return custody;
@@ -77,7 +79,9 @@ export function hostedCustody(
     held.identity === undefined
       ? "its log is not durable"
       : "its store brings its own key, which is lost with the log";
-  console.warn(`syncmesh relay: room ${name} signs no custody — ${why} (U38)`);
+  log.warn("relay.custody.unsigned", `a room signs no custody: ${why} (U38)`, {
+    fields: { room: name },
+  });
   return undefined;
 }
 

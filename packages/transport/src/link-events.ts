@@ -59,22 +59,27 @@ export type LinkFact = Omit<LinkEvent, "transport" | "at">;
 /**
  * One upgrade's callbacks, with the transport listening in.
  *
- * The adapter's own callbacks still run and still run last, because they are what closes its
- * paths and backs its dials off — reporting must not change what a medium does about an ending,
- * only that somebody else hears about it.
+ * The adapter's own callbacks run first: they write down whom the medium reaches now, and somebody
+ * who hears of a link opening or ending asks exactly that.
  *
  * The proved peer is remembered for the close that follows it, which is the whole value of the
  * `closed` variant: "the session with an inbound peer failed" is a log line, and "the session
  * with 3f9a…  failed, again" is a diagnosis.
  */
-const reported = (options: UpgradeOptions, note: (fact: LinkFact) => void): UpgradeOptions => {
+const reported = (
+  options: UpgradeOptions,
+  note: (fact: LinkFact) => void,
+  outdatedSeen?: () => void,
+): UpgradeOptions => {
   let proven: PeerId | undefined;
+  /** This link ended for the far side's newer protocol, which its refusal already said. */
+  let outdated = false;
   return {
     ...options,
     onProven: (peer) => {
       proven = peer;
-      note({ kind: "proven", peer });
       options.onProven?.(peer);
+      note({ kind: "proven", peer });
     },
     /**
      * `proven` again, with the reason it happened twice. It is the same fact — this peer signed
@@ -82,16 +87,30 @@ const reported = (options: UpgradeOptions, note: (fact: LinkFact) => void): Upgr
      * medium never reports: the far side's half of a link dying without a close.
      */
     onSuperseded: (peer) => {
-      note({ kind: "proven", peer, why: "the peer handshook again; the older session is gone" });
       options.onSuperseded?.(peer);
+      note({ kind: "proven", peer, why: "the peer handshook again; the older session is gone" });
+    },
+    /**
+     * `refused`, with the one reason no reconnect mends. The `onRefused` that follows it says
+     * nothing more: one ending, one line.
+     */
+    onOutdated: (peer, theirs) => {
+      outdated = true;
+      note({
+        kind: "refused",
+        peer,
+        why: `the peer speaks protocol ${String(theirs)}: this device needs an update`,
+      });
+      options.onOutdated?.(peer, theirs);
+      outdatedSeen?.();
     },
     onRefused: (peer) => {
-      note({ kind: "refused", peer, why: "the door did not admit this peer" });
+      if (!outdated) note({ kind: "refused", peer, why: "the door did not admit this peer" });
       options.onRefused?.(peer);
     },
     onClosed: (why) => {
-      note({ kind: "closed", ...omitUndefined({ peer: proven }), why });
       options.onClosed?.(why);
+      note({ kind: "closed", ...omitUndefined({ peer: proven }), why });
     },
   };
 };
@@ -107,7 +126,9 @@ const reported = (options: UpgradeOptions, note: (fact: LinkFact) => void): Upgr
 export const reportingUpgrader = (
   upgrader: Upgrader,
   note: (fact: LinkFact) => void,
+  /** A peer the door would admit speaks a newer protocol: what turns a medium `update-needed`. */
+  outdated?: () => void,
 ): Upgrader => ({
-  bytes: (stream, options = {}) => upgrader.bytes(stream, reported(options, note)),
-  frames: (link, options = {}) => upgrader.frames(link, reported(options, note)),
+  bytes: (stream, options = {}) => upgrader.bytes(stream, reported(options, note, outdated)),
+  frames: (link, options = {}) => upgrader.frames(link, reported(options, note, outdated)),
 });

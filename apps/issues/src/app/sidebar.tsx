@@ -1,13 +1,13 @@
 import type { ReactNode } from "react";
 
-import { useLiveQuery } from "@syncmesh/react";
+import { useQuery } from "syncmesh/react";
 
 import type { Filters } from "./view.js";
 
-import { WORKSPACE_ID } from "../domain.js";
 import { Avatar, Section } from "./atoms.js";
-import { useActor, useCatalog } from "./context.js";
-import { mesh } from "./mesh.js";
+import { useCatalog } from "./context.js";
+import { useMe } from "./session.js";
+import { api } from "./sync.js";
 import { COLOR, HAIRLINE, RADIUS, SIDEBAR_WIDTH, SPACE, TEXT } from "./ui.js";
 
 /**
@@ -86,10 +86,9 @@ export function Sidebar({
   readonly filters: Filters;
   readonly onFilters: (next: Filters) => void;
 }) {
-  const { api } = mesh;
-  const actor = useActor().account;
+  const { account: actor } = useMe();
   const catalog = useCatalog();
-  const totals = useLiveQuery(api.issues.labelTotals({ workspaceId: WORKSPACE_ID })).data;
+  const totals = useQuery(api.issues.labelTotals()).data;
   const countOf = (labelId: string) => totals.find((row) => row.labelId === labelId)?.total;
 
   /** Clicking the selected thing clears it, so "all teams" is the absence of a choice, not a row. */

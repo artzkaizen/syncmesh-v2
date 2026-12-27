@@ -127,41 +127,61 @@ fn check_signed_vectors(file: &str, signer_key: &str, version: i64) {
     assert!(!list.is_empty(), "{file} has vectors");
     for v in list {
         let wire = hex(v, "wireHex");
-        let (core, sig) =
-            split_envelope(&wire).unwrap_or_else(|e| panic!("{file} {}: {e}", v["description"]));
-        assert!(
-            verify(&core, &sig, &signer),
-            "{file} {}: signature by {signer_key}",
-            v["description"]
-        );
-        let value = decode_cbor(&core).unwrap();
-        assert_eq!(
-            encode_cbor(&value),
-            core,
-            "{file} {}: core is canonical",
-            v["description"]
-        );
-        assert_eq!(
-            encode_cbor(&decode_cbor(&wire).unwrap()),
-            wire,
-            "{file} {}: envelope is canonical",
-            v["description"]
-        );
-        // a signed core is a map with integer keys, its format's version under key 0
-        let Value::Map(m) = value else {
-            panic!("{file}: core is a map")
+        // a grant is a list of envelopes, one for each record
+        let envelopes = match decode_cbor(&wire) {
+            Ok(Value::Array(items)) if matches!(items.first(), Some(Value::Array(_))) => {
+                items.iter().map(encode_cbor).collect()
+            }
+            _ => vec![wire],
         };
-        assert_eq!(
-            m.get(&Key::Int(0)),
-            Some(&Value::Int(version)),
-            "{file}: v={version}"
-        );
+        for wire in envelopes {
+            check_signed_envelope(file, &wire, &signer, signer_key, version, v);
+        }
     }
+}
+
+fn check_signed_envelope(
+    file: &str,
+    wire: &[u8],
+    signer: &[u8],
+    signer_key: &str,
+    version: i64,
+    v: &serde_json::Value,
+) {
+    let (core, sig) =
+        split_envelope(wire).unwrap_or_else(|e| panic!("{file} {}: {e}", v["description"]));
+    assert!(
+        verify(&core, &sig, signer),
+        "{file} {}: signature by {signer_key}",
+        v["description"]
+    );
+    let value = decode_cbor(&core).unwrap();
+    assert_eq!(
+        encode_cbor(&value),
+        core,
+        "{file} {}: core is canonical",
+        v["description"]
+    );
+    assert_eq!(
+        encode_cbor(&decode_cbor(wire).unwrap()),
+        wire,
+        "{file} {}: envelope is canonical",
+        v["description"]
+    );
+    // a signed core is a map with integer keys, its format's version under key 0
+    let Value::Map(m) = value else {
+        panic!("{file}: core is a map")
+    };
+    assert_eq!(
+        m.get(&Key::Int(0)),
+        Some(&Value::Int(version)),
+        "{file}: v={version}"
+    );
 }
 
 #[test]
 fn grant_vectors_are_signed_by_the_issuer() {
-    check_signed_vectors("grant-vectors.json", "issuerId", 1);
+    check_signed_vectors("grant-vectors.json", "issuerId", 2);
 }
 
 #[test]
@@ -212,6 +232,9 @@ fn a_rust_signed_event_round_trips_through_the_envelope() {
         action: None,
         undo_of: None,
         schema_version: None,
+        blank: None,
+        basis: Vec::new(),
+        user: None,
     };
     let signed = sign_event(event.clone(), &id);
     let back = decode_and_verify(&signed.wire).unwrap();

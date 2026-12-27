@@ -1,4 +1,4 @@
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { describe, expect, test } from "bun:test";
 
 import type { SqlDriver, SqlRow, SqlValue } from "../driver.js";
@@ -15,7 +15,7 @@ import { openPair } from "./pair.js";
  * count, because "it is still correct" was never in doubt.
  */
 
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 const schema = syncSchema({
   tables: {
     note: {

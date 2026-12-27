@@ -2,8 +2,8 @@ import type { DocAddress, DocCoverStale, FoldBatch, StoreFailure } from "@syncme
 import type { AdapterId, DocColumns, EventId, PeerId, Procedure } from "@syncmesh/kernel";
 import type { DeriveFailed, Derivers } from "@syncmesh/schema";
 
-import { docKey } from "@syncmesh/engine";
-import { getRecord, kindOf } from "@syncmesh/kernel";
+import { docKey, docRow } from "@syncmesh/engine";
+import { getRecord, partitionKind } from "@syncmesh/kernel";
 import { Result } from "@syncmesh/result";
 import { Temporal } from "@syncmesh/temporal";
 
@@ -73,6 +73,8 @@ export interface DocumentsOptions {
    * U25): what catches up rows rebuilt while it was not running — a fresh or repaired state
    * file — and a derive function that changed. On by default when `derive` is given; a host with
    * many documents and a state it knows is current may turn it off and call `rederive()` itself.
+   * Off by default on an engine that loads rows on demand (a server whose database is its only
+   * store), where the pass would read every document it keeps.
    */
   readonly rederiveAtStart?: boolean;
   /**
@@ -100,7 +102,7 @@ const sealedAt = (
   address: DocAddress,
 ) => {
   const partition = getRecord(engine.state(), address.table, address.key)?.partition;
-  return partition !== undefined && kinds?.has(kindOf(partition)) === true;
+  return partition !== undefined && kinds?.has(partitionKind(partition)) === true;
 };
 
 /**
@@ -117,13 +119,15 @@ function createMaintain(
   const running = new Set<string>();
   return async (batch: FoldBatch) => {
     if (batch.docs === undefined) return;
-    const heads = await engine.docHeads();
-    if (heads.isErr()) return onError?.(heads.error);
-    const touched = new Set(batch.docs.map((d) => docKey(d.entry)));
-    for (const head of heads.value) {
-      const key = docKey(head);
+    // each document the batch touched, read by its key: never every head this engine keeps
+    const touched = new Map(batch.docs.map((d) => [docKey(d.entry), d.entry]));
+    for (const [key, address] of touched) {
+      const read = await engine.docHead(address);
+      if (read.isErr()) return onError?.(read.error);
+      const head = read.value;
+      if (head === undefined) continue;
       const adapter = adapters.get(head.adapter);
-      if (!touched.has(key) || running.has(key) || adapter === undefined) continue;
+      if (running.has(key) || adapter === undefined) continue;
       const { snapshotEvery, snapshotEveryBytes } = adapter.limits;
       if (head.tailCount < snapshotEvery && head.tailBytes < snapshotEveryBytes) continue;
       running.add(key);
@@ -190,9 +194,9 @@ export function createDocuments(options: DocumentsOptions) {
       return values;
     };
   };
-  const handles = createHandles({
+  const handleOptions = {
     derive: flushDerive,
-    onFlushFailed: (address) => rederive?.flushFailed(address),
+    onFlushFailed: (address: DocAddress) => rederive?.flushFailed(address),
     engine,
     docs,
     adapters,
@@ -201,7 +205,8 @@ export function createDocuments(options: DocumentsOptions) {
     nonce,
     ...(options.onError !== undefined && { onError: options.onError }),
     ...(blobs !== undefined && { blobs }),
-  });
+  };
+  const handles = createHandles(handleOptions);
   const writes = createWrites({
     engine,
     docs,
@@ -240,9 +245,29 @@ export function createDocuments(options: DocumentsOptions) {
   const maintain = createMaintain(engine, adapters, materialiseAt, options.onError);
   const unmaintain =
     options.autoMaterialise === false ? () => {} : engine.onFoldBatch((b) => void maintain(b));
-  if (options.rederiveAtStart !== false) void rederive?.rederive();
+  // an engine that loads rows on demand holds no table to walk at start, and reading every
+  // document there would cost what its rows number: it derives again when asked to
+  const atStart = options.rederiveAtStart ?? engine["~rows"] === undefined;
+  if (atStart) void rederive?.rederive();
 
   return {
+    /** Isolates paced edits so a different session cannot flush them after revocation. */
+    async isolated<D>(address: DocAddress, canFlush: () => boolean) {
+      const replica = createHandles({ ...handleOptions, derive, canFlush });
+      const opened = await replica.open<D>(address);
+      if (opened.isErr()) replica.stop();
+      return opened.map((handle) => ({
+        handle,
+        detach() {
+          try {
+            return replica.detach(address);
+          } finally {
+            replica.stop();
+          }
+        },
+        stop: replica.stop,
+      }));
+    },
     /** Opens a document column; two opens share one replica, and the last close lets it go. */
     open: <D>(address: DocAddress): Promise<Result<OpenDoc<D>, OpenError>> =>
       handles.open<D>(address),
@@ -275,19 +300,24 @@ export function createDocuments(options: DocumentsOptions) {
       snapshot: Uint8Array,
       address: DocAddress,
     ) =>
-      Result.gen(async function* () {
-        const adapter = yield* resolveAdapterId(docs, address);
-        const deriver = deriverAt(address);
-        return Result.ok(
-          yield* Result.await(
-            installProvisional(engine, address, wire, producer, snapshot, now(), {
-              adapter,
-              sealed: sealed(address),
-              ...(deriver !== undefined && { deriver }),
-            }),
-          ),
-        );
-      }),
+      // with the document's row in memory: its lineage, its partition and its rule are read by key
+      engine.read(
+        () =>
+          Result.gen(async function* () {
+            const adapter = yield* resolveAdapterId(docs, address);
+            const deriver = deriverAt(address);
+            return Result.ok(
+              yield* Result.await(
+                installProvisional(engine, address, wire, producer, snapshot, now(), {
+                  adapter,
+                  sealed: sealed(address),
+                  ...(deriver !== undefined && { deriver }),
+                }),
+              ),
+            );
+          }),
+        docRow(address),
+      ),
     /**
      * Recomputes the derived columns of the document at `address`, or of every row when absent,
      * from the replica open there or from its snapshot and tail, and resolves once nothing is

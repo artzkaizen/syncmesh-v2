@@ -1,6 +1,5 @@
 import type { ColumnName, Procedure, RowKey, TableName } from "@syncmesh/kernel";
 
-import { readRow } from "@syncmesh/kernel";
 import { Temporal } from "@syncmesh/temporal";
 import { FIRST_EPOCH, createKeyRing, issueGrant, newContentKey, wrapKey } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
@@ -63,8 +62,8 @@ const write = (author: Peer, id: string, body: string) =>
     { partition: ACME },
   );
 
-const bodyOf = (device: Peer, id: string): string | undefined => {
-  const value = readRow(device.engine.state(), NOTES, rowKey(id))?.get(BODY);
+const sealedNoteBody = (device: Peer, id: string): string | undefined => {
+  const value = device.engine.row(NOTES, rowKey(id))?.get(BODY);
   // SAFETY: this suite is the only writer of this table, and it writes body as text
   return value as string | undefined;
 };
@@ -113,9 +112,9 @@ describe("sealing: custody without judgment", () => {
     }
 
     // C read it, two hops away, through a device that could not
-    expect(bodyOf(c, "n1")).toBe("patient is stable");
+    expect(sealedNoteBody(c, "n1")).toBe("patient is stable");
     // B folded nothing: not a wrong value, not an empty string — no row at all
-    expect(bodyOf(b, "n1")).toBeUndefined();
+    expect(sealedNoteBody(b, "n1")).toBeUndefined();
 
     // and it carried it: B holds the author's event, signature and all, which is what let it
     // reach C at all. Custody is exactly this — the bytes, without the judgment

@@ -2,6 +2,7 @@ import type { EmptyRelations } from "drizzle-orm";
 import type { PgDialect, PgTable, SubqueryWithSelection } from "drizzle-orm/pg-core";
 import type { PgRemoteQueryResultHKT, RemoteCallback } from "drizzle-orm/pg-proxy";
 
+import { databaseName } from "@syncmesh/schema";
 import { principalSettings } from "@syncmesh/storage";
 import { getTableName } from "drizzle-orm";
 import { PgAsyncTransaction } from "drizzle-orm/pg-core";
@@ -9,10 +10,12 @@ import { PgRemoteDatabase, PgRemoteSession } from "drizzle-orm/pg-proxy";
 
 import type { FaceDeps, Span } from "./face.js";
 
-import { commitHub } from "./face.js";
+import { commitHub, liveSource, statusPlace } from "./face.js";
 import { createLive } from "./live.js";
+import { placement } from "./placed.js";
 import { createProxy } from "./proxy.js";
 import { readColumns, readPredicate, readScope } from "./read.js";
+import { readSource, selectiveFolds } from "./selective.js";
 import { tableIdentity } from "./tree.js";
 
 export type PostgresMeshDb = PgRemoteDatabase<EmptyRelations>;
@@ -62,9 +65,9 @@ class CapturingSession extends PgRemoteSession<EmptyRelations> {
 
 /** The Postgres face: Drizzle's `pg-proxy` over the mesh's driver, so the app's statements run on the capturing connection. */
 export function postgresFace(deps: FaceDeps) {
-  const { engine, partition, actor, driver, writer, pgDialect } = deps;
+  const { partition, actor, driver, writer, pgDialect } = deps;
   const hub = commitHub();
-  const proxyDeps = { driver, writer, onCommit: hub.emit };
+  const proxyDeps = { check: deps.check, driver, writer, onCommit: hub.emit };
   if (partition !== undefined) Object.assign(proxyDeps, { partition });
   if (actor !== undefined || partition !== undefined) {
     // the caller's principal and pin land as transaction-local settings: what RLS policies read.
@@ -82,11 +85,23 @@ export function postgresFace(deps: FaceDeps) {
   const over = (sink: RemoteCallback): PostgresMeshDb =>
     // EmptyRelations: the mesh does not take defineRelations, so the relational API stays empty
     new PgRemoteDatabase(dialect, new CapturingSession(sink, dialect), {});
-  const db = over(remote);
+  const plain = over(remote);
+  // for a schema of the app's own Drizzle tables: an insert is given its partition's id
+  const placed = placement({
+    schema: deps.schema,
+    dialect: "postgres",
+    partition,
+    status: statusPlace(deps),
+  });
+  const db = placed?.db(plain) ?? plain;
 
-  const newSpan = (): Span<PostgresMeshDb> => {
+  const plainSpan = (): Span<PostgresMeshDb> => {
     const sql = mintSink();
     return { sql, db: over((statement, params, method) => sql(statement, params, method)) };
+  };
+  const newSpan = (): Span<PostgresMeshDb> => {
+    const span = plainSpan();
+    return placed === undefined ? span : { sql: span.sql, db: placed.db(span.db) };
   };
 
   /**
@@ -97,12 +112,14 @@ export function postgresFace(deps: FaceDeps) {
    * running beside its own transaction, and will wait for itself.
    */
   const transaction: PostgresMeshDb["transaction"] = (body, config) =>
-    newSpan().db.transaction(body, config);
-  Object.assign(db, { transaction });
+    plainSpan().db.transaction(body, config);
+  Object.assign(plain, { transaction });
 
   const scope = readScope("postgres", deps);
   /** The table as this principal may read it: a subquery with the `read` rule (and the pin) compiled in. */
-  const read = <T extends PgTable>(table: T): Source<T> => {
+  const read = <T extends PgTable>(given: T): Source<T> => {
+    // a table that is not the schema's has no rule to read it by: refused, where the schema is the app's own tables
+    const table = placed?.table(given) ?? given;
     // the rule is the table's own, an alias of it included; the subquery keeps the name the query calls it by
     const name = tableIdentity(table);
     const rule = readPredicate(name, scope);
@@ -111,13 +128,18 @@ export function postgresFace(deps: FaceDeps) {
     const columns = readColumns(name, source, scope);
     // SAFETY: `columns` is the table's own column map with ruled entries swapped for aliased
     // expressions of the same name and decoder, which is a selection Drizzle accepts as-is
-    const selecting = columns === undefined ? db.select() : db.select(columns as never);
+    const selecting = columns === undefined ? plain.select() : plain.select(columns as never);
     const aliased = selecting.from(source).where(rule).as(getTableName(table));
     // SAFETY: the alias wraps exactly the table's columns — what `.as()` would have typed had `from` taken T
-    return aliased as Source<T>;
+    return readSource(aliased) as Source<T>;
   };
   return {
     db,
+    /**
+     * `db` with raw SQL taken as it is written: the whole database, for a body that is handed
+     * one beside its limited `db`. Nothing here confines a read to a partition or to a caller.
+     */
+    whole: placed?.whole(plain) ?? plain,
     /**
      * A write scope of this handle's own: the {@link Span} a caller opens a transaction on when
      * the body doing the writing is somewhere else — a procedure handler given a mesh to write
@@ -126,7 +148,11 @@ export function postgresFace(deps: FaceDeps) {
      */
     span: newSpan,
     read,
-    live: createLive(engine),
+    live: createLive(
+      liveSource(deps),
+      deps.selective ? selectiveFolds(deps) : undefined,
+      new Map(deps.schema.entries.map(({ table }) => [table.name, databaseName(table)])),
+    ),
     onCommit: hub.onCommit,
     /** Runs a write under what the caller knows about it: its id, and the procedure it is. */
     under,

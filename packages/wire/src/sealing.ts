@@ -86,7 +86,7 @@ export const sealPayload = (
 };
 
 /** Which epoch's key a sealed payload wants, or `undefined` when it is not one. */
-export const epochOf = (sealed: Uint8Array): KeyEpoch | undefined =>
+export const payloadEpoch = (sealed: Uint8Array): KeyEpoch | undefined =>
   sealed.length <= EPOCH_BYTES + NONCE_BYTES
     ? undefined
     : new DataView(sealed.buffer, sealed.byteOffset, sealed.byteLength).getUint16(0);
@@ -158,6 +158,10 @@ export const unwrapKey = (
  * which is exactly what a relay is.
  */
 export interface EventCrypto {
+  /** Whether forwarding a stored clear core would expose this partition. */
+  readonly requiresSeal?: (partition: PartitionKey) => boolean;
+  /** False when a sealed kind lacks a current key. Keep own writes local in that case. */
+  readonly canSend?: (partition: PartitionKey) => boolean;
   /** The sealed form of this partition's payload, or `undefined` when it is not a sealed one. */
   readonly seal?: (
     partition: PartitionKey,

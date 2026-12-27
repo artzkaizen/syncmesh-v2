@@ -237,6 +237,7 @@ fn a_rust_joiner_reaches_the_typescripts_coverage_under_every_policy() {
             let policy = JoinPolicy {
                 adopt_unvouched: policy["adoptUnvouched"].as_bool().unwrap(),
                 floor,
+                exact_offer: false,
             };
             let (t, request) = exchange.request_under(None, policy);
             ticket = Some(t);

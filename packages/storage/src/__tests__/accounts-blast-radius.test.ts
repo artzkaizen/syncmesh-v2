@@ -18,6 +18,8 @@ import { createValidator } from "@syncmesh/engine";
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- test fixtures; naming rules belong to the schema */
 const NOTES = "notes" as TableName;
 const N1 = "n1" as RowKey;
+// SAFETY: test fixture key, a second row nobody holds yet
+const N2 = "n2" as RowKey;
 const PEER_A = parsePeerId("a".repeat(64)).unwrap();
 const PEER_B = parsePeerId("b".repeat(64)).unwrap();
 const row = (values: Readonly<Record<string, CellValue>>): Row =>
@@ -44,9 +46,11 @@ import {
   bytesToHex,
   createIdentity,
   decodeCbor,
-  encodeGrant,
+  decodeGrantRecord,
+  encodeGrantRecord,
   hexToBytes,
   issueGrant,
+  splitGrant,
   verifyGrant,
 } from "@syncmesh/wire";
 import { Database } from "bun:sqlite";
@@ -65,7 +69,7 @@ import { principalSettings, rlsDdl } from "../rls.js";
  * (D21). Wire links into the granted path and every `owner()` rule in every deployment becomes
  * answerable by a key nobody vetted, standing in front of the function that decides what a
  * device may do. So this file asserts the property from outside — against all three engines that
- * compile `owner()` independently — rather than against the `grantFor === null` arm that is
+ * compile `owner()` independently — rather than against the `getGrant === null` arm that is
  * supposed to hold it. If any of them ever consults a link while a grant is held, one of the
  * frozen tables below moves.
  *
@@ -106,7 +110,7 @@ const schema = syncSchema({
 
 const [notes] = schema.entries;
 if (notes === undefined) throw new Error("the fixture schema lost its only table");
-const LADDER = schema.rolesFor(notes.partition);
+const LADDER = schema.kindRoles(notes.partition);
 
 /** The issuer mints Alice's two devices with one `account`: `owner()` is already cross-device. */
 const issued = (device: PeerId, account: string): Grant =>
@@ -122,7 +126,7 @@ const GRANTS = new Map<PeerId, Grant>([
   [INTRUDER.peerId, issued(INTRUDER.peerId, MALLORY_ID)],
 ]);
 
-const grantFor = (peer: PeerId) => GRANTS.get(peer);
+const getGrant = (peer: PeerId) => GRANTS.get(peer);
 
 const grant = (peer: PeerId): Grant => {
   const held = GRANTS.get(peer);
@@ -131,8 +135,8 @@ const grant = (peer: PeerId): Grant => {
 };
 
 /** Accounts unset is what ships today; accounts on is the rung D21 adds. Neither reads a link here. */
-const AS_SHIPPED = createValidator({ schema, grantFor });
-const WITH_ACCOUNTS = createValidator({ schema, grantFor, accounts: true });
+const AS_SHIPPED = createValidator({ schema, getGrant });
+const WITH_ACCOUNTS = createValidator({ schema, getGrant, accounts: true });
 
 const NOTE = row({ id: "n1", title: "alice's note", ownerId: ALICE_ID });
 
@@ -154,12 +158,10 @@ const heldBy = (engine: Engine | undefined): StateLookup => {
   };
 };
 
-const write = (peerId: PeerId, ownerId: string): ProbeEvent => ({
+const write = (peerId: PeerId, ownerId: string, key = N1): ProbeEvent => ({
   peerId,
   partition: ACME,
-  changes: [
-    { kind: "insert", table: NOTES, key: N1, row: row({ id: "n1", title: "n1", ownerId }) },
-  ],
+  changes: [{ kind: "insert", table: NOTES, key, row: row({ id: key, title: key, ownerId }) }],
 });
 
 const tag = (r: { isErr(): boolean; error?: { readonly _tag: string } }) =>
@@ -170,8 +172,12 @@ const verdicts = (validator: Validator, before: StateLookup) => ({
   "phone writes alice's row": tag(validator.validate(write(PEER_A, ALICE_ID), before)),
   "laptop writes alice's row": tag(validator.validate(write(PEER_B, ALICE_ID), before)),
   "intruder writes alice's row": tag(validator.validate(write(INTRUDER.peerId, ALICE_ID), before)),
-  "intruder writes its own row": tag(
+  // over the row Alice already holds: naming itself in the write does not make it the owner
+  "intruder writes itself in as the owner of alice's row": tag(
     validator.validate(write(INTRUDER.peerId, MALLORY_ID), before),
+  ),
+  "intruder writes its own row": tag(
+    validator.validate(write(INTRUDER.peerId, MALLORY_ID, N2), before),
   ),
 });
 
@@ -179,6 +185,7 @@ const ADMITS = {
   "phone writes alice's row": "ok",
   "laptop writes alice's row": "ok",
   "intruder writes alice's row": "PolicyDenied",
+  "intruder writes itself in as the owner of alice's row": "PolicyDenied",
   "intruder writes its own row": "ok",
 } as const;
 
@@ -202,7 +209,7 @@ const selects = (peer: PeerId) => {
  * `current_setting('syncmesh.account')` and `principalSettings` puts the *grant's* account
  * there — so the text moving is the same event as the verdict moving.
  */
-const RLS_READ_POLICY = `CREATE POLICY "syncmesh_read" ON "notes" FOR SELECT USING ((COALESCE("ownerId" = NULLIF(current_setting('syncmesh.account', TRUE), ''), FALSE)) AND ((NULLIF(current_setting('syncmesh.partition', TRUE), '') IS NULL OR "_partition" = NULLIF(current_setting('syncmesh.partition', TRUE), ''))))`;
+const RLS_READ_POLICY = `CREATE POLICY "syncmesh_read" ON "notes" FOR SELECT USING (("ownerId" = NULLIF(current_setting('syncmesh.account', TRUE), '')) AND ((NULLIF(current_setting('syncmesh.partition', TRUE), '') IS NULL OR "_partition" = NULLIF(current_setting('syncmesh.partition', TRUE), ''))))`;
 
 const rlsFor = (peer: PeerId) => ({
   ddl: rlsDdl(notes.table, LADDER, notes.allow),
@@ -216,7 +223,7 @@ const attackerLink = async (): Promise<Engine> => {
     clock: fakeClock(NOW.epochMilliseconds),
     store: createMemoryEventStore(),
     merge: schema.merge,
-    validate: createValidator({ schema, grantFor: null, accounts: true }),
+    validate: createValidator({ schema, getGrant: null, accounts: true }),
   });
   (
     await linkDevice(engine, { account: ALICE, device: INTRUDER.peerId, partition: ACME, at: NOW })
@@ -311,7 +318,7 @@ describe("a valid link binding the intruder to that account moves nothing", () =
 
   test("and the disagreement is reported rather than resolved: disputes() names the device", async () => {
     const engine = await attackerLink();
-    expect(disputes(engine, grantFor)).toEqual([
+    expect(disputes(engine, getGrant)).toEqual([
       {
         device: String(INTRUDER.peerId),
         partition: "org:acme",
@@ -345,12 +352,12 @@ describe("the migration guard: adding accounts moved nothing that already shippe
       const wire = hexToBytes(vector.wireHex).unwrap();
       const held = verifyGrant(wire, issuer, NOW).unwrap();
       expect(String(held.device)).toBe(frozen.deviceId);
-      const envelope = decodeCbor(wire).unwrap();
-      if (!Array.isArray(envelope) || !(envelope[0] instanceof Uint8Array))
-        throw new Error("the frozen vectors are not [core, sig]");
-      // re-encoding from the decoded grant reproduces the frozen core, so every integer key in
-      // GrantCore's map is exactly where D08 left it — `AccountCore` took a table, not a slot
-      expect(bytesToHex(encodeGrant(held))).toBe(bytesToHex(envelope[0]));
+      // re-encoding each decoded record reproduces the frozen core, so every integer key of a
+      // record is exactly where the vectors left it — `AccountCore` took a table, not a slot
+      for (const { core } of splitGrant(wire).unwrap()) {
+        const record = decodeCbor(core).andThen(decodeGrantRecord).unwrap();
+        expect(bytesToHex(encodeGrantRecord(record))).toBe(bytesToHex(core));
+      }
     }
   });
 });

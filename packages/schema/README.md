@@ -10,9 +10,9 @@ A table's `allow` is a function of the combinators, typed to that table's column
 compile error rather than a rule that never matches:
 
 ```ts
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 
-const org = partition("org", { roles: ladder("owner", "admin", "member") });
+const org = partition("org", { roles: ranked("owner", "admin", "member") });
 
 export const schema = syncSchema({
   tables: {

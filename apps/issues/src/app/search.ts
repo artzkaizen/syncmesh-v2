@@ -60,7 +60,7 @@ export const IMPLIED = {
  * where `teamId` in an address bar reads like an implementation detail leaking, and `q` is what
  * every search box on the web is called. `author` is the widest of these gaps — the column is
  * `creatorId` and the procedure's filter is too — and it is still the right name, because nobody
- * shares a link that says `creator`. {@link filtersOf} is the only place the two vocabularies meet.
+ * shares a link that says `creator`. {@link viewFilters} is the only place the two vocabularies meet.
  *
  * Every field ends in `.catch`, which is a decision rather than laziness. A URL is typed by
  * people, truncated by chat clients and kept in bookmarks across deploys, so a value that no
@@ -84,7 +84,7 @@ export const View = z.object({
 export type View = z.infer<typeof View>;
 
 /** The URL's vocabulary, read as the one the list and the sidebar have always spoken. */
-export const filtersOf = (view: View): Filters => ({
+export const viewFilters = (view: View): Filters => ({
   teamId: view.team ?? null,
   assigneeId: view.assignee ?? null,
   creatorId: view.author ?? null,
@@ -101,7 +101,7 @@ export const filtersOf = (view: View): Filters => ({
  * that was just unset has to be named to be forgotten. `sort` is not here at all — it is not a
  * filter, and a component that changes one must not silently reset the other.
  */
-export const viewOf = (filters: Filters): Omit<View, "sort"> => ({
+export const filteredView = (filters: Filters): Omit<View, "sort"> => ({
   team: filters.teamId ?? undefined,
   assignee: filters.assigneeId ?? undefined,
   author: filters.creatorId ?? undefined,

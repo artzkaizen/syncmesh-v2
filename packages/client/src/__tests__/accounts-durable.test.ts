@@ -232,20 +232,20 @@ describe("links at the client door", () => {
   test("attribution declines to answer when two instances name two accounts", async () => {
     await inTempDir(async (dataDir) => {
       const mesh = (await open(dataDir)).unwrap();
-      const { accountOf } = openAccounts(
+      const { peerAccount } = openAccounts(
         { identity: DEVICE, accounts: true },
         { engine: mesh.engine, grants: mesh.grants, now: () => T0 },
       );
       const device: PeerId = DEVICE.peerId;
-      expect(accountOf(device)).toBeUndefined();
+      expect(peerAccount(device)).toBeUndefined();
 
       (await mesh.accounts.link("org:acme")).unwrap();
-      expect(accountOf(device)).toBe(String(ALICE_ID));
+      expect(peerAccount(device)).toBe(String(ALICE_ID));
 
       // the same device claiming Bob one instance over: it is one person here and another
       // there, and picking either would be a coin toss rendered as a fact
       (await linkDevice(mesh.engine, { account: BOB, device, partition: GLOBEX, at: T0 })).unwrap();
-      expect(accountOf(device)).toBeUndefined();
+      expect(peerAccount(device)).toBeUndefined();
       // the instance-scoped question still has its answer: `can` never asks the loose one
       expect(mesh.can("notes.insert", cells(note("n1", ALICE_ID)), "org:acme")).toBe(true);
       await mesh.stop();
@@ -270,10 +270,10 @@ describe("links at the client door", () => {
         ISSUER.peerId,
         T0,
       ).unwrap();
-      const grants = { all: () => [grant], grantFor: () => grant };
+      const grants = { all: () => [grant], get: () => grant, latest: () => grant };
       const deps = {
         engine: mesh.engine,
-        // SAFETY: only `all` and `grantFor` are read by the resolver under test
+        // SAFETY: only `all` and `get` are read by the resolver under test
         grants: grants as never,
         now: () => T0,
       };

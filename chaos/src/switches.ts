@@ -1,5 +1,6 @@
 import { Temporal } from "@syncmesh/temporal";
 
+import type { Written } from "./documents.js";
 import type { Ledger } from "./ledger.js";
 import type { Device, Switches, World } from "./world.js";
 
@@ -26,6 +27,8 @@ export interface HeldBlob {
 export interface Outcome {
   /** By lowercase hex sha-256, computed here rather than by the library under test. */
   readonly blobs: ReadonlyMap<string, HeldBlob>;
+  /** Under `docs`, the words written into each page's document. */
+  readonly documents: Written;
 }
 
 /** The part of the schedule's state the switches read and write. */
@@ -38,6 +41,8 @@ export interface SwitchState {
   /** Late devices already granted, under `grants: "fault"`. */
   readonly granted: Set<string>;
   readonly blobs: Map<string, HeldBlob>;
+  /** Under `docs`, the words written into each page's document so far. */
+  readonly documents: Written;
 }
 
 /** A peer silent this long stops pinning a compaction floor, so a sleeper falls below it. */
@@ -51,7 +56,7 @@ const FORGET_PEERS_AFTER = Temporal.Duration.from({ milliseconds: 200 });
  * keeps its one announcement, so its dice fall exactly as they did.
  */
 export const advertises = (switches: Switches): boolean =>
-  switches.grants === "fault" || switches.blobs || switches.retention;
+  switches.grants === "fault" || switches.blobs || switches.retention || switches.docs;
 
 /** Under `retention`, the device that sleeps past the floor; says so, and who is granted late. */
 export function chooseSleeper(
@@ -182,4 +187,22 @@ export async function attach(
   if (put.isErr()) return undefined;
   blobs.set(hash, { hash: put.value, bytes });
   return `b:${hash}`;
+}
+
+/** The simulated operator knows the radios they provisioned and can approve their snapshots. */
+export function acceptNearby(world: World, ledger: Ledger, acceptOffer: boolean): void {
+  for (const device of world.devices) {
+    const { recovery } = device.mesh;
+    for (const issue of recovery.belowFloor()) {
+      if (issue.reason !== "unvouched" && issue.reason !== "incomplete") continue;
+      const sender = world.devices.find((other) => other.identity.peerId === issue.peer);
+      if (sender?.wiring.ble !== true) continue;
+      const through = acceptOffer ? issue.offered : undefined;
+      const answer = recovery.acceptState(issue.peer, through);
+      ledger.write({
+        kind: "note",
+        text: `${device.name} accepted state from ${sender.name}: ${answer} through ${JSON.stringify([...(through ?? issue.floor)])}`,
+      });
+    }
+  }
 }

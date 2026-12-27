@@ -8,7 +8,6 @@ import {
   Table,
   and,
   getColumnTable,
-  getTableName,
   inArray,
   is,
 } from "drizzle-orm";
@@ -19,7 +18,7 @@ import type { Runnable } from "./live.js";
 import type { Cell, Cells } from "./order.js";
 
 import { compareCells } from "./order.js";
-import { walkSql } from "./tree.js";
+import { tableIdentity, walkSql } from "./tree.js";
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof -- this file reads a query builder's own internals: a select's projection is whatever the caller selected, its source whatever they selected it from, and Drizzle's `is()` is the parse that turns either into something with a contract. Typing the input narrower than `unknown` here would be a claim about a shape nobody promised */
 
@@ -40,7 +39,7 @@ export interface LiveWindow<T> {
   /** The one table this query draws rows from. A fold that wrote any *other* table it reads forces a re-run. */
   readonly table: string;
   /** The row's primary key, as the string a `RowKey` is. */
-  readonly keyOf: (row: T) => string;
+  readonly rowKey: (row: T) => string;
   /** SQLite's own ordering of two rows under this query's `ORDER BY`. */
   readonly order: (left: T, right: T) => number;
   /** The `LIMIT`, or `undefined` for a query that draws everything it matches. */
@@ -71,7 +70,7 @@ interface SelectConfig {
   readonly withList?: readonly unknown[] | undefined;
 }
 
-const selectConfig = (query: SQLWrapper): SelectConfig | undefined => {
+export const selectConfig = (query: SQLWrapper): SelectConfig | undefined => {
   // SAFETY: `_` is Drizzle's own bag on every select, read here only to be probed; nothing is
   // assumed about it beyond the three checks below
   const bag: unknown = (query as { readonly _?: unknown })._;
@@ -89,13 +88,13 @@ const selectConfig = (query: SQLWrapper): SelectConfig | undefined => {
  * names two tables is a join, and a join can hand out one table's key twice.
  */
 const soleTable = (source: unknown): string | undefined => {
-  if (is(source, Table)) return getTableName(source);
+  if (is(source, Table)) return tableIdentity(source);
   if (!is(source, Subquery)) return undefined;
   const named = new Set<string>();
   // oxlint-disable-next-line anti-slop/no-unknown-parameters -- a chunk, or a field a select named: `is()` is the parse
   const name = (chunk: unknown) => {
-    if (is(chunk, Table)) named.add(getTableName(chunk));
-    else if (is(chunk, Column)) named.add(getTableName(getColumnTable(chunk)));
+    if (is(chunk, Table)) named.add(tableIdentity(chunk));
+    else if (is(chunk, Column)) named.add(tableIdentity(getColumnTable(chunk)));
   };
   walkSql(source._.sql, name);
   // a source read under another name (an alias, a served view) is not in the SQL as a table:
@@ -369,7 +368,7 @@ export const windowPlan = <T>(
 
   return {
     table,
-    keyOf: (row) => String(rowCell(row, keyField)),
+    rowKey: (row) => String(rowCell(row, keyField)),
     order: orderBy<T>(sorted),
     limit,
     probe,

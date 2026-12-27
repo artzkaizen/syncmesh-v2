@@ -12,6 +12,7 @@ import { scopeText } from "@syncmesh/engine";
 import { parsePartitionKey } from "@syncmesh/kernel";
 import {
   RELAY_PROTOCOL_VERSIONS,
+  SEALED_EVENT_VERSION,
   ackFrame,
   blobFrame,
   blobGetFrame,
@@ -32,6 +33,7 @@ import { bytesToHex } from "@syncmesh/wire";
 
 import { joinVectors } from "./generate-join-vectors.js";
 import { roomRefusalVectors } from "./generate-refusal-vectors.js";
+import { answeringVectors } from "./relay-answer-vectors.js";
 import { refusalVectors } from "./relay-refusal-vectors.js";
 
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- fixtures: a 32-byte hex name stands in for a peer, sequences are branded integers */
@@ -82,6 +84,13 @@ const blobQuotaVectors = () => [
     wireHex: bytesToHex(blobRefusedFrame(HASH, "quota", 1024, 1000)),
   },
 ];
+
+const sealedJoin: RelayVector = {
+  description: "join, v6 with sealed event content and authenticated link",
+  kind: "join",
+  tag: 8,
+  wireHex: bytesToHex(joinFrame([SEALED_EVENT_VERSION], PEER, CURSORS)),
+};
 
 export function relayVectors() {
   const signed = joinVectors();
@@ -227,6 +236,8 @@ export function relayVectors() {
       tag: 23,
       wireHex: bytesToHex(seatedFrame(PEER)),
     },
+    sealedJoin,
+    ...answeringVectors(CURSORS, FLOOR),
   ];
   return { protocolVersions: [...RELAY_PROTOCOL_VERSIONS], vectors: cases };
 }

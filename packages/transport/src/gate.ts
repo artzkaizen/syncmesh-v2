@@ -72,6 +72,11 @@ export interface GateOptions {
   /** Our own partitions; a peer sharing none of them can tell us nothing. */
   readonly partitions: () => readonly string[];
   /**
+   * Whether this device asks to be let in, as one with no access does: it then shares a partition
+   * with nobody, and its door is open to whoever it knows, who may be the one to let it in.
+   */
+  readonly asking?: () => boolean;
+  /**
    * Segments fleets that share an app but should not auto-connect — a depot's vans and a
    * warehouse's scanners running the same build.
    *
@@ -109,22 +114,24 @@ export function createAdmissionGate(options: GateOptions) {
     // a different fleet is not a threat, merely not ours to spend a radio slot on
     if (options.group !== undefined && ask.group !== undefined && ask.group !== options.group)
       return "deny";
-    const held = grants.grantFor(ask.peer);
+    const held = grants.get(ask.peer);
     /**
-     * **A peer this device holds no grant for is refused at both rungs, which means first contact
-     * over a radio needs an introduction that did not come over that radio.**
+     * **A peer this device holds no grant for is refused here, and the upgrader then reads the
+     * grant the peer presents before it closes the link** (`PRESENTATION_WAIT` in `upgrade.ts`).
      *
      * Said here because it is a property of the whole system and this is the line that has it. A
-     * grant arrives as data — from an authority, or folded from a mesh this device is already on —
-     * and the bridge exchanges grants only *after* the door has admitted the link. So two devices
-     * that have never met through a relay do not link over the local network, Wi-Fi or BLE either:
-     * the handshake completes, this denies, the link closes, and the next announcement tries again.
-     *
-     * That is today's design rather than an oversight — {@link AdmissionAsk.requesting} is the
-     * corridor meant for it, and nothing sets it yet. Until something does, an offline-first pair
-     * has to be introduced while it is online at least once.
+     * grant arrives as data — from an authority, folded from a mesh this device is already on, or
+     * presented by the peer itself as the first sealed frame of a proven link. A presented grant
+     * that verifies under this device's issuer is registered and this door asked again, so two
+     * devices granted after they last met link over a radio on first contact. A peer with no
+     * grant from our issuer still has only {@link AdmissionAsk.requesting}, which nothing sets yet.
+     * A presented grant is registered like any other, so it brings back one an operator removed
+     * with `GrantRegistry.revoke` here: this door has no revocation check of its own.
      */
-    if (held === undefined) return "deny";
+    // Before the dial nothing has been presented yet, and a refusal there is one the peer can never
+    // answer: two devices let in by the same key would hear each other for ever and never connect.
+    if (held === undefined) return ask.stage === "dial" ? "allow" : "deny";
+    if (options.asking?.() === true) return "allow";
     const ours = new Set(partitions());
     return held.partitions.some((partition) => ours.has(partition)) ? "allow" : "deny";
   };
@@ -133,7 +140,7 @@ export function createAdmissionGate(options: GateOptions) {
     admit: async (ask: AdmissionAsk): Promise<Admission> => {
       const derived = byGrant(ask);
       if (handler === undefined) return derived;
-      const vouched = grants.grantFor(ask.peer)?.claims ?? {};
+      const vouched = grants.get(ask.peer)?.claims ?? {};
       const deadline = new Promise<Admission>((resolve) =>
         setTimeout(() => resolve("deny"), timeoutMs),
       );
@@ -155,7 +162,11 @@ export function createAdmissionGate(options: GateOptions) {
  * answer contradict the one the mesh is already acting on. A peer whose ask is **still in
  * flight** is the race: a device reachable over the access point and over a radio finishes both
  * handshakes within a millisecond of each other, neither has a session yet, and without this
- * both spend a trip through whatever policy an operator wrote.
+ * both spend a trip through whatever policy an operator wrote. The answer holds until whoever was
+ * let in is in conversation, which is a moment later.
+ *
+ * What a peer that is only being dialled is answered goes for nobody who proved a name: anybody can
+ * claim one, and a door says yes to a claim that it may refuse the proof of.
  *
  * A peer with no conversation and no ask outstanding **is** asked again, deliberately: a denial
  * is retry-after-backoff and never a verdict, so the next sighting is a fresh attempt rather
@@ -165,13 +176,18 @@ export const oneSeatPerPeer = (
   admits: (ask: AdmissionAsk) => Promise<boolean>,
   inConversation: (peer: PeerId) => boolean,
 ): ((ask: AdmissionAsk) => Promise<boolean>) => {
-  const asking = new Map<PeerId, Promise<boolean>>();
+  const asking = new Map<AdmissionStage, Map<PeerId, Promise<boolean>>>();
   return async (ask) => {
     if (inConversation(ask.peer)) return true;
-    const held = asking.get(ask.peer);
+    const stage = ask.stage ?? "proven";
+    const all = asking.get(stage) ?? new Map<PeerId, Promise<boolean>>();
+    asking.set(stage, all);
+    const held = all.get(ask.peer);
     if (held !== undefined) return held;
-    const answer = admits(ask).finally(() => void asking.delete(ask.peer));
-    asking.set(ask.peer, answer);
+    const answer = admits(ask);
+    all.set(ask.peer, answer);
+    const over = (): void => void all.delete(ask.peer);
+    void answer.then((allowed) => (allowed ? setTimeout(over, 0) : over()), over);
     return answer;
   };
 };

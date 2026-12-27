@@ -1,10 +1,19 @@
 import type { PartitionKey, Row } from "@syncmesh/kernel";
 
 import { evaluate, resolveAllow, type Operation, type PolicyContext } from "@syncmesh/policy";
+import { Temporal } from "@syncmesh/temporal";
 
-import { explainRule, sourced, type PolicyWhy, type SourcedRules } from "./policy-why.js";
-import { syncedRules } from "./rules.js";
-import { policyContext, type Principal, type RowLookup, type ValidatorSchema } from "./validate.js";
+import type { RowLookup, ValidatorSchema } from "./validate.js";
+
+import {
+  explainRule,
+  policyContext,
+  sourced,
+  type PolicyWhy,
+  type SourcedRules,
+} from "./policy-why.js";
+import { principalWithin, type Principal } from "./principal.js";
+import { UNREADABLE, publishedRules } from "./rules.js";
 
 /**
  * Where the rules that actually bind are found: the instance whose `_policy` row governs the
@@ -18,6 +27,8 @@ import { policyContext, type Principal, type RowLookup, type ValidatorSchema } f
 export interface PolicySource {
   readonly partition: PartitionKey;
   readonly rows: RowLookup;
+  /** The moment asked about, in epoch milliseconds. Absent, now. */
+  readonly at?: number;
 }
 
 /** What answering takes once the table, the principal and the rules are known. */
@@ -45,15 +56,20 @@ function resolveQuestion(
   const entry = schema.entries.find((e) => String(e.table.name) === table);
   if (entry === undefined) return { early: { allowed: false, rung: "table" } };
   if (principal === undefined) return { early: { allowed: false, rung: "principal" } };
-  const synced =
-    source === undefined ? undefined : syncedRules(entry.table.name, source.partition, source.rows);
+  const published =
+    source === undefined ? undefined : publishedRules(source.partition, source.rows);
+  if (published === UNREADABLE && op !== "read")
+    return { early: { allowed: false, rung: "update" } };
+  const synced = published === UNREADABLE ? undefined : published?.[entry.table.name];
   const rules =
     synced === undefined ? sourced(entry.allow, "manifest") : sourced(synced, "policy-doc");
   if (rules === undefined) {
     const allowed = op === "read" || entry.partition === "user" || entry.partition === "local";
     return { early: { allowed, rung: "kind" } };
   }
-  const context = policyContext(principal, schema.rolesFor(entry.partition), row, patch);
+  const asked = principalWithin(principal, source?.partition);
+  const at = source?.at ?? Temporal.Now.instant().epochMilliseconds;
+  const context = policyContext(asked, schema.kindRoles(entry.partition), row, patch, at);
   return { op, rules, context };
 }
 

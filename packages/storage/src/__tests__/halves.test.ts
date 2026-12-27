@@ -1,4 +1,4 @@
-import { ladder, partition, syncSchema, t } from "@syncmesh/schema";
+import { ranked, partition, syncSchema, t } from "@syncmesh/schema";
 import { describe, expect, test } from "bun:test";
 
 import { sqlBlobStore } from "../blob.js";
@@ -8,7 +8,7 @@ import { openStores } from "../open-stores.js";
 import { operationStore } from "../operation-store.js";
 import { openPair } from "./pair.js";
 
-const org = partition("org", { roles: ladder("member") });
+const org = partition("org", { roles: ranked("member") });
 
 /** A manifest, so capture and the row-sync pair are installed alongside the rest. */
 const schema = syncSchema({
@@ -43,7 +43,7 @@ describe("the durable half and the derived half", () => {
       new Set(
         (
           await driver.all(
-            `SELECT name FROM ${where}.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`,
+            `SELECT name FROM ${where}.sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'`,
           )
         ).map((row) => String(row[0])),
       );

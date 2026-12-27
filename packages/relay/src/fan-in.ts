@@ -10,7 +10,7 @@ import { routeCustody } from "./custody-route.js";
 import { decodeRelayFrame } from "./frame-decode.js";
 import { helloFrame, relayedFrame, seatedSlot } from "./frames.js";
 import { absorbEvent } from "./ingest.js";
-import { admitGrant } from "./trust.js";
+import { forwardGrant, takeGrant } from "./trust.js";
 
 /**
  * Subscribes a room to the rest of the fleet through {@link fanIn}, waits until it hears it, and
@@ -100,7 +100,8 @@ export function fanIn(room: RoomState): (frame: Uint8Array) => void {
     const inner = value.frame;
     if (inner.kind === "grant") {
       // the cache a joiner's first page is built from, on this instance as much as on that one
-      if (admitGrant(room, inner.wire)) room.toClients(frame);
+      const admitted = takeGrant(room, inner.wire);
+      if (admitted !== undefined) forwardGrant(room, frame, admitted);
       return;
     }
     if (inner.kind === "receipt") {

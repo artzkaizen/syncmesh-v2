@@ -1,9 +1,29 @@
 import type { Cursors, Engine, Interest, Unsubscribe } from "@syncmesh/engine";
-import type { PeerId, SeqNum } from "@syncmesh/kernel";
+import type { PeerId } from "@syncmesh/kernel";
 
-import { belowFloor, createHub } from "@syncmesh/engine";
+import { createHub } from "@syncmesh/engine";
 
+import type {
+  BelowFloor,
+  BelowFloorReason,
+  BelowInstalledFloor,
+  BelowPeerFloor,
+  BelowRelayFloor,
+} from "./below-floor.js";
 import type { JoinOutcome, JoinPolicy } from "./join.js";
+
+import {
+  MESSAGES,
+  RETENTION,
+  REBUILT,
+  belowPeerFloor,
+  offeredPositions,
+  adoptionCap,
+  floorKey,
+  approvals,
+  outstanding,
+  refreshStopped,
+} from "./below-floor.js";
 
 /**
  * Rejoining from state (D46). A peer that compacted says how far on every cursors frame — its
@@ -25,103 +45,6 @@ import type { JoinOutcome, JoinPolicy } from "./join.js";
  * floor in every later session too: the next request is the app's ({@link Rejoins.accept}) or a
  * floor that moved. All of it is kept here, by the mesh, and not persisted.
  */
-
-/**
- * Per author, the sender's floor this device is below: its contiguous cursor `c` is under the
- * floor `f` the sender claims (at `c = f` it already holds everything removed).
- *
- * A floor entry above the sender's own cursor for that author is ignored — a peer cannot have
- * removed events it does not hold — and so is this device's own author: a peer that removed this
- * device's own events below its cursor is holding what this device lost, which is not a question
- * state answers.
- *
- * @example
- * belowPeerFloor(self, new Map([[a, 1]]), new Map([[a, 9]]), new Map([[a, 5]])) // Map { a => 5 }
- */
-export function belowPeerFloor(
-  self: PeerId,
-  ours: Cursors,
-  theirs: Cursors,
-  floor: Cursors,
-): ReadonlyMap<PeerId, SeqNum> {
-  const below = new Map<PeerId, SeqNum>();
-  for (const [author, seq] of floor) {
-    if (author === self || seq > (theirs.get(author) ?? 0)) continue;
-    if ((ours.get(author) ?? 0) < seq) below.set(author, seq);
-  }
-  return below;
-}
-
-/**
- * Per author, in the floor's order, the floor a relay's `retention` refusal names that a join
- * sending `ours` is still below (gaps U30, U37). Unlike {@link belowPeerFloor} every author counts,
- * this device's own included: the room trimmed it and refused the join for it. Empty means the next
- * join would be served, and the link dials.
- *
- * @example
- * belowRelayFloor(new Map([[a, 1], [b, 7]]), new Map([[a, 5], [b, 6]])) // Map { a => 5 }
- */
-export function belowRelayFloor(ours: Cursors, floor: Cursors): ReadonlyMap<PeerId, SeqNum> {
-  return belowFloor(ours, floor);
-}
-
-/** Why a device below a peer's floor is still there, as a stable cause. */
-export type BelowFloorReason =
-  /** The mesh has no `trust`: nothing can vouch for the state, so nothing was asked until accepted. */
-  | "untrusted"
-  /** `trust` is set and the state arrived without a certificate from it: rows merged, nothing adopted. */
-  | "unvouched"
-  /** An install completed and some authors are still below: withheld tables, a scoped sender, doc columns. */
-  | "incomplete"
-  /** Three sessions asked and no install completed (the link dropped, or the state was refused). */
-  | "unanswered";
-
-/** A device below a peer's compaction floor, and what is known about why (D46). */
-export interface BelowPeerFloor {
-  readonly peer: PeerId;
-  /** Per author this device is below, the floor the peer claimed. */
-  readonly floor: Cursors;
-  readonly reason: BelowFloorReason;
-  readonly message: string;
-}
-
-/**
- * A device a relay refused with `retention`: its join's cursors were below the floor the room
- * had trimmed to, so the room has no history to page it (gaps U30). A relay folds nothing and
- * serves no state, so the way out is state from a peer that folds — a peer link's own rejoin, or
- * `$recovery.rebuild` — and the link does not dial that room again until this device's next join
- * would be at or above the floor, or something wakes it (`Transport.wake`).
- */
-export interface BelowRelayFloor {
-  /** The relay transport's name; one issue is kept per name, so give each relay its own. */
-  readonly relay: string;
-  /** Per author this device's join was below, the floor the room said it had trimmed to. */
-  readonly floor: Cursors;
-  readonly reason: "retention";
-  readonly message: string;
-}
-
-/**
- * A device whose state was rebuilt from its log without rows a snapshot install had brought: the
- * state file was deleted, could not be read, or is a new one under a changed schema (gaps U33).
- * The log keeps every event it was sent, so the rebuild is whole above the install's floor and
- * lacks what lies under it. The way back is the one a new device takes: a peer's events, or its
- * state when it compacted (D46), or `$recovery.rebuild`; the issue clears once the coverage is
- * back at the floor.
- */
-export interface BelowInstalledFloor {
-  /** Per author this device's coverage is below, the floor its own install had left. */
-  readonly floor: Cursors;
-  readonly reason: "rebuilt";
-  readonly message: string;
-}
-
-/**
- * Below a floor, whichever side said so: a peer's cursors frame (D46), a relay's `retention`
- * refusal (gaps U30), or this device's own install, lost with its state (gaps U33). `reason`
- * tells them apart.
- */
-export type BelowFloor = BelowPeerFloor | BelowRelayFloor | BelowInstalledFloor;
 
 /** What {@link Rejoins.accept} did. */
 export type Accepted =
@@ -147,9 +70,10 @@ export interface Rejoins {
    * `trust` a peer that lies about its floor and its rows could otherwise make this device stop
    * fetching an author's real events. Applies to the floor named in the issue only; a peer that
    * moves its floor raises a new issue. Works in a mesh with `trust` too, on an `unvouched` issue:
-   * the same override, the same cap. The issue stays raised until an install answers it.
+   * the same override, the same cap. Pass the exact offered positions to approve retiring
+   * the recoverable history up to those positions too. A stale offer sends no request.
    */
-  readonly accept: (peer: PeerId) => Accepted;
+  readonly accept: (peer: PeerId, through?: Cursors) => Accepted;
   /** One session's view of the same record; the bridge builds one per link. */
   readonly session: (deps: RejoinSessionDeps) => RejoinSession;
   /**
@@ -160,6 +84,21 @@ export interface Rejoins {
   readonly relayRefused: (relay: string, floor: Cursors, ours: () => Cursors) => void;
   /** Drops a relay's issue: the link holds the floor, was served, or stopped. */
   readonly relayCleared: (relay: string) => void;
+  /**
+   * A peer's cursors frame came through a relay (gaps U52). When `engine`'s device is below its
+   * floor ({@link belowPeerFloor}), the relay cannot carry the state that would answer it, so the
+   * issue is raised as `relayed` — unless a link of this device's own reaches the peer, whose
+   * session asks for that state itself, or that link already raised the peer's issue. A frame
+   * with no floor (an older build, or no compaction) raises nothing. The issue goes, and
+   * {@link Rejoins.onChange} fires, on the first of `engine`'s folds that brings this device up
+   * to the floor.
+   */
+  readonly relayedFloor: (
+    engine: Pick<Engine, "peerId" | "coverage" | "onFoldBatch">,
+    peer: PeerId,
+    theirs: Cursors,
+    floor: Cursors | undefined,
+  ) => void;
   /**
    * The state was rebuilt from the log below the floor a snapshot install left (gaps U33): raises
    * the device's {@link BelowInstalledFloor} issue, or replaces it. It clears once `ours` is at or
@@ -192,27 +131,60 @@ interface Raised<Issue extends BelowFloor> {
 /** Sessions asked per (peer, floor) before the issue is raised instead of a fourth request. */
 const ASKS_PER_FLOOR = 3;
 
-const floorKey = (peer: PeerId, floor: Cursors): string =>
-  `${peer}|${[...floor]
-    .map(([author, seq]) => `${author}:${seq}`)
-    .sort()
-    .join(",")}`;
+/** What {@link relayedFloorRule} reads and writes of the mesh's record. */
+type Raise = (
+  peer: PeerId,
+  floor: Cursors,
+  reason: BelowFloorReason,
+  ours: () => Cursors,
+  offered?: Cursors,
+) => void;
 
-const MESSAGES = {
-  untrusted:
-    "this mesh has no trust anchor, so nothing can vouch for that peer's state; accept it to take the state and adopt up to its floor",
-  unvouched:
-    "the peer's state carried no certificate this device trusts: its rows merged, the coverage did not move",
-  incomplete:
-    "the peer's state did not cover these authors up to its floor (withheld tables, a scope it does not hold, or document columns)",
-  unanswered: "asked for state in three sessions and no install completed",
-} satisfies Record<BelowFloorReason, string>;
+interface RelayedFloorDeps {
+  readonly raised: ReadonlyMap<PeerId, Raised<BelowPeerFloor>>;
+  readonly live: ReadonlyMap<PeerId, unknown>;
+  readonly raise: Raise;
+  readonly sweep: () => boolean;
+  readonly changes: { readonly emit: () => void };
+}
 
-const REBUILT =
-  "this device's state was rebuilt from its log without rows a snapshot install had brought (its state file was deleted, unreadable, or new under a changed schema): they come back from peers like a new device's, or $recovery.rebuild asks for state now";
+/**
+ * {@link Rejoins.relayedFloor} over the record's parts. While a `relayed` issue stands it holds
+ * the engine's fold subscription and sweeps on it: a relay-only device has no session whose sweep
+ * would say the issue went.
+ */
+const relayedFloorRule = ({
+  raised,
+  live,
+  raise,
+  sweep,
+  changes,
+}: RelayedFloorDeps): Rejoins["relayedFloor"] => {
+  let offFolds: Unsubscribe | undefined;
+  const standing = () => [...raised.values()].some(({ issue }) => issue.reason === "relayed");
+  return (engine, peer, theirs, floor) => {
+    if (floor === undefined) return;
+    const below = belowPeerFloor(engine.peerId, engine.coverage().synced, theirs, floor);
+    if (below.size === 0 || live.has(peer)) return;
+    const held = raised.get(peer)?.issue;
+    // a link of this device's own judged that peer already: its reason is the better one
+    if (held !== undefined && held.reason !== "relayed") return;
+    if (held !== undefined && floorKey(peer, held.floor) === floorKey(peer, below)) return;
+    raise(peer, below, "relayed", () => engine.coverage().synced);
+    offFolds ??= engine.onFoldBatch(() => {
+      if (sweep()) changes.emit();
+      if (standing()) return;
+      offFolds?.();
+      offFolds = undefined;
+    });
+  };
+};
 
-const RETENTION =
-  "the relay has trimmed its history below these cursors and refused the join: take state from a peer that folds (a peer link, or $recovery.rebuild); the link dials that room again once this device holds the floor, or when it is woken";
+/** Whether any author of the issue is still below its floor. */
+const stillBelow = ({ issue, ours }: Raised<BelowFloor>): boolean => {
+  const held = ours();
+  return [...issue.floor].some(([author, seq]) => (held.get(author) ?? 0) < seq);
+};
 
 export function createRejoins(): Rejoins {
   const changes = createHub<void>();
@@ -231,39 +203,27 @@ export function createRejoins(): Rejoins {
   const inflight = new Map<string, boolean>();
   /** (peer, floor) pairs an install left below: no later session asks again on its own. */
   const halted = new Set<string>();
-  /**
-   * Floors the app accepted unvouched, per peer. A floor some of whose authors have since caught
-   * up some other way is still the floor accepted for the rest, so it is matched per author.
-   */
-  const accepted = new Map<PeerId, Cursors>();
-  /** Whether the app accepted every author of `below` at the floor it names. */
-  const consented = (peer: PeerId, below: Cursors): boolean => {
-    const floor = accepted.get(peer);
-    return floor !== undefined && [...below].every(([author, seq]) => floor.get(author) === seq);
-  };
-  /** Open sessions per peer, each able to send an accepted request now. */
-  const live = new Map<PeerId, Set<(floor: Cursors) => void>>();
+  const { accepted, consented, live, accept } = approvals(raised, inflight, clear);
 
-  /** Whether any author of the issue is still below its floor. */
-  const stillBelow = ({ issue, ours }: Raised<BelowFloor>): boolean => {
-    const held = ours();
-    return [...issue.floor].some(([author, seq]) => (held.get(author) ?? 0) < seq);
-  };
-
-  const raise = (peer: PeerId, floor: Cursors, reason: BelowFloorReason, ours: () => Cursors) => {
-    raised.set(peer, { issue: { peer, floor, reason, message: MESSAGES[reason] }, ours });
+  const raise: Raise = (peer, floor, reason, ours, offered) => {
+    const issue = { peer, floor, reason, message: MESSAGES[reason] };
+    raised.set(peer, { issue: offered === undefined ? issue : { ...issue, offered }, ours });
     changes.emit();
   };
 
-  const clear = (peer: PeerId): void => {
+  function clear(peer: PeerId): void {
+    accepted.delete(peer);
     if (raised.delete(peer)) changes.emit();
-  };
+  }
 
   /** Drops every issue whose authors caught up; whether any went. */
   const sweep = (): boolean => {
     let dropped = false;
     for (const [peer, held] of raised)
-      if (!stillBelow(held)) dropped = raised.delete(peer) || dropped;
+      if (!stillBelow(held)) {
+        accepted.delete(peer);
+        dropped = raised.delete(peer) || dropped;
+      }
     for (const [relay, held] of relays)
       if (!stillBelow(held)) dropped = relays.delete(relay) || dropped;
     if (lost !== undefined && !stillBelow(lost)) [lost, dropped] = [undefined, true];
@@ -288,6 +248,7 @@ export function createRejoins(): Rejoins {
 
     const ask = (peer: PeerId, below: Cursors, adoptUnvouched: boolean): void => {
       const key = floorKey(peer, below);
+      const approval = accepted.get(peer);
       inflight.set(key, adoptUnvouched);
       mine.add(key);
       const settled = (outcome: JoinOutcome): void => {
@@ -296,15 +257,23 @@ export function createRejoins(): Rejoins {
         // a refused install merged nothing and completed nothing: it stays an unanswered ask
         if (outcome.kind === "refused") return;
         attempts.delete(key);
-        if (adoptUnvouched) accepted.delete(peer);
-        const left = belowPeerFloor(self, ours(), below, below);
+        if (adoptUnvouched && approval === accepted.get(peer)) accepted.delete(peer);
+        const left = outstanding(ours(), below, raised.get(peer)?.issue);
         if (left.size === 0) return clear(peer);
         stopped.add(peer);
         halted.add(key);
         const reason = outcome.vouched || adoptUnvouched ? "incomplete" : "unvouched";
-        raise(peer, left, reason, ours);
+        const offered = offeredPositions(self, ours(), left, outcome.offered);
+        raise(peer, left, reason, ours, offered);
       };
-      request(interest, { adoptUnvouched, floor: below, settled });
+      // A retry may be missing fewer authors. Keep the original bounds.
+      const floor = adoptionCap(below, adoptUnvouched ? approval : undefined);
+      request(interest, {
+        adoptUnvouched,
+        floor,
+        settled,
+        ...(adoptUnvouched && approval?.exact && { exactOffer: true }),
+      });
     };
 
     /** Makes this session one `accept` can send an accepted request over now. */
@@ -327,7 +296,7 @@ export function createRejoins(): Rejoins {
       register(peer);
       const held = raised.get(peer);
       if (held !== undefined && !stillBelow(held)) clear(peer);
-      if (floor === undefined || floor.size === 0) return;
+      if (floor === undefined) return;
       const below = belowPeerFloor(self, ours(), theirs, floor);
       // nothing below, or every entry ignored (a repage frame carries no cursors): no guard used
       if (below.size === 0) return;
@@ -338,7 +307,8 @@ export function createRejoins(): Rejoins {
         acted.add(key);
         return ask(peer, below, true);
       }
-      if (stopped.has(peer) || halted.has(key)) return;
+      if (stopped.has(peer)) return refreshStopped(peer, below, held?.issue, ours, raise);
+      if (halted.has(key)) return;
       acted.add(key);
       if (!trusted) return raise(peer, below, "untrusted", ours);
       const asked = attempts.get(key) ?? 0;
@@ -369,24 +339,14 @@ export function createRejoins(): Rejoins {
       // read from a getter a renderer calls: the change is told after it, never inside it
       if (sweep()) queueMicrotask(() => changes.emit());
       const own = lost === undefined ? [] : [lost];
-      return [...raised.values(), ...relays.values(), ...own].map(({ issue }) => issue);
+      return [...raised.values(), ...relays.values(), ...own].map(({ issue }) => ({
+        ...issue,
+        floor: new Map(issue.floor),
+        ...("offered" in issue && { offered: new Map(issue.offered) }),
+      }));
     },
     onChange: (listener) => changes.subscribe(() => listener()),
-    accept: (peer) => {
-      const held = raised.get(peer);
-      if (held === undefined || !stillBelow(held)) {
-        clear(peer);
-        return "nothing-to-accept";
-      }
-      const { floor } = held.issue;
-      accepted.set(peer, floor);
-      // the issue stays until an install answers it: accepting is not yet being caught up
-      const sessions = live.get(peer);
-      const first = sessions === undefined ? undefined : [...sessions][0];
-      if (first === undefined) return "deferred";
-      first(floor);
-      return "requested";
-    },
+    accept,
     session,
     relayRefused: (relay, floor, ours) => {
       relays.set(relay, { issue: { relay, floor, reason: "retention", message: RETENTION }, ours });
@@ -395,6 +355,7 @@ export function createRejoins(): Rejoins {
     relayCleared: (relay) => {
       if (relays.delete(relay)) changes.emit();
     },
+    relayedFloor: relayedFloorRule({ raised, live, raise, sweep, changes }),
     rebuilt: (floor, ours) => {
       lost = { issue: { floor, reason: "rebuilt", message: REBUILT }, ours };
       changes.emit();

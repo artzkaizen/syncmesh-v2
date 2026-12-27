@@ -72,7 +72,7 @@ export const upgradeRequest = (message: IncomingMessage): Request => {
 };
 
 /** A refusal written straight onto the raw socket, which is all there is before an upgrade. */
-const refuse = async (socket: Duplex, refused: Response): Promise<void> => {
+export const refuseUpgrade = async (socket: Duplex, refused: Response): Promise<void> => {
   const body = await refused.text();
   socket.write(
     `HTTP/1.1 ${String(refused.status)} ${refused.statusText || "Refused"}\r\n` +
@@ -92,7 +92,11 @@ const bytesOf = (data: Buffer | ArrayBuffer | Buffer[]): Uint8Array => {
 };
 
 /** One accepted `ws` socket bound to its room: frames in, backpressure out, exactly one close. */
-const bind = (host: RelayHost, ws: WebSocket, room: string): SocketSession => {
+export const bindSocket = (
+  host: Pick<RelayHost, "accept">,
+  ws: WebSocket,
+  room: string,
+): SocketSession => {
   let session: SocketSession | undefined;
   const socket: RelaySocket = {
     send: (frame): SendOutcome => {
@@ -132,8 +136,8 @@ export function attachRelay(server: Server, host: RelayHost): () => void {
       const room = requestRoom(request);
       // refused before a socket exists: a client the posture turns away costs the room nothing
       const refused = await host.gate(request, room);
-      if (refused !== undefined) return refuse(socket, refused);
-      sockets.handleUpgrade(message, socket, head, (ws) => void bind(host, ws, room));
+      if (refused !== undefined) return refuseUpgrade(socket, refused);
+      sockets.handleUpgrade(message, socket, head, (ws) => void bindSocket(host, ws, room));
     })();
   };
   server.on("upgrade", onUpgrade);
@@ -172,7 +176,7 @@ export async function startRelay(
 ): Promise<RunningRelay> {
   const dataDir = options.dataDir ?? ".syncmesh/relay";
   // a relay that faces a network states who reads it (D40): trust, or open on purpose
-  const posture = hostedPosture(options.posture);
+  const posture = hostedPosture(options.posture, [], options.log);
   const host = createRelayHost(
     hostTuning({ ...options, posture }, nodeRoomStore(dataDir, options.blobs !== false)),
   );

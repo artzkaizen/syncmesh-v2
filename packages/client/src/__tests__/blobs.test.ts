@@ -3,7 +3,7 @@ import { seed } from "@syncmesh/kernel/test-fixtures";
 import { relayTransport, startRelay, webSocketDial } from "@syncmesh/relay";
 import { syncSchema, t } from "@syncmesh/schema";
 import { bunSqliteDriver } from "@syncmesh/sqlite-bun";
-import { hashOf } from "@syncmesh/storage";
+import { blobHash } from "@syncmesh/storage";
 import { Temporal } from "@syncmesh/temporal";
 import { createIdentity } from "@syncmesh/wire";
 import { describe, expect, test } from "bun:test";
@@ -51,7 +51,7 @@ describe("a blob through the relay", () => {
 
       // a hash nobody holds is a value, and recoverable — not a throw. The relay said it holds
       // none, which is `BlobNotFound`; only silence is a timeout
-      const missing = await b.blobs.fetch(hashOf(Uint8Array.of(1, 2, 3)), { timeoutMs: 500 });
+      const missing = await b.blobs.fetch(blobHash(Uint8Array.of(1, 2, 3)), { timeoutMs: 500 });
       expect(missing.isErr() && missing.error._tag).toBe("BlobNotFound");
 
       await a.stop();
@@ -96,11 +96,11 @@ describe("a blob through the relay", () => {
       // the relay stored nothing: a second device asking for it hears that nobody holds it
       const b = await device(relay.url, 84);
       await b.ready();
-      const asked = await b.blobs.fetch(hashOf(second), { timeoutMs: 2000 });
+      const asked = await b.blobs.fetch(blobHash(second), { timeoutMs: 2000 });
       expect(asked.isErr() && asked.error._tag).toBe("BlobNotFound");
 
       expect((await a.blobs.put(second, { partition: globex })).isOk()).toBe(true);
-      expect((await b.blobs.fetch(hashOf(second), { timeoutMs: 2000 })).unwrap()).toEqual(second);
+      expect((await b.blobs.fetch(blobHash(second), { timeoutMs: 2000 })).unwrap()).toEqual(second);
       await a.stop();
       await b.stop();
     } finally {
@@ -121,7 +121,7 @@ describe("a blob through the relay", () => {
       const took = started.until(Temporal.Now.instant());
       expect(Temporal.Duration.compare(took, { seconds: 2 })).toBe(-1);
       // and the putter is still the holder
-      expect(await a.blobs.has(hashOf(photo))).toBe(true);
+      expect(await a.blobs.has(blobHash(photo))).toBe(true);
       await a.stop();
     } finally {
       await relay.stop();
@@ -140,8 +140,8 @@ describe("a blob through the relay", () => {
     const put = await alone.blobs.put(photo);
     expect(put.isErr() && put.error._tag).toBe("NoSuchCapability");
     // it still cached the bytes locally, so a fetch of what it holds needs no radio at all
-    expect(await alone.blobs.has(hashOf(photo))).toBe(true);
-    expect((await alone.blobs.fetch(hashOf(photo))).unwrap()).toEqual(photo);
+    expect(await alone.blobs.has(blobHash(photo))).toBe(true);
+    expect((await alone.blobs.fetch(blobHash(photo))).unwrap()).toEqual(photo);
     await alone.stop();
   });
 });
@@ -149,11 +149,11 @@ describe("a blob through the relay", () => {
 describe("the blob surface (book ch. 12)", () => {
   test("stream yields the verified bytes; retain refcounts; progress ticks on arrival", async () => {
     const { createBlobs } = await import("../blobs.js");
-    const { hashOf, memoryBlobStore } = await import("@syncmesh/storage");
+    const { blobHash, memoryBlobStore } = await import("@syncmesh/storage");
     const blobs = createBlobs({ store: memoryBlobStore(), transports: () => [] });
     const bytes = Uint8Array.from({ length: 512 }, (_, i) => i % 251);
 
-    const hash = hashOf(bytes);
+    const hash = blobHash(bytes);
     expect((await blobs.fetch(hash)).isErr()).toBe(true); // nothing local, nobody to ask
 
     const ticks: (readonly [number, number | undefined])[] = [];

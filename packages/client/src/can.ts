@@ -1,8 +1,8 @@
 import type { Author, Engine, PolicyWhy, ValidatorSchema } from "@syncmesh/engine";
-import type { PartitionKey, Row, RowKey, TableName } from "@syncmesh/kernel";
+import type { PartitionKey, Row } from "@syncmesh/kernel";
 
 import { can as canOn, why as whyOn } from "@syncmesh/engine";
-import { parsePartitionKey, readRow } from "@syncmesh/kernel";
+import { parsePartitionKey } from "@syncmesh/kernel";
 
 /** What answering "may I?" needs: the manifest, this device's rows, and who it is writing as. */
 export interface CanDeps {
@@ -23,7 +23,7 @@ interface Entry {
   readonly partition?: string;
 }
 
-/** {@link CanDeps.kindOf} over a manifest's entries: each table's partition kind, by name. */
+/** {@link CanDeps.partitionKind} over a manifest's entries: each table's partition kind, by name. */
 export const tableKinds = (entries: readonly Entry[]) => {
   const byName = new Map(entries.map((e) => [e.table.name, e.partition]));
   return (table: string) => byName.get(table);
@@ -66,7 +66,7 @@ export function createPolicyQuestions(deps: CanDeps) {
         ? undefined
         : {
             partition,
-            rows: (table: TableName, key: RowKey) => readRow(engine.state(), table, key),
+            rows: engine.row,
           };
     return { held, source };
   };

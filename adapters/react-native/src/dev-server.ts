@@ -2,7 +2,7 @@ import Constants from "expo-constants";
 // eslint-disable-next-line import-x/no-unresolved -- React Native ships no types for this path; `./react-native-internals.d.ts` states the shape
 import getDevServer from "react-native/Libraries/Core/Devtools/getDevServer";
 
-import { hostOf } from "./host.js";
+import { parseHost } from "./host.js";
 
 /**
  * The machine that served this bundle, which on a development build is the machine running the
@@ -31,4 +31,4 @@ import { hostOf } from "./host.js";
  * config module to get it.
  */
 export const devServerHost = (): string | undefined =>
-  hostOf(getDevServer().url) ?? hostOf(Constants.expoConfig?.hostUri);
+  parseHost(getDevServer().url) ?? parseHost(Constants.expoConfig?.hostUri);

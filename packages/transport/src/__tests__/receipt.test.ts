@@ -22,7 +22,7 @@ import {
   T0,
   fixtureSchema,
   key,
-  mintFor,
+  createPeerGrant,
   peer,
   seed,
   write,
@@ -170,7 +170,7 @@ const writeTask = (p: Side) =>
 const droppingTasks = (n: number, account: string) => {
   const identity = createIdentity(seed(n)).unwrap();
   const grants = createGrantRegistry({ issuer: ISSUER.peerId, now: () => T0 });
-  grants.register(mintFor(identity, account)).unwrap();
+  grants.register(createPeerGrant(identity, account)).unwrap();
   let ms = 100;
   const clock = createHlcClock({ now: () => Temporal.Instant.fromEpochMilliseconds(ms++) });
   const engine = createEngine({
@@ -179,7 +179,7 @@ const droppingTasks = (n: number, account: string) => {
     store: createMemoryEventStore(),
     validate: createValidator({
       schema: fixtureSchema(["tasks"]),
-      grantFor: (p) => grants.grantFor(p),
+      getGrant: (p) => grants.get(p),
     }),
   });
   return { identity, grants, engine };
@@ -233,7 +233,7 @@ describe("refusal receipts — the refusing twin of custody (D32)", () => {
   });
 
   test("a table the refuser's build does not know reports unknown-table, not refused", async () => {
-    const author = ungranted(42, mintFor(createIdentity(seed(42)).unwrap(), "acct_x"));
+    const author = ungranted(42, createPeerGrant(createIdentity(seed(42)).unwrap(), "acct_x"));
     const holder = peer(80, "acct_y");
     (await writeTask(author)).unwrap();
 
@@ -246,7 +246,7 @@ describe("refusal receipts — the refusing twin of custody (D32)", () => {
   });
 
   test("a table the refuser's build dropped reports refused with TableDropped, never its local bucket (D31)", async () => {
-    const author = ungranted(43, mintFor(createIdentity(seed(43)).unwrap(), "acct_x"));
+    const author = ungranted(43, createPeerGrant(createIdentity(seed(43)).unwrap(), "acct_x"));
     const holder = droppingTasks(81, "acct_y");
     (await writeTask(author)).unwrap();
 

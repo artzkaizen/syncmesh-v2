@@ -10,6 +10,16 @@ agent may now write code here, under the same rules as anyone — a task is done
 exists and passes, a decision is a file, and nothing about the wire changes without a frozen
 vector. Decisions and epics remain the record of _why_; read them before touching what they name.
 
+Upgrading a client or adapter? The [API migration guide](research/api-renames.md) lists the
+renamed grant lookups, validator options, document reads and transport factories.
+
+The [protected workspace walkthrough](research/foundations/README.md) follows a dispatch queue
+from login through a membership change. It covers relay enforcement, recovery, local data
+protection and [selective refresh measurements](research/foundations/verification.md).
+
+The [application schemas guide](research/rfcs/0027-application-schemas.md) follows two
+Nine Yards tables named `messages` from PostgreSQL to SQLite.
+
 ## Where things are
 
 |                   |                                                                                                                                             |

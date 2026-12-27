@@ -6,28 +6,8 @@ import * as z from "zod";
  * only the input schema knew about would be a status a peer could still write.
  */
 
-/**
- * The workspace this build's screens are about — **an input, never a construction argument.**
- *
- * The client is constructed knowing no workspace (book ch. 3): a scope id is ordinary data, and
- * data changes without reconstruction. So this is a value a screen passes into a call, the same
- * way it passes a team id, and the day this app grows a workspace switcher the only thing that
- * changes is where the value comes from — not how anything is built.
- */
+/** The one workspace this demo has: what everybody who comes in is a member of. */
 export const WORKSPACE_ID = "acme";
-
-/** The same workspace as the partition key a grant names: `kind:id`, one unit of custody. */
-export const WORKSPACE = `workspace:${WORKSPACE_ID}` as const;
-
-/**
- * Every procedure's input carries the workspace it is about; this is that, said once.
- *
- * A helper rather than a line repeated thirty-seven times, because thirty-seven chances to forget
- * it is thirty-seven calls that would quietly resolve to the global tables instead of failing.
- */
-/* oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- `ZodRawShape` is zod's own exported name for a field map; renaming it here would mean aliasing a library type to hide it */
-export const scoped = <T extends z.ZodRawShape>(fields: T) =>
-  z.object({ workspaceId: z.string().min(1), ...fields });
 
 /**
  * An issue's state. Ordered as a board reads left to right, which is also the order a `CASE`
@@ -78,6 +58,23 @@ export const ReactionSubject = z.enum(REACTION_SUBJECT);
 /** An id, as every procedure takes one: opaque text, non-empty, never parsed. */
 export const Id = z.string().min(1);
 
-/** `ENG-42`, or `ENG-•` for an issue an authority has not numbered yet. */
-export const identifierOf = (teamKey: string, number: number | null): string =>
+/** `ENG-42`, or `ENG-•` for an issue the server has not numbered yet. */
+export const issueIdentifier = (teamKey: string, number: number | null): string =>
   `${teamKey}-${number === null ? "•" : number}`;
+
+/** The workspace's roles, senior first; the schema ranks them in this order. */
+export const ROLES = ["owner", "admin", "member", "guest"] as const;
+export const Role = z.enum(ROLES);
+export type Role = z.infer<typeof Role>;
+
+/** What each role changes, in the words of the rules in `schema.ts` that enforce it. */
+export const ROLE_EXPLAINS = {
+  owner:
+    "Everything an admin can do. The rung above it exists for the things a workspace has one of.",
+  admin:
+    "Shapes the workspace: adds people, makes and archives teams, deletes projects and labels.",
+  member:
+    "Files and edits issues, comments, reacts, makes projects. Can edit their own profile only.",
+  guest:
+    "Reads everything and changes nothing: a contractor on one project. Writes will be refused.",
+} as const satisfies Record<Role, string>;

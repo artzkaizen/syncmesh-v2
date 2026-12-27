@@ -1,4 +1,4 @@
-import { t, table } from "@syncmesh/schema";
+import { t, table, syncSchema } from "@syncmesh/schema";
 import { Temporal } from "@syncmesh/temporal";
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -112,4 +112,25 @@ describe("the state file is named after the app's schema", () => {
     expect((await widened.events.installedBelow()).unwrap()).toEqual(new Map([[A, seq(5)]]));
     await widened.close();
   });
+});
+
+test("a legacy flat name and a qualified ID cannot silently trade data on reopen", async () => {
+  const messages = { columns: { id: t.text().primaryKey() } };
+  const named = syncSchema({ schemas: { support: { messages } } }).support.messages;
+  const legacy = table("support__messages", messages.columns);
+  for (const [before, after] of [
+    [legacy, named],
+    [named, legacy],
+  ] as const) {
+    const log = join(dir, before.relation ? "named.db" : "legacy.db");
+    const driver = await openPair(log);
+    const opened = (await openStores(driver, { tables: [before] })).unwrap();
+    // Reproduce a file written before relation metadata existed.
+    if (!before.relation) await driver.run("DELETE FROM syncmesh.meta WHERE key LIKE 'relation:%'");
+    await opened.close();
+    const next = await openPair(log);
+    const result = await openStores(next, { tables: [after] });
+    expect(result.isErr() && result.error.message).toContain("already belongs");
+    await next.close?.();
+  }
 });

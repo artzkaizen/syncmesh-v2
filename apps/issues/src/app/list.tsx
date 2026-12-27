@@ -1,24 +1,24 @@
-import type { QueryResult } from "@syncmesh/react";
+import type { Write, WriteStatus } from "syncmesh";
+import type { QueryReading } from "syncmesh/react";
 
-import { useOperation } from "@syncmesh/react";
 import { useMemo, useRef, useState } from "react";
+import { useWrite } from "syncmesh/react";
 
 import type { Landing } from "./section.js";
 import type { Counted, Filters, IssueRow, Sort } from "./view.js";
 
-import { WORKSPACE_ID } from "../domain.js";
-import { useOverruled } from "../overrule.js";
-import { useActor, useCatalog } from "./context.js";
+import { useCatalog } from "./context.js";
+import { Filing } from "./filing.js";
 import { FirstLaunch } from "./first-launch.js";
-import { mesh } from "./mesh.js";
 import { Section } from "./section.js";
+import { api } from "./sync.js";
 import { BUTTON, CAPTION, COLOR, HAIRLINE, SPACE, TEXT } from "./ui.js";
 import { useIssueCounts } from "./use-issues.js";
 import {
   SORTS,
   SORT_LABEL,
   countText,
-  countsFor,
+  statusCounts,
   moreIn,
   dropBetween,
   groupByStatus,
@@ -27,7 +27,7 @@ import {
   shownStatuses,
   sortIssues,
   taggedWith,
-  totalOf,
+  totalCount,
 } from "./view.js";
 
 /**
@@ -94,27 +94,18 @@ function SortBar({
   );
 }
 
-/*
- * The durable record of the last drag used to be read back here, from `mesh.operations`, and is
- * not any more: the ledger is the *engine's*, and the engine is in the elected tab's worker. What
- * crosses the port is the data and the live queries over it, so a window can see that the move
- * landed — the rows move — but not the operation record behind it. Reinstating it means serving
- * the ledger to a tab, which is `@syncmesh/browser`'s protocol to widen.
- */
+const MOVED = {
+  "not-reached": "kept here, not on the server yet",
+  waiting: "the server has it and has not decided yet",
+  accepted: "on the server",
+  refused: "refused",
+  corrected: "overruled",
+} satisfies Record<WriteStatus["server"], string>;
 
-/**
- * The durable record of the last drag, read back from the ledger rather than from the call.
- *
- * The id is handed over the moment the write is made, before the commit resolves, so this follows
- * the operation through its whole life rather than picking it up once it has settled — which is
- * what a durable operation record is for. A record that does not exist yet renders nothing;
- * `onChange` announces it when the write's fold makes it real, and that announcement reaches this
- * window across the port whichever tab holds the engine.
- */
-function LastMove({ id }: { readonly id: string | undefined }) {
-  const record = useOperation(id === undefined ? undefined : mesh.api.$operations.get(id));
-  useOverruled(record);
-  if (record === undefined) return null;
+/** What became of the last drag: what this device wrote, and what the server has said of it since. */
+function LastMove({ write }: { readonly write: Write<{ readonly id: string }> | undefined }) {
+  const status = useWrite(write);
+  if (status === undefined) return null;
   return (
     <div
       style={{
@@ -125,8 +116,8 @@ function LastMove({ id }: { readonly id: string | undefined }) {
         padding: `${String(SPACE.sm)}px ${String(SPACE.lg)}px`,
       }}
     >
-      last move — {record.label}: {record.status}
-      {record.correction === undefined ? "" : ` (overruled: ${record.correction.reason})`}
+      last move — {MOVED[status.server]}
+      {status.reason === undefined ? "" : ` (${status.reason.message})`}
     </div>
   );
 }
@@ -138,15 +129,13 @@ export interface ListProps {
   readonly selectedId: string | undefined;
   readonly onSelect: (id: string) => void;
   /** From `useIssues`, held one level up because the panel is judged against it too. */
-  readonly answer: QueryResult<IssueRow>;
+  readonly answer: QueryReading<IssueRow>;
   /** Widens every status's window by a step. Held beside the read, in `routes/_shell/route.tsx`. */
   readonly onMore: () => void;
 }
 
 export function List(props: ListProps) {
   const { answer, filters, sort, selectedId } = props;
-  const { api } = mesh;
-  const actor = useActor().account;
   const catalog = useCatalog();
   /**
    * The drag lives in refs and is only mirrored into state for the insertion line.
@@ -161,7 +150,7 @@ export function List(props: ListProps) {
   const lifted = useRef<string>(undefined);
   const landed = useRef<Landing>(undefined);
   const [landing, setLanding] = useState<Landing>();
-  const [lastMove, setLastMove] = useState<string>();
+  const [lastMove, setLastMove] = useState<Write<{ readonly id: string }>>();
 
   const lift = (id: string) => {
     lifted.current = id;
@@ -175,7 +164,7 @@ export function List(props: ListProps) {
 
   const tags = catalog.tags;
   const rows = useMemo(() => {
-    const base = answer.data ?? [];
+    const base = answer.data;
     const wanted = filters.labelId === null ? undefined : taggedWith(tags, filters.labelId);
     return sortIssues(wanted === undefined ? base : base.filter((row) => wanted.has(row.id)), sort);
   }, [answer.data, filters.labelId, tags, sort]);
@@ -191,8 +180,8 @@ export function List(props: ListProps) {
   const counts = useMemo(
     // no page-length inference left: the badge is a GROUP BY with no LIMIT and the rows are a
     // window over the same filters, so `atLeast` survives only where there is no count read
-    () => countsFor(statuses, groups, tally.data, false),
-    [statuses, groups, tally.data],
+    () => statusCounts(statuses, groups, tally.isPending ? undefined : tally.data, false),
+    [statuses, groups, tally],
   );
   const chips = useMemo(() => labelsByIssue(tags), [tags]);
   const movable = isDraggable(sort);
@@ -202,34 +191,32 @@ export function List(props: ListProps) {
    * reads their ranks on the device, and sets status in the same transaction — so a card dragged
    * across two columns never exists in neither for the length of a fold.
    */
-  const commit = () => {
+  const commit = async () => {
     const held = lifted.current;
     const where = landed.current;
+    lifted.current = undefined;
+    landed.current = undefined;
+    setLanding(undefined);
     const moved = held === undefined ? undefined : rows.find((row) => row.id === held);
     if (moved !== undefined && where !== undefined) {
       const section = groups.find((group) => group.status === where.status);
       const order = (section?.rows ?? []).map((row) => row.id);
       const input = {
-        workspaceId: WORKSPACE_ID,
         id: moved.id,
-        actorId: actor,
         ...dropBetween(order, moved.id, where.beforeId),
       };
       if (moved.status !== where.status) Object.assign(input, { status: where.status });
-      // the id is the write's, handed back synchronously, so the record can be followed from
-      // before it exists rather than only once a receipt has landed
-      setLastMove(api.issues.move(input).id);
+      const written = await api.issues.move(input);
+      if (written.isOk()) setLastMove(written.value);
     }
-    lifted.current = undefined;
-    landed.current = undefined;
-    setLanding(undefined);
   };
 
   return (
     <section
       style={{ display: "flex", flex: 1, flexDirection: "column", minWidth: 0, overflow: "hidden" }}
     >
-      <SortBar onSort={props.onSort} shown={totalOf(counts)} sort={sort} />
+      <SortBar onSort={props.onSort} shown={totalCount(counts)} sort={sort} />
+      <Filing teamId={filters.teamId} />
       <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
         {/* the screen's own gate, inside the list: `answered` walks none → local → settled, and
             each step is a different sentence. An empty *local* answer is the first launch —
@@ -237,7 +224,7 @@ export function List(props: ListProps) {
         {answer.answered === "none" ? (
           <Notice>
             {answer.error === undefined
-              ? "Reading the local replica…"
+              ? "Opening…"
               : `This device could not read the list: ${answer.error.message}`}
           </Notice>
         ) : rows.length === 0 ? (
@@ -266,7 +253,7 @@ export function List(props: ListProps) {
           ))
         )}
       </div>
-      <LastMove id={lastMove} />
+      <LastMove write={lastMove} />
     </section>
   );
 }

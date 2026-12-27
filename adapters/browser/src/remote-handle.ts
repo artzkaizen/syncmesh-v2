@@ -2,10 +2,12 @@ import type { Handle } from "@syncmesh/client";
 import type { LiveSource, ProxyMethod, ProxyResult, Span, WriteNaming } from "@syncmesh/drizzle";
 import type { Principal, ValidatorSchema } from "@syncmesh/engine";
 import type { PartitionKey } from "@syncmesh/kernel";
-import type { SqlWriteError } from "@syncmesh/storage";
+import type { OperationRow, SqlWriteError, TxReceipt } from "@syncmesh/storage";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 
-import { createLive, readPredicate, readScope } from "@syncmesh/drizzle";
+import { createLive, placement, readPredicate, readScope } from "@syncmesh/drizzle";
+import { eventId } from "@syncmesh/kernel";
+import { StoreFailed } from "@syncmesh/procedures/device";
 import { Result, omitUndefined } from "@syncmesh/result";
 import { getTableName } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/sqlite-proxy";
@@ -13,7 +15,7 @@ import { drizzle } from "drizzle-orm/sqlite-proxy";
 import type { WireFailure } from "./protocol.js";
 import type { MeshWire } from "./wire.js";
 
-import { failures } from "./protocol.js";
+import { MeshHostGone, failures } from "./protocol.js";
 
 export interface RemoteHandleDeps {
   readonly wire: MeshWire;
@@ -98,14 +100,18 @@ export function remoteHandle(deps: RemoteHandleDeps): Handle {
     method: ProxyMethod,
   ): Promise<ProxyResult> => send(statement, params, method);
 
-  const db = drizzle((statement, params, method) => sql(statement, params, method));
+  const plain = drizzle((statement, params, method) => sql(statement, params, method));
+  // for a schema of the app's own Drizzle tables: inserts filled, and a `pgTable` read as SQLite holds it
+  const placed = placement({ schema, dialect: "sqlite", partition });
+  const db = placed?.db(plain) ?? plain;
   const scoping = { schema };
   if (partition !== undefined) Object.assign(scoping, { partition });
   if (actor !== undefined) Object.assign(scoping, { actor });
   const scope = readScope("sqlite", scoping);
-  const read = <T extends SQLiteTable>(table: T) => {
+  const read = <T extends SQLiteTable>(source: T) => {
+    const table = placed?.table(source) ?? source;
     const name = getTableName(table);
-    return db.select().from(table).where(readPredicate(name, scope)).as(name);
+    return plain.select().from(table).where(readPredicate(name, scope)).as(name);
   };
 
   /** This tab's spans on this handle, queued: see {@link scoped} for why there is a queue. */
@@ -143,7 +149,9 @@ export function remoteHandle(deps: RemoteHandleDeps): Handle {
     inside = token;
     try {
       const body = { kind: "enter", handle, mode, span: token } as const;
-      await wire.ask(omitUndefined({ ...body, operationId: named.id, label: named.label }));
+      await wire.ask(
+        omitUndefined({ ...body, operationId: named.id, label: named.label, input: named.input }),
+      );
       let thrown: unknown;
       let value: T | undefined;
       try {
@@ -151,19 +159,63 @@ export function remoteHandle(deps: RemoteHandleDeps): Handle {
       } catch (cause) {
         thrown = cause;
       }
-      const verdict = await wire.ask<Verdict | null>({ kind: "leave", handle });
-      return { thrown, value, verdict };
+      // a host that goes away with the answer is what `settled` below asks the next one about
+      const left = await Result.tryPromise({
+        try: () => wire.ask<Verdict | null>({ kind: "leave", handle }),
+        catch: (cause) => cause,
+      });
+      return { thrown, value, left };
     } finally {
       inside = undefined;
       finished();
     }
   };
 
+  /** Whoever a commit on this handle is told to: a write that learns of its own from the ledger tells them too. */
+  const committed = new Set<(receipt: TxReceipt) => void>();
+
+  /**
+   * What became of a write whose host went away before saying: the ledger of whichever host is
+   * reached next holds a record under the write's id exactly when it was committed. A record
+   * means the write stands, and the receipt its commit never delivered is made from it. No
+   * record means the transaction went with its host and nothing was written.
+   */
+  const settled = async (id: string | undefined, heard: boolean): Promise<boolean> => {
+    if (id === undefined) return false;
+    const row = await wire.ask<OperationRow | undefined>({
+      kind: "ledger",
+      path: "get",
+      args: [id],
+    });
+    if (row === undefined) return false;
+    if (heard) return true;
+    const receipt = { eventId: eventId(row.peer, row.seq), operationId: row.id };
+    if (row.hlcMs !== undefined) Object.assign(receipt, { hlcMs: row.hlcMs });
+    for (const listener of committed) listener(receipt);
+    return true;
+  };
+
   const under = async <T>(named: WriteNaming, run: () => Promise<T>): Promise<T> => {
-    const { thrown, value } = await scoped("under", run, named);
-    if (thrown !== undefined) throw thrown;
-    // SAFETY: `run` resolved, so `value` is its `T`; the only path that leaves it unset threw
-    return value as T;
+    let heard = false;
+    const off = wire.onCommit(handle, () => void (heard = true));
+    const { thrown, value, left } = await scoped("under", run, named).finally(off);
+    const gone = [thrown, left.isErr() ? left.error : undefined].find(
+      (cause) => cause instanceof MeshHostGone,
+    );
+    // SAFETY: read only where `run` resolved, so `value` is its `T`; the only path that leaves it unset threw
+    const answered = value as T;
+    if (gone === undefined) {
+      if (left.isErr()) throw left.error;
+      if (thrown !== undefined) throw thrown;
+      return answered;
+    }
+    // the body ran to its end and only the answer to its commit was lost: the ledger knows
+    if (thrown === undefined && (await settled(named.id, heard))) return answered;
+    throw new StoreFailed({
+      message:
+        "the tab that held this device's copy closed before this write was kept: nothing was written, and it can be made again",
+      cause: gone,
+    });
   };
 
   /**
@@ -182,20 +234,19 @@ export function remoteHandle(deps: RemoteHandleDeps): Handle {
     if (token === undefined) return { db, sql };
     const into = (statement: string, params: readonly unknown[], method: ProxyMethod) =>
       send(statement, params, method, token);
-    return {
-      db: drizzle((statement, params, method) => into(statement, params, method)),
-      sql: into,
-    };
+    const within = drizzle((statement, params, method) => into(statement, params, method));
+    return { db: placed?.db(within) ?? within, sql: into };
   };
 
   const rehearse = async (
     open: (scope: Span<typeof db>) => Promise<void>,
   ): Promise<Result<void, SqlWriteError>> => {
-    const { thrown, verdict } = await scoped("rehearse", () => open(span()));
+    const { thrown, left } = await scoped("rehearse", () => open(span()));
     // a body that threw never reached the judging, and must surface as itself — the same way it
     // does in process, where `rehearse` lets the throw out past its own rollback
     if (thrown !== undefined) throw thrown;
-    const refused = verdict?.refused;
+    if (left.isErr()) throw left.error;
+    const refused = left.value?.refused;
     if (refused === undefined) return Result.ok(undefined);
     // SAFETY: the host serialized a `SqlWriteError` here, and the catalog revives every tag it wears
     return Result.err(failures.revive(refused) as SqlWriteError);
@@ -203,11 +254,20 @@ export function remoteHandle(deps: RemoteHandleDeps): Handle {
 
   return {
     db,
+    // a tab is handed no `database`: this is there because every handle has one
+    whole: placed?.whole(plain) ?? plain,
     sql,
     span,
     read,
     live: createLive(source),
-    onCommit: (listener) => wire.onCommit(handle, listener),
+    onCommit: (listener) => {
+      committed.add(listener);
+      const off = wire.onCommit(handle, listener);
+      return () => {
+        committed.delete(listener);
+        off();
+      };
+    },
     under,
     rehearse,
   };
