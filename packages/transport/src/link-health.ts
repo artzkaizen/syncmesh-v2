@@ -278,7 +278,8 @@ export function createLinkHealth(deps: LinkHealthDeps): LinkHealth {
     sent: (frame) => {
       const all = kinds(frame);
       since += frame.length;
-      tally.sent(all[0] !== KIND.grant, frame.length > SMALL);
+      // a word about the link itself is no frame of the session: the far side does not count it
+      tally.sent(all[0] !== KIND.grant && all[0] !== TAG, frame.length > SMALL);
       quiet = first;
       if (asked !== undefined) return;
       const isDue = deps.hasRival?.() === true && performance.now() - checkedAt > CHECK_MS;

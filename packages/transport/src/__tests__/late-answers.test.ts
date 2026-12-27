@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { arrivedFrame, createLinkHealth, readAlive } from "../link-health.js";
+import { arrivedFrame, createLinkHealth, readAlive, upFrame } from "../link-health.js";
 
 /** A link's health, on a link whose answers take `lagMs`, and how often it asked. */
 const slowLink = (lagMs: number, loses = 0) => {
@@ -43,3 +43,27 @@ test("a question that was lost is asked again, though what comes in holds up the
   expect(asks()).toBe(2);
   expect(health.use()).toBe("some");
 }, 10_000);
+
+test("asking the far side for a radio is not counted as something that got lost", async () => {
+  let missed = 0;
+  const far = { came: 0 };
+  const health = createLinkHealth({
+    onDead: () => undefined,
+    onGone: () => undefined,
+    onLost: () => undefined,
+    onMissed: () => void (missed += 1),
+    onUp: () => undefined,
+    said: () => 1_000_000,
+    // the far side counts what its session takes in, which a word about the link itself is not
+    send: (frame) => {
+      const said = readAlive(frame);
+      if (said?.kind === "ask") health.heard(arrivedFrame(said.about, far.came));
+    },
+  });
+  await Bun.sleep(300);
+  health.sent(upFrame("wifi"));
+  await Bun.sleep(600);
+  health.close();
+  expect(missed).toBe(0);
+  expect(health.failing()).toBe(0);
+});
