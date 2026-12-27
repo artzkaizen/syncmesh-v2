@@ -100,25 +100,77 @@ describe("a relay that does not answer", () => {
     expect(said).toContain("over");
   });
 
-  test("after a link that was ended for no answer the next one waits twice as long, until one comes", () => {
+  test("after a link that ended for no answer the next one waits twice as long for what was sent", () => {
     const said: string[] = [];
     const liveness = createLiveness(
       () => void said.push("over"),
       () => void said.push("ask"),
     );
-    /** One link on a network whose answers take 12 seconds: whether it was ended. */
+    /** One link on which 40 KB were sent, on a network whose answer takes 22 seconds: whether it was ended. */
     const tried = (): boolean => {
       said.length = 0;
       liveness.forget();
       liveness.announce(KEEPALIVE_MS, true);
-      liveness.sent(EVENT, "a");
+      liveness.sent(new Uint8Array(40_000), "a");
       jest.advanceTimersByTime(3100);
-      jest.advanceTimersByTime(12_000);
+      jest.advanceTimersByTime(22_000);
       return said.includes("over");
     };
-    // 5 seconds, then 10, then 20
-    expect([tried(), tried(), tried()]).toEqual([true, true, false]);
+    // 5 seconds and 10 for the bytes, then 5 and 20
+    expect([tried(), tried()]).toEqual([true, false]);
     liveness.clear();
+  });
+
+  test("a room that hangs is left after five seconds each time, however often", () => {
+    const said: string[] = [];
+    const liveness = createLiveness(
+      () => void said.push("over"),
+      () => undefined,
+    );
+    for (let time = 0; time < 4; time += 1) {
+      said.length = 0;
+      liveness.forget();
+      liveness.announce(KEEPALIVE_MS, true);
+      liveness.sent(EVENT, "a");
+      jest.advanceTimersByTime(3100 + 5100);
+      expect(said).toEqual(["over"]);
+    }
+    liveness.clear();
+  });
+
+  test("a large frame the room said is coming is waited for, and twice as long the next time", () => {
+    const over: string[] = [];
+    const liveness = createLiveness(
+      (why) => void over.push(why),
+      () => undefined,
+    );
+    /** One link on which 150 KB are said to come and nothing does for so long: whether it stands. */
+    const stands = (quietMs: number): boolean => {
+      over.length = 0;
+      liveness.forget();
+      liveness.announce(KEEPALIVE_MS, true);
+      liveness.rearm({ bytes: 150_000, kind: "coming" });
+      jest.advanceTimersByTime(quietMs);
+      return over.length === 0;
+    };
+    // 37.5 seconds for nothing at all, and 37.5 more for 150 KB at 4 KB a second
+    expect(stands(70_000)).toBe(true);
+    expect(stands(80_000)).toBe(false);
+    // after a link that ended while it was coming: 37.5 and 75
+    expect(stands(105_000)).toBe(true);
+    liveness.clear();
+  });
+
+  test("an answer that waits behind a large frame is not overdue", () => {
+    const { sent, rearm, said } = link();
+    sent(EVENT, "a");
+    jest.advanceTimersByTime(3100);
+    rearm({ bytes: 150_000, kind: "coming" });
+    jest.advanceTimersByTime(30_000);
+    expect(said).toEqual(["ask 1"]);
+    // and is, once the frame has had its time and the answer its own
+    jest.advanceTimersByTime(20_000);
+    expect(said).toEqual(["ask 1", "over"]);
   });
 
   test("a room built before it is never asked", () => {

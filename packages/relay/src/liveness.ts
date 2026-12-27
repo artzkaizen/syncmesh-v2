@@ -34,6 +34,32 @@ export interface Liveness {
   readonly clear: () => void;
 }
 
+/**
+ * A large frame the room said is coming ({@link comingFrame}). The link may be quiet for as long as
+ * such a frame takes a slow network, and twice as long after each link that ended while one was under
+ * way: how slow a network is nobody knows.
+ */
+const createComing = () => {
+  let [bytes, since, slack] = [0, 0, 1];
+  const usual = (): number => (bytes * 1000) / SLOWEST;
+  return {
+    said: (size: number): void => void ([bytes, since] = [size, performance.now()]),
+    /** Something else came: the frame itself, where one was said. */
+    arrived: (): void => {
+      if (bytes > 0 && performance.now() - since <= usual()) slack = 1;
+      bytes = 0;
+    },
+    /** How much longer than else the link may be quiet, in milliseconds. */
+    extra: (): number => usual() * slack,
+    isUnderWay: (): boolean => bytes > 0,
+    /** The link is ended while one is under way. */
+    gaveUp: (): void => {
+      if (bytes > 0) slack = Math.min(MOST_PATIENCE, slack * 2);
+      bytes = 0;
+    },
+  };
+};
+
 /** One question to the room: what waited when it was asked, and how long its answer may take. */
 interface Asked {
   readonly owed: ReadonlySet<string>;
@@ -43,6 +69,7 @@ interface Asked {
   readonly allowed: number;
   heard: number;
   waited: number;
+  waitedForFrame: boolean;
 }
 
 /**
@@ -53,7 +80,9 @@ interface Asked {
  * acknowledged is followed by one question, `ask`, which a room that works answers at once.
  *
  * How slow a network is nobody knows: a question waits behind a large write. So each link that was
- * ended for no answer doubles how long the next one waits, until an answer comes in the usual time.
+ * ended for no answer doubles how long the next one waits for the bytes before the question, until an
+ * answer comes in the usual time. The five seconds for the answer itself stay: a room that hangs is
+ * left as soon as before.
  * Without that, a slow network would be hung up on in the middle of each try, for good
  * (`formal/relay-liveness.tla.ts`, `WAITS_LONGER`).
  */
@@ -81,18 +110,25 @@ export function createLiveness(
     about += 1;
     const usual = durationMs(ANSWERED) + (bytes * 1000) / SLOWEST;
     asked = {
-      allowed: usual * patience,
+      // only what the bytes take is waited longer for: a room that hangs is still left in 5 seconds
+      allowed: durationMs(ANSWERED) + ((bytes * 1000) / SLOWEST) * patience,
       at: performance.now(),
       heard: 0,
       owed: owed.mark(),
       usual,
       waited: 0,
+      waitedForFrame: false,
     };
     after(asked.allowed, overdue);
     ask(kaFrame(about));
   }
   function overdue(): void {
     if (asked === undefined) return;
+    // the answer waits behind a large frame that is still coming: for as long as that takes, once
+    if (coming.isUnderWay() && !asked.waitedForFrame) {
+      asked.waitedForFrame = true;
+      return after(coming.extra(), overdue);
+    }
     asked.waited += 1;
     if (asked.waited === BUSY || asked.heard < MUCH) {
       patience = Math.min(MOST_PATIENCE, patience * 2);
@@ -119,9 +155,16 @@ export function createLiveness(
     [asked, bytes] = [undefined, 0];
     waitForAck();
   };
+  const coming = createComing();
+  const mute = (): void => {
+    coming.gaveUp();
+    hangUp(MUTE);
+  };
   const rearm = (frame?: RelayFrame, came = 0): void => {
+    if (frame?.kind === "coming") coming.said(frame.bytes);
+    else coming.arrived();
     clearTimeout(deadline);
-    deadline = setTimeout(() => hangUp(MUTE), quiet);
+    deadline = setTimeout(mute, quiet + coming.extra());
     if (asked !== undefined) asked.heard += came;
     if (frame?.kind === "ack") acked(frame.id);
     else if (frame?.kind === "ka" && frame.about === about && asked !== undefined) answered(asked);

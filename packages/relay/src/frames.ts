@@ -66,6 +66,12 @@ export const KIND = {
    * once in a while instead. Additive.
    */
   moved: 28,
+  /**
+   * A frame of so many bytes follows this one. A device takes a room for gone when no whole frame
+   * came for 2.5 keepalives, and on a slow network a large frame takes longer than that to come: told
+   * first, the device waits for it. Additive, so a client built before it ignores the frame.
+   */
+  coming: 29,
 } as const;
 
 /**
@@ -169,6 +175,7 @@ export type RelayFrame =
       readonly versions?: readonly number[];
     }
   | { readonly kind: "ka"; readonly about: number | undefined }
+  | { readonly kind: "coming"; readonly bytes: number }
   | { readonly kind: "ack"; readonly id: string; readonly offset: number }
   | {
       readonly kind: "page";
@@ -345,6 +352,8 @@ export const movedPositionFrame = (from: PeerId, cursors: Cursors): Uint8Array =
  */
 export const kaFrame = (about?: number): Uint8Array =>
   encodeCbor(about === undefined ? [KIND.ka] : [KIND.ka, about]);
+
+export const comingFrame = (bytes: number): Uint8Array => encodeCbor([KIND.coming, bytes]);
 
 export const ackFrame = (id: string, offset: number): Uint8Array =>
   encodeCbor([KIND.ack, id, offset]);

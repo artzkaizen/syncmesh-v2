@@ -237,6 +237,13 @@ const CONTROL = new Map<number, ControlDecoder>([
   [KIND.heard, decodeHeard],
   [KIND.partitionReady, decodePartitionReady],
   [KIND.moved, decodeMoved],
+  [
+    KIND.coming,
+    (a) =>
+      isSafeNonNegative(a)
+        ? Result.ok({ kind: "coming", bytes: a } as const)
+        : malformedFrame("coming is not [bytes]"),
+  ],
 ]);
 
 /**

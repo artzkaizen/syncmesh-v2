@@ -31,7 +31,7 @@ import { newChallenge } from "./proof.js";
 import { belowFloor, handsOver } from "./retention.js";
 import { createSeat, type Seat } from "./seat.js";
 import { secureLink } from "./secure.js";
-import { createSender } from "./sender.js";
+import { createRoomSender } from "./sender.js";
 import { UNOFFERED, greetHolder, servesStanding, sharedSeat } from "./shared-log.js";
 import { sealing, trafficClass } from "./socket-traffic.js";
 import { forwardGrant, takeGrant } from "./trust.js";
@@ -176,7 +176,7 @@ export function createConnection(
     ? secureLink(room.identity, omitUndefined({ offer: options.offer, session: options.session }))
     : undefined;
   const socket = link === undefined ? raw : sealing(raw, link);
-  const sender = createSender(socket, room.maxBacklog, room.limits.maxBacklogBytes);
+  const sender = createRoomSender(socket, room.maxBacklog, room.limits.maxBacklogBytes);
   if (link?.hello !== undefined) sender.send(link.hello);
   const challenge = link === undefined ? (options.challenge ?? newChallenge()) : undefined;
   if (challenge !== undefined && options.challenge === undefined)
