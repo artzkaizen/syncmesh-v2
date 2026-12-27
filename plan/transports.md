@@ -511,6 +511,12 @@ Found by playing:
 Two phones with only Bluetooth, of whose changes every eighth is 150 KB: all arrive, the slowest after 10 seconds,
 with 19 KB sent for each delivery, which is what they weigh.
 
+Found on the way: what was under way was sent again whenever a link got slow and the peer had a second one, also
+where both were Bluetooth and got slow together. On a radio that stopped every three seconds that happened at each
+stop. It is sent again only where a link over another medium works.
+
+Seen and not looked into: two phones sometimes hold two Bluetooth links to each other, one dialled from each side.
+
 Left as it is:
 
 - A newcomer to 1500 rows with only Bluetooth left takes 21 seconds, which is what the radio carries.
