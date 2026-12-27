@@ -8,6 +8,9 @@ import { relayEnvelope, outgoingEvent, decodeEventCore } from "@syncmesh/wire";
 import type { createRoomHas } from "./room-has.js";
 
 /** A stored event as bytes to send: this device signs its own, and relays another's verbatim. */
+/** Puts a frame on the link; a write is named, so that it is known when the room does not take it. */
+export type SendFrame = (frame: Uint8Array, write?: string) => void;
+
 const outgoingEnvelope = (entry: StoredEvent, ctx: TransportContext): Uint8Array | undefined => {
   const { event, core } = entry;
   // a blank is the key holder's, whoever's write it stands for: relayed as it was signed
@@ -31,7 +34,7 @@ const outgoingEnvelope = (entry: StoredEvent, ctx: TransportContext): Uint8Array
 export async function sendOutstanding(
   context: TransportContext,
   relayCursors: Cursors,
-  { sendSafe: send }: { readonly sendSafe: (frame: Uint8Array) => void },
+  { sendSafe: send }: { readonly sendSafe: SendFrame },
 ): Promise<Cursors> {
   const entries = await context.engine.eventsSince(relayCursors);
   if (entries.isErr()) return relayCursors;
@@ -39,7 +42,7 @@ export async function sendOutstanding(
   for (const entry of entries.value) {
     const wire = outgoingEnvelope(entry, context);
     if (wire === undefined) continue;
-    send(eventFrame(wire));
+    send(eventFrame(wire), entry.event.id);
     const at = sent.get(entry.event.peerId);
     if (at === undefined || entry.event.seqNum > at)
       sent.set(entry.event.peerId, entry.event.seqNum);
@@ -56,12 +59,12 @@ export async function sendOutstanding(
 export async function sendUnanswered(
   context: TransportContext,
   held: number,
-  send: (frame: Uint8Array) => void,
+  send: SendFrame,
 ): Promise<void> {
   for (const entry of (await context.unanswered?.()) ?? []) {
     if (entry.event.seqNum > held) continue;
     const wire = outgoingEnvelope(entry, context);
-    if (wire !== undefined) send(eventFrame(wire));
+    if (wire !== undefined) send(eventFrame(wire), entry.event.id);
   }
 }
 
@@ -69,7 +72,7 @@ export async function sendUnanswered(
 export const sendWritten =
   (
     { identity, crypto }: TransportContext,
-    hooks: { readonly sendSafe: (frame: Uint8Array) => void },
+    hooks: { readonly sendSafe: SendFrame },
     room: Pick<ReturnType<typeof createRoomHas>, "has">,
     isTold: () => boolean,
   ) =>
@@ -77,6 +80,6 @@ export const sendWritten =
     if (!isTold()) return;
     const wire = outgoingEvent(event, identity, crypto);
     if (!wire) return;
-    hooks.sendSafe(eventFrame(wire));
+    hooks.sendSafe(eventFrame(wire), event.id);
     room.has(event);
   };

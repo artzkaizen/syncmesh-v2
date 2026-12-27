@@ -4,6 +4,8 @@ import type { TransportContext } from "@syncmesh/transport";
 import { createBackoff, eventFrame } from "@syncmesh/transport";
 import { outgoingEvent, verifyAnswer } from "@syncmesh/wire";
 
+import type { SendFrame } from "./outstanding.js";
+
 /** How often a write told "later" looks whether its wait is up. */
 const LOOK_EVERY_MS = 100;
 
@@ -22,7 +24,7 @@ const LOOK_EVERY_MS = 100;
  */
 export function createLaterOffers(
   context: Pick<TransportContext, "engine" | "identity" | "crypto" | "answers" | "trust">,
-  send: (frame: Uint8Array) => void,
+  send: SendFrame,
 ) {
   const self = context.identity.peerId;
   const backoff = createBackoff();
@@ -39,7 +41,7 @@ export function createLaterOffers(
       entry === undefined || entry.event.blank !== undefined
         ? undefined
         : outgoingEvent(entry.event, context.identity, context.crypto);
-    if (wire !== undefined) send(eventFrame(wire));
+    if (wire !== undefined) send(eventFrame(wire), entry?.event.id);
   };
 
   const wait = (seq: SeqNum): void => {

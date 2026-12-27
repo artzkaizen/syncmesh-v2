@@ -1,4 +1,3 @@
-import { KIND } from "@syncmesh/transport";
 import { createIdentity } from "@syncmesh/wire";
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 
@@ -11,7 +10,7 @@ import { createRedial } from "../redial.js";
 import { dialTo, openRoom, secureProbe, seed, until } from "./fixtures.js";
 
 /** An event as far as its tag tells, and something else. */
-const [EVENT, OTHER] = [Uint8Array.of(0x82, KIND.event, 1), Uint8Array.of(0x82, KIND.cursors, 1)];
+const [EVENT, OTHER] = [Uint8Array.of(0x82, 3, 1), Uint8Array.of(0x82, 2, 1)];
 const ACK = { id: "a", kind: "ack", offset: 1 } as const;
 const KEEPALIVE_MS = 15_000;
 
@@ -35,7 +34,7 @@ describe("a relay that does not answer", () => {
 
   test("a write that nobody acknowledges is asked about, and eight seconds later the link is over", () => {
     const { sent, said } = link();
-    sent(EVENT);
+    sent(EVENT, "a");
     jest.advanceTimersByTime(2900);
     expect(said).toEqual([]);
     jest.advanceTimersByTime(200);
@@ -46,7 +45,7 @@ describe("a relay that does not answer", () => {
 
   test("an acknowledged write costs nothing, and neither does what is no write", () => {
     const { sent, rearm, said } = link();
-    sent(EVENT);
+    sent(EVENT, "a");
     rearm(ACK);
     sent(OTHER);
     jest.advanceTimersByTime(30_000);
@@ -57,7 +56,7 @@ describe("a relay that does not answer", () => {
 
   test("one the room never acknowledges is asked about once, where the room answers", () => {
     const { sent, rearm, said } = link();
-    sent(EVENT);
+    sent(EVENT, "a");
     jest.advanceTimersByTime(3100);
     rearm({ about: 1, kind: "ka" });
     jest.advanceTimersByTime(30_000);
@@ -67,7 +66,7 @@ describe("a relay that does not answer", () => {
   test("much that comes in keeps it for a while, and not for ever; a little does not", () => {
     const comes = (seconds: number, bytes: number): readonly string[] => {
       const { sent, rearm, said } = link();
-      sent(EVENT);
+      sent(EVENT, "a");
       for (let second = 0; second < seconds; second += 1) {
         jest.advanceTimersByTime(1000);
         rearm(undefined, bytes);
@@ -81,15 +80,29 @@ describe("a relay that does not answer", () => {
 
   test("a large upload over a slow network is given the time it takes", () => {
     const { sent, said } = link();
-    sent(EVENT);
+    sent(EVENT, "a");
     sent(new Uint8Array(100_000));
     jest.advanceTimersByTime(25_000);
     expect(said).toEqual(["ask 1"]);
   });
 
+  test("a late acknowledgement of one write does not hide that the next one was lost", () => {
+    const { sent, rearm, said } = link();
+    sent(EVENT, "a");
+    jest.advanceTimersByTime(3100);
+    sent(EVENT, "b");
+    // the room says that it is there, and only then acknowledges the first
+    rearm({ about: 1, kind: "ka" });
+    rearm(ACK);
+    jest.advanceTimersByTime(3100);
+    expect(said).toEqual(["ask 1", "ask 2"]);
+    jest.advanceTimersByTime(5100);
+    expect(said).toContain("over");
+  });
+
   test("a room built before it is never asked", () => {
     const { sent, said } = link(false);
-    sent(EVENT);
+    sent(EVENT, "a");
     jest.advanceTimersByTime(20_000);
     expect(said).toEqual([]);
   });

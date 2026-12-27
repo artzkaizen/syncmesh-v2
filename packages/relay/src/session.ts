@@ -18,7 +18,7 @@ import { uploadRefusal } from "./blob-channel.js";
 import { decodeRelayFrame } from "./frame-decode.js";
 import { RELAY_GAP_LIMIT } from "./gap-limit.js";
 import { heldPosition } from "./held-position.js";
-import { sendOutstanding, sendUnanswered, sendWritten } from "./outstanding.js";
+import { sendOutstanding, sendUnanswered, sendWritten, type SendFrame } from "./outstanding.js";
 import { createRelayedFloors } from "./relayed-floors.js";
 import { createRoomCustody } from "./room-custody.js";
 import { createRoomHas } from "./room-has.js";
@@ -45,7 +45,7 @@ const passOn =
 
 /** What one wired session may ask of the transport shell around it. */
 export interface SessionHooks {
-  readonly sendSafe: (frame: Uint8Array) => void;
+  readonly sendSafe: SendFrame;
   /** Any frame re-arms the liveness deadline. */
   readonly rearm: (frame?: RelayFrame, bytes?: number) => void;
   /** Holdback overflow: a fresh join re-pages from our contiguous position. */

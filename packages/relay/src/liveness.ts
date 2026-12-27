@@ -1,10 +1,10 @@
 import { durationMs, Temporal } from "@syncmesh/temporal";
-import { KIND } from "@syncmesh/transport";
 
 import type { RelayFrame } from "./frames.js";
 
 import { kaFrame } from "./frames.js";
 import { MUTE, UNANSWERED } from "./link-reasons.js";
+import { createOwed } from "./owed.js";
 
 /** How long a relay that was reached may say nothing at all, not even hello. */
 const GREETS = Temporal.Duration.from({ seconds: 15 });
@@ -26,8 +26,8 @@ export interface Liveness {
   readonly forget: () => void;
   /** This arrived, or something nobody can read: how long it may be quiet starts again. */
   readonly rearm: (frame?: RelayFrame, bytes?: number) => void;
-  /** This left on the link. */
-  readonly sent: (frame: Uint8Array) => void;
+  /** This left on the link; a write by its id. */
+  readonly sent: (frame: Uint8Array, write?: string) => void;
   /** Disarms the deadlines. */
   readonly clear: () => void;
 }
@@ -46,9 +46,15 @@ export function createLiveness(
   let quiet = durationMs(GREETS);
   let deadline: ReturnType<typeof setTimeout> | undefined;
   /** The writes nobody acknowledged, and the bytes sent since the room last answered. */
-  let [owed, bytes, about, answers] = [0, 0, 0, false];
+  const owed = createOwed();
+  let [bytes, about, answers] = [0, 0, false];
   let asked:
-    | { readonly owed: number; readonly allowed: number; heard: number; waited: number }
+    | {
+        readonly owed: ReadonlySet<string>;
+        readonly allowed: number;
+        heard: number;
+        waited: number;
+      }
     | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -63,7 +69,7 @@ export function createLiveness(
     asked = {
       allowed: durationMs(ANSWERED) + (bytes * 1000) / SLOWEST,
       heard: 0,
-      owed,
+      owed: owed.mark(),
       waited: 0,
     };
     after(asked.allowed, overdue);
@@ -79,17 +85,17 @@ export function createLiveness(
   const waitForAck = (): void => {
     clearTimeout(timer);
     timer = undefined;
-    if (owed > 0 && answers) after(durationMs(ACKED), question);
+    if (owed.any() && answers) after(durationMs(ACKED), question);
   };
   /** One write was acknowledged. */
-  const acked = (): void => {
-    owed = Math.max(0, owed - 1);
-    if (owed === 0) bytes = 0;
+  const acked = (id: string): void => {
+    owed.acked(id);
+    if (!owed.any()) bytes = 0;
     if (asked === undefined) waitForAck();
   };
   /** The question was answered: what was sent before it arrived, and one that is refused is never acknowledged. */
-  const answered = (question: { readonly owed: number }): void => {
-    owed = Math.max(0, owed - question.owed);
+  const answered = (question: { readonly owed: ReadonlySet<string> }): void => {
+    owed.answered(question.owed);
     [asked, bytes] = [undefined, 0];
     waitForAck();
   };
@@ -97,12 +103,13 @@ export function createLiveness(
     clearTimeout(deadline);
     deadline = setTimeout(() => hangUp(MUTE), quiet);
     if (asked !== undefined) asked.heard += came;
-    if (frame?.kind === "ack") acked();
+    if (frame?.kind === "ack") acked(frame.id);
     else if (frame?.kind === "ka" && frame.about === about && asked !== undefined) answered(asked);
   };
   const reset = (): void => {
     clearTimeout(timer);
-    [owed, bytes, answers, asked, timer] = [0, 0, false, undefined, undefined];
+    owed.clear();
+    [bytes, answers, asked, timer] = [0, false, undefined, undefined];
   };
   return {
     announce: (keepaliveMs, does) => {
@@ -116,10 +123,10 @@ export function createLiveness(
       rearm();
     },
     rearm,
-    sent: (frame) => {
+    sent: (frame, write) => {
       bytes += frame.length;
-      if (frame[1] !== KIND.event) return;
-      owed += 1;
+      if (write === undefined) return;
+      owed.sent(write);
       if (timer === undefined) waitForAck();
     },
     clear: () => {

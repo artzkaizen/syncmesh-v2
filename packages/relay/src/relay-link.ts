@@ -116,7 +116,7 @@ export class RelayLink {
   }
 
   /** Seals and sends one frame; `false` when it did not leave. */
-  private sendSafe(frame: Uint8Array): boolean {
+  private sendSafe(frame: Uint8Array, write?: string): boolean {
     const out = this.sealing.seal(frame);
     if (out === undefined) {
       // on a sealed link nothing leaves in the clear: what was asked for before the handshake is
@@ -124,7 +124,7 @@ export class RelayLink {
       this.report.dropped(said.UNSECURED);
       return false;
     }
-    this.liveness.sent(frame);
+    this.liveness.sent(frame, write);
     return this.sendRaw(out);
   }
 
@@ -208,7 +208,7 @@ export class RelayLink {
     const hooks: SessionHooks = {
       // what a scoped coverage on the last page has to match before this device adopts it
       repaging: () => this.repaging,
-      sendSafe: (frame) => this.sendSafe(frame),
+      sendSafe: (frame, write) => this.sendSafe(frame, write),
       rearm: this.liveness.rearm,
       rejoin: () => this.join(),
       joined: () => this.joined,
